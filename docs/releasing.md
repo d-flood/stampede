@@ -1,0 +1,66 @@
+# Releasing Stampede
+
+## Cutting a Release
+
+Every user-visible change on main carries a changeset in `.changeset/`. To release what has gathered:
+
+```sh
+./release
+git push --atomic origin main v<version>
+```
+
+`./release` folds the changesets into the version and `CHANGELOG.md`, commits, and tags main. It pushes nothing.
+
+The tag starts `.github/workflows/release.yml`, which publishes only if every job passes:
+
+1. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
+2. **Checks**: `./check` on x86_64 and aarch64.
+3. **Build**: `scripts/release_build.py` on each architecture, without secrets.
+4. **Assemble**: `release.json` and `install.sh` beside the archives.
+5. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
+6. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest.
+
+No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
+
+## One-time setup
+
+Generate two keys from a checkout, in a directory outside the repository and outside `~/.config/stampede` (which `stampede uninstall --purge` deletes):
+
+```sh
+mkdir -m 700 ~/stampede-release-keys
+cargo run -q --example minisign -- -G -s ~/stampede-release-keys/signing.key
+cargo run -q --example minisign -- -G -s ~/stampede-release-keys/recovery.key
+```
+
+Each prints its public key. Paste them over the `SIGNING` and `RECOVERY` placeholders in `crates/stampede/src/release.rs`.
+
+- Store the signing key as the repository secret: `gh secret set STAMPEDE_SIGNING_KEY < ~/stampede-release-keys/signing.key`.
+- Move the recovery key offline and delete it from this disk.
+- Enable private vulnerability reporting in the repository's security settings.
+
+## If the signing key leaks
+
+The recovery key signs the next Release by hand and becomes the signing key; a new recovery key replaces it.
+
+1. `gh secret delete STAMPEDE_SIGNING_KEY`, so CI cannot sign.
+2. Generate a new recovery key as above and keep it offline.
+3. In `release.rs`, put the current recovery public key over `SIGNING` and the new one over `RECOVERY`, removing the leaked key. Add a changeset, run `./release` and push. CI stops at Sign.
+4. Download the unsigned files from that run, sign them with the recovery key (needs `minisign`), and publish them:
+
+   ```sh
+   gh run download <run-id> -n unsigned -D DIR
+   STAMPEDE_SIGNING_KEY="$(cat recovery.key)" scripts/release_sign DIR
+   gh release create v<version> DIR/* --verify-tag --latest --title "Stampede <version>" --notes-file NOTES
+   ```
+
+5. When you trust CI again, store the old recovery key as `STAMPEDE_SIGNING_KEY`.
+
+Every installed Host already trusts the recovery key, so none is stranded. Other than for a leak, never remove a key the newest Release was signed with while Hosts may still be behind it.
+
+## Stored formats
+
+A Release must keep reading everything every earlier Release wrote. It must not rewrite stored data into a form its predecessor cannot read until it has started successfully once, because a failed Update restores the previous program over the same data.
+
+## Dropping an old holder protocol
+
+Raise `OLDEST` in `crates/stampede/src/protocol.rs` (Terminals) or `crates/stampede/src/chats/protocol.rs` (Chats). Hosts whose holders speak an older protocol are then warned that the Update ends their Terminals and Chats.
