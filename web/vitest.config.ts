@@ -3,7 +3,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { devices } from '@playwright/test';
 import Icons from 'unplugin-icons/vite';
 import { defineConfig } from 'vitest/config';
-import { checkHardwareGpu, hardwareLaunchOptions } from './e2e/gpu.ts';
+import { checkHardwareGpu, browserLaunchOptions } from './e2e/gpu.ts';
 
 if (!process.env.STAMPEDE_E2E_ROOT) throw new Error('Run Vitest through ./check components');
 
@@ -35,10 +35,10 @@ export default defineConfig({
 					browser: {
 						enabled: true,
 						headless: true,
-						provider: playwright({ launchOptions: hardwareLaunchOptions, contextOptions: { reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }),
+						provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }),
 						instances: [
 							{ browser: 'chromium', name: 'desktop-components', viewport: { width: 1280, height: 800 } },
-							{ browser: 'chromium', name: 'pixel-components', viewport: { width: 448, height: 998 }, provider: playwright({ launchOptions: hardwareLaunchOptions, contextOptions: { ...devices['Pixel 8 Pro'], reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }) }
+							{ browser: 'chromium', name: 'pixel-components', viewport: { width: 448, height: 998 }, provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { ...devices['Pixel 8 Pro'], reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }) }
 						],
 						commands: {
 							async hardwareGpu({ context }) {

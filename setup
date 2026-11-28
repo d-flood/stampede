@@ -9,6 +9,9 @@ NODE_SERIES=24
 PNPM_MINIMUM=9
 HTTPS_PORT=8443
 
+toolchain_only=
+if [[ ${1:-} == --toolchain ]]; then toolchain_only=1; shift; fi
+
 shell_path=$PATH
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 sudo_steps=()
@@ -40,7 +43,7 @@ if (( ${#missing[@]} )); then
     fi
     exit 1
 fi
-systemctl --user show-environment >/dev/null 2>&1 \
+[[ -n $toolchain_only ]] || systemctl --user show-environment >/dev/null 2>&1 \
     || fail "no systemd user session; log in normally (desktop or SSH), not through su or sudo"
 
 scratch=$(mktemp -d)
@@ -101,6 +104,7 @@ fi
 if ! at_least "$(version_of pnpm --version)" $PNPM_MINIMUM; then
     npm install --global --prefix "$HOME/.local" pnpm
 fi
+[[ -z $toolchain_only ]] || exit 0
 
 if ! command -v claude >/dev/null; then
     next_steps+=("Optional: install Claude Code with: curl -fsSL https://claude.ai/install.sh | bash")

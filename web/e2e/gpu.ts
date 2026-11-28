@@ -12,6 +12,12 @@ export const hardwareLaunchOptions = {
 	]
 } satisfies LaunchOptions;
 
+export const softwareRendering = process.env.STAMPEDE_SOFTWARE_RENDERING === '1';
+
+export const browserLaunchOptions: LaunchOptions = softwareRendering
+	? { channel: 'chromium', args: ['--disable-gpu'] }
+	: hardwareLaunchOptions;
+
 export function requireHardwareGpu(gpu: {
 	devices: { vendorId: number; deviceId: number; deviceString?: string; driverVendor?: string }[];
 	featureStatus?: Record<string, string>;
@@ -27,6 +33,7 @@ export function requireHardwareGpu(gpu: {
 }
 
 export async function checkHardwareGpu(browser: Browser) {
+	if (softwareRendering) return;
 	const session = await browser.newBrowserCDPSession();
 	try {
 		const { gpu } = await session.send('SystemInfo.getInfo');

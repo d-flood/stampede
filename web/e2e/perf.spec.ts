@@ -2,6 +2,7 @@ import type { ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { softwareRendering } from './gpu.ts';
 import { newTab, openProject, screen, showSidebar } from './shell.ts';
 
 declare global {
@@ -12,6 +13,8 @@ declare global {
 		shown?: Promise<number>;
 	}
 }
+
+test.skip(softwareRendering, 'Paint budgets measure hardware GPU rendering');
 
 const runs = 5;
 const files = ['one.ts', 'two.ts', 'three.ts', 'four.ts', 'five.ts'];
