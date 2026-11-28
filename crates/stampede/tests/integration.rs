@@ -1,5 +1,6 @@
 mod common;
 
+mod addresses;
 mod browser;
 mod chat_antigravity;
 mod chat_attention;

@@ -380,7 +380,7 @@ async fn tailscale_preview_uses_a_temporary_foreground_endpoint() {
         std::env::var("PATH").unwrap()
     );
     let mut server =
-        common::Server::with_env("browser-tailscale-", "", vec![("PATH", path.into())]).await;
+        common::Server::with_env("browser-tailscale-", "addresses = [\"preview.example.ts.net:8443\"]\n", vec![("PATH", path.into())]).await;
     let request = || {
         Client::new()
             .post(format!("http://127.0.0.1:{}/api/browser", server.port))
