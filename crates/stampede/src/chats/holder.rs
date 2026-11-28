@@ -4,7 +4,6 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    net::Shutdown,
     os::unix::{
         net::{UnixListener, UnixStream},
         process::CommandExt,
@@ -184,13 +183,14 @@ fn accept(id: u64, stream: UnixStream, events: Sender<Event>, buffer: &[Vec<u8>]
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
+    // Leaves closing the socket to the reader or to process exit, so the server sees EOF only once this holder's
+    // environment and leases no longer pin the Chat's scratch.
     thread::spawn(move || {
         for frame in pending {
             if writer.write_all(&frame).is_err() {
                 break;
             }
         }
-        let _ = writer.shutdown(Shutdown::Both);
     });
     thread::spawn(move || {
         while let Ok(Some(message)) = protocol::read(&mut reader) {
