@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use clap::{Parser, Subcommand};
-use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServeArgs, UninstallArgs};
+use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServiceArgs, ServeArgs, UninstallArgs};
 
 #[derive(Parser)]
 #[command(version)]
@@ -18,6 +18,14 @@ enum Command {
     ChatTools(ChatToolsArgs),
     Install(InstallArgs),
     Uninstall(UninstallArgs),
+    /// Start the installed service
+    Start(ServiceArgs),
+    /// Stop the installed service
+    Stop(ServiceArgs),
+    /// Show service status and Toolkit gaps
+    Status(ServiceArgs),
+    /// Open Stampede in a browser
+    Open(ServiceArgs),
     #[command(flatten)]
     Cli(CliCommand),
 }
@@ -32,6 +40,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
         Command::Install(args) => Ok(stampede::install(args)?),
         Command::Uninstall(args) => Ok(stampede::uninstall(args)?),
+        Command::Start(args) => Ok(stampede::start(args)?),
+        Command::Stop(args) => Ok(stampede::stop(args)?),
+        Command::Status(args) => {
+            let code = tokio::runtime::Runtime::new()?.block_on(stampede::status(args))?;
+            std::process::exit(code);
+        }
+        Command::Open(args) => Ok(stampede::open(args)?),
         Command::Cli(command) => {
             if let Err(error) = stampede::cli(command) {
                 eprintln!("error: {error}");

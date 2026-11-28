@@ -66,7 +66,7 @@ use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
 pub use holder::{HoldArgs, hold};
-pub use install::{InstallArgs, UninstallArgs, install, uninstall};
+pub use install::{InstallArgs, Installed, ServiceArgs, UninstallArgs, install, installed, open, start, status, stop, uninstall};
 use language_servers::LanguageServers;
 use layouts::Layouts;
 use projects::Projects;
