@@ -40,6 +40,8 @@ pub struct HoldChatArgs {
     pub command: Vec<String>,
 }
 
+pub static SPOKEN: crate::holder::Spoken = crate::holder::Spoken::new();
+
 pub fn socket_path(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("chats").join(format!("{id}.sock"))
 }
@@ -251,10 +253,13 @@ pub async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWrit
         None => None,
     };
     match hello {
-        Some(Message::Hello(hello)) if hello.protocol <= protocol::VERSION => Ok((frames, writer, hello.buffered)),
+        Some(Message::Hello(hello)) if (protocol::OLDEST..=protocol::VERSION).contains(&hello.protocol) => {
+            SPOKEN.insert(socket_path(data_dir, id), hello.protocol);
+            Ok((frames, writer, hello.buffered))
+        }
         Some(Message::Hello(hello)) => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("chat holder {id} speaks protocol {}, newer than {}", hello.protocol, protocol::VERSION),
+            format!("chat holder {id} speaks protocol {}, outside {}..={}", hello.protocol, protocol::OLDEST, protocol::VERSION),
         )),
         _ => Err(io::Error::other(format!("chat holder {id} did not say hello"))),
     }

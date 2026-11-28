@@ -112,10 +112,11 @@
 	const phone = $derived(form() === 'phone');
 	const current = $derived(chosen ?? (phone ? undefined : 'general'));
 	const commitRigs = $derived(rigs().filter((rig) => rig.agent !== 'antigravity'));
-	const unseen = $derived(update && update.head !== seen);
+	const source = $derived(update?.kind === 'source' ? update : undefined);
+	const unseen = $derived(source && source.head !== seen);
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const pages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
-		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (source ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => 'Commit messages and modes' },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
@@ -144,8 +145,8 @@
 	];
 
 	$effect(() => {
-		if (!open || current !== 'general' || !update || update.head === seen) return;
-		seen = update.head;
+		if (!open || current !== 'general' || !source || source.head === seen) return;
+		seen = source.head;
 		try {
 			localStorage.setItem(seenKey, seen);
 		} catch {}
@@ -285,14 +286,14 @@
 					<h3>{page?.label}</h3>
 				{/if}
 				{#if current === 'general'}
-					{#if update}
+					{#if source}
 						<section class="group row update" aria-labelledby="update-label">
 							<div class="text">
 								<span class="label" id="update-label">Stampede update</span>
-								<p>{update.pulled ? `Pulled ${count(update.behind, 'new commit')}. Run ./rebuild to apply them.` : `${count(update.behind, 'new commit')} on origin. Pull, then run ./rebuild.`}</p>
+								<p>{source.pulled ? `Pulled ${count(source.behind, 'new commit')}. Run ./rebuild to apply them.` : `${count(source.behind, 'new commit')} on origin. Pull, then run ./rebuild.`}</p>
 								<ul>
-									{#each update.subjects as subject, index (index)}<li>{subject}</li>{/each}
-									{#if update.behind > update.subjects.length}<li>and {update.behind - update.subjects.length} more</li>{/if}
+									{#each source.subjects as subject, index (index)}<li>{subject}</li>{/each}
+									{#if source.behind > source.subjects.length}<li>and {source.behind - source.subjects.length} more</li>{/if}
 								</ul>
 							</div>
 						</section>

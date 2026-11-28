@@ -30,6 +30,7 @@ mod projects;
 mod project_icons;
 mod protocol;
 mod push;
+mod release;
 mod runs;
 mod rigs;
 mod search;
@@ -322,7 +323,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     });
     let (disk, opened) = watcher::spawn(projects.subscribe());
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let origin = origin::spawn(projects.subscribe(), config.clone(), devices.subscribe(), git.clone());
+    let origin = origin::spawn(projects.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some());
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
     let canvases = canvas::Canvases::watch(&args.data_dir)?;
     if args.cloud.is_some() {
@@ -351,8 +352,10 @@ async fn refuse_writes(request: Request, next: Next) -> Response {
     (StatusCode::FORBIDDEN, cloud::SETTINGS_FROM_HOME).into_response()
 }
 
-pub fn released() -> bool {
-    env!("STAMPEDE_RELEASE") == "1"
+pub use release::released;
+
+pub fn release_info() -> String {
+    release::info()
 }
 
 async fn version() -> Json<Value> {

@@ -47,17 +47,19 @@ functional() {
     run_logged "Rust test compilation" target/check/rust-compile.log cargo test --workspace --no-run --quiet
     run_logged "Rust tests" target/check/rust-tests.log cargo test --workspace --quiet
     runner
+    run_logged "Rust build" target/check/rust-build.log cargo build --quiet
     STAMPEDE_CHECK_PERF=0 run_logged "Browser tests" target/check/e2e-tests.log pnpm -C web exec playwright test "$@"
 }
 
 performance() {
-    prepare_e2e
+    python3 scripts/check_web.py
     run_logged "Rust performance tests" target/check/rust-perf.log cargo test --test integration memory:: -- --ignored --test-threads=1 --color never
     local results_pattern='test result: ok\. [1-9][0-9]* passed;'
     if [[ ! $(<target/check/rust-perf.log) =~ $results_pattern ]]; then
         echo "Rust performance suite ran no tests." >&2
         return 1
     fi
+    run_logged "Rust build" target/check/rust-build.log cargo build --quiet
     STAMPEDE_CHECK_PERF=1 run_logged "Browser performance tests" target/check/e2e-perf.log pnpm -C web exec playwright test "$@"
 }
 

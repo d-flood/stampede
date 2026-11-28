@@ -54,5 +54,6 @@ mod terminal_survives_restart;
 mod terminal_title;
 mod terminal_unmanaged;
 mod themes;
+mod update;
 mod watcher;
 mod worktrees;

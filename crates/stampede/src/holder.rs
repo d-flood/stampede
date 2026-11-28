@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     error::Error,
     fs,
     io::{self, Read, Write},
@@ -8,7 +8,7 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender, SyncSender},
     },
@@ -81,6 +81,27 @@ pub struct Record {
     pub protocol: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing: bool,
+}
+
+pub static SPOKEN: Spoken = Spoken::new();
+
+/// The protocol each holder this server reached said it speaks, kept while its socket exists.
+pub struct Spoken(Mutex<BTreeMap<PathBuf, u16>>);
+
+impl Spoken {
+    pub const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    pub fn insert(&self, socket: PathBuf, protocol: u16) {
+        self.0.lock().unwrap().insert(socket, protocol);
+    }
+
+    pub fn oldest(&self) -> Option<u16> {
+        let mut spoken = self.0.lock().unwrap();
+        spoken.retain(|socket, _| socket.exists());
+        spoken.values().min().copied()
+    }
 }
 
 pub fn socket_path(data_dir: &Path, id: &str) -> PathBuf {

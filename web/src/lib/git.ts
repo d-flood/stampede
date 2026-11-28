@@ -26,7 +26,18 @@ export type Git = {
 
 export type Trunk = { branch: string; behind: number };
 
-export type Update = { behind: number; subjects: string[]; pulled: boolean; head: string };
+export type ReleaseState = 'available' | 'downloading' | 'verifying' | 'swapping' | 'restarting' | 'refused' | 'restored';
+
+export type Update =
+	| { kind: 'source'; behind: number; subjects: string[]; pulled: boolean; head: string }
+	| {
+			kind: 'release';
+			version: string;
+			entries: { version: string; notes: string[] }[];
+			endsTerminals: boolean;
+			state: ReleaseState;
+			failure?: string;
+	  };
 
 export type Stash = { message: string; date: string };
 

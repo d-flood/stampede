@@ -41,10 +41,17 @@ ttf-parser = "0.25.1"
 uuid = { version = "1.29.3", features = ["v4"] }
 web-push-native = "0.5.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+minisign-verify = "0.3.0"
+semver = "1.0.28"
+
+[features]
+gate = []
 
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
 
 [dev-dependencies]
+minisign = "0.10.0"
+stampede = { path = ".", features = ["gate"] }
 tokio = { version = "1.54.1", features = ["time"] }
