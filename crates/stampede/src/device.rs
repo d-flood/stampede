@@ -520,6 +520,7 @@ impl Device {
                     "type": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
                     "buildId": env!("STAMPEDE_BUILD_ID"),
+                    "released": crate::released(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list(),
                     "canvases": self.canvases.list(),

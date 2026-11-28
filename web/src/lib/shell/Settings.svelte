@@ -48,7 +48,7 @@
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 
-	let { update, ondeletehost }: { update?: Update; ondeletehost?: (id: string) => void } = $props();
+	let { update, running, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; ondeletehost?: (id: string) => void } = $props();
 
 	type Listed = { id: string; createdAt: string; worktree?: { project: string; branch: string }; state?: 'awake' | 'asleep' | 'unreachable'; home: { name: string; own: boolean } };
 	let hosts = $state<Listed[]>();
@@ -298,6 +298,9 @@
 						</section>
 					{/if}
 					<div class="group">
+						{#if running}
+							<div class="row"><span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span></div>
+						{/if}
 						<section class="row" aria-labelledby="host-name-label">
 							<div class="text">
 								<label id="host-name-label" for="host-name">Host name</label>{@render scope(true)}

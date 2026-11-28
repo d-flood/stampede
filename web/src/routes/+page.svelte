@@ -180,6 +180,7 @@
 	let drawerOpen = $state(false);
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
+	let runningVersion = $state<{ version: string; released: boolean }>();
 	const dirty = $derived(Object.values(files).flat().some((file) => file.dirty));
 	const servers = new LanguageServers(
 		(projectId) => devices.of(projectId),
@@ -341,6 +342,7 @@
 				}
 				view(host);
 				if (host) break;
+				runningVersion = { version: message.version, released: message.released };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();
 				home.send({ type: 'projects.list' });
@@ -1160,7 +1162,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} ondeletehost={deleteCloudWorktree} />
+	<Settings {update} running={runningVersion} ondeletehost={deleteCloudWorktree} />
 	<AttentionList items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
 {/snippet}
 
@@ -1648,7 +1650,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} ondeletehost={deleteCloudWorktree} />
+				<Settings {update} running={runningVersion} ondeletehost={deleteCloudWorktree} />
 				<IconButton label="Drawer" onclick={() => drawer.toggle()}><TerminalWindow /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />

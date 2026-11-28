@@ -21,7 +21,7 @@ pub struct ChatToolsArgs {
 
 pub fn config(data_dir: &Path, chat_id: &str) -> Value {
     json!({
-        "command": std::env::current_exe().expect("cannot locate stampede"),
+        "command": crate::program_path(),
         "args": ["chat-tools", "--data-dir", std::path::absolute(data_dir).expect("cannot locate data directory"), "--chat-id", chat_id],
     })
 }

@@ -41,7 +41,7 @@ mod usage;
 mod unix;
 mod watcher;
 
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+use std::{net::Ipv4Addr, path::{Path as FsPath, PathBuf}, sync::{Arc, LazyLock}, time::UNIX_EPOCH};
 
 use axum::{
     Json, Router,
@@ -254,7 +254,13 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
     }
 }
 
+pub fn program_path() -> &'static FsPath {
+    static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| std::env::current_exe().expect("cannot locate stampede"));
+    &PROGRAM
+}
+
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
+    program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
     let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir)?);
@@ -345,8 +351,12 @@ async fn refuse_writes(request: Request, next: Next) -> Response {
     (StatusCode::FORBIDDEN, cloud::SETTINGS_FROM_HOME).into_response()
 }
 
+pub fn released() -> bool {
+    env!("STAMPEDE_RELEASE") == "1"
+}
+
 async fn version() -> Json<Value> {
-    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "buildId": env!("STAMPEDE_BUILD_ID") }))
+    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "buildId": env!("STAMPEDE_BUILD_ID"), "released": released() }))
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {

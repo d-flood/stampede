@@ -238,7 +238,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; version: string; buildId: string; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
+	| { type: 'hello'; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
