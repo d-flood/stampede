@@ -18,7 +18,8 @@ The tag starts `.github/workflows/release.yml`, which publishes only if every jo
 3. **Build**: `scripts/release_build.py` on each architecture, without secrets.
 4. **Assemble**: `release.json` and `install.sh` beside the archives.
 5. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
-6. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest.
+6. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
+7. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest.
 
 No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
