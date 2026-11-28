@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -173,6 +174,23 @@ enum Control {
     CloseServer { channel: String },
     #[serde(rename = "lsp")]
     Lsp { channel: String, message: String },
+    #[serde(rename = "update.apply")]
+    ApplyUpdate { version: String, ends_terminals: bool },
+}
+
+/// Starts `stampede update`, which detaches into a session of its own, so the restart it makes does not end it.
+fn apply_update(version: &str, ends_terminals: bool) {
+    let mut update = tokio::process::Command::new(crate::program_path());
+    update.args(["update", "--to", version]).stdin(Stdio::null()).stdout(Stdio::null());
+    if ends_terminals {
+        update.arg("--yes");
+    }
+    match update.spawn() {
+        Ok(mut update) => {
+            tokio::spawn(async move { update.wait().await });
+        }
+        Err(error) => eprintln!("cannot start stampede update: {error}"),
+    }
 }
 
 pub async fn upgrade(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
@@ -518,7 +536,7 @@ impl Device {
                 self.browser = browser_id;
                 let hello = json!({
                     "type": "hello",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": crate::release::version(),
                     "buildId": env!("STAMPEDE_BUILD_ID"),
                     "released": crate::released(),
                     "terminals": self.terminals.list(),
@@ -750,6 +768,11 @@ impl Device {
             Control::Lsp { channel, message } => {
                 if let Some(server) = self.servers.get(&channel) {
                     server.send(Input::Message(message));
+                }
+            }
+            Control::ApplyUpdate { version, ends_terminals } => {
+                if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals) {
+                    apply_update(&version, ends_terminals);
                 }
             }
         }

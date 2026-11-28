@@ -335,7 +335,8 @@ export type ClientMessage =
 	| { type: 'ticket.start'; projectId: string; epic: string; ticket: number; rig: string }
 	| { type: 'lsp.switch'; projectId: string; on: boolean }
 	| { type: 'lsp.open' | 'lsp.close'; channel: string }
-	| { type: 'lsp'; channel: string; message: string };
+	| { type: 'lsp'; channel: string; message: string }
+	| { type: 'update.apply'; version: string; endsTerminals: boolean };
 
 type Listener = {
 	message?(message: ServerMessage): void;

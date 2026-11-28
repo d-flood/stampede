@@ -37,6 +37,7 @@ export type Update =
 			endsTerminals: boolean;
 			state: ReleaseState;
 			failure?: string;
+			interrupts: { chatId: string; projectId: string; title: string }[];
 	  };
 
 export type Stash = { message: string; date: string };

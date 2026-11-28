@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use crate::{
+    chats::{self, Chats},
     config::Config,
     git::{self, Git},
     projects::{List, Project},
@@ -35,6 +36,15 @@ pub struct Origin {
     trunks: BTreeMap<String, Trunk>,
     #[serde(skip_serializing_if = "Option::is_none")]
     update: Option<Update>,
+}
+
+impl Origin {
+    /// Whether a Device shown the Release `version`, with `ends_terminals`, may still apply it.
+    pub fn applicable(&self, version: &str, ends_terminals: bool) -> bool {
+        matches!(&self.update, Some(Update::Release(release)) if release.version == version
+            && release.ends_terminals == ends_terminals
+            && matches!(release.state, release::State::Available | release::State::Refused | release::State::Restored))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -60,9 +70,10 @@ pub struct Source {
 
 /// Fetches every open repository, and on a Release build checks for a newer Release, once a Device connects and every
 /// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project. An Update's
-/// progress, recorded in `data_dir`, is shown on the Release it names.
+/// progress, recorded in `data_dir`, is shown on the Release it names, with the working Chats it would interrupt.
 pub fn spawn(
     mut projects: watch::Receiver<List>,
+    chats: Arc<Chats>,
     config: watch::Receiver<Arc<Config>>,
     mut devices: watch::Receiver<usize>,
     git: Git,
@@ -70,9 +81,11 @@ pub fn spawn(
     data_dir: &Path,
 ) -> std::io::Result<watch::Receiver<Origin>> {
     let (sender, receiver) = watch::channel(Origin::default());
-    let mut progress = if release::released() && !cloud { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
+    let updating = release::released() && !cloud;
+    let mut progress = if updating { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
     tokio::spawn(async move {
         let mut changes = git.subscribe();
+        let mut chat_changes = chats.subscribe();
         let (mut due, mut settled) = (Instant::now(), None);
         let (mut all, mut stale) = (true, HashSet::new());
         let mut newer = None;
@@ -85,7 +98,7 @@ pub fn spawn(
                         let list = projects.borrow().clone();
                         fetch(&list, &git).await;
                     }
-                    if release::released() && !cloud {
+                    if updating {
                         newer = if config.borrow().update_check { check(newer).await } else { None };
                     }
                     due = Instant::now() + EVERY;
@@ -105,6 +118,11 @@ pub fn spawn(
                 }
                 Ok(()) = projects.changed() => all = true,
                 Ok(()) = devices.changed() => continue,
+                changed = chat_changes.recv(), if updating => match changed {
+                    Ok(chats::Change::Chats(_) | chats::Change::Status(..) | chats::Change::Background(..)) | Err(RecvError::Lagged(_)) => {}
+                    Ok(_) => continue,
+                    Err(RecvError::Closed) => break,
+                },
                 Ok(()) = progress.changed() => {
                     let named = progress.borrow_and_update().as_ref().map(|progress| progress.version.clone());
                     // An Update refused for naming an older Release records the newer one, which this check has yet to see.
@@ -125,7 +143,7 @@ pub fn spawn(
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
             if release::released() {
-                origin.update = newer.clone().map(|newer| Update::Release(newer.with(progress.borrow().as_ref())));
+                origin.update = newer.clone().map(|newer| Update::Release(release::Available { interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) }));
             } else if source {
                 origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);
             }

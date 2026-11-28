@@ -11,8 +11,9 @@
 </script>
 
 <script lang="ts">
-	import { agentNames, autoFetch, clips, commitInstructions, commitRig, fontNames, hostName, modes, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveHostName, saveModes, themeLabel, type Agent, type FontRole } from '#lib/config.svelte.ts';
-	import type { Update } from '#lib/git.ts';
+	import { agentNames, autoFetch, clips, commitInstructions, commitRig, fontNames, hostName, modes, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveHostName, saveModes, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
+	import type { Device } from '#lib/device.svelte.ts';
+	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
@@ -30,6 +31,7 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
+	import Loading from '#lib/ui/Loading.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Select from '#lib/ui/Select.svelte';
@@ -48,7 +50,7 @@
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 
-	let { update, running, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; ondeletehost?: (id: string) => void } = $props();
+	let { update, running, device, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void } = $props();
 
 	type Listed = { id: string; createdAt: string; worktree?: { project: string; branch: string }; state?: 'awake' | 'asleep' | 'unreachable'; home: { name: string; own: boolean } };
 	let hosts = $state<Listed[]>();
@@ -100,6 +102,9 @@
 	let commitRefusal = $state<string | null>(null);
 	let modesRefusal = $state<string | null>(null);
 	let fetchRefusal = $state<string | null>(null);
+	let checkRefusal = $state<string | null>(null);
+	let confirming = $state(false);
+	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
 	let cloud = $state<{ cli: 'missing' | 'signed-out' | 'ready'; organization?: string; claudeToken: boolean }>();
 	let cloudError = $state(false);
@@ -113,10 +118,15 @@
 	const current = $derived(chosen ?? (phone ? undefined : 'general'));
 	const commitRigs = $derived(rigs().filter((rig) => rig.agent !== 'antigravity'));
 	const source = $derived(update?.kind === 'source' ? update : undefined);
-	const unseen = $derived(source && source.head !== seen);
+	const release = $derived(update?.kind === 'release' ? update : undefined);
+	const shown = $derived(source?.head ?? release?.version);
+	const unseen = $derived(shown !== undefined && shown !== seen);
+	const applicable = $derived(release && ['available', 'refused', 'restored'].includes(release.state));
+	const warned = $derived(!!release && (release.interrupts.length > 0 || release.endsTerminals));
+	const progress: Partial<Record<ReleaseState, string>> = { downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const pages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
-		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (source ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => 'Commit messages and modes' },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
@@ -145,8 +155,8 @@
 	];
 
 	$effect(() => {
-		if (!open || current !== 'general' || !source || source.head === seen) return;
-		seen = source.head;
+		if (!open || current !== 'general' || shown === undefined || shown === seen) return;
+		seen = shown;
 		try {
 			localStorage.setItem(seenKey, seen);
 		} catch {}
@@ -217,6 +227,22 @@
 		} catch (error) {
 			fetchRefusal = (error as Error).message;
 		}
+	}
+
+	async function chooseUpdateCheck(on: boolean) {
+		try {
+			await saveUpdateCheck(on);
+			checkRefusal = null;
+		} catch (error) {
+			checkRefusal = (error as Error).message;
+		}
+	}
+
+	function apply() {
+		if (!release) return;
+		confirming = false;
+		sent = release;
+		device?.send({ type: 'update.apply', version: release.version, endsTerminals: release.endsTerminals });
 	}
 
 	async function chooseCommitRig(name: string) {
@@ -297,6 +323,35 @@
 								</ul>
 							</div>
 						</section>
+					{:else if release}
+						<section class="group update" aria-labelledby="update-label">
+							<div class="row">
+								<div class="text">
+									<span class="label" id="update-label">Stampede update</span>
+									<p>Stampede {release.version} is available.</p>
+									{#if release.state === 'refused'}
+										<p role="alert">The Update failed and nothing changed: {release.failure}</p>
+									{:else if release.state === 'restored'}
+										<p role="alert">Stampede {release.version} did not start, so the previous Release was put back: {release.failure}</p>
+									{/if}
+								</div>
+								<div class="control">
+									{#if applicable}
+										<Button variant="primary" busy={sent === update} disabled={sent === update} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
+									{:else}
+										<Loading label={progress[release.state] ?? ''} />
+									{/if}
+								</div>
+							</div>
+							<div class="entries" role="region" aria-label="What's new" tabindex="-1">
+								{#each release.entries as entry (entry.version)}
+									<section aria-labelledby="entry-{entry.version}">
+										<span class="version" id="entry-{entry.version}">{entry.version}</span>
+										<ul>{#each entry.notes as note, index (index)}<li>{note}</li>{/each}</ul>
+									</section>
+								{/each}
+							</div>
+						</section>
 					{/if}
 					<div class="group">
 						{#if running}
@@ -332,6 +387,18 @@
 								<Toggle aria-labelledby="auto-fetch-label" aria-describedby="auto-fetch-help" bind:checked={autoFetch, chooseAutoFetch} />
 							</div>
 						</section>
+						{#if running?.released}
+							<section class="row" aria-labelledby="update-check-label">
+								<div class="text">
+									<span class="label" id="update-check-label">Check for Updates</span>{@render scope(true)}
+									<p id="update-check-help">Looks for a newer Release every half hour while a device is connected. Never updates without your click.</p>
+									{#if checkRefusal}<p role="alert">{checkRefusal}</p>{/if}
+								</div>
+								<div class="control">
+									<Toggle aria-labelledby="update-check-label" aria-describedby="update-check-help" bind:checked={updateCheck, chooseUpdateCheck} />
+								</div>
+							</section>
+						{/if}
 					</div>
 				{:else if current === 'appearance'}
 					<div class="group">
@@ -521,6 +588,20 @@
 		{/if}
 	</div>
 </Dialog>
+<Dialog bind:open={() => confirming && !!applicable, (open) => (confirming = open)} title="Update Stampede?" description={release && `Updating to Stampede ${release.version} restarts this Host.`}>
+	{#if release?.interrupts.length}
+		<p>These working Chats stop mid-turn:</p>
+		<ul class="interrupts">{#each release.interrupts as chat (chat.chatId)}<li>{chat.title}</li>{/each}</ul>
+	{/if}
+	{#if release?.endsTerminals}
+		<p class="ending">Running Terminals and Chats will end. Terminals come back as Ended Terminals, and Chats as Sessions you can resume.</p>
+	{/if}
+	{#snippet actions()}
+		<Button onclick={() => (confirming = false)}>Cancel</Button>
+		<Button variant="primary" onclick={apply}>Update</Button>
+	{/snippet}
+</Dialog>
+
 <Dialog bind:open={() => !!foreign, (open) => !open && (foreign = undefined)} title="Destroy Cloud Host?" description={foreign && `${foreign.id} was made by ${foreign.home.name}. Destroy it anyway?`}>
 	{#snippet actions()}
 		<Button disabled={!!destroying} onclick={() => (foreign = undefined)}>Cancel</Button>
@@ -615,6 +696,25 @@
 
 	.update {
 		margin-bottom: var(--space-4);
+	}
+
+	.entries {
+		display: grid;
+		gap: var(--space-3);
+		max-height: 12lh;
+		padding: var(--space-4);
+		border-top: var(--border-width) solid var(--border);
+		overflow: auto;
+		overscroll-behavior: contain;
+	}
+
+	.version {
+		font-size: var(--font-size-sm);
+		font-weight: 600;
+	}
+
+	.entries ul {
+		margin-top: var(--space-1);
 	}
 
 	ul {

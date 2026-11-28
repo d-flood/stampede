@@ -108,6 +108,11 @@ stop() {
     rm -f "$pidfile"
 }
 start() {
+    while IFS= read -r assignment; do
+        [ -n "$assignment" ] && export "$assignment"
+    done <<EOF
+$(sed -n 's/^Environment=//p' "$unit")
+EOF
     eval "set -- $(sed -n 's/^ExecStart=//p' "$unit")"
     "$@" </dev/null >>"$log" 2>&1 &
     echo $! > "$pidfile"
@@ -148,7 +153,7 @@ impl Host {
         fs::create_dir_all(&units).unwrap();
         let (program_, data_, config_) = (program.display(), data.display(), config.display());
         fs::write(units.join(format!("{UNIT}.service")), format!(
-            "[Service]\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
+            "[Service]\nEnvironment=STAMPEDE_UNIT={UNIT}\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
              [X-Stampede]\nPort={port}\nHttpsPort=0\nAddedLinger=no\nDataDir={data_}\nConfig={config_}\n"
         )).unwrap();
         let host = Self { root, port, program, releases };
@@ -234,7 +239,7 @@ async fn release_reaches_devices(key: &str) {
     let entry = |version: &str| json!({ "version": version, "notes": [format!("Notes for {version}.")] });
     assert_eq!(
         update(&mut socket).await,
-        json!({ "kind": "release", "version": "0.3.1", "entries": [entry("0.3.1"), entry("0.2.0")], "endsTerminals": false, "state": "available" })
+        json!({ "kind": "release", "version": "0.3.1", "entries": [entry("0.3.1"), entry("0.2.0")], "endsTerminals": false, "state": "available", "interrupts": [] })
     );
 }
 
@@ -293,6 +298,25 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     let mut after = View::open(host.port, "update-device", Some(&before.terminal_id)).await;
     after.settle(|text| marker(text).is_some()).await;
     assert!(alive(pid), "the Terminal's shell {pid} ended with the Update");
+}
+
+#[tokio::test]
+async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
+    let host = Host::install(release(1, &newer(), None).await).await;
+    let mut socket = device(host.port).await;
+    assert_eq!(update(&mut socket).await["version"], "0.3.1");
+
+    common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!((host.calls(), host.progress()), (format!("--user start {UNIT}\n"), Value::Null));
+
+    common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.1", "endsTerminals": false })).await;
+    timeout(Duration::from_secs(60), async {
+        while !host.calls().contains("restart") || !host.progress().is_null() { sleep(Duration::from_millis(50)).await; }
+    }).await.expect("the Update never finished");
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
+    common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;
+    assert_eq!(common::next_control(&mut socket, "hello").await["version"], "0.3.1");
 }
 
 #[tokio::test]
