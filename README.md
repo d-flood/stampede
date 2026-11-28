@@ -4,48 +4,96 @@ A self-hosted IDE for directing AI coding agents, served from your development m
 
 ## Requirements
 
-- Linux with a systemd user session
-- A C compiler, `git`, `curl`, `xz` and Python 3.9+ (`./setup` prints the install command if any are missing)
-- Optional: [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) to run agents, and [Tailscale](https://tailscale.com) to reach Stampede from other devices
+- Linux on `x86_64` or `aarch64`
+- `glibc` 2.28 or later (roughly distributions from 2019 on)
+- A systemd user session
+- `curl`, `tar`, and `sha256sum`
+- Optional Toolkit programs: Agent CLIs such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), `gh` for GitHub pull requests, and [Tailscale](https://tailscale.com) to reach the Host from other Devices
 
-`./setup` installs everything else (Rust, Zig, Node and pnpm) into your home directory without sudo.
+A Host must be a single-user computer: Stampede does not ask for a sign-in, and everyone with an account on the Host can reach it.
 
-## Setup
+## Install
 
 ```sh
-git clone https://github.com/d-flood/stampede.git
-cd stampede
-./setup
+curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install.sh | sh
 ```
 
-This builds Stampede, installs it as a systemd user service and starts it at http://127.0.0.1:4580. It ends by listing any sudo commands or agent logins still needed. Run those, then run `./setup` again.
+The installer checks your platform, `glibc` version, and systemd user session, downloads the newest Release for your architecture over HTTPS, verifies its SHA-256 checksum, installs Stampede to `~/.local/lib/stampede/stampede` with a link at `~/.local/bin/stampede`, and registers and starts the `stampede` systemd user service at `http://127.0.0.1:4580` (configuring Tailscale Serve if Tailscale is available). It finishes by printing the addresses to open and any missing or logged-out parts of the Toolkit.
+
+The installer never runs `sudo`. If enabling linger or Tailscale operator access requires elevated privileges, it prints the `sudo` commands so you can choose to run them yourself.
 
 ## Updating
 
+An installed Host checks for newer Releases automatically. When a newer Release is available, **Settings → General** shows what changed and applies the Update with one click, verifying the Release's Ed25519 signature, keeping Terminals and Chats running across the restart, and restoring the previous Release if the new one fails to start. If a working Chat would stop mid-turn or a rare Update would end running Terminals and Chats, Stampede warns you before proceeding.
+
+To apply an Update from a shell:
+
 ```sh
-git pull
-./rebuild
+stampede update
 ```
 
-The old server keeps running while the new one builds. If the new build fails to start, the previous one is restored.
+To turn the Update check off, switch **Check for Updates** off in **Settings → General** or set `update_check = false` in `~/.config/stampede/config.toml`.
 
-## Running without the service
+## Managing the service
 
 ```sh
-./serve
+stampede start
+stampede stop
+stampede status
+stampede open
 ```
 
-Builds and runs Stampede in the foreground at the same address. Stop it before using `./rebuild`.
-
-## Other devices
-
-With Tailscale running, enable MagicDNS and HTTPS Certificates for your tailnet, then run `./setup` again. Stampede is then served at `https://<machine>.<tailnet>.ts.net:8443`.
-
-## Logs
+Follow service logs with:
 
 ```sh
-systemctl --user status stampede
 journalctl --user -u stampede -f
 ```
 
-For development and checks, see [docs/development.md](docs/development.md).
+## Other devices
+
+- **Tailscale**: With Tailscale running, enable MagicDNS and HTTPS Certificates for your tailnet, then run `stampede install` (or the `tailscale serve` command the installer printed). Stampede is then served at `https://<machine>.<tailnet>.ts.net:8443`. Over the tailnet, a Host answers only its owner's Tailscale login plus any logins listed under `tailnet_users` in `~/.config/stampede/config.toml` (for example, `tailnet_users = ["user@example.com"]`). Tagged Tailscale nodes carry no login and are refused.
+- **Reverse proxy or other VPN**: A Host answers only requests addressed to its own names. To reach Stampede through a reverse proxy or another VPN, list its address (`host` or `host:port`) under `addresses` in `~/.config/stampede/config.toml` (for example, `addresses = ["stampede.example.com"]`). Serve it over HTTPS so that app install, push notifications, and clipboard access work on a Device.
+
+## Uninstalling
+
+```sh
+stampede uninstall
+```
+
+Removes the systemd user service, any Tailscale Serve route Stampede configured, linger if Stampede enabled it, and the installed program, while keeping your data and configuration.
+
+To also remove Stampede's data and configuration:
+
+```sh
+stampede uninstall --purge
+```
+
+## Platforms
+
+- Linux on `x86_64` and `aarch64` is supported.
+- Windows is supported experimentally through WSL2; see [docs/wsl2.md](docs/wsl2.md).
+- macOS and native Windows are not planned yet.
+
+## Privacy
+
+Stampede collects no telemetry.
+
+The requests Stampede makes without being asked happen only while a Device is connected (or, for Usage windows, while a Run is live):
+
+- **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
+- **Auto-fetch**: runs `git fetch --quiet origin` for each open Project with an `origin` remote when a Device connects and every 30 minutes after that (it never pulls). Turn it off in **Settings → General → Check origin** or with `auto_fetch = false` in `~/.config/stampede/config.toml`.
+- **Agent Usage windows**: asks each Agent that has a configured Rig for its Usage windows through that Agent's CLI when a Device connects and every 5 minutes after that (no model call is made). Removing all Rigs for an Agent in **Settings → Rigs** (or setting `rig = []` in `~/.config/stampede/config.toml`) stops checking that Agent's Usage windows.
+
+## Feedback
+
+Issues are welcome. Pull requests are not accepted for now.
+
+Report security vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+## License
+
+Dual-licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+
+## Building from source
+
+To build Stampede from source, run it in development, or run its checks, see [docs/development.md](docs/development.md).
