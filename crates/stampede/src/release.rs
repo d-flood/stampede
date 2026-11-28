@@ -80,6 +80,16 @@ pub struct Available {
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    pub interrupts: Vec<Interrupt>,
+}
+
+/// A working Chat whose Agent does not survive the restart an Update makes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interrupt {
+    pub chat_id: String,
+    pub project_id: String,
+    pub title: String,
 }
 
 impl Available {
@@ -212,7 +222,7 @@ pub fn available(manifest: Manifest, running: &str, terminal: Option<u16>, chat:
     let ends_terminals =
         terminal.is_some_and(|oldest| oldest < manifest.holders.terminal) || chat.is_some_and(|oldest| oldest < manifest.holders.chat);
     let entries = manifest.entries.into_iter().filter(|entry| newer(&entry.version)).collect();
-    Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available, failure: None })
+    Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available, failure: None, interrupts: Vec::new() })
 }
 
 /// This Release's program for `arch` Linux, verified and cached under `cache`.

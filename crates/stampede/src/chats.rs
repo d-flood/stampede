@@ -1149,6 +1149,14 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
+    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's daemon carry a turn
+    /// across one, while Copilot's and Antigravity's processes end with the server.
+    pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
+        let interrupted = |chat: &Chat| matches!(chat.agent, Agent::Copilot | Agent::Antigravity) && !chat.closing && working(chat.status, chat.background);
+        let chats = self.list().into_iter().filter(interrupted);
+        chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
+    }
+
     pub fn rename_rig(&self, original: &str, name: &str) -> io::Result<()> {
         for entry in self.chats.lock().unwrap().iter() {
             let mut chat = entry.chat.lock().unwrap();

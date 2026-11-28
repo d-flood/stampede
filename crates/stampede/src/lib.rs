@@ -156,6 +156,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
     let mut settings = Router::new()
         .route("/api/host-name", get(host_name).put(set_host_name))
         .route("/api/auto-fetch", get(auto_fetch).put(set_auto_fetch))
+        .route("/api/update-check", get(update_check).put(set_update_check))
         .route("/api/theme", get(theme).put(set_theme))
         .route("/api/font-choice/{role}", get(chosen_font).put(choose_font))
         .route("/api/rigs", get(rigs).put(rigs::save).delete(rigs::delete))
@@ -325,7 +326,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     });
     let (disk, opened) = watcher::spawn(projects.subscribe());
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let origin = origin::spawn(projects.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
     let canvases = canvas::Canvases::watch(&args.data_dir)?;
     if args.cloud.is_some() {
@@ -382,6 +383,18 @@ async fn auto_fetch(State(state): State<AppState>) -> Json<bool> {
 
 async fn set_auto_fetch(State(state): State<AppState>, Json(on): Json<bool>) -> Result<Json<bool>, files::Failure> {
     tokio::task::spawn_blocking(move || config::write_auto_fetch(&state.config_path, on))
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+}
+
+async fn update_check(State(state): State<AppState>) -> Json<bool> {
+    Json(state.config.borrow().update_check)
+}
+
+async fn set_update_check(State(state): State<AppState>, Json(on): Json<bool>) -> Result<Json<bool>, files::Failure> {
+    tokio::task::spawn_blocking(move || config::write_update_check(&state.config_path, on))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map(Json)

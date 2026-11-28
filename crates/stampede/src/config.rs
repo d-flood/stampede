@@ -576,11 +576,20 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
 }
 
 pub fn write_auto_fetch(path: &Path, on: bool) -> Result<bool, Error> {
+    write_switch(path, "auto_fetch", on)
+}
+
+pub fn write_update_check(path: &Path, on: bool) -> Result<bool, Error> {
+    write_switch(path, "update_check", on)
+}
+
+/// Writes a setting that defaults on, leaving it out of config while on.
+fn write_switch(path: &Path, key: &str, on: bool) -> Result<bool, Error> {
     let text = match fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text?,
     };
-    fs::write(path, with_value(text, "auto_fetch", (!on).then_some(toml::Value::Boolean(false)))?)?;
+    fs::write(path, with_value(text, key, (!on).then_some(toml::Value::Boolean(false)))?)?;
     Ok(on)
 }
 

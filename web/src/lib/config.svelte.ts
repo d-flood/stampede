@@ -41,6 +41,7 @@ let extras = $state.raw<string[]>([]);
 let scrollback = $state(10_000);
 let named = $state<string | null>(null);
 let fetching = $state(true);
+let checking = $state(true);
 let committer = $state<string | null>(null);
 let instructions = $state('');
 let offeredModes = $state.raw<Partial<Record<Agent, Mode[]>>>({});
@@ -78,7 +79,8 @@ function fetchConfig() {
 		get<string>('/api/commit-instructions'),
 		get<Record<Agent, Mode[]>>('/api/modes'),
 		get<Clip[]>('/api/clips'),
-		get<boolean>('/api/auto-fetch')
+		get<boolean>('/api/auto-fetch'),
+		get<boolean>('/api/update-check')
 	]);
 }
 
@@ -90,9 +92,10 @@ export async function loadConfig() {
 	loadSidebarSide();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
-	const [name, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching] = await responses;
+	const [name, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
 	named = name;
 	fetching = autoFetching;
+	checking = updateChecking;
 	committer = commitRigName;
 	instructions = commitText;
 	offeredModes = agentModes;
@@ -331,6 +334,20 @@ export async function saveAutoFetch(on: boolean) {
 	});
 	if (!response.ok) throw new Error(await response.text());
 	fetching = await response.json();
+}
+
+export function updateCheck(): boolean {
+	return checking;
+}
+
+export async function saveUpdateCheck(on: boolean) {
+	const response = await fetch('/api/update-check', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(on)
+	});
+	if (!response.ok) throw new Error(await response.text());
+	checking = await response.json();
 }
 
 export function beginThemePreview() {

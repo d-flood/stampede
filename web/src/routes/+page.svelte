@@ -1162,7 +1162,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} running={runningVersion} ondeletehost={deleteCloudWorktree} />
+	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
 	<AttentionList items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
 {/snippet}
 
@@ -1650,7 +1650,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} ondeletehost={deleteCloudWorktree} />
+				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
 				<IconButton label="Drawer" onclick={() => drawer.toggle()}><TerminalWindow /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />
