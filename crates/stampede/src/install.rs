@@ -82,8 +82,11 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&path, unit(&args, added_linger)?)?;
     commands.iter().try_for_each(|command| run(command))?;
-    if !args.local_only && available("tailscale") {
-        attempt(&serve, &format!("sudo tailscale set --operator={user} && {}", serve.join(" ")));
+    let tailnet = !args.local_only && available("tailscale")
+        && attempt(&serve, &format!("sudo tailscale set --operator={user} && {}", serve.join(" ")));
+    println!("Local: {target}");
+    if tailnet {
+        print_tailnet_address(args.https_port);
     }
     toolkit_report();
     Ok(())
@@ -169,9 +172,7 @@ pub async fn status(args: ServiceArgs) -> io::Result<i32> {
     println!("Version: {}", version.as_deref().unwrap_or("unavailable"));
     println!("Local: {address}");
     if installed.https_port != 0 {
-        if let Some(name) = tailnet_name() {
-            println!("Tailnet: https://{name}:{}", installed.https_port);
-        }
+        print_tailnet_address(installed.https_port);
     }
     toolkit_report();
     Ok(if running { 0 } else { 3 })
@@ -184,6 +185,12 @@ pub fn open(args: ServiceArgs) -> io::Result<()> {
     } else {
         println!("{address}");
         Ok(())
+    }
+}
+
+fn print_tailnet_address(port: u16) {
+    if let Some(name) = tailnet_name() {
+        println!("Tailnet: https://{name}:{port}");
     }
 }
 
