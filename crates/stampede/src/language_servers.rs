@@ -82,6 +82,8 @@ struct Pin {
     version: String,
     #[serde(rename = "linux-x64")]
     linux_x64: Download,
+    #[serde(rename = "linux-arm64")]
+    linux_arm64: Download,
 }
 
 #[derive(Deserialize)]
@@ -327,9 +329,11 @@ impl LanguageServers {
 
     async fn install(self: Arc<Self>, name: &'static str, version: Option<String>) -> Result<PathBuf, String> {
         let pin = PINS.get(name).ok_or_else(|| format!("stampede: no language server is pinned for {name}"))?;
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err("stampede: pinned language servers are built for Linux x64 only".to_owned());
-        }
+        let download = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => &pin.linux_x64,
+            ("linux", "aarch64") => &pin.linux_arm64,
+            _ => return Err("stampede: pinned language servers are built for Linux x64 and arm64 only".to_owned()),
+        };
         let version = version.unwrap_or_else(|| pin.version.clone());
         let dir = self.dir.join(name).join(&version);
         if dir.is_dir() {
@@ -339,7 +343,6 @@ impl LanguageServers {
         if dir.is_dir() {
             return Ok(dir);
         }
-        let download = &pin.linux_x64;
         let url = download.url.replace("{version}", &version);
         let tarball = if version == pin.version {
             self.fetch(&url, |bytes| hex(&Sha256::digest(bytes)) == download.sha256).await?
