@@ -162,7 +162,9 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
     let mut connection = Connection::open(&crate::home(), env).await?;
     let result = async {
         let session = rpc(connection.client.create_session(CreateSessionOptions::default().with_permissions(|group| group.deny_all_permissions()).with_working_directory(crate::home()))).await?;
-        let result = rpc(session.rpc().quota().refresh()).await.map(|quota| readings(quota.provider_quotas.as_deref().unwrap_or_default()));
+        // Dates the reading by its request, since a turn may observe newer consumption while Copilot answers.
+        let asked = super::now();
+        let result = rpc(session.rpc().quota().refresh()).await.map(|quota| readings(quota.provider_quotas.as_deref().unwrap_or_default(), asked));
         let _ = rpc(session.disconnect()).await;
         let _ = rpc(connection.client.delete_session(session.id())).await;
         let mut readings = result?;
@@ -176,14 +178,14 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
     result
 }
 
-fn readings(providers: &[ProviderQuotaState]) -> Vec<Reading> {
+fn readings(providers: &[ProviderQuotaState], read_at: u64) -> Vec<Reading> {
     let mut reading = Reading::new(Agent::Copilot, Window::Monthly, 0.0, None);
-    reading.used = None;
+    (reading.used, reading.read_at) = (None, read_at);
     if let Some(monthly) = providers.iter().filter(|quota| quota.provider.id == "copilot").find_map(|quota| quota.monthly_usage.as_ref())
         && monthly.scope == ProviderMonthlyUsageScope::User {
         reading.starts_at = monthly.cycle_start.as_deref().and_then(super::epoch_ms);
         reading.resets_at = monthly.reset_on.as_deref().and_then(super::epoch_ms);
-        reading.read_at = monthly.queried_at.as_deref().and_then(super::epoch_ms).unwrap_or(reading.read_at);
+        reading.read_at = monthly.queried_at.as_deref().and_then(super::epoch_ms).unwrap_or(read_at);
         if monthly.state == ProviderMonthlyUsageState::Available
             && let Some(amount) = monthly.consumed_quantity.filter(|amount| amount.is_finite() && *amount >= 0.0)
             && let Some(unit) = match monthly.unit {
@@ -421,7 +423,7 @@ async fn fetch_metadata(session: Arc<CopilotSession>, chat_id: String) -> Metada
         Ok(current) => (current.model_id, current.reasoning_effort),
         Err(_) => (None, None),
     };
-    let quota = quota.ok().map(|quota| readings(quota.provider_quotas.as_deref().unwrap_or_default()));
+    let quota = quota.ok().map(|quota| readings(quota.provider_quotas.as_deref().unwrap_or_default(), super::now()));
     let cost = metrics.ok().map(|metrics| session_cost(session.id(), Some(&chat_id), &metrics));
     Metadata { models, current_model, current_effort, quota, cost }
 }
@@ -988,7 +990,7 @@ impl Transcript {
                 if let Some(data) = event.typed_data::<SessionQuotaObservationData>()
                     && data.observation.provider.id == "copilot" && data.observation.monthly_usage.is_some() {
                     self.saw_quota = true;
-                    let _ = self.events.send(Event::Usage(readings(&[data.observation])));
+                    let _ = self.events.send(Event::Usage(readings(&[data.observation], super::now())));
                 }
             }
             "session.usage_info" => {

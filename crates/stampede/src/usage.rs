@@ -139,6 +139,9 @@ impl Snapshot {
         for mut reading in readings {
             match self.readings.iter_mut().find(|old| old.agent == reading.agent && old.window == reading.window && old.group == reading.group && old.session_id == reading.session_id) {
                 Some(old) => {
+                    if reading.read_at < old.read_at {
+                        continue;
+                    }
                     if reading.window == Window::Session && old.consumption.as_ref().is_some_and(|old| old.unit == Unit::Credits && reading.consumption.as_ref().is_none_or(|new| new.unit != Unit::Credits || new.amount < old.amount)) {
                         continue;
                     }
