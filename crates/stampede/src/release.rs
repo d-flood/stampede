@@ -1,8 +1,10 @@
-use std::{net::IpAddr, time::Duration};
+use std::{collections::HashMap, fs, io::Read, net::IpAddr, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, time::Duration};
 
+use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const ROOT: &str = "https://github.com/d-flood/stampede/releases";
 const LIMIT: Duration = Duration::from_secs(60);
@@ -30,12 +32,19 @@ pub struct Entry {
     pub notes: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Artifact {
+    pub sha256: String,
+}
+
 /// A Release's `release.json`.
 #[derive(Debug, Deserialize)]
 pub struct Manifest {
     pub version: String,
     pub holders: Holders,
     pub entries: Vec<Entry>,
+    #[serde(default)]
+    pub artifacts: HashMap<String, Artifact>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -92,18 +101,19 @@ pub fn root() -> Result<Url, String> {
     Ok(url)
 }
 
+async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<Vec<u8>, String> {
+    let url = root.join(path).map_err(|error| error.to_string())?;
+    let response = client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status);
+    let body = response.map_err(|error| format!("cannot fetch {url}: {error}"))?.bytes().await;
+    Ok(body.map_err(|error| format!("cannot fetch {url}: {error}"))?.to_vec())
+}
+
 /// The newest Release, once its signature verifies; `Ok(None)` when it does not.
 pub async fn latest() -> Result<Option<Manifest>, String> {
     let root = root()?;
     let client = reqwest::Client::builder().timeout(LIMIT).build().map_err(|error| error.to_string())?;
-    let fetch = async |path: &str| -> Result<Vec<u8>, String> {
-        let url = root.join(path).map_err(|error| error.to_string())?;
-        let response = client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status);
-        let body = response.map_err(|error| format!("cannot fetch {url}: {error}"))?.bytes().await;
-        Ok(body.map_err(|error| format!("cannot fetch {url}: {error}"))?.to_vec())
-    };
-    let manifest = fetch("latest/download/release.json").await?;
-    let signature = fetch("latest/download/release.json.minisig").await?;
+    let manifest = fetch(&client, &root, "latest/download/release.json").await?;
+    let signature = fetch(&client, &root, "latest/download/release.json.minisig").await?;
     if !verified(&manifest, &String::from_utf8_lossy(&signature)) {
         eprintln!("ignoring the newest Release: release.json is not signed by a trusted key");
         return Ok(None);
@@ -122,4 +132,74 @@ pub fn available(manifest: Manifest, running: &str, terminal: Option<u16>, chat:
         terminal.is_some_and(|oldest| oldest < manifest.holders.terminal) || chat.is_some_and(|oldest| oldest < manifest.holders.chat);
     let entries = manifest.entries.into_iter().filter(|entry| newer(&entry.version)).collect();
     Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available })
+}
+
+/// This Release's program for `arch` Linux, verified and cached under `cache`.
+pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let path = cache.join(version).join(format!("stampede-{arch}"));
+    if path.exists() {
+        return Ok(path);
+    }
+    let download = async {
+        let root = root()?;
+        // Bound stalls rather than the whole download, whose size varies with the connection.
+        let client = reqwest::Client::builder().connect_timeout(LIMIT).read_timeout(LIMIT).build().map_err(|error| error.to_string())?;
+        let release = format!("download/v{version}/");
+        let manifest = fetch(&client, &root, &format!("{release}release.json")).await?;
+        let signature = fetch(&client, &root, &format!("{release}release.json.minisig")).await?;
+        if !verified(&manifest, &String::from_utf8_lossy(&signature)) {
+            return Err("release.json is not signed by a trusted key".to_owned());
+        }
+        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|error| format!("cannot read release.json: {error}"))?;
+        if manifest.version != version {
+            return Err(format!("release.json is for {}", manifest.version));
+        }
+        let expected = &manifest.artifacts.get(&format!("{arch}-linux")).ok_or("release.json lists no archive for it")?.sha256;
+        let name = format!("stampede-{arch}-linux.tar.gz");
+        let archive = fetch(&client, &root, &format!("{release}{name}")).await?;
+        let signature = fetch(&client, &root, &format!("{release}{name}.minisig")).await?;
+        if !verified(&archive, &String::from_utf8_lossy(&signature)) {
+            return Err(format!("{name} is not signed by a trusted key"));
+        }
+        let digest: String = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
+        if !digest.eq_ignore_ascii_case(expected) {
+            return Err(format!("{name} does not match release.json"));
+        }
+        let program = unpacked(&archive).map_err(|error| format!("cannot unpack {name}: {error}"))?;
+        cached(&path, &program).map_err(|error| format!("cannot cache it at {}: {error}", path.display()))?;
+        Ok(path)
+    };
+    download.await.map_err(|error: String| format!("Cannot get Stampede {version} for {arch}: {error}"))
+}
+
+fn unpacked(archive: &[u8]) -> std::io::Result<Vec<u8>> {
+    for entry in tar::Archive::new(GzDecoder::new(archive)).entries()? {
+        let mut entry = entry?;
+        if entry.path()?.as_os_str() == "stampede" {
+            let mut program = Vec::new();
+            entry.read_to_end(&mut program)?;
+            return Ok(program);
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "it holds no stampede"))
+}
+
+fn cached(path: &Path, program: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let partial = dir.join(format!(".{}", uuid::Uuid::new_v4()));
+    fs::write(&partial, program)?;
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))?;
+    fs::rename(partial, path)
+}
+
+/// Deletes programs cached under `cache` for any Release but this one.
+pub fn prune(cache: &Path) {
+    let Ok(entries) = fs::read_dir(cache) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name() != env!("CARGO_PKG_VERSION") {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
