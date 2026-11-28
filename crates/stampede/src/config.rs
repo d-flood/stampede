@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use tokio::sync::{mpsc, watch};
 use ttf_parser::Tag;
 
-use crate::themes::Theme;
+use crate::{addresses::Address, themes::Theme};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -42,6 +42,8 @@ struct Settings {
     r#loop: Loop,
     storage: Storage,
     auto_fetch: bool,
+    #[serde(deserialize_with = "addresses")]
+    addresses: Vec<Address>,
 }
 
 impl Default for Settings {
@@ -67,6 +69,7 @@ impl Default for Settings {
             r#loop: Loop::default(),
             storage: Storage::default(),
             auto_fetch: true,
+            addresses: Vec::new(),
         }
     }
 }
@@ -336,6 +339,7 @@ pub struct Config {
     pub pause_at: f64,
     pub storage: Storage,
     pub auto_fetch: bool,
+    pub addresses: Vec<Address>,
 }
 
 impl Default for Config {
@@ -361,6 +365,7 @@ impl Default for Config {
             pause_at: Loop::default().pause_at,
             storage: Storage::default(),
             auto_fetch: Settings::default().auto_fetch,
+            addresses: Vec::new(),
         }
     }
 }
@@ -436,6 +441,7 @@ impl Config {
             r#loop,
             storage,
             auto_fetch,
+            addresses,
         } = toml::from_str(text)?;
         Ok(Self {
             name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
@@ -458,6 +464,7 @@ impl Config {
             pause_at: r#loop.pause_at,
             storage,
             auto_fetch,
+            addresses,
         })
     }
 
@@ -839,6 +846,12 @@ fn with_value(mut text: String, key: &str, value: Option<toml::Value>) -> Result
 
 fn theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Theme, D::Error> {
     Theme::resolve(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+fn addresses<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Address>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?.iter()
+        .map(|entry| Address::parse(entry).ok_or_else(|| D::Error::custom(format!("address {entry:?} is not a host or host:port"))))
+        .collect()
 }
 
 fn rigs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Rig>, D::Error> {

@@ -1,3 +1,4 @@
+mod addresses;
 mod attention;
 mod browser;
 mod canvas;
@@ -131,7 +132,7 @@ struct AppState {
     origin: watch::Receiver<origin::Origin>,
 }
 
-fn router(state: AppState) -> Router {
+fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
     let compression = CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("font/woff")));
     let mut home_only = Router::new()
         .route("/api/cloud-hosts", get(cloud_hosts::list))
@@ -171,7 +172,7 @@ fn router(state: AppState) -> Router {
             .route("/api/cloud-setup", post(cloud_setup::start))
             .route("/api/cloud-setup/again", post(cloud_setup::again));
     }
-    Router::new()
+    let router = Router::new()
         .merge(home_only)
         .merge(settings)
         .merge(cloud_only)
@@ -246,6 +247,11 @@ fn router(state: AppState) -> Router {
         .route("/cloud/{id}/{*rest}", axum::routing::any(cloud_hosts::proxy))
         .fallback(spa)
         .with_state(state)
+        .layer(middleware::map_response(frame_ancestors));
+    match addresses {
+        Some(addresses) => router.layer(middleware::from_fn_with_state(addresses, addresses::guard)),
+        None => router,
+    }
 }
 
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
@@ -318,10 +324,11 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     }
     let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
     cloud_link::spawn(state.clone());
+    let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {
         let _ = stream.set_nodelay(true);
     });
-    axum::serve(listener, router(state)).with_graceful_shutdown(async {
+    axum::serve(listener, router(state, addresses)).with_graceful_shutdown(async {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
     }).await
@@ -660,6 +667,17 @@ async fn spa(uri: Uri, headers: HeaderMap) -> Response {
         Some((coding, variant)) => (common, [(header::CONTENT_ENCODING, coding)], variant.data).into_response(),
         None => (common, file.data).into_response(),
     }
+}
+
+async fn frame_ancestors(mut response: Response) -> Response {
+    let html = response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|value| value.starts_with("text/html"));
+    let framed = response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter()
+        .filter_map(|policy| policy.to_str().ok())
+        .any(|policy| policy.split(';').any(|directive| directive.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors"))));
+    if html && !framed {
+        response.headers_mut().append(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("frame-ancestors 'self'"));
+    }
+    response
 }
 
 fn unchanged(headers: &HeaderMap, etag: &str) -> bool {

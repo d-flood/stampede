@@ -155,11 +155,7 @@ fn serving(installed: &Installed) -> io::Result<bool> {
     }
     let status: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
     let host = format!(":{}", installed.https_port);
-    let target = format!("http://127.0.0.1:{}", installed.port);
-    Ok(status["Web"].as_object().is_some_and(|web| {
-        web.iter()
-            .any(|(name, server)| name.ends_with(&host) && server["Handlers"]["/"]["Proxy"] == target)
-    }))
+    Ok(crate::addresses::proxied(&status, installed.port).any(|name| name.ends_with(&host)))
 }
 
 fn run(command: &[&str]) -> io::Result<()> {
