@@ -87,7 +87,13 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     let unit = args.unit_name.or_else(|| env::var("STAMPEDE_UNIT").ok()).unwrap_or_else(|| "stampede".to_owned());
     let installed = install::installed(&unit).map_err(|error| format!("no Stampede service is installed: {error}"))?;
     let _lock = lock(&installed.program)?;
-    let manifest = release::latest().await?.ok_or("the newest release.json is not signed by a trusted key")?;
+    let refuse = |failure: String| {
+        if let Some(to) = &args.to {
+            Recorder { path: release::progress_path(&installed.data_dir), version: to.clone() }.set(State::Refused, Some(&failure));
+        }
+        failure
+    };
+    let manifest = release::latest().await.map_err(refuse)?.ok_or_else(|| refuse("the newest release.json is not signed by a trusted key".to_owned()))?;
     let running = release::version();
     let sha256 = manifest.artifacts.get(&format!("{ARCH}-linux")).map(|artifact| artifact.sha256.clone());
     let newest = manifest.version.clone();
@@ -114,7 +120,7 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     if available.ends_terminals {
         say("This Update ends running Terminals and Chats: Terminals come back Ended, and Chats as Sessions to resume.");
         if !args.yes {
-            return Err("rerun with --yes to accept that".to_owned());
+            return Err(if args.to.is_some() { unaccepted(&recorder, true) } else { "rerun with --yes to accept that".to_owned() });
         }
     }
 
@@ -125,6 +131,12 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
             return Err(failure);
         }
     };
+    let live = self::holders(&installed.data_dir);
+    let (terminal, chat) = spoken(&installed.data_dir, &live);
+    let ends_terminals = release::ends_terminals(available.holders, terminal, chat);
+    if ends_terminals && !args.yes {
+        return Err(unaccepted(&recorder, args.to.is_some()));
+    }
     recorder.set(State::Swapping, None);
     let mut previous = installed.program.clone().into_os_string();
     previous.push(".previous");
@@ -136,7 +148,7 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     }
     recorder.set(State::Restarting, None);
     let before: HashSet<Holder> = self::holders(&installed.data_dir).into_iter().collect();
-    match restart(&unit, &installed, &available.version, available.ends_terminals).await {
+    match restart(&unit, &installed, &available.version, ends_terminals).await {
         Ok(()) => {
             let _ = fs::remove_file(&recorder.path);
             say(format_args!("Stampede {} is running.", available.version));
@@ -149,6 +161,17 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
             Err(format!("{failure}; Stampede {running} is restored"))
         }
     }
+}
+
+/// Refuses an Update that has come to end running Terminals and Chats without anyone accepting that.
+fn unaccepted(recorder: &Recorder, device: bool) -> String {
+    let failure = if device {
+        "This Update now ends running Terminals and Chats; choose Update again to accept that."
+    } else {
+        "This Update now ends running Terminals and Chats; rerun with --yes to accept that."
+    };
+    recorder.set(State::Refused, Some(failure));
+    failure.to_owned()
 }
 
 struct Recorder {
@@ -338,7 +361,8 @@ fn end(data_dir: &Path, holders: &[Holder]) {
     let snapshots: Vec<(&Holder, Vec<u8>)> =
         holders.iter().filter(|holder| !holder.chat).filter_map(|holder| Some((holder, snapshot(data_dir, &holder.id)?))).collect();
     let pids: Vec<i32> = holders.iter().filter(|holder| started(holder.pid).as_ref() == Some(&holder.started)).map(|holder| holder.pid).collect();
-    for pid in descendants(&pids) {
+    // Spares this updater, which descends from the holder of a Terminal it was typed in.
+    for pid in descendants(&pids).into_iter().filter(|pid| *pid as u32 != std::process::id()) {
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }
     let deadline = std::time::Instant::now() + ENDING;

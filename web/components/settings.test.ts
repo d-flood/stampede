@@ -27,7 +27,7 @@ test('a Release lists what changed and names the Chats it interrupts before appl
 	await expect.element(confirm.getByText('Port the parser')).toBeVisible();
 	expect(send).not.toHaveBeenCalled();
 	await confirm.getByRole('button', { name: 'Update', exact: true }).click();
-	expect(send).toHaveBeenCalledWith({ type: 'update.apply', version: '0.3.1', endsTerminals: false });
+	expect(send).toHaveBeenCalledWith({ type: 'update.apply', version: '0.3.1', endsTerminals: false, interrupts: ['chat'] });
 });
 
 test('a source build keeps the rebuild notice and offers no Update button', async () => {

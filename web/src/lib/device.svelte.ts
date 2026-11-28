@@ -336,7 +336,7 @@ export type ClientMessage =
 	| { type: 'lsp.switch'; projectId: string; on: boolean }
 	| { type: 'lsp.open' | 'lsp.close'; channel: string }
 	| { type: 'lsp'; channel: string; message: string }
-	| { type: 'update.apply'; version: string; endsTerminals: boolean };
+	| { type: 'update.apply'; version: string; endsTerminals: boolean; interrupts: string[] };
 
 type Listener = {
 	message?(message: ServerMessage): void;

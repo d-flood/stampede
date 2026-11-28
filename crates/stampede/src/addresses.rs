@@ -1,4 +1,5 @@
 use std::{
+    net::IpAddr,
     process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -40,7 +41,8 @@ impl Address {
         if !matches!(url.scheme(), "http" | "https") || !bare {
             return None;
         }
-        Some((Self { host: url.host_str()?.to_owned(), port: url.port() }, url.port_or_known_default()?))
+        let default = if url.scheme() == "https" { 443 } else { 80 };
+        Some((Self { host: url.host_str()?.to_owned(), port: url.port() }, default))
     }
 
     fn matches(&self, other: &Self, defaults: &[u16]) -> bool {
@@ -105,7 +107,9 @@ impl Addresses {
         if let Some(names) = names {
             tailnet.names = names;
         }
-        tailnet.owner = status.as_ref().and_then(owner).map(str::to_owned);
+        if let Some(status) = status {
+            tailnet.owner = owner(&status).map(str::to_owned);
+        }
         *checked = Some(Instant::now());
     }
 }
@@ -123,23 +127,27 @@ pub async fn guard(State(addresses): State<Arc<Addresses>>, request: Request, ne
     if origin.is_some_and(|(origin, default)| addresses.kind(&origin, &[default]).is_none()) {
         return refused();
     }
-    if matches!(kind, AddressKind::Tailnet) {
+    if matches!(kind, AddressKind::Tailnet) || forwarded_from_tailnet(request.headers()) {
         let logins: Vec<_> = request.headers().get_all("tailscale-user-login").iter().collect();
         if let [value] = logins.as_slice()
             && let Ok(login) = value.to_str()
             && !login.is_empty()
+            && let Some(login) = decoded(login)
         {
-            if !addresses.allows_login(login) {
+            if !addresses.allows_login(&login) {
                 addresses.refresh().await;
             }
-            if matches!(addresses.kind(&host, HOST_DEFAULTS), Some(AddressKind::Tailnet)) && addresses.allows_login(login) {
+            if addresses.kind(&host, HOST_DEFAULTS).is_some() && addresses.allows_login(&login) {
                 return next.run(request).await;
             }
         }
         let who = if logins.is_empty() {
             "none sent".to_owned()
         } else {
-            logins.iter().map(|value| value.to_str().unwrap_or("<invalid login>")).collect::<Vec<_>>().join(", ")
+            logins.iter()
+                .map(|value| value.to_str().map_or_else(|_| "<invalid login>".to_owned(), |login| decoded(login).unwrap_or_else(|| login.to_owned())))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         return (StatusCode::FORBIDDEN, format!("Stampede refused Tailscale login: {who}. Allowed logins are configured in tailnet_users.\n")).into_response();
     }
@@ -161,6 +169,43 @@ fn asked(headers: &HeaderMap) -> Option<(Address, Option<(Address, u16)>)> {
         return None;
     }
     Some((host, origin))
+}
+
+// Tailscale Serve keeps the client's Host but always replaces X-Forwarded-For with the peer's tailnet address.
+fn forwarded_from_tailnet(headers: &HeaderMap) -> bool {
+    headers.get_all("x-forwarded-for").iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|entry| entry.trim().parse().ok())
+        .any(|ip: IpAddr| match ip {
+            IpAddr::V4(ip) => ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64,
+            IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        })
+}
+
+fn decoded(login: &str) -> Option<String> {
+    if !login.contains("=?") {
+        return Some(login.to_owned());
+    }
+    let hex = |byte: Option<u8>| char::from(byte?).to_digit(16);
+    let mut bytes = Vec::new();
+    for word in login.split_ascii_whitespace() {
+        let (charset, text) = word.strip_prefix("=?")?.strip_suffix("?=")?.split_once('?')?;
+        let text = text.strip_prefix("q?").or_else(|| text.strip_prefix("Q?"))?;
+        if !charset.eq_ignore_ascii_case("utf-8") {
+            return None;
+        }
+        let mut text = text.bytes();
+        while let Some(byte) = text.next() {
+            match byte {
+                b'_' => bytes.push(b' '),
+                b'=' => bytes.push((hex(text.next())? << 4 | hex(text.next())?) as u8),
+                b'!'..=b'~' if byte != b'?' => bytes.push(byte),
+                _ => return None,
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn refused() -> Response {

@@ -25,6 +25,7 @@ async fn only_requests_addressed_to_the_host_are_served() {
         client.post(&fetch).header("origin", "http://evil.example"),
         client.get(format!("{base}/api/version")).header("host", "evil.example"),
         client.post(&fetch).header("origin", "null"),
+        client.get(format!("{base}/api/version")).header("host", "stampede.example.com").header("origin", "https://stampede.example.com:8443"),
     ];
     for request in refused {
         assert_eq!(request.send().await.unwrap().status(), 403);
@@ -57,16 +58,18 @@ esac
 "#).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", root.path().display(), std::env::var("PATH").unwrap());
-    let server = Server::with_env("tailnet-users-", "", vec![("PATH", path.into())]).await;
+    let server = Server::with_env("tailnet-users-", "tailnet_users = [\"josé@example.com\"]\n", vec![("PATH", path.into())]).await;
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}/api/version", server.port);
     let request = || client.get(&base).header("host", "host.example.ts.net");
+    let forwarded = || client.get(&base).header("x-forwarded-for", "100.101.102.103");
     let login = "tailscale-user-login";
 
     for (request, who) in [
         (request().header(login, "other@example.com"), "other@example.com"),
         (request(), "none"),
         (request().header(login, "owner@example.com").header(login, "other@example.com"), "other@example.com"),
+        (forwarded().header(login, "other@example.com"), "other@example.com"),
     ] {
         let response = request.send().await.unwrap();
         assert_eq!(response.status(), 403);
@@ -74,6 +77,8 @@ esac
         assert!(body.contains("tailnet_users") && body.contains(who), "{body}");
     }
     assert_eq!(request().header(login, "OWNER@example.com").send().await.unwrap().status(), 200);
+    assert_eq!(forwarded().header(login, "owner@example.com").send().await.unwrap().status(), 200);
+    assert_eq!(request().header(login, "=?utf-8?q?jos=C3=A9@example.com?=").send().await.unwrap().status(), 200);
     assert_eq!(client.get(&base).send().await.unwrap().status(), 200);
 
     let upgrade = || {

@@ -78,7 +78,13 @@ main() {
     candidate=
     placed_program=
     placed_link=
+    registering=
     cleanup() {
+        if [ -n "$registering" ] && [ -f "$unit" ]; then
+            systemctl --user disable --now "$unit_name.service" >/dev/null 2>&1 || :
+            rm -f "$unit"
+            systemctl --user daemon-reload >/dev/null 2>&1 || :
+        fi
         if [ -n "$placed_link" ]; then
             rm -f "$link"
             if [ -L "$scratch/old-link" ]; then mv -T "$scratch/old-link" "$link"; fi
@@ -115,14 +121,14 @@ main() {
     ln -sfnT "$program" "$link" || fail 'Cannot link the Stampede program.'
     placed_link=1
 
-    if ! "$program" install "$@"; then
-        if [ -f "$unit" ]; then
-            systemctl --user disable --now "$unit_name.service" >/dev/null 2>&1 || :
-            rm -f "$unit"
-            systemctl --user daemon-reload >/dev/null 2>&1 || :
-        fi
-        fail 'Stampede installation failed.'
-    fi
+    service_path=$PATH
+    case :$PATH: in
+        *":$HOME/.local/bin:"*) ;;
+        *) service_path=$HOME/.local/bin:$PATH ;;
+    esac
+    registering=1
+    PATH=$service_path "$program" install "$@" || fail 'Stampede installation failed.'
+    registering=
     placed_program=
     placed_link=
     case :$PATH: in

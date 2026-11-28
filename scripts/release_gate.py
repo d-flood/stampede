@@ -209,8 +209,8 @@ def install(releases, leg):
         raise Failure(f"leg {leg}: install.sh exited with {result.returncode}")
 
 
-def update(releases, check=True):
-    return run(LINK, "update", env=os.environ | {"STAMPEDE_RELEASES_URL": releases.url}, check=check)
+def update(releases, *args, check=True):
+    return run(LINK, "update", *args, env=os.environ | {"STAMPEDE_RELEASES_URL": releases.url}, check=check)
 
 
 def install_and_update(releases, previous, candidate, scratch):
@@ -240,19 +240,27 @@ def install_and_update(releases, previous, candidate, scratch):
     shell = int(pidfile.read_text())
     device.close()
 
-    update(releases)
+    original = PROGRAM.read_bytes()
+    # A candidate that drops the Terminal's holder protocol refuses without consent, then ends the Terminal with it.
+    ends = update(releases, check=False).returncode != 0
+    if ends:
+        reports(previous, 2)
+        if PROGRAM.read_bytes() != original or not alive(shell):
+            raise Failure("leg 2: `stampede update` without --yes failed but changed the program or ended the Terminal")
+        update(releases, "--yes")
     reports(candidate, 2)
     if not PROGRAM.with_name("stampede.previous").exists():
         raise Failure(f"leg 2: {PROGRAM.with_name('stampede.previous')} is missing")
-    if not alive(shell):
-        raise Failure(f"leg 2: the Terminal's shell {shell} ended with the Update")
+    if alive(shell) == ends:
+        raise Failure(f"leg 2: the Terminal's shell {shell} {'outlived' if ends else 'ended with'} the Update")
+    expected = "ended" if ends else "live"
     device = Device(port)
     listed = next((listed for listed in device.hello["terminals"] if listed["id"] == terminal), None)
-    if listed is None or listed["state"] != "live":
-        raise Failure(f"leg 2: the Host lists the Terminal as {listed and listed['state']}, not live")
+    if listed is None or listed["state"] != expected:
+        raise Failure(f"leg 2: the Host lists the Terminal as {listed and listed['state']}, not {expected}")
     device.control({"type": "terminal.close", "terminalId": terminal})
     device.close()
-    print(f"leg 2: Stampede {candidate} is running beside stampede.previous, and the Terminal is live", flush=True)
+    print(f"leg 2: Stampede {candidate} is running beside stampede.previous, and the Terminal is {expected}", flush=True)
 
 
 def gate_program():

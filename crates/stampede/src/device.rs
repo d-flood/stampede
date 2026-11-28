@@ -175,7 +175,12 @@ enum Control {
     #[serde(rename = "lsp")]
     Lsp { channel: String, message: String },
     #[serde(rename = "update.apply")]
-    ApplyUpdate { version: String, ends_terminals: bool },
+    ApplyUpdate {
+        version: String,
+        ends_terminals: bool,
+        #[serde(default)]
+        interrupts: Vec<String>,
+    },
 }
 
 /// Starts `stampede update`, which detaches into a session of its own, so the restart it makes does not end it.
@@ -770,8 +775,8 @@ impl Device {
                     server.send(Input::Message(message));
                 }
             }
-            Control::ApplyUpdate { version, ends_terminals } => {
-                if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals) {
+            Control::ApplyUpdate { version, ends_terminals, interrupts } => {
+                if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
                     apply_update(&version, ends_terminals);
                 }
             }

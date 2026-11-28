@@ -171,15 +171,19 @@ pub async fn status(args: ServiceArgs) -> io::Result<i32> {
     };
     println!("Version: {}", version.as_deref().unwrap_or("unavailable"));
     println!("Local: {address}");
-    if installed.https_port != 0 {
-        if let Some(status) = crate::addresses::tailscale_status(&["status", "--json"]).await
-            && let Some(name) = tailnet_name(&status)
-        {
+    if installed.https_port != 0
+        && let Some(serve) = crate::addresses::tailscale_status(&["serve", "status", "--json"]).await
+    {
+        let names = crate::addresses::proxied(&serve, installed.port).collect::<Vec<_>>();
+        if !names.is_empty() {
+            let status = crate::addresses::tailscale_status(&["status", "--json"]).await;
             let config = crate::config::Config::load(&installed.config).unwrap_or_default();
-            let logins = crate::addresses::owner(&status).into_iter()
+            let logins = status.as_ref().and_then(crate::addresses::owner).into_iter()
                 .chain(config.tailnet_users.iter().map(String::as_str)).collect::<Vec<_>>();
-            println!("Tailnet: https://{name}:{} (logins: {})", installed.https_port,
-                if logins.is_empty() { "none".to_owned() } else { logins.join(", ") });
+            let logins = if logins.is_empty() { "none".to_owned() } else { logins.join(", ") };
+            for name in names {
+                println!("Tailnet: https://{name} (logins: {logins})");
+            }
         }
     }
     toolkit_report();
@@ -322,13 +326,16 @@ pub fn installed(name: &str) -> io::Result<Installed> {
         })
     };
     let port = |key| field(key)?.parse().map_err(io::Error::other);
-    let program = text.lines().find_map(|line| line.strip_prefix("ExecStart="))
-        .and_then(shlex::split).and_then(|parts| parts.into_iter().next())
-        .ok_or_else(|| io::Error::other(format!("cannot read ExecStart in {}", path.display())))?;
+    let arguments: Vec<_> = text.lines().find_map(|line| line.strip_prefix("ExecStart="))
+        .and_then(shlex::split).filter(|parts| !parts.is_empty())
+        .ok_or_else(|| io::Error::other(format!("cannot read ExecStart in {}", path.display())))?
+        .into_iter().map(|part| part.replace("%%", "%").replace("$$", "$")).collect();
+    let option = |name: &str| arguments.windows(2).find(|pair| pair[0] == name).map(|pair| PathBuf::from(&pair[1]));
     Ok(Installed {
-        program: PathBuf::from(program.replace("%%", "%").replace("$$", "$")),
-        data_dir: fields.get("DataDir").map(PathBuf::from).unwrap_or_else(crate::data_dir),
-        config: fields.get("Config").map(PathBuf::from).unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")),
+        program: PathBuf::from(&arguments[0]),
+        data_dir: fields.get("DataDir").map(PathBuf::from).or_else(|| option("--data-dir")).unwrap_or_else(crate::data_dir),
+        config: fields.get("Config").map(PathBuf::from).or_else(|| option("--config"))
+            .unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")),
         port: port("Port")?,
         https_port: port("HttpsPort")?,
         added_linger: field("AddedLinger")? == "yes",

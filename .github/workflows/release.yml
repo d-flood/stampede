@@ -80,15 +80,15 @@ jobs:
         with:
           pattern: build-*
           merge-multiple: true
-          path: release/
+          path: dist/
 
       - name: Assemble
-        run: scripts/release_assemble.py release
+        run: scripts/release_assemble.py dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
-          path: release/
+          path: dist/
           if-no-files-found: error
 
   # Runs apart from assemble, which runs the built program; that program could plant a tool here that reads the key.
@@ -216,5 +216,10 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           jq -r --arg version "$version" '.entries[] | select(.version == $version) | .notes[] | "- " + .' release/release.json > notes.md
           [ -s notes.md ] || { echo "release.json has no notes for $version" >&2; exit 1; }
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          promote=true
+          if [ -n "$latest" ] && ! printf '%s\n%s\n' "${latest#v}" "$version" | sort -C -V; then
+            promote=false
+          fi
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Stampede $version" --notes-file notes.md --latest
+            --title "Stampede $version" --notes-file notes.md --latest="$promote"

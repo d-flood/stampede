@@ -326,7 +326,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     });
     let (disk, opened) = watcher::spawn(projects.subscribe());
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
     let canvases = canvas::Canvases::watch(&args.data_dir)?;
     if args.cloud.is_some() {

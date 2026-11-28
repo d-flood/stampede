@@ -242,7 +242,7 @@
 		if (!release) return;
 		confirming = false;
 		sent = release;
-		device?.send({ type: 'update.apply', version: release.version, endsTerminals: release.endsTerminals });
+		device?.send({ type: 'update.apply', version: release.version, endsTerminals: release.endsTerminals, interrupts: release.interrupts.map((chat) => chat.chatId) });
 	}
 
 	async function chooseCommitRig(name: string) {

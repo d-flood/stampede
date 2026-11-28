@@ -78,4 +78,17 @@ fn uninstall_preserves_data_unless_purged() {
     assert!(!data.exists());
     assert!(!config.exists());
     assert!(Path::new(env!("CARGO_BIN_EXE_stampede")).exists());
+
+    let legacy = home.path().join("legacy $data 100%");
+    let default = home.path().join(".local/share/stampede");
+    fs::create_dir(&legacy).unwrap();
+    fs::create_dir_all(&default).unwrap();
+    fs::write(default.join("session"), "data").unwrap();
+    let escaped = legacy.to_str().unwrap().replace('$', "$$").replace('%', "%%");
+    fs::write(home.path().join(".config/systemd/user/stampede.service"), format!(
+        "[Service]\nExecStart=\"/usr/bin/stampede\" serve --port 4580 --data-dir \"{escaped}\"\n\n[X-Stampede]\nPort=4580\nHttpsPort=0\nAddedLinger=no\n"
+    )).unwrap();
+    stampede(&["uninstall", "--purge"]);
+    assert!(!legacy.exists());
+    assert_eq!(fs::read_to_string(default.join("session")).unwrap(), "data");
 }

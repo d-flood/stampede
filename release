@@ -87,7 +87,7 @@ def release():
     git("add", "--", CHANGELOG)
     git("commit", "-m", f"Release {version}", "--", *written)
     git("tag", "-a", tag, "-m", f"Release {version}")
-    print(f"Released {version}. Publish with:\n  git push origin main {tag}")
+    print(f"Released {version}. Publish with:\n  git push --atomic origin main {tag}")
 
 
 def main():

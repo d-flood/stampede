@@ -30,6 +30,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const GATE: &str = include_str!("../keys/gate.key");
 const GATE_RECOVERY: &str = include_str!("../keys/gate-recovery.key");
 const UNIT: &str = "stampede-update";
+const RUNNING: &str = "0.1.0";
 const ARCH: &str = std::env::consts::ARCH;
 
 fn manifest() -> Vec<u8> {
@@ -153,7 +154,7 @@ impl Host {
         fs::create_dir_all(&units).unwrap();
         let (program_, data_, config_) = (program.display(), data.display(), config.display());
         fs::write(units.join(format!("{UNIT}.service")), format!(
-            "[Service]\nEnvironment=STAMPEDE_UNIT={UNIT}\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
+            "[Service]\nEnvironment=STAMPEDE_UNIT={UNIT}\nEnvironment=STAMPEDE_GATE_VERSION={RUNNING}\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
              [X-Stampede]\nPort={port}\nHttpsPort=0\nAddedLinger=no\nDataDir={data_}\nConfig={config_}\n"
         )).unwrap();
         let host = Self { root, port, program, releases };
@@ -165,7 +166,7 @@ impl Host {
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = common::command(program, self.root.path());
         let path = format!("{}:{}/tests/fake:{}", self.root.path().join("bin").display(), env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        command.env("PATH", path).env("STAMPEDE_RELEASES_URL", &self.releases).stdin(Stdio::null());
+        command.env("PATH", path).env("STAMPEDE_RELEASES_URL", &self.releases).env("STAMPEDE_GATE_VERSION", RUNNING).stdin(Stdio::null());
         command
     }
 
@@ -181,10 +182,10 @@ impl Host {
         fs::read(self.root.path().join("data/update.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
 
-    async fn version(&self) -> String {
-        let response = reqwest::get(format!("http://127.0.0.1:{}/api/version", self.port)).await.unwrap();
-        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        body["version"].as_str().unwrap().to_owned()
+    async fn version(&self) -> Option<String> {
+        let response = reqwest::get(format!("http://127.0.0.1:{}/api/version", self.port)).await.ok()?;
+        let body: Value = serde_json::from_slice(&response.bytes().await.ok()?).ok()?;
+        Some(body["version"].as_str()?.to_owned())
     }
 }
 
@@ -234,7 +235,7 @@ async fn update(socket: &mut Socket) -> Value {
 
 async fn release_reaches_devices(key: &str) {
     let (root, _) = releases(sign(key, &manifest())).await;
-    let server = Server::with_env("stampede-update-", "", vec![("STAMPEDE_RELEASES_URL", root)]).await;
+    let server = Server::with_env("stampede-update-", "", vec![("STAMPEDE_RELEASES_URL", root), ("STAMPEDE_GATE_VERSION", RUNNING.into())]).await;
     let mut socket = device(server.port).await;
     let entry = |version: &str| json!({ "version": version, "notes": [format!("Notes for {version}.")] });
     assert_eq!(
@@ -256,7 +257,7 @@ async fn a_release_signed_by_a_second_trusted_key_is_accepted() {
 #[tokio::test]
 async fn a_release_whose_signature_fails_produces_no_update() {
     let (root, requests) = releases(sign(GATE, b"some other release.json")).await;
-    let server = Server::with_env("stampede-update-", "", vec![("STAMPEDE_RELEASES_URL", root)]).await;
+    let server = Server::with_env("stampede-update-", "", vec![("STAMPEDE_RELEASES_URL", root), ("STAMPEDE_GATE_VERSION", RUNNING.into())]).await;
     let mut socket = device(server.port).await;
     let signed = timeout(Duration::from_secs(20), async {
         while !requests.lock().unwrap().iter().any(|path| path.ends_with(".minisig")) {
@@ -270,7 +271,7 @@ async fn a_release_whose_signature_fails_produces_no_update() {
 #[tokio::test]
 async fn with_the_check_off_no_request_is_made() {
     let (root, requests) = releases(sign(GATE, &manifest())).await;
-    let server = Server::with_env("stampede-update-", "update_check = false\n", vec![("STAMPEDE_RELEASES_URL", root)]).await;
+    let server = Server::with_env("stampede-update-", "update_check = false\n", vec![("STAMPEDE_RELEASES_URL", root), ("STAMPEDE_GATE_VERSION", RUNNING.into())]).await;
     let _socket = device(server.port).await;
     sleep(Duration::from_secs(2)).await;
     assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
@@ -292,7 +293,7 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
 
     let output = host.update(&host.program, &[]).await;
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(host.version().await, "0.3.1");
+    assert_eq!(host.version().await.as_deref(), Some("0.3.1"));
     assert!(host.program.with_file_name("stampede.previous").exists());
 
     let mut after = View::open(host.port, "update-device", Some(&before.terminal_id)).await;
@@ -303,12 +304,17 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
 #[tokio::test]
 async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
     let host = Host::install(release(1, &newer(), None).await).await;
+    // Waits until the server watches update.json.
+    host.version().await;
+    let interrupted = json!({ "version": "0.3.1", "state": "downloading" });
+    fs::write(host.root.path().join("data/update.json"), interrupted.to_string()).unwrap();
     let mut socket = device(host.port).await;
-    assert_eq!(update(&mut socket).await["version"], "0.3.1");
+    let offer = update(&mut socket).await;
+    assert_eq!([&offer["version"], &offer["state"]], ["0.3.1", "refused"]);
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
     sleep(Duration::from_secs(2)).await;
-    assert_eq!((host.calls(), host.progress()), (format!("--user start {UNIT}\n"), Value::Null));
+    assert_eq!((host.calls(), host.progress()), (format!("--user start {UNIT}\n"), interrupted));
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.1", "endsTerminals": false })).await;
     timeout(Duration::from_secs(60), async {
@@ -347,7 +353,7 @@ async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
 
     let output = first.wait_with_output().await.unwrap();
     assert!(!output.status.success(), "{}", stderr(&output));
-    assert_eq!(host.version().await, env!("CARGO_PKG_VERSION"));
+    assert_eq!(host.version().await.as_deref(), Some(RUNNING));
     assert_eq!(fs::read(&host.program).unwrap(), original);
     let mut socket = device(host.port).await;
     let restored = reaches(&mut socket, "restored").await;
@@ -357,12 +363,15 @@ async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
 #[tokio::test]
 async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
     let host = Host::install(release(8, &newer(), None).await).await;
-    let (before, pid) = shell(host.port).await;
+    let (mut before, pid) = shell(host.port).await;
     let unaccepted = host.update(&host.program, &[]).await;
     assert!(stderr(&unaccepted).contains("--yes"), "{}", stderr(&unaccepted));
 
-    let output = host.update(&host.program, &["--yes"]).await;
-    assert!(output.status.success(), "{}", stderr(&output));
+    let log = host.root.path().join("typed.log");
+    before.send(&format!("\r'{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", host.program.display(), log.display())).await;
+    timeout(Duration::from_secs(60), async {
+        while host.version().await.as_deref() != Some("0.3.1") { sleep(Duration::from_millis(250)).await; }
+    }).await.unwrap_or_else(|_| panic!("the Update typed in the Terminal never finished: {}", fs::read_to_string(&log).unwrap_or_default()));
     assert!(!alive(pid), "the Terminal's shell {pid} outlived the Update");
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
     common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;

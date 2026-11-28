@@ -9,7 +9,7 @@ use std::{
 use serde::Serialize;
 use tokio::{
     process::Command,
-    sync::{broadcast::error::RecvError, watch},
+    sync::{broadcast::{self, error::RecvError}, watch},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -17,6 +17,7 @@ use crate::{
     chats::{self, Chats},
     config::Config,
     git::{self, Git},
+    holder::Owner,
     projects::{List, Project},
     release,
 };
@@ -39,10 +40,13 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// Whether a Device shown the Release `version`, with `ends_terminals`, may still apply it.
-    pub fn applicable(&self, version: &str, ends_terminals: bool) -> bool {
+    /// Whether a Device shown the Release `version`, with `ends_terminals` and the Chats `interrupts` names, may still
+    /// apply it.
+    pub fn applicable(&self, version: &str, ends_terminals: bool, interrupts: &[String]) -> bool {
+        let shown: HashSet<&str> = interrupts.iter().map(String::as_str).collect();
         matches!(&self.update, Some(Update::Release(release)) if release.version == version
             && release.ends_terminals == ends_terminals
+            && release.interrupts.iter().map(|chat| chat.chat_id.as_str()).collect::<HashSet<_>>() == shown
             && matches!(release.state, release::State::Available | release::State::Refused | release::State::Restored))
     }
 }
@@ -70,10 +74,12 @@ pub struct Source {
 
 /// Fetches every open repository, and on a Release build checks for a newer Release, once a Device connects and every
 /// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project. An Update's
-/// progress, recorded in `data_dir`, is shown on the Release it names, with the working Chats it would interrupt.
+/// progress, recorded in `data_dir`, is shown on the Release it names, with the working Chats it would interrupt and
+/// whether it ends the Terminals and Chats now live.
 pub fn spawn(
     mut projects: watch::Receiver<List>,
     chats: Arc<Chats>,
+    mut terminal_changes: broadcast::Receiver<Owner>,
     config: watch::Receiver<Arc<Config>>,
     mut devices: watch::Receiver<usize>,
     git: Git,
@@ -86,6 +92,7 @@ pub fn spawn(
     tokio::spawn(async move {
         let mut changes = git.subscribe();
         let mut chat_changes = chats.subscribe();
+        let mut terminals_open = true;
         let (mut due, mut settled) = (Instant::now(), None);
         let (mut all, mut stale) = (true, HashSet::new());
         let mut newer = None;
@@ -123,6 +130,7 @@ pub fn spawn(
                     Ok(_) => continue,
                     Err(RecvError::Closed) => break,
                 },
+                changed = terminal_changes.recv(), if updating && terminals_open => terminals_open = !matches!(changed, Err(RecvError::Closed)),
                 Ok(()) = progress.changed() => {
                     let named = progress.borrow_and_update().as_ref().map(|progress| progress.version.clone());
                     // An Update refused for naming an older Release records the newer one, which this check has yet to see.
@@ -143,7 +151,11 @@ pub fn spawn(
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
             if release::released() {
-                origin.update = newer.clone().map(|newer| Update::Release(release::Available { interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) }));
+                let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
+                origin.update = newer.clone().map(|newer| {
+                    let ends_terminals = release::ends_terminals(newer.holders, terminal, chat);
+                    Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) })
+                });
             } else if source {
                 origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);
             }

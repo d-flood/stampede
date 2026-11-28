@@ -2,6 +2,7 @@ use std::{collections::HashMap, fs, io::Read, net::IpAddr, os::unix::fs::Permiss
 
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
+use nix::fcntl::{Flock, FlockArg};
 use notify::{RecursiveMode, Watcher};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,8 @@ pub struct Available {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
     pub interrupts: Vec<Interrupt>,
+    #[serde(skip)]
+    pub holders: Holders,
 }
 
 /// A working Chat whose Agent does not survive the restart an Update makes.
@@ -122,7 +125,18 @@ pub fn progress_path(data_dir: &Path) -> PathBuf {
 }
 
 fn read_progress(data_dir: &Path) -> Option<Progress> {
-    serde_json::from_slice(&fs::read(progress_path(data_dir)).ok()?).ok()
+    let mut progress: Progress = serde_json::from_slice(&fs::read(progress_path(data_dir)).ok()?).ok()?;
+    if matches!(progress.state, State::Downloading | State::Verifying | State::Swapping | State::Restarting) && !updating() {
+        progress.state = State::Refused;
+        progress.failure = Some("The Update was interrupted before it finished.".to_owned());
+    }
+    Some(progress)
+}
+
+/// Whether `stampede update` or `./rebuild` holds the lock beside the program.
+fn updating() -> bool {
+    let Ok(file) = fs::File::open(crate::program_path().with_file_name("rebuild.lock")) else { return false };
+    Flock::lock(file, FlockArg::LockSharedNonblock).is_err()
 }
 
 /// The progress `stampede update` records in `data_dir`, kept current as it changes.
@@ -173,12 +187,7 @@ pub fn verified(bytes: &[u8], signature: &str) -> bool {
 pub fn root() -> Result<Url, String> {
     let root = std::env::var("STAMPEDE_RELEASES_URL").unwrap_or_else(|_| ROOT.to_owned());
     let mut url = Url::parse(&root).map_err(|error| format!("releases root {root}: {error}"))?;
-    let loopback = match url.host_str().map(|host| host.trim_start_matches('[').trim_end_matches(']')) {
-        Some("localhost") => true,
-        Some(host) => host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-        None => false,
-    };
-    if !(url.scheme() == "https" || url.scheme() == "http" && loopback) {
+    if !allowed(&url) {
         return Err(format!("releases root {root} must use HTTPS unless it is on loopback"));
     }
     if !url.path().ends_with('/') {
@@ -187,9 +196,33 @@ pub fn root() -> Result<Url, String> {
     Ok(url)
 }
 
+fn allowed(url: &Url) -> bool {
+    let loopback = match url.host_str().map(|host| host.trim_start_matches('[').trim_end_matches(']')) {
+        Some("localhost") => true,
+        Some(host) => host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    };
+    url.scheme() == "https" || url.scheme() == "http" && loopback
+}
+
+/// Follows up to 10 redirects, as reqwest does by default, but only to URLs `root` would allow.
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if allowed(attempt.url()) {
+            attempt.follow()
+        } else {
+            let error = format!("redirected to {}, which must use HTTPS unless it is on loopback", attempt.url());
+            attempt.error(error)
+        }
+    })
+}
+
 /// A client for downloads, bounding stalls rather than the whole download, whose size varies with the connection.
 pub fn downloader() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().connect_timeout(LIMIT).read_timeout(LIMIT).build().map_err(|error| error.to_string())
+    let builder = reqwest::Client::builder().connect_timeout(LIMIT).read_timeout(LIMIT).redirect(redirects());
+    builder.build().map_err(|error| error.to_string())
 }
 
 pub async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<Vec<u8>, String> {
@@ -202,7 +235,7 @@ pub async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<V
 /// The newest Release, once its signature verifies; `Ok(None)` when it does not.
 pub async fn latest() -> Result<Option<Manifest>, String> {
     let root = root()?;
-    let client = reqwest::Client::builder().timeout(LIMIT).build().map_err(|error| error.to_string())?;
+    let client = reqwest::Client::builder().timeout(LIMIT).redirect(redirects()).build().map_err(|error| error.to_string())?;
     let manifest = fetch(&client, &root, "latest/download/release.json").await?;
     let signature = fetch(&client, &root, "latest/download/release.json.minisig").await?;
     if !verified(&manifest, &String::from_utf8_lossy(&signature)) {
@@ -219,10 +252,22 @@ pub fn available(manifest: Manifest, running: &str, terminal: Option<u16>, chat:
     if !newer(&manifest.version) {
         return None;
     }
-    let ends_terminals =
-        terminal.is_some_and(|oldest| oldest < manifest.holders.terminal) || chat.is_some_and(|oldest| oldest < manifest.holders.chat);
+    let ends_terminals = ends_terminals(manifest.holders, terminal, chat);
     let entries = manifest.entries.into_iter().filter(|entry| newer(&entry.version)).collect();
-    Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available, failure: None, interrupts: Vec::new() })
+    Some(Available {
+        version: manifest.version,
+        entries,
+        ends_terminals,
+        state: State::Available,
+        failure: None,
+        interrupts: Vec::new(),
+        holders: manifest.holders,
+    })
+}
+
+/// Whether a Release needing `holders` ends live holders whose oldest speak `terminal` and `chat`.
+pub fn ends_terminals(holders: Holders, terminal: Option<u16>, chat: Option<u16>) -> bool {
+    terminal.is_some_and(|oldest| oldest < holders.terminal) || chat.is_some_and(|oldest| oldest < holders.chat)
 }
 
 /// This Release's program for `arch` Linux, verified and cached under `cache`.

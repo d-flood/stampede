@@ -32,6 +32,7 @@ async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("COPILOT_HOME")
         .env("SHELL", "/bin/bash")
+        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/")
         .stdout(Stdio::null())
         .stderr(fs::File::create(&log).unwrap())
         .kill_on_drop(true)
