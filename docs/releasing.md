@@ -2,24 +2,19 @@
 
 ## Cutting a Release
 
-Every user-visible change on main carries a changeset in `.changeset/`. To release what has gathered:
+Every user-visible change on main carries a changeset in `.changeset/`. Pushing main with changesets pending releases them: `.github/workflows/release.yml` runs on every push to main, one run at a time, and publishes only if every job passes:
 
-```sh
-./release
-git push --atomic origin main v<version>
-```
+1. **Pending**: stops when no changesets are pending, and, with a warning, while either trusted key is a placeholder.
+2. **Checks**: `./check` on x86_64 and aarch64, on the pushed commit.
+3. **Cut**: `./release` folds the changesets into the version and `CHANGELOG.md`, bumping minor if any changeset is `minor` and patch otherwise, commits, and tags. The job pushes the commit and tag to main. If main has moved on, it stops, and the newer commit's run releases instead.
+4. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
+5. **Build**: `scripts/release_build.py` on each architecture, without secrets.
+6. **Assemble**: `release.json` and `install.sh` beside the archives.
+7. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
+8. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
+9. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest unless a newer Release already is.
 
-`./release` folds the changesets into the version and `CHANGELOG.md`, commits, and tags main. It pushes nothing.
-
-The tag starts `.github/workflows/release.yml`, which publishes only if every job passes:
-
-1. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
-2. **Checks**: `./check` on x86_64 and aarch64.
-3. **Build**: `scripts/release_build.py` on each architecture, without secrets.
-4. **Assemble**: `release.json` and `install.sh` beside the archives.
-5. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
-6. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
-7. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest.
+Don't run `./release` yourself: a tag pushed by hand starts no workflow. If a job after Cut fails, the tag stays; fix the cause and re-run the failed jobs from the run's page. If Cut itself never ran, run the workflow again from the Actions tab.
 
 No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
@@ -45,7 +40,7 @@ The recovery key signs the next Release by hand and becomes the signing key; a n
 
 1. `gh secret delete STAMPEDE_SIGNING_KEY`, so CI cannot sign.
 2. Generate a new recovery key as above and keep it offline.
-3. In `release.rs`, put the current recovery public key over `SIGNING` and the new one over `RECOVERY`, removing the leaked key. Add a changeset, run `./release` and push. CI stops at Sign.
+3. In `release.rs`, put the current recovery public key over `SIGNING` and the new one over `RECOVERY`, removing the leaked key. Add a changeset and push. CI cuts the Release and stops at Sign.
 4. Download the unsigned files from that run, sign them with the recovery key (needs `minisign`), and publish them:
 
    ```sh

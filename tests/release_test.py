@@ -39,7 +39,6 @@ class Release(unittest.TestCase):
         (self.root / "unrelated.txt").write_text("another agent's work")
         result = subprocess.run([str(self.root / "release")], cwd=self.root, env=self.environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("git push --atomic origin main v0.2.0", result.stdout)
 
         self.assertIn('version = "0.2.0"', (self.root / "crates/stampede/Cargo.toml").read_text())
         self.assertIn('name = "stampede"\nversion = "0.2.0"', (self.root / "Cargo.lock").read_text())
