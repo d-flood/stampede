@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+import argparse
+import base64
+import configparser
+from functools import partial
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+
+from build_environment import build_environment, target_directory
+from release_build import ROOT, architecture
+
+
+UNITS = Path.home() / ".config/systemd/user"
+PROGRAM = Path.home() / ".local/lib/stampede/stampede"
+LINK = Path.home() / ".local/bin/stampede"
+GATE_KEY = ROOT / "crates/stampede/keys/gate.key"
+
+
+class Failure(Exception):
+    pass
+
+
+def installed_services():
+    units = [path for path in sorted(UNITS.glob("*.service")) if path.is_file() and "[X-Stampede]" in path.read_text().splitlines()]
+    named = [f"{path.name} ({path})" for path in units]
+    loaded = subprocess.run(["systemctl", "--user", "show", "-p", "LoadState", "--value", "stampede.service"],
+                            capture_output=True, text=True).stdout.strip() == "loaded"
+    if loaded and not any(path.name == "stampede.service" for path in units):
+        named.append("stampede.service")
+    return named
+
+
+def run(*command, env=None, check=True):
+    print("+", " ".join(str(part) for part in command), flush=True)
+    result = subprocess.run([str(part) for part in command], env=env, stdin=subprocess.DEVNULL)
+    if check and result.returncode != 0:
+        raise Failure(f"{' '.join(str(part) for part in command)} exited with {result.returncode}")
+    return result
+
+
+def archive(program, directory):
+    name = f"stampede-{architecture()}-linux.tar.gz"
+
+    def anonymous(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mode = 0o755
+        return info
+
+    with tarfile.open(directory / name, "w:gz") as tar:
+        tar.add(program, arcname="stampede", filter=anonymous)
+    digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+    (directory / f"{name}.sha256").write_text(f"{digest}  {name}\n")
+    return digest
+
+
+def version_of(directory):
+    return json.loads((directory / "release.json").read_text())["version"]
+
+
+class Releases:
+    """A releases root on disk at `directory`, served at `url`."""
+
+    def __init__(self, directory, url):
+        self.directory, self.url = directory, url
+        (directory / "latest").mkdir(parents=True)
+
+    def add(self, files):
+        version = version_of(files)
+        destination = self.directory / "download" / f"v{version}"
+        shutil.copytree(files, destination)
+        return version
+
+    def latest(self, version):
+        link = self.directory / "latest/download"
+        staged = link.with_name("download.new")
+        staged.symlink_to(self.directory / "download" / f"v{version}")
+        staged.replace(link)
+
+
+class Device:
+    """A minimal WebSocket client speaking the Device protocol."""
+
+    def __init__(self, port):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.socket.sendall((f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                             f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.stream = self.socket.makefile("rb")
+        status = self.stream.readline()
+        if b" 101 " not in status:
+            raise Failure(f"the Host refused a Device: {status.decode(errors='replace').strip()}")
+        while self.stream.readline() not in (b"\r\n", b""):
+            pass
+        self.send(1, json.dumps({"type": "hello", "deviceId": "release-gate"}).encode())
+        self.hello = self.next("hello")
+
+    def send(self, opcode, payload):
+        mask = os.urandom(4)
+        length = len(payload)
+        if length < 126:
+            header = bytes([0x80 | opcode, 0x80 | length])
+        elif length < 65536:
+            header = bytes([0x80 | opcode, 0x80 | 126]) + length.to_bytes(2, "big")
+        else:
+            header = bytes([0x80 | opcode, 0x80 | 127]) + length.to_bytes(8, "big")
+        self.socket.sendall(header + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+    def read(self, count):
+        data = self.stream.read(count)
+        if len(data) != count:
+            raise Failure("the Host closed the Device's connection")
+        return data
+
+    def receive(self):
+        message, kind = b"", None
+        while True:
+            first, second = self.read(2)
+            length = second & 0x7F
+            if length == 126:
+                length = int.from_bytes(self.read(2), "big")
+            elif length == 127:
+                length = int.from_bytes(self.read(8), "big")
+            payload = self.read(length)
+            opcode = first & 0x0F
+            if opcode == 8:
+                raise Failure("the Host closed the Device's connection")
+            if opcode == 9:
+                self.send(10, payload)
+                continue
+            if opcode == 10:
+                continue
+            kind = kind or opcode
+            message += payload
+            if first & 0x80:
+                return kind, message
+
+    def control(self, message):
+        self.send(1, json.dumps(message).encode())
+
+    def next(self, kind):
+        while True:
+            opcode, payload = self.receive()
+            if opcode == 1 and (message := json.loads(payload)).get("type") == kind:
+                return message
+
+    def terminal(self):
+        self.control({"type": "project.open", "path": "~"})
+        project = self.next("project.opened")["projectId"]
+        self.control({"type": "terminal.create", "projectId": project})
+        terminal = self.next("terminal.created")["terminal"]["id"]
+        self.control({"type": "terminal.attach", "terminalId": terminal})
+        return terminal, self.next("terminal.attached")["channel"]
+
+    def type(self, channel, text):
+        self.send(2, bytes([2]) + channel.to_bytes(4, "big") + text.encode())
+
+    def close(self):
+        self.socket.close()
+
+
+def alive(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def status():
+    result = subprocess.run([LINK, "status"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    version = re.search(r"^Version: (.+)$", result.stdout, re.MULTILINE)
+    return result.returncode == 0, version[1] if version else None
+
+
+def reports(version, leg, seconds=60):
+    deadline = time.monotonic() + seconds
+    while (current := status()) != (True, version):
+        if time.monotonic() >= deadline:
+            raise Failure(f"leg {leg}: `stampede status` reports {current}, not a running {version}")
+        time.sleep(0.5)
+    print(f"leg {leg}: the service is running Stampede {version}", flush=True)
+
+
+def unit():
+    parsed = configparser.ConfigParser(interpolation=None, strict=False)
+    parsed.read_string((UNITS / "stampede.service").read_text())
+    return int(parsed["X-Stampede"]["Port"]), Path(parsed["X-Stampede"]["DataDir"])
+
+
+def install(releases, leg):
+    script = subprocess.run(["curl", "-fsSL", f"{releases.url}/latest/download/install.sh"],
+                            capture_output=True, check=True).stdout
+    print(f"+ curl -fsSL {releases.url}/latest/download/install.sh | sh -s -- --local-only", flush=True)
+    environment = os.environ | {"STAMPEDE_RELEASES_URL": releases.url}
+    result = subprocess.run(["sh", "-s", "--", "--local-only"], input=script, env=environment)
+    if result.returncode != 0:
+        raise Failure(f"leg {leg}: install.sh exited with {result.returncode}")
+
+
+def update(releases, check=True):
+    return run(LINK, "update", env=os.environ | {"STAMPEDE_RELEASES_URL": releases.url}, check=check)
+
+
+def install_and_update(releases, previous, candidate, scratch):
+    print(f"\nleg 1: install Stampede {previous or candidate} with install.sh", flush=True)
+    releases.latest(previous or candidate)
+    install(releases, 1)
+    reports(previous or candidate, 1)
+
+    if previous is None:
+        print("\nleg 2: skipped, because there is no previous Release to Update from", flush=True)
+        return
+    print(f"\nleg 2: Update Stampede {previous} to {candidate} with a Terminal open", flush=True)
+    releases.latest(candidate)
+    port, _ = unit()
+    pidfile = scratch / "terminal.pid"
+    device = Device(port)
+    terminal, channel = device.terminal()
+    for _ in range(4):
+        device.type(channel, f"printf '%s\\n' $$ > '{pidfile}'; read -r _\r")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text().strip()):
+            time.sleep(0.1)
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+    else:
+        raise Failure("leg 2: the Terminal never ran its command")
+    shell = int(pidfile.read_text())
+    device.close()
+
+    update(releases)
+    reports(candidate, 2)
+    if not PROGRAM.with_name("stampede.previous").exists():
+        raise Failure(f"leg 2: {PROGRAM.with_name('stampede.previous')} is missing")
+    if not alive(shell):
+        raise Failure(f"leg 2: the Terminal's shell {shell} ended with the Update")
+    device = Device(port)
+    listed = next((listed for listed in device.hello["terminals"] if listed["id"] == terminal), None)
+    if listed is None or listed["state"] != "live":
+        raise Failure(f"leg 2: the Host lists the Terminal as {listed and listed['state']}, not live")
+    device.control({"type": "terminal.close", "terminalId": terminal})
+    device.close()
+    print(f"leg 2: Stampede {candidate} is running beside stampede.previous, and the Terminal is live", flush=True)
+
+
+def gate_program():
+    target = target_directory(ROOT)
+    with build_environment(target, "stampede-gate-") as environment:
+        for name in ("STAMPEDE_BUILD_ID", "STAMPEDE_RELEASE"):
+            environment.pop(name, None)
+        run("pnpm", "-C", "web", "install", "--frozen-lockfile", env=environment)
+        run("pnpm", "-C", "web", "build", env=environment)
+        run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede", "--example", "minisign",
+            "--features", "gate", env=environment)
+    return target / "release/stampede", target / "release/examples/minisign"
+
+
+def restores(releases, scratch):
+    print("\nleg 3: a gate build restores itself after a Release that cannot start", flush=True)
+    run(LINK, "uninstall", "--purge")
+    program, signer = gate_program()
+    version = json.loads(subprocess.run([program, "release-info"], check=True, capture_output=True, text=True).stdout)["version"]
+    staged = scratch / "gate"
+    staged.mkdir()
+    archive(program, staged)
+    run(sys.executable, ROOT / "scripts/release_assemble.py", staged)
+    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(staged.glob("stampede-*-linux.tar.gz")), staged / "release.json")
+    releases.add(staged)
+    releases.latest(version)
+    install(releases, 3)
+    reports(version, 3)
+
+    major, minor, patch = map(int, re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
+    broken_version = f"{major}.{minor}.{patch + 1}"
+    broken = scratch / "broken"
+    broken.mkdir()
+    exits = scratch / "exits"
+    exits.write_text("#!/bin/sh\nexit 1\n")
+    digest = archive(exits, broken)
+    holders = json.loads((staged / "release.json").read_text())["holders"]
+    entries = [{"version": broken_version, "notes": ["A Release that cannot start."]}]
+    manifest = {"version": broken_version, "holders": holders, "entries": entries, "artifacts": {f"{architecture()}-linux": {"sha256": digest}}}
+    (broken / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(broken.glob("stampede-*-linux.tar.gz")), broken / "release.json")
+    releases.add(broken)
+    releases.latest(broken_version)
+
+    original = PROGRAM.read_bytes()
+    if update(releases, check=False).returncode == 0:
+        raise Failure(f"leg 3: `stampede update` to {broken_version}, which cannot start, succeeded")
+    reports(version, 3)
+    if PROGRAM.read_bytes() != original:
+        raise Failure(f"leg 3: {PROGRAM} is not the gate build it was before the Update")
+    _, data_dir = unit()
+    recorded = json.loads((data_dir / "update.json").read_text())
+    if recorded.get("version") != broken_version or recorded.get("state") != "restored" or not recorded.get("failure"):
+        raise Failure(f"leg 3: the Update recorded {recorded}, not a restored {broken_version} with its failure")
+    print(f"leg 3: Stampede {version} is restored, and the failure is recorded: {recorded['failure']}", flush=True)
+
+
+def gate(previous_files, candidate_files):
+    archive_name = f"stampede-{architecture()}-linux.tar.gz"
+    for files in filter(None, [previous_files, candidate_files]):
+        for name in ("release.json", "install.sh", archive_name):
+            if not (files / name).is_file():
+                raise Failure(f"{files / name} is missing")
+    with tempfile.TemporaryDirectory(prefix="stampede-gate-") as scratch:
+        scratch = Path(scratch)
+        site = scratch / "site"
+
+        class Handler(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        site.mkdir()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            address = f"http://127.0.0.1:{server.server_port}"
+            published = Releases(site / "published", f"{address}/published")
+            previous = published.add(previous_files) if previous_files else None
+            candidate = published.add(candidate_files)
+            install_and_update(published, previous, candidate, scratch)
+            restores(Releases(site / "gate", f"{address}/gate"), scratch)
+        finally:
+            server.shutdown()
+    print("\nrelease_gate: every leg passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Install the previous Release, Update it to the candidate, and check that a failed Update restores. "
+                    "Installs a real stampede user service: run only on a disposable computer.")
+    parser.add_argument("--previous", type=Path, metavar="DIR", help="the previous Release's files, if there is one")
+    parser.add_argument("candidate", type=Path, metavar="DIR", help="the candidate Release's signed files")
+    arguments = parser.parse_args()
+    if installed := installed_services():
+        raise Failure(f"refusing to run: the Stampede service {', '.join(installed)} is installed here, and the gate "
+                      "installs, updates and purges a real stampede user service; run it only on a disposable computer")
+    gate(arguments.previous and arguments.previous.resolve(), arguments.candidate.resolve())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        print(f"release_gate: {error or 'interrupted'}", file=sys.stderr)
+        sys.exit(1)
