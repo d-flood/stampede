@@ -1,0 +1,9 @@
+#!/bin/sh
+# libghostty-vt-sys omits -Dtarget for native builds, so Zig would link against this computer's glibc.
+if [ "$1" = build ]; then
+    case " $* " in
+        *" -Dtarget="*) ;;
+        *) set -- "$@" "-Dtarget=$STAMPEDE_ZIG_TARGET" ;;
+    esac
+fi
+exec zig "$@"
