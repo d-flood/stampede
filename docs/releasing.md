@@ -2,19 +2,18 @@
 
 ## Cutting a Release
 
-Every user-visible change on main carries a changeset in `.changeset/`. Pushing main with changesets pending releases them: `.github/workflows/release.yml` runs on every push to main, one run at a time, and publishes only if every job passes:
+Every user-visible change on main carries a changeset in `.changeset/`. Pushing main with changesets pending releases them: `.github/workflows/checks.yml` runs `./check` on x86_64 and aarch64 for every push to main, and when it passes, `.github/workflows/release.yml` runs on that commit, one run at a time, and publishes only if every job passes:
 
 1. **Pending**: stops when no changesets are pending, and, with a warning, while either trusted key is a placeholder.
-2. **Checks**: `./check` on x86_64 and aarch64, on the pushed commit.
-3. **Cut**: `./release` folds the changesets into the version and `CHANGELOG.md`, bumping minor if any changeset is `minor` and patch otherwise, commits, and tags. The job pushes the commit and tag to main. If main has moved on, it stops, and the newer commit's run releases instead.
-4. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
-5. **Build**: `scripts/release_build.py` on each architecture, without secrets.
-6. **Assemble**: `release.json` and `install.sh` beside the archives.
-7. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
-8. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
-9. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest unless a newer Release already is.
+2. **Cut**: `./release` folds the changesets into the version and `CHANGELOG.md`, bumping minor if any changeset is `minor` and patch otherwise, commits, and tags. The job pushes the commit and tag to main. If main has moved on, it stops, and the newer commit's run releases instead.
+3. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
+4. **Build**: `scripts/release_build.py` on each architecture, without secrets.
+5. **Assemble**: `release.json` and `install.sh` beside the archives.
+6. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
+7. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
+8. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest unless a newer Release already is.
 
-Don't run `./release` yourself: a tag pushed by hand starts no workflow. If a job after Cut fails, the tag stays; fix the cause and re-run the failed jobs from the run's page. If Cut itself never ran, run the workflow again from the Actions tab.
+Don't run `./release` yourself: a tag pushed by hand starts no workflow. If a job after Cut fails, the tag stays; fix the cause and re-run the failed jobs from the run's page. If Checks failed or Cut never ran, run Checks on main again from the Actions tab; Release follows when it passes.
 
 No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
