@@ -2,9 +2,11 @@ use std::{collections::HashMap, fs, io::Read, net::IpAddr, os::unix::fs::Permiss
 
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
+use notify::{RecursiveMode, Watcher};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, watch};
 
 const ROOT: &str = "https://github.com/d-flood/stampede/releases";
 const LIMIT: Duration = Duration::from_secs(60);
@@ -47,10 +49,25 @@ pub struct Manifest {
     pub artifacts: HashMap<String, Artifact>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Available,
+    Downloading,
+    Verifying,
+    Swapping,
+    Restarting,
+    Refused,
+    Restored,
+}
+
+/// How far `stampede update` got with `version`, as it records it in the data dir.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub version: String,
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 /// A newer Release than this one, as Devices see it.
@@ -61,10 +78,69 @@ pub struct Available {
     pub entries: Vec<Entry>,
     pub ends_terminals: bool,
     pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+impl Available {
+    /// This Release with the state of an Update to it, when `progress` is one.
+    pub fn with(mut self, progress: Option<&Progress>) -> Self {
+        if let Some(progress) = progress.filter(|progress| progress.version == self.version) {
+            self.state = progress.state;
+            self.failure = progress.failure.clone();
+        }
+        self
+    }
 }
 
 pub fn released() -> bool {
     env!("STAMPEDE_RELEASE") == "1" || cfg!(feature = "gate")
+}
+
+/// The running Release's version.
+pub fn version() -> String {
+    // Lets a gate build stand in for a newer Release.
+    #[cfg(feature = "gate")]
+    if let Ok(version) = std::env::var("STAMPEDE_GATE_VERSION") {
+        return version;
+    }
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+pub fn progress_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("update.json")
+}
+
+fn read_progress(data_dir: &Path) -> Option<Progress> {
+    serde_json::from_slice(&fs::read(progress_path(data_dir)).ok()?).ok()
+}
+
+/// The progress `stampede update` records in `data_dir`, kept current as it changes.
+pub fn watch_progress(data_dir: &Path) -> std::io::Result<watch::Receiver<Option<Progress>>> {
+    let data_dir = data_dir.to_owned();
+    fs::create_dir_all(&data_dir)?;
+    let (sender, receiver) = watch::channel(read_progress(&data_dir));
+    let (events, mut pending) = mpsc::unbounded_channel();
+    let mut watcher = notify::recommended_watcher(move |event| {
+        let _ = events.send(event);
+    })
+    .map_err(std::io::Error::other)?;
+    watcher.watch(&data_dir, RecursiveMode::NonRecursive).map_err(std::io::Error::other)?;
+    let path = progress_path(&data_dir);
+    tokio::spawn(async move {
+        let _watcher = watcher;
+        while let Some(event) = pending.recv().await {
+            let Ok(notify::Event { kind, paths, .. }) = event else { continue };
+            if kind.is_access() || !paths.iter().any(|changed| changed.file_name() == path.file_name()) {
+                continue;
+            }
+            sender.send_if_modified(|current| {
+                let read = read_progress(&data_dir);
+                std::mem::replace(current, read.clone()) != read
+            });
+        }
+    });
+    Ok(receiver)
 }
 
 /// The oldest holder protocols this build speaks, as the Release build records them in `release.json`.
@@ -101,7 +177,12 @@ pub fn root() -> Result<Url, String> {
     Ok(url)
 }
 
-async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<Vec<u8>, String> {
+/// A client for downloads, bounding stalls rather than the whole download, whose size varies with the connection.
+pub fn downloader() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().connect_timeout(LIMIT).read_timeout(LIMIT).build().map_err(|error| error.to_string())
+}
+
+pub async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<Vec<u8>, String> {
     let url = root.join(path).map_err(|error| error.to_string())?;
     let response = client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status);
     let body = response.map_err(|error| format!("cannot fetch {url}: {error}"))?.bytes().await;
@@ -131,7 +212,7 @@ pub fn available(manifest: Manifest, running: &str, terminal: Option<u16>, chat:
     let ends_terminals =
         terminal.is_some_and(|oldest| oldest < manifest.holders.terminal) || chat.is_some_and(|oldest| oldest < manifest.holders.chat);
     let entries = manifest.entries.into_iter().filter(|entry| newer(&entry.version)).collect();
-    Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available })
+    Some(Available { version: manifest.version, entries, ends_terminals, state: State::Available, failure: None })
 }
 
 /// This Release's program for `arch` Linux, verified and cached under `cache`.
@@ -143,8 +224,7 @@ pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
     }
     let download = async {
         let root = root()?;
-        // Bound stalls rather than the whole download, whose size varies with the connection.
-        let client = reqwest::Client::builder().connect_timeout(LIMIT).read_timeout(LIMIT).build().map_err(|error| error.to_string())?;
+        let client = downloader()?;
         let release = format!("download/v{version}/");
         let manifest = fetch(&client, &root, &format!("{release}release.json")).await?;
         let signature = fetch(&client, &root, &format!("{release}release.json.minisig")).await?;
@@ -156,21 +236,30 @@ pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
             return Err(format!("release.json is for {}", manifest.version));
         }
         let expected = &manifest.artifacts.get(&format!("{arch}-linux")).ok_or("release.json lists no archive for it")?.sha256;
-        let name = format!("stampede-{arch}-linux.tar.gz");
+        let name = archive_name(arch);
         let archive = fetch(&client, &root, &format!("{release}{name}")).await?;
         let signature = fetch(&client, &root, &format!("{release}{name}.minisig")).await?;
-        if !verified(&archive, &String::from_utf8_lossy(&signature)) {
-            return Err(format!("{name} is not signed by a trusted key"));
-        }
-        let digest: String = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
-        if !digest.eq_ignore_ascii_case(expected) {
-            return Err(format!("{name} does not match release.json"));
-        }
-        let program = unpacked(&archive).map_err(|error| format!("cannot unpack {name}: {error}"))?;
+        let program = program_in(&name, &archive, &signature, expected)?;
         cached(&path, &program).map_err(|error| format!("cannot cache it at {}: {error}", path.display()))?;
         Ok(path)
     };
     download.await.map_err(|error: String| format!("Cannot get Stampede {version} for {arch}: {error}"))
+}
+
+pub fn archive_name(arch: &str) -> String {
+    format!("stampede-{arch}-linux.tar.gz")
+}
+
+/// The program in the archive `name`, once a trusted key made `signature` over it and it has the digest `sha256`.
+pub fn program_in(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<Vec<u8>, String> {
+    if !verified(archive, &String::from_utf8_lossy(signature)) {
+        return Err(format!("{name} is not signed by a trusted key"));
+    }
+    let digest: String = Sha256::digest(archive).iter().map(|byte| format!("{byte:02x}")).collect();
+    if !digest.eq_ignore_ascii_case(sha256) {
+        return Err(format!("{name} does not match release.json"));
+    }
+    unpacked(archive).map_err(|error| format!("cannot unpack {name}: {error}"))
 }
 
 fn unpacked(archive: &[u8]) -> std::io::Result<Vec<u8>> {

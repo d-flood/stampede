@@ -59,15 +59,18 @@ pub struct Source {
 }
 
 /// Fetches every open repository, and on a Release build checks for a newer Release, once a Device connects and every
-/// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project.
+/// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project. An Update's
+/// progress, recorded in `data_dir`, is shown on the Release it names.
 pub fn spawn(
     mut projects: watch::Receiver<List>,
     config: watch::Receiver<Arc<Config>>,
     mut devices: watch::Receiver<usize>,
     git: Git,
     cloud: bool,
-) -> watch::Receiver<Origin> {
+    data_dir: &Path,
+) -> std::io::Result<watch::Receiver<Origin>> {
     let (sender, receiver) = watch::channel(Origin::default());
+    let mut progress = if release::released() && !cloud { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
     tokio::spawn(async move {
         let mut changes = git.subscribe();
         let (mut due, mut settled) = (Instant::now(), None);
@@ -102,6 +105,13 @@ pub fn spawn(
                 }
                 Ok(()) = projects.changed() => all = true,
                 Ok(()) = devices.changed() => continue,
+                Ok(()) = progress.changed() => {
+                    let named = progress.borrow_and_update().as_ref().map(|progress| progress.version.clone());
+                    // An Update refused for naming an older Release records the newer one, which this check has yet to see.
+                    if named.is_some_and(|version| newer.as_ref().is_none_or(|newer| newer.version != version)) && config.borrow().update_check {
+                        newer = check(newer).await;
+                    }
+                }
             }
             let list = projects.borrow_and_update().clone();
             let mut origin = sender.borrow().clone();
@@ -115,7 +125,7 @@ pub fn spawn(
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
             if release::released() {
-                origin.update = newer.clone().map(Update::Release);
+                origin.update = newer.clone().map(|newer| Update::Release(newer.with(progress.borrow().as_ref())));
             } else if source {
                 origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);
             }
@@ -128,7 +138,7 @@ pub fn spawn(
             });
         }
     });
-    receiver
+    Ok(receiver)
 }
 
 /// The newest Release when it is newer than this one, keeping `previous` when the endpoint cannot be reached.
@@ -136,7 +146,7 @@ async fn check(previous: Option<release::Available>) -> Option<release::Availabl
     match release::latest().await {
         Ok(manifest) => {
             let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
-            release::available(manifest?, env!("CARGO_PKG_VERSION"), terminal, chat)
+            release::available(manifest?, &release::version(), terminal, chat)
         }
         Err(error) => {
             eprintln!("cannot check for a newer Release: {error}");

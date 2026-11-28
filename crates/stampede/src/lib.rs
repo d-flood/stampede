@@ -40,6 +40,7 @@ mod terminals;
 mod themes;
 mod usage;
 mod unix;
+mod update;
 mod watcher;
 
 use std::{net::Ipv4Addr, path::{Path as FsPath, PathBuf}, sync::{Arc, LazyLock}, time::UNIX_EPOCH};
@@ -76,6 +77,7 @@ use runs::{Refusal, Runs};
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
+pub use update::{UpdateArgs, update};
 
 #[derive(RustEmbed)]
 #[folder = "../../web/build"]
@@ -323,7 +325,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     });
     let (disk, opened) = watcher::spawn(projects.subscribe());
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let origin = origin::spawn(projects.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some());
+    let origin = origin::spawn(projects.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
     let canvases = canvas::Canvases::watch(&args.data_dir)?;
     if args.cloud.is_some() {
@@ -359,7 +361,7 @@ pub fn release_info() -> String {
 }
 
 async fn version() -> Json<Value> {
-    Json(json!({ "version": env!("CARGO_PKG_VERSION"), "buildId": env!("STAMPEDE_BUILD_ID"), "released": released() }))
+    Json(json!({ "version": release::version(), "buildId": env!("STAMPEDE_BUILD_ID"), "released": released() }))
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {

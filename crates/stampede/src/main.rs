@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use clap::{Parser, Subcommand};
-use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServiceArgs, ServeArgs, UninstallArgs};
+use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServiceArgs, ServeArgs, UninstallArgs, UpdateArgs};
 
 #[derive(Parser)]
 #[command(version)]
@@ -26,6 +26,8 @@ enum Command {
     Status(ServiceArgs),
     /// Open Stampede in a browser
     Open(ServiceArgs),
+    /// Update the installed service to the newest Release
+    Update(UpdateArgs),
     #[command(hide = true)]
     ReleaseInfo,
     #[command(flatten)]
@@ -49,6 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(code);
         }
         Command::Open(args) => Ok(stampede::open(args)?),
+        Command::Update(args) => std::process::exit(stampede::update(args)),
         Command::ReleaseInfo => {
             println!("{}", stampede::release_info());
             Ok(())
