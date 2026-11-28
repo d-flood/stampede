@@ -92,11 +92,10 @@ async fn a_claude_chat_streams_on_through_a_server_restart() {
     assert_eq!(serde_json::from_slice::<Value>(&record).unwrap()["status"], "done");
 
     server.restart().await;
-    let (mut socket, status, attention, mut view) = reconnect(server.port, &chat_id).await;
+    let (_, status, attention, view) = reconnect(server.port, &chat_id).await;
     assert_eq!(status, "done");
     assert!(attention, "the restored Chat is done and unseen but not in the attention feed");
-    view.follow(&mut socket, &chat_id, |view| view.items.len() >= finished.len()).await;
-    assert_eq!(view.items, finished);
+    assert_eq!(view.items, finished, "a Device attached before the restored transcript was applied");
 }
 
 async fn reconnect(port: u16, chat_id: &str) -> (Socket, Value, bool, View) {

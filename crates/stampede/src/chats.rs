@@ -1605,7 +1605,7 @@ impl Chats {
                 Ok((driver, events)) => {
                     let closing = chat.closing || chat.parent.is_some();
                     let id = chat.id.clone();
-                    let _ = self.adopt(chat, driver, events, storage);
+                    let _ = self.adopt(chat, driver, events, storage).await;
                     if closing { self.close(&id); }
                 },
                 Err(error) => eprintln!("cannot restore chat {}: {error}", chat.id),
