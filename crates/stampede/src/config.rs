@@ -44,6 +44,7 @@ struct Settings {
     auto_fetch: bool,
     #[serde(deserialize_with = "addresses")]
     addresses: Vec<Address>,
+    tailnet_users: Vec<String>,
 }
 
 impl Default for Settings {
@@ -70,6 +71,7 @@ impl Default for Settings {
             storage: Storage::default(),
             auto_fetch: true,
             addresses: Vec::new(),
+            tailnet_users: Vec::new(),
         }
     }
 }
@@ -340,6 +342,7 @@ pub struct Config {
     pub storage: Storage,
     pub auto_fetch: bool,
     pub addresses: Vec<Address>,
+    pub tailnet_users: Vec<String>,
 }
 
 impl Default for Config {
@@ -366,6 +369,7 @@ impl Default for Config {
             storage: Storage::default(),
             auto_fetch: Settings::default().auto_fetch,
             addresses: Vec::new(),
+            tailnet_users: Vec::new(),
         }
     }
 }
@@ -442,6 +446,7 @@ impl Config {
             storage,
             auto_fetch,
             addresses,
+            tailnet_users,
         } = toml::from_str(text)?;
         Ok(Self {
             name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
@@ -465,6 +470,7 @@ impl Config {
             storage,
             auto_fetch,
             addresses,
+            tailnet_users,
         })
     }
 
@@ -507,7 +513,7 @@ impl Config {
         Ok(())
     }
 
-    fn load(path: &Path) -> Result<Self, Error> {
+    pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         let text = match fs::read_to_string(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             text => text?,

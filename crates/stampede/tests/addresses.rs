@@ -1,3 +1,5 @@
+use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
 use crate::common::Server;
 
 use tokio_tungstenite::{
@@ -35,4 +37,64 @@ async fn only_requests_addressed_to_the_host_are_served() {
     for request in served {
         assert_eq!(request.send().await.unwrap().status(), 200);
     }
+}
+
+#[tokio::test]
+async fn tailnet_requests_require_an_allowed_login() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("tailscale");
+    fs::write(&script, r#"#!/bin/sh
+case "$*" in
+    "serve status --json")
+        port=$(tr '\000' '\n' < /proc/$PPID/cmdline | sed -n '/^--port$/{n;p;q;}')
+        printf '{"Web":{"host.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%s"}}}}}\n' "$port"
+        ;;
+    "status --json")
+        printf '{"Self":{"UserID":42},"User":{"42":{"LoginName":"owner@example.com"}}}\n'
+        ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", root.path().display(), std::env::var("PATH").unwrap());
+    let server = Server::with_env("tailnet-users-", "", vec![("PATH", path.into())]).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}/api/version", server.port);
+    let request = || client.get(&base).header("host", "host.example.ts.net");
+    let login = "tailscale-user-login";
+
+    for (request, who) in [
+        (request().header(login, "other@example.com"), "other@example.com"),
+        (request(), "none"),
+        (request().header(login, "owner@example.com").header(login, "other@example.com"), "other@example.com"),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 403);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("tailnet_users") && body.contains(who), "{body}");
+    }
+    assert_eq!(request().header(login, "OWNER@example.com").send().await.unwrap().status(), 200);
+    assert_eq!(client.get(&base).send().await.unwrap().status(), 200);
+
+    let upgrade = || {
+        let mut request = format!("ws://127.0.0.1:{}/ws", server.port).into_client_request().unwrap();
+        request.headers_mut().insert("host", "host.example.ts.net".parse().unwrap());
+        request.headers_mut().insert("origin", "https://host.example.ts.net".parse().unwrap());
+        request
+    };
+    assert!(matches!(connect_async(upgrade()).await, Err(Error::Http(response)) if response.status() == 403));
+    let mut owner_upgrade = upgrade();
+    owner_upgrade.headers_mut().insert(login, "owner@example.com".parse().unwrap());
+    let (_, response) = connect_async(owner_upgrade).await.unwrap();
+    assert_eq!(response.status(), 101);
+
+    fs::write(server.root.path().join("config.toml"), "tailnet_users = [\"alice@example.com\"]\n").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if request().header(login, "Alice@example.com").send().await.unwrap().status() == 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("live tailnet_users config was not applied");
 }

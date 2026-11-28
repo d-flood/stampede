@@ -56,8 +56,19 @@ impl Address {
 pub struct Addresses {
     port: u16,
     config: watch::Receiver<Arc<Config>>,
-    tailnet: Mutex<Vec<Address>>,
+    tailnet: Mutex<Tailnet>,
     checked: tokio::sync::Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct Tailnet {
+    names: Vec<Address>,
+    owner: Option<String>,
+}
+
+enum AddressKind {
+    Local,
+    Tailnet,
 }
 
 impl Addresses {
@@ -68,11 +79,20 @@ impl Addresses {
         addresses
     }
 
-    fn known(&self, address: &Address, defaults: &[u16]) -> bool {
+    fn kind(&self, address: &Address, defaults: &[u16]) -> Option<AddressKind> {
         let loopback = ["127.0.0.1", "localhost", "[::1]"].map(|host| Address { host: host.to_owned(), port: Some(self.port) });
         let config = self.config.borrow();
+        if loopback.iter().chain(&config.addresses).any(|known| known.matches(address, defaults)) {
+            return Some(AddressKind::Local);
+        }
+        self.tailnet.lock().unwrap().names.iter().any(|name| name.matches(address, defaults)).then_some(AddressKind::Tailnet)
+    }
+
+    fn allows_login(&self, login: &str) -> bool {
+        let config = self.config.borrow();
         let tailnet = self.tailnet.lock().unwrap();
-        loopback.iter().chain(&config.addresses).chain(tailnet.iter()).any(|known| known.matches(address, defaults))
+        tailnet.owner.iter().chain(&config.tailnet_users)
+            .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(login))
     }
 
     async fn refresh(&self) {
@@ -80,9 +100,12 @@ impl Addresses {
         if checked.is_some_and(|at| at.elapsed() < REFRESH) {
             return;
         }
-        if let Some(names) = served(self.port).await {
-            *self.tailnet.lock().unwrap() = names;
+        let (names, status) = tokio::join!(served(self.port), tailscale_status(&["status", "--json"]));
+        let mut tailnet = self.tailnet.lock().unwrap();
+        if let Some(names) = names {
+            tailnet.names = names;
         }
+        tailnet.owner = status.as_ref().and_then(owner).map(str::to_owned);
         *checked = Some(Instant::now());
     }
 }
@@ -91,11 +114,36 @@ pub async fn guard(State(addresses): State<Arc<Addresses>>, request: Request, ne
     let Some((host, origin)) = asked(request.headers()) else {
         return refused();
     };
-    if !addresses.known(&host, HOST_DEFAULTS) {
+    if addresses.kind(&host, HOST_DEFAULTS).is_none() {
         addresses.refresh().await;
     }
-    let allowed = addresses.known(&host, HOST_DEFAULTS) && origin.is_none_or(|(origin, default)| addresses.known(&origin, &[default]));
-    if allowed { next.run(request).await } else { refused() }
+    let Some(kind) = addresses.kind(&host, HOST_DEFAULTS) else {
+        return refused();
+    };
+    if origin.is_some_and(|(origin, default)| addresses.kind(&origin, &[default]).is_none()) {
+        return refused();
+    }
+    if matches!(kind, AddressKind::Tailnet) {
+        let logins: Vec<_> = request.headers().get_all("tailscale-user-login").iter().collect();
+        if let [value] = logins.as_slice()
+            && let Ok(login) = value.to_str()
+            && !login.is_empty()
+        {
+            if !addresses.allows_login(login) {
+                addresses.refresh().await;
+            }
+            if matches!(addresses.kind(&host, HOST_DEFAULTS), Some(AddressKind::Tailnet)) && addresses.allows_login(login) {
+                return next.run(request).await;
+            }
+        }
+        let who = if logins.is_empty() {
+            "none sent".to_owned()
+        } else {
+            logins.iter().map(|value| value.to_str().unwrap_or("<invalid login>")).collect::<Vec<_>>().join(", ")
+        };
+        return (StatusCode::FORBIDDEN, format!("Stampede refused Tailscale login: {who}. Allowed logins are configured in tailnet_users.\n")).into_response();
+    }
+    next.run(request).await
 }
 
 fn asked(headers: &HeaderMap) -> Option<(Address, Option<(Address, u16)>)> {
@@ -120,8 +168,13 @@ fn refused() -> Response {
 }
 
 async fn served(port: u16) -> Option<Vec<Address>> {
+    let status = tailscale_status(&["serve", "status", "--json"]).await?;
+    Some(proxied(&status, port).filter_map(Address::parse).collect())
+}
+
+pub(crate) async fn tailscale_status(args: &[&str]) -> Option<Value> {
     let status = Command::new("tailscale")
-        .args(["serve", "status", "--json"])
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -130,13 +183,21 @@ async fn served(port: u16) -> Option<Vec<Address>> {
     if !output.status.success() {
         return None;
     }
-    let status: Value = serde_json::from_slice(&output.stdout).ok()?;
-    Some(proxied(&status, port).filter_map(Address::parse).collect())
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+pub(crate) fn owner(status: &Value) -> Option<&str> {
+    if status["Self"]["Tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+        return None;
+    }
+    let id = status["Self"]["UserID"].as_u64()?;
+    status["User"][id.to_string()]["LoginName"].as_str().filter(|login| !login.is_empty())
 }
 
 pub fn proxied(status: &Value, port: u16) -> impl Iterator<Item = &str> {
     let target = format!("http://127.0.0.1:{port}");
-    status["Web"].as_object().into_iter().flatten()
+    std::iter::once(status).chain(status["Foreground"].as_object().into_iter().flat_map(|configs| configs.values()))
+        .flat_map(|config| config["Web"].as_object().into_iter().flatten())
         .filter(move |(_, server)| server["Handlers"]["/"]["Proxy"] == target)
         .map(|(name, _)| name.as_str())
 }

@@ -172,7 +172,15 @@ pub async fn status(args: ServiceArgs) -> io::Result<i32> {
     println!("Version: {}", version.as_deref().unwrap_or("unavailable"));
     println!("Local: {address}");
     if installed.https_port != 0 {
-        print_tailnet_address(installed.https_port);
+        if let Some(status) = crate::addresses::tailscale_status(&["status", "--json"]).await
+            && let Some(name) = tailnet_name(&status)
+        {
+            let config = crate::config::Config::load(&installed.config).unwrap_or_default();
+            let logins = crate::addresses::owner(&status).into_iter()
+                .chain(config.tailnet_users.iter().map(String::as_str)).collect::<Vec<_>>();
+            println!("Tailnet: https://{name}:{} (logins: {})", installed.https_port,
+                if logins.is_empty() { "none".to_owned() } else { logins.join(", ") });
+        }
     }
     toolkit_report();
     Ok(if running { 0 } else { 3 })
@@ -189,19 +197,18 @@ pub fn open(args: ServiceArgs) -> io::Result<()> {
 }
 
 fn print_tailnet_address(port: u16) {
-    if let Some(name) = tailnet_name() {
+    let Ok(output) = Command::new("tailscale").args(["status", "--json"]).output() else { return };
+    if output.status.success()
+        && let Ok(status) = serde_json::from_slice(&output.stdout)
+        && let Some(name) = tailnet_name(&status)
+    {
         println!("Tailnet: https://{name}:{port}");
     }
 }
 
-fn tailnet_name() -> Option<String> {
-    let output = Command::new("tailscale").args(["status", "--json"]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let status: Value = serde_json::from_slice(&output.stdout).ok()?;
+fn tailnet_name(status: &Value) -> Option<&str> {
     let name = status["Self"]["DNSName"].as_str()?.trim_end_matches('.');
-    (!name.is_empty()).then(|| name.to_owned())
+    (!name.is_empty()).then_some(name)
 }
 
 fn available(command: &str) -> bool {
