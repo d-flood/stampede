@@ -1,27 +1,48 @@
-use crate::common::{self, Server};
+use crate::{
+    common::{self, Server, View},
+    terminal_survives_restart::{alive, marker},
+};
 
 use std::{
     collections::HashMap,
+    env,
     ffi::OsString,
+    fs,
     io::Cursor,
+    net::TcpListener as PortListener,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Output, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{Router, http::{StatusCode, Uri}};
+use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
-use tokio::{net::{TcpListener, TcpStream}, time::{sleep, timeout}};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::{net::{TcpListener, TcpStream}, process::Command, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const GATE: &str = include_str!("../keys/gate.key");
 const GATE_RECOVERY: &str = include_str!("../keys/gate-recovery.key");
+const UNIT: &str = "stampede-update";
+const ARCH: &str = std::env::consts::ARCH;
 
 fn manifest() -> Vec<u8> {
+    described(1, b"")
+}
+
+/// The newest Release's `release.json`, oldest Terminal holder protocol `terminal`, listing `archive` for this computer.
+fn described(terminal: u16, archive: &[u8]) -> Vec<u8> {
     let entry = |version: &str| json!({ "version": version, "notes": [format!("Notes for {version}.")] });
     let entries = ["0.3.1", "0.2.0", "0.1.0", "0.0.9"].map(entry);
-    let manifest = json!({ "version": "0.3.1", "holders": { "terminal": 1, "chat": 1 }, "entries": entries, "artifacts": {} });
+    let sha256: String = Sha256::digest(archive).iter().map(|byte| format!("{byte:02x}")).collect();
+    let artifacts = json!({ format!("{ARCH}-linux"): { "sha256": sha256 } });
+    let manifest = json!({ "version": "0.3.1", "holders": { "terminal": terminal, "chat": 1 }, "entries": entries, "artifacts": artifacts });
     serde_json::to_vec(&manifest).unwrap()
 }
 
@@ -32,12 +53,13 @@ fn sign(key: &str, bytes: &[u8]) -> Vec<u8> {
 
 /// A releases root serving `latest/download/release.json` and `signature`, recording each path asked for.
 async fn releases(signature: Vec<u8>) -> (OsString, Arc<Mutex<Vec<String>>>) {
+    serving([("latest/download/release.json".to_owned(), manifest()), ("latest/download/release.json.minisig".to_owned(), signature)]).await
+}
+
+async fn serving(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> (OsString, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/releases", listener.local_addr().unwrap());
-    let files = Arc::new(HashMap::from([
-        ("/releases/latest/download/release.json".to_owned(), manifest()),
-        ("/releases/latest/download/release.json.minisig".to_owned(), signature),
-    ]));
+    let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(files.into_iter().map(|(path, file)| (format!("/releases/{path}"), file)).collect());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let asked = Arc::clone(&requests);
     let app = Router::new().fallback(async move |uri: Uri| {
@@ -48,11 +70,149 @@ async fn releases(signature: Vec<u8>) -> (OsString, Arc<Mutex<Vec<String>>>) {
     (root.into(), requests)
 }
 
+/// A releases root whose newest Release, 0.3.1, is an archive holding `program`, signed over `signed` when given.
+async fn release(terminal: u16, program: &str, signed: Option<&[u8]>) -> OsString {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    builder.append_data(&mut header, "stampede", program.as_bytes()).unwrap();
+    let archive = builder.into_inner().unwrap().finish().unwrap();
+    let manifest = described(terminal, &archive);
+    let files = [
+        ("latest/download/release.json.minisig".to_owned(), sign(GATE, &manifest)),
+        ("latest/download/release.json".to_owned(), manifest),
+        (format!("download/v0.3.1/stampede-{ARCH}-linux.tar.gz.minisig"), sign(GATE, signed.unwrap_or(&archive))),
+        (format!("download/v0.3.1/stampede-{ARCH}-linux.tar.gz"), archive),
+    ];
+    serving(files).await.0
+}
+
+/// A Release 0.3.1 that runs this build.
+fn newer() -> String {
+    format!("#!/bin/sh\nSTAMPEDE_GATE_VERSION=0.3.1 exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_stampede"))
+}
+
+/// Starts or stops the unit it names with its ExecStart, as systemd would with KillMode=process.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+echo "$*" >> "${0%/*}/calls"
+unit="$HOME/.config/systemd/user/$3.service"
+pidfile="${0%/*}/$3.pid"
+log="${0%/*}/$3.log"
+stop() {
+    [ -f "$pidfile" ] || return 0
+    pid=$(cat "$pidfile")
+    kill "$pid" 2>/dev/null
+    while kill -0 "$pid" 2>/dev/null && [ "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" != Z ]; do sleep 0.05; done
+    rm -f "$pidfile"
+}
+start() {
+    eval "set -- $(sed -n 's/^ExecStart=//p' "$unit")"
+    "$@" </dev/null >>"$log" 2>&1 &
+    echo $! > "$pidfile"
+}
+case $2 in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    reset-failed) ;;
+    *) exit 1 ;;
+esac
+"#;
+
+/// A Stampede service installed under a temporary home, run by a fake systemctl.
+struct Host {
+    root: TempDir,
+    port: u16,
+    program: PathBuf,
+    releases: OsString,
+}
+
+impl Host {
+    async fn install(releases: OsString) -> Self {
+        let parent = env::var_os("STAMPEDE_E2E_ROOT").map_or_else(env::temp_dir, PathBuf::from);
+        let root = tempfile::Builder::new().prefix("stampede-update-").tempdir_in(parent).unwrap();
+        let home = root.path().join("home");
+        let program = home.join(".local/lib/stampede/stampede");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_stampede"), &program).unwrap();
+        fs::create_dir(root.path().join("bin")).unwrap();
+        let systemctl = root.path().join("bin/systemctl");
+        fs::write(&systemctl, SYSTEMCTL).unwrap();
+        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+        let (data, config) = (root.path().join("data"), root.path().join("config.toml"));
+        fs::write(&config, "").unwrap();
+        let port = PortListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let units = home.join(".config/systemd/user");
+        fs::create_dir_all(&units).unwrap();
+        let (program_, data_, config_) = (program.display(), data.display(), config.display());
+        fs::write(units.join(format!("{UNIT}.service")), format!(
+            "[Service]\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
+             [X-Stampede]\nPort={port}\nHttpsPort=0\nAddedLinger=no\nDataDir={data_}\nConfig={config_}\n"
+        )).unwrap();
+        let host = Self { root, port, program, releases };
+        assert!(host.command("systemctl").args(["--user", "start", UNIT]).status().await.unwrap().success());
+        common::listening(port).await;
+        host
+    }
+
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = common::command(program, self.root.path());
+        let path = format!("{}:{}/tests/fake:{}", self.root.path().join("bin").display(), env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
+        command.env("PATH", path).env("STAMPEDE_RELEASES_URL", &self.releases).stdin(Stdio::null());
+        command
+    }
+
+    async fn update(&self, program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Output {
+        self.command(program).args(["update", "--unit-name", UNIT]).args(args).output().await.unwrap()
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.root.path().join("bin/calls")).unwrap()
+    }
+
+    fn progress(&self) -> Value {
+        fs::read(self.root.path().join("data/update.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    async fn version(&self) -> String {
+        let response = reqwest::get(format!("http://127.0.0.1:{}/api/version", self.port)).await.unwrap();
+        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        body["version"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/check_cleanup.py"))
+            .arg(self.root.path())
+            .status();
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
 async fn device(port: u16) -> Socket {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
     common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;
     common::next_control(&mut socket, "hello").await;
     socket
+}
+
+/// The update a Device hears of next once it reaches `state`.
+async fn reaches(socket: &mut Socket, state: &str) -> Value {
+    timeout(Duration::from_secs(60), async {
+        loop {
+            let heard = update(socket).await;
+            if heard["state"] == state {
+                return heard;
+            }
+        }
+    }).await.unwrap_or_else(|_| panic!("no Device heard of an update {state}"))
 }
 
 async fn update(socket: &mut Socket) -> Value {
@@ -109,4 +269,82 @@ async fn with_the_check_off_no_request_is_made() {
     let _socket = device(server.port).await;
     sleep(Duration::from_secs(2)).await;
     assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
+}
+
+async fn shell(port: u16) -> (View, u32) {
+    let mut view = View::open(port, "update-device", None).await;
+    view.settle(|text| text.contains('$')).await;
+    view.send("printf 'marker %d\\n' $$; read -r _\r").await;
+    view.settle(|text| marker(text).is_some()).await;
+    let pid = marker(&view.text()).unwrap();
+    (view, pid)
+}
+
+#[tokio::test]
+async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
+    let host = Host::install(release(1, &newer(), None).await).await;
+    let (before, pid) = shell(host.port).await;
+
+    let output = host.update(&host.program, &[]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(host.version().await, "0.3.1");
+    assert!(host.program.with_file_name("stampede.previous").exists());
+
+    let mut after = View::open(host.port, "update-device", Some(&before.terminal_id)).await;
+    after.settle(|text| marker(text).is_some()).await;
+    assert!(alive(pid), "the Terminal's shell {pid} ended with the Update");
+}
+
+#[tokio::test]
+async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone() {
+    let host = Host::install(release(1, &newer(), Some(b"some other archive")).await).await;
+    let original = fs::read(&host.program).unwrap();
+    let mut socket = device(host.port).await;
+    assert_eq!(update(&mut socket).await["state"], "available");
+
+    let output = host.update(&host.program, &[]).await;
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read(&host.program).unwrap(), original);
+    assert_eq!(host.calls(), format!("--user start {UNIT}\n"));
+    let refused = reaches(&mut socket, "refused").await;
+    assert!(refused["failure"].as_str().unwrap().contains("not signed by a trusted key"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
+    let host = Host::install(release(1, "#!/bin/sh\nexit 1\n", None).await).await;
+    let original = fs::read(&host.program).unwrap();
+    let first = host.command(&host.program).args(["update", "--unit-name", UNIT]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    timeout(Duration::from_secs(20), async {
+        while host.progress()["state"] != "restarting" { sleep(Duration::from_millis(50)).await; }
+    }).await.expect("the Update never restarted the service");
+    let second = host.update(env!("CARGO_BIN_EXE_stampede"), &[]).await;
+    assert!(stderr(&second).contains("another update or ./rebuild is running"), "{}", stderr(&second));
+
+    let output = first.wait_with_output().await.unwrap();
+    assert!(!output.status.success(), "{}", stderr(&output));
+    assert_eq!(host.version().await, env!("CARGO_PKG_VERSION"));
+    assert_eq!(fs::read(&host.program).unwrap(), original);
+    let mut socket = device(host.port).await;
+    let restored = reaches(&mut socket, "restored").await;
+    assert!(restored["failure"].as_str().unwrap().contains("did not answer"), "{restored}");
+}
+
+#[tokio::test]
+async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
+    let host = Host::install(release(8, &newer(), None).await).await;
+    let (before, pid) = shell(host.port).await;
+    let unaccepted = host.update(&host.program, &[]).await;
+    assert!(stderr(&unaccepted).contains("--yes"), "{}", stderr(&unaccepted));
+
+    let output = host.update(&host.program, &["--yes"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!alive(pid), "the Terminal's shell {pid} outlived the Update");
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
+    common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;
+    let hello = common::next_control(&mut socket, "hello").await;
+    let listed = hello["terminals"].as_array().unwrap().iter().find(|terminal| terminal["id"] == *before.terminal_id).cloned();
+    assert_eq!(listed.map(|terminal| terminal["state"].clone()), Some(json!("ended")));
+    let mut after = View::open(host.port, "update-device", Some(&before.terminal_id)).await;
+    after.settle(|text| marker(text) == Some(pid)).await;
 }

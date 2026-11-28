@@ -114,14 +114,27 @@ impl Server {
 }
 
 async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
-    let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let started = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_stampede"))
+    let child = command(env!("CARGO_BIN_EXE_stampede"), root)
         .args(["serve", "--port", &port.to_string(), "--data-dir"])
         .arg(root.join("data"))
         .arg("--config")
         .arg(root.join("config.toml"))
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    listening(port).await;
+    child
+}
+
+/// Runs `program` in the environment of a test server under `root`.
+pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
+    let pid = std::process::id();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let started = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19).unwrap();
+    let mut command = Command::new(program);
+    command
         .env("PATH", format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap()))
         .env("SHELL", "/bin/bash")
         .env("HOME", root.join("home"))
@@ -134,18 +147,16 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .env("STAMPEDE_TEST_ROOT", root)
         .env("STAMPEDE_TEST_OWNER", format!("{pid}:{started}"))
         // Tests run gate builds, which check for Releases; refuse those checks unless a test serves Releases.
-        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/")
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/");
+    command
+}
+
+pub async fn listening(port: u16) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
         assert!(Instant::now() < deadline, "the server never listened");
         sleep(Duration::from_millis(50)).await;
     }
-    child
 }
 
 impl Drop for Server {
