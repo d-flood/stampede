@@ -11,6 +11,6 @@ A finished Ticket's merge into its Epic's Integration Worktree has conflicted, a
 ## Hard rules
 
 - Always resolve. Never `git merge --abort`, reset, or check out another branch.
-- Stampede takes the merge as resolved only when your turn ends with the merge committed, HEAD containing the Ticket's commit, and nothing left uncommitted or untracked. Until then no other Ticket merges, and a turn that ends short of that waits for David.
-- Ask David only when two intents are incompatible and nothing in the Brief or the Tickets points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; he answers in this Chat. Then carry on with his answer.
+- Stampede takes the merge as resolved only when your turn ends with the merge committed, HEAD containing the Ticket's commit, and nothing left uncommitted or untracked. Until then no other Ticket merges, and a turn that ends short of that waits for the user.
+- Ask the user only when two intents are incompatible and nothing in the Brief or the Tickets points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; they answer in this Chat. Then carry on with their answer.
 - Never push, and never merge other branches.

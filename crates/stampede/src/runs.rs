@@ -511,7 +511,7 @@ impl Runs {
     async fn meter(&self, slug: &str, resets: &mut BTreeMap<String, u64>) {
         resets.remove(slug);
         let Ok(epic) = self.epics.get(slug) else { return };
-        let Some(run) = epic.run.as_ref().filter(|run| !epic.archived && run.paused != Some(Pause::David)) else { return };
+        let Some(run) = epic.run.as_ref().filter(|run| !epic.archived && run.paused != Some(Pause::User)) else { return };
         let project = epic.project.parent().unwrap_or(&epic.project);
         let over = self.storage_pressure(project).await.map(|message| Pause::Storage { message }).or_else(|| self.over(&epic, run));
         let recorded = match (&run.paused, &over) {
@@ -799,7 +799,7 @@ impl Runs {
         self.projects.close(id);
     }
 
-    /// Records which Epics a Device shows, and that David has seen any finished Run among them.
+    /// Records which Epics a Device shows, and that the user has seen any finished Run among them.
     pub fn view(&self, connection: Uuid, browser: Option<String>, slugs: Vec<String>) {
         for slug in &slugs {
             let _ = self.epics.record(slug, Event::Viewed);

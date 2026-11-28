@@ -15,6 +15,6 @@ The Reviewers of an Epic have reported, and you are its Remediator. The Epic is 
 - Judge every Finding `findings` lists without a judgment, including any an earlier Review left.
 - Fix only what you accepted. No new capability and no adjacent refactor; what a fix mechanically forces is part of it.
 - Judging a Finding again replaces its judgment, for when a fix shows an accepted Finding was wrong.
-- Ask David only when a Finding changes what ships and nothing in the Brief points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; he answers in this Chat. Then carry on with his answer.
-- A turn that ends without the Verdict leaves the Run waiting for David. Don't end one without it unless you are waiting on his answer.
+- Ask the user only when a Finding changes what ships and nothing in the Brief points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; they answer in this Chat. Then carry on with their answer.
+- A turn that ends without the Verdict leaves the Run waiting for the user. Don't end one without it unless you are waiting on their answer.
 - Never push, never merge other branches, and never check out another branch.

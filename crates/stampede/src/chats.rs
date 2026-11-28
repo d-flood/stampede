@@ -1004,7 +1004,7 @@ pub enum Status {
     Done,
 }
 
-/// Whether a Chat is at work: its turn, a Subagent, or background work. One waiting on David is not.
+/// Whether a Chat is at work: its turn, a Subagent, or background work. One waiting on the user is not.
 pub fn working(status: Status, background: bool) -> bool {
     status == Status::Working || background
 }

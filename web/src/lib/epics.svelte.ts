@@ -50,12 +50,12 @@ export type Edit =
 	| { kind: 'ticket.rig.set'; ticket: number; rig: string | null }
 	| { kind: 'ticket.body.set'; ticket: number; body: string }
 	| { kind: 'blockers.set'; ticket: number; blockers: number[] }
-	| { kind: 'note.added'; ticket: number; author: 'david'; text: string }
+	| { kind: 'note.added'; ticket: number; author: 'user'; text: string }
 	| { kind: 'ticket.reopened'; ticket: number }
 	| { kind: 'epic.archived' }
 	| { kind: 'run.started'; rig: string; parallel: number; reviewers: string[]; remediator?: string }
 	| { kind: 'run.changed'; rig?: string; parallel?: number; reviewers?: string[]; remediator?: string }
-	| { kind: 'run.paused'; reason: 'david' }
+	| { kind: 'run.paused'; reason: 'user' }
 	| { kind: 'run.resumed' }
 	| { kind: 'run.stopped' };
 

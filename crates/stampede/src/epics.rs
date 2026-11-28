@@ -152,7 +152,8 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "lowercase")]
 pub enum Pause {
-    David,
+    #[serde(alias = "david")]
+    User,
     Storage { message: String },
     Usage {
         agent: Agent,
@@ -182,7 +183,8 @@ pub struct Entry {
 #[serde(rename_all = "lowercase")]
 pub enum Author {
     Agent,
-    David,
+    #[serde(alias = "david")]
+    User,
     Stampede,
 }
 
@@ -190,7 +192,7 @@ impl fmt::Display for Author {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Author::Agent => "agent",
-            Author::David => "david",
+            Author::User => "user",
             Author::Stampede => "stampede",
         })
     }
@@ -627,7 +629,7 @@ impl Epic {
             }
             Event::TurnCut { ticket, turn } => {
                 if let Some(claim) = self.tickets.get_mut(ticket).and_then(|ticket| ticket.claim.as_mut()) {
-                    claim.continuation = self.run.as_ref().filter(|run| run.paused != Some(Pause::David)).map(|_| Continuation::Pending);
+                    claim.continuation = self.run.as_ref().filter(|run| run.paused != Some(Pause::User)).map(|_| Continuation::Pending);
                     claim.cut_turn = Some(turn.clone());
                 }
             }
@@ -701,7 +703,7 @@ impl Epic {
             Event::RunPaused { pause } => {
                 let Some(run) = &mut self.run else { return };
                 let paused = run.paused.replace(pause.clone());
-                if *pause == Pause::David {
+                if *pause == Pause::User {
                     self.unpause(None);
                 } else if paused.is_none() {
                     self.call = Some(Call::Paused);
@@ -965,9 +967,9 @@ impl Epic {
                 Err(format!("{slug}'s Run is already paused"))
             }
             Event::RunPaused { pause: Pause::Usage { .. } | Pause::Storage { .. } }
-                if self.run.as_ref().is_some_and(|run| run.paused == Some(Pause::David)) =>
+                if self.run.as_ref().is_some_and(|run| run.paused == Some(Pause::User)) =>
             {
-                Err(format!("David paused {slug}'s Run"))
+                Err(format!("The user paused {slug}'s Run"))
             }
             Event::RunResumed if self.run.as_ref().is_some_and(|run| run.paused.is_none()) => {
                 Err(format!("{slug}'s Run is not paused"))
@@ -1506,7 +1508,7 @@ mod tests {
             ticket(1, &[]),
             r#"{"at":5,"kind":"ticket.body.set","ticket":1,"body":"Edited"}"#.to_owned(),
             r#"{"at":6,"kind":"note.added","ticket":1,"author":"agent","text":"First"}"#.to_owned(),
-            r#"{"at":7,"kind":"note.added","ticket":1,"author":"david","text":"Second"}"#.to_owned(),
+            r#"{"at":7,"kind":"note.added","ticket":1,"author":"user","text":"Second"}"#.to_owned(),
             r#"{"at":8,"kind":"epic.archived"}"#.to_owned(),
         ])
         .unwrap();
@@ -1519,7 +1521,7 @@ mod tests {
             status: Status::NotStarted,
             notes: vec![
                 Note { author: Author::Agent, text: "First".to_owned(), at: 6 },
-                Note { author: Author::David, text: "Second".to_owned(), at: 7 },
+                Note { author: Author::User, text: "Second".to_owned(), at: 7 },
             ],
             claim: None,
             worktree: None,
@@ -1615,7 +1617,7 @@ mod tests {
                 r#"{"at":9,"kind":"run.changed","rig":"R","reviewers":[],"remediator":"C"}"#,
             ),
             (Event::RunFinished, r#"{"at":9,"kind":"run.finished"}"#),
-            (Event::RunPaused { pause: Pause::David }, r#"{"at":9,"kind":"run.paused","reason":"david"}"#),
+            (Event::RunPaused { pause: Pause::User }, r#"{"at":9,"kind":"run.paused","reason":"user"}"#),
             (Event::RunResumed, r#"{"at":9,"kind":"run.resumed"}"#),
             (Event::RunStopped, r#"{"at":9,"kind":"run.stopped"}"#),
             (
@@ -2050,7 +2052,7 @@ mod tests {
     }
 
     fn paused() -> String {
-        r#"{"at":8,"kind":"run.paused","reason":"david"}"#.to_owned()
+        r#"{"at":8,"kind":"run.paused","reason":"user"}"#.to_owned()
     }
 
     #[test]
@@ -2094,12 +2096,12 @@ mod tests {
         let run = |paused| Some(Run { recovered: BTreeSet::new(), rig: "Claude".to_owned(), parallel: 2, reviewers: vec![], remediator: None, paused });
         let cases: Vec<(&str, Vec<String>, Option<Run>, [Status; 3], [bool; 3])> = vec![
             ("live", vec![], run(None), [InProgress, Merging, NotStarted], [false; 3]),
-            ("paused", vec![paused()], run(Some(Pause::David)), [InProgress, Merging, NotStarted], [false; 3]),
+            ("paused", vec![paused()], run(Some(Pause::User)), [InProgress, Merging, NotStarted], [false; 3]),
             ("resumed", vec![paused(), run_event("run.resumed")], run(None), [InProgress, Merging, NotStarted], [false; 3]),
             (
                 "changed while paused",
                 vec![paused(), r#"{"at":8,"kind":"run.changed","parallel":3}"#.to_owned()],
-                Some(Run { recovered: BTreeSet::new(), rig: "Claude".to_owned(), parallel: 3, reviewers: vec![], remediator: None, paused: Some(Pause::David) }),
+                Some(Run { recovered: BTreeSet::new(), rig: "Claude".to_owned(), parallel: 3, reviewers: vec![], remediator: None, paused: Some(Pause::User) }),
                 [InProgress, Merging, NotStarted],
                 [false; 3],
             ),
@@ -2120,9 +2122,9 @@ mod tests {
         let epic = folded(&[base.to_vec(), live.to_vec(), vec![paused()]].concat()).unwrap();
         let idle = folded(&[base.to_vec(), live.to_vec(), vec![run_event("run.stopped")]].concat()).unwrap();
         let refused = [
-            (&epic, Event::RunPaused { pause: Pause::David }, "loop's Run is already paused"),
+            (&epic, Event::RunPaused { pause: Pause::User }, "loop's Run is already paused"),
             (&folded(&[base.to_vec(), live.to_vec()].concat()).unwrap(), Event::RunResumed, "loop's Run is not paused"),
-            (&idle, Event::RunPaused { pause: Pause::David }, "loop has no live Run"),
+            (&idle, Event::RunPaused { pause: Pause::User }, "loop has no live Run"),
             (&idle, Event::RunResumed, "loop has no live Run"),
             (&idle, Event::RunStopped, "loop has no live Run"),
             (&idle, Event::Reopened { ticket: 1 }, "loop/1's Chat is already stopping"),

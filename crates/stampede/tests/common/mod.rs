@@ -81,10 +81,14 @@ impl Server {
     }
 
     pub async fn with_env(prefix: &str, config: &str, env: Vec<(&'static str, OsString)>) -> Self {
+        Self::with_prepared_root(prefix, env, |root| fs::write(root.join("config.toml"), config).unwrap()).await
+    }
+
+    pub async fn with_prepared_root(prefix: &str, env: Vec<(&'static str, OsString)>, prepare: impl FnOnce(&Path)) -> Self {
         let parent = env::var_os("STAMPEDE_E2E_ROOT").map_or_else(env::temp_dir, PathBuf::from);
         let root = tempfile::Builder::new().prefix(prefix).tempdir_in(parent).unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
-        fs::write(root.path().join("config.toml"), config).unwrap();
+        prepare(root.path());
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let child = spawn(root.path(), port, &env).await;
         Self { port, root, env, child }

@@ -157,14 +157,16 @@ async fn a_devices_edits_are_recorded_as_the_events_the_cli_writes() {
         json!({ "kind": "ticket.tags.set", "ticket": 1, "tags": ["routine", "judgment", "frontend-design"] }),
         json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Chosen" }),
         json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": null }),
-        json!({ "kind": "note.added", "ticket": 1, "author": "david", "text": "From David." }),
+        json!({ "kind": "note.added", "ticket": 1, "author": "user", "text": "From the user." }),
         json!({ "kind": "epic.archived" }),
     ];
     for edit in &edits {
-        assert_eq!(record(edit).await, (204, String::new()), "{edit}");
+        let mut request = edit.clone();
+        if request["kind"] == "note.added" { request["author"] = json!("david"); }
+        assert_eq!(record(&request).await, (204, String::new()), "{request}");
         received(&mut socket, "epic.changed").await;
     }
-    let device_only = "a Device records only David's edits; Epics come from the CLI";
+    let device_only = "a Device records only the user's edits; Epics come from the CLI";
     let refusals = [
         (json!({ "kind": "blockers.set", "ticket": 1, "blockers": [2] }), 400, "those Blockers would make a cycle: loop/1 is blocked by loop/2, which is blocked by loop/1"),
         (json!({ "kind": "ticket.body.set", "ticket": 2, "body": " \n" }), 400, "the body is empty"),
@@ -191,5 +193,5 @@ async fn a_devices_edits_are_recorded_as_the_events_the_cli_writes() {
         .collect();
     assert_eq!(recorded, edits);
     let ticket = cli.ok(&repo, &["ticket", "loop/1"], "");
-    assert!(ticket.ends_with("Build the store first.\n\n## Notes\n\n- agent: From an Agent.\n- david: From David.\n"), "{ticket}");
+    assert!(ticket.ends_with("Build the store first.\n\n## Notes\n\n- agent: From an Agent.\n- user: From the user.\n"), "{ticket}");
 }

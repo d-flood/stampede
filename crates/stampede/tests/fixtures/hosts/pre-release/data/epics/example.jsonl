@@ -1,0 +1,6 @@
+{"at":1710000000000,"kind":"epic.added","slug":"example","title":"Example Epic","brief":"Example Brief","project":"PROJECT_PATH/.git"}
+{"at":1710000000001,"kind":"setup.set","command":""}
+{"at":1710000000002,"kind":"ticket.added","ticket":1,"title":"Example Ticket","body":"Example body","blockers":[]}
+{"at":1710000000003,"kind":"note.added","ticket":1,"author":"david","text":"Example Note"}
+{"at":1710000000004,"kind":"run.started","rig":"Example Rig","parallel":1}
+{"at":1710000000005,"kind":"run.paused","reason":"david"}

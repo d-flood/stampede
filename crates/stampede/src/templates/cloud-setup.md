@@ -1,4 +1,4 @@
-Inspect this Project's checkout on the Home Host and draft its Cloud Setup for David to review and commit.
+Inspect this Project's checkout on the Home Host and draft its Cloud Setup for the user to review and commit.
 
 ## Inspect the Project
 
@@ -29,4 +29,4 @@ Keep `run` non-interactive, safe to run twice, and exit non-zero on failure. Inc
 
 Write only the Cloud Setup file, plus one script in the repository if the recipe is too long for a single inline command. Do not modify other files.
 
-Do not commit or create a Cloud Host. Tell David to review and commit the Cloud Setup, then try it by making a worktree on a Cloud Host from that branch.
+Do not commit or create a Cloud Host. Tell the user to review and commit the Cloud Setup, then try it by making a worktree on a Cloud Host from that branch.
