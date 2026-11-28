@@ -1,0 +1,157 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag matches the crate version
+        run: scripts/release_verify.py "$GITHUB_REF_NAME" --only tag
+
+      - name: Tagged commit is on main
+        run: scripts/release_verify.py "$GITHUB_REF_NAME" --only main
+
+      - name: Changelog has the version
+        run: scripts/release_verify.py "$GITHUB_REF_NAME" --only changelog
+
+      - name: Trusted keys are not placeholders
+        run: scripts/release_verify.py "$GITHUB_REF_NAME" --only keys
+
+  checks:
+    needs: [verify]
+    uses: ./.github/workflows/checks.yml
+
+  build:
+    needs: [verify, checks]
+    name: build (${{ matrix.runner }})
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl xz-utils python3
+
+      - name: Install toolchains
+        run: |
+          ./setup --toolchain
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild@0.24.1
+
+      - name: Build
+        run: scripts/release_build.py out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.runner }}
+          path: out/
+          if-no-files-found: error
+
+  assemble:
+    needs: [verify, checks, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: release/
+
+      - name: Assemble
+        run: scripts/release_assemble.py release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: release/
+          if-no-files-found: error
+
+  # Runs apart from assemble, which runs the built program; that program could plant a tool here that reads the key.
+  sign:
+    needs: [verify, checks, build, assemble]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release_sign
+            crates/stampede/src/release.rs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: release/
+
+      - name: Sign
+        env:
+          STAMPEDE_SIGNING_KEY: ${{ secrets.STAMPEDE_SIGNING_KEY }}
+        run: scripts/release_sign release
+
+      - name: Verify signatures
+        run: |
+          key=$(sed -n 's/^const SIGNING: &str = "\(.*\)";$/\1/p' crates/stampede/src/release.rs)
+          [ -n "$key" ] || { echo 'no SIGNING key in release.rs' >&2; exit 1; }
+          test -f release/install.sh
+          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz release.json; do
+            minisign -V -P "$key" -m "release/$file"
+          done
+          (cd release && sha256sum -c stampede-*-linux.tar.gz.sha256)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, checks, build, assemble, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          jq -r --arg version "$version" '.entries[] | select(.version == $version) | .notes[] | "- " + .' release/release.json > notes.md
+          [ -s notes.md ] || { echo "release.json has no notes for $version" >&2; exit 1; }
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Stampede $version" --notes-file notes.md --latest
