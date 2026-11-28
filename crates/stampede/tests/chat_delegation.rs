@@ -50,7 +50,14 @@ async fn review(agent: &str, target: &str, finding: &str) {
     assert_eq!(fs::read_to_string(server.root.path().join("home/reviewed.txt")).unwrap(), "incorrect value\n");
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
     assert_eq!(next_control(&mut socket, "hello").await["chats"].as_array().unwrap().len(), 1);
-    let child: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{}.json", live["id"].as_str().unwrap()))).unwrap()).unwrap();
+    let record = server.root.path().join(format!("data/chats/{}.json", live["id"].as_str().unwrap()));
+    let child = timeout(Duration::from_secs(10), async {
+        loop {
+            let child: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+            if child["agentSession"].is_string() { break child; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("delegated Chat has no Session");
     assert_eq!(child["agent"], target);
     assert_eq!(child["cwd"], source["cwd"]);
     assert_eq!(child["projectId"], source["projectId"]);
@@ -60,7 +67,7 @@ async fn review(agent: &str, target: &str, finding: &str) {
         let slug: String = home.to_str().unwrap().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
         let directory = home.join(".claude/projects").join(slug);
         fs::create_dir_all(&directory).unwrap();
-        let session = child["agentSession"].as_str().expect("delegated Chat has no Session");
+        let session = child["agentSession"].as_str().unwrap();
         let child_file = directory.join(format!("{session}.jsonl"));
         if !child_file.exists() {
             fs::write(&child_file, format!("{}\n", json!({ "cwd": home, "customTitle": "Child conversation" }))).unwrap();
