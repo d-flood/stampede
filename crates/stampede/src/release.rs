@@ -12,9 +12,8 @@ use tokio::sync::{mpsc, watch};
 const ROOT: &str = "https://github.com/d-flood/stampede/releases";
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// Stand-ins for the production keys: neither decodes, so neither verifies anything.
-const SIGNING: &str = "PLACEHOLDER: the CI signing key's public key";
-const RECOVERY: &str = "PLACEHOLDER: the offline recovery key's public key";
+const SIGNING: &str = "RWTRzUMNX+DesLU+TAQ3Dt0xodts02zCvlzXxR/LbAVTLbmuqcNi1j79";
+const RECOVERY: &str = "RWS60z73uLHyJZgTdERLhxG8FxJc4aHjTsfsqGz6pscyYO5LjWa942uU";
 #[cfg(feature = "gate")]
 const GATE: &[&str] = &[
     "RWQqOP3soCyUEhGrWJXCnBdwjT1yj4UHWSNMwdax8ewTLKRxDfYo0ZWX",
