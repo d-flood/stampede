@@ -615,7 +615,7 @@ pub async fn edit_draft(
     change_review(&state, &id, number, async |dir, review| {
         let at = review.drafts.iter().position(|draft| draft.id == draft_id).ok_or_else(|| (StatusCode::NOT_FOUND, format!("No Draft comment {draft_id}")))?;
         let mut edited = review.drafts[at].clone();
-        // Any edit David makes, even an empty one, accepts a Suggested draft.
+        // Any edit the user makes, even an empty one, accepts a Suggested draft.
         edited.suggested = None;
         if let Some(body) = edit.body {
             edited.body = written(body)?;

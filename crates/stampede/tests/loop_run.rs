@@ -405,7 +405,7 @@ async fn selecting_another_agent_for_a_returned_ticket_keeps_its_worktree() {
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
     let first = lp.claim(1);
-    lp.record(json!({ "kind": "run.paused", "reason": "david" })).await.unwrap();
+    lp.record(json!({ "kind": "run.paused", "reason": "user" })).await.unwrap();
     lp.close(1).await;
     lp.record(json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Codex Done" })).await.unwrap();
     lp.record(json!({ "kind": "run.resumed" })).await.unwrap();
@@ -714,8 +714,9 @@ async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_sl
     assert_eq!(lp.record(json!({ "kind": "run.resumed" })).await, Err("work's Run is not paused".to_owned()));
     lp.record(pause.clone()).await.unwrap();
     assert_eq!(lp.record(pause).await, Err("work's Run is already paused".to_owned()));
-    let paused = |message: &Value| message["type"] == "epic.changed" && message["epic"]["run"]["paused"] == json!({ "reason": "david" });
+    let paused = |message: &Value| message["type"] == "epic.changed" && message["epic"]["run"]["paused"] == json!({ "reason": "user" });
     lp.message(paused).await;
+    assert_eq!(lp.entries("run.paused")[0]["reason"], "user");
 
     lp.chat_status(1, "done").await;
     lp.complete(1);
@@ -783,7 +784,7 @@ async fn closing_a_loop_chat_gives_back_its_ticket_once_after_its_agent_stops_fo
         lp.chat_status(1, "done").await;
         let session = lp.chat_record(&lp.chat_of(1)).unwrap()["agentSession"].clone();
         let agent = if rig == "Done" { "claude-code" } else { "codex" };
-        lp.record(json!({ "kind": "run.paused", "reason": "david" })).await.unwrap();
+        lp.record(json!({ "kind": "run.paused", "reason": "user" })).await.unwrap();
 
         let released = lp.close(1).await;
         assert_eq!(released["keep"], json!({ "worktree": lp.worktree("1"), "agent": agent, "session": session }), "{rig}");
@@ -1100,7 +1101,7 @@ async fn usage_from_a_ticket_rig_pauses_a_run_with_another_default_agent() {
 
 #[tokio::test]
 async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() {
-    for action in [json!({ "kind": "run.paused", "reason": "david" }), json!({ "kind": "run.stopped" })] {
+    for action in [json!({ "kind": "run.paused", "reason": "user" }), json!({ "kind": "run.stopped" })] {
         let fixture = UsageFixture::new("limit", None);
         let mut lp = Loop::with_rigs("uc", &[(1, "")], &fixture.rigs).await;
         lp.run("Usage", 1).await;
@@ -1377,7 +1378,7 @@ async fn paused_and_archived_runs_leave_rebooted_chats_interrupted() {
             let mut lp = Loop::with_env("lx", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
             lp.run(rig, 1).await;
             interruptible(&mut lp, gates.path()).await;
-            let event = if action == "run.paused" { json!({ "kind": action, "reason": "david" }) } else { json!({ "kind": action }) };
+            let event = if action == "run.paused" { json!({ "kind": action, "reason": "user" }) } else { json!({ "kind": action }) };
             lp.record(event).await.unwrap();
             lp.server.stop().await;
             reboot(&lp.root);
@@ -1401,7 +1402,7 @@ async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
             interruptible(&mut lp, gates.path()).await;
             let chat = lp.chat_of(1);
             let gate = if restored {
-                lp.record(json!({ "kind": "run.paused", "reason": "david" })).await.unwrap();
+                lp.record(json!({ "kind": "run.paused", "reason": "user" })).await.unwrap();
                 lp.server.stop().await;
                 reboot(&lp.root);
                 lp.restart().await;
@@ -1447,7 +1448,7 @@ async fn stopped_runs_released_claims_and_resolvers_never_receive_recovery_input
                 "released" => {
                     append_event(&lp, json!({ "kind": "claim.released", "ticket": 1,
                         "keep": { "worktree": lp.claim(1)["worktree"], "agent": record["agent"], "session": record["agentSession"] } }));
-                    append_event(&lp, json!({ "kind": "start.failed", "ticket": 1, "reason": "Keep the released Ticket for David" }));
+                    append_event(&lp, json!({ "kind": "start.failed", "ticket": 1, "reason": "Keep the released Ticket for the user" }));
                 }
                 _ => {
                     append_event(&lp, json!({ "kind": "ticket.completed", "ticket": 1, "commit": "missing-commit" }));

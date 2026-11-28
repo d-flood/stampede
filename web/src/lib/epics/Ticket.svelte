@@ -27,7 +27,7 @@
 	let { epic, ticket, onedit, open, chat, device, onchat, onselect }: Props = $props();
 
 	const phone = $derived(form() === 'phone');
-	const authors = { agent: 'Agent', david: 'David', stampede: 'Stampede' };
+	const authors = { agent: 'Agent', user: 'You', stampede: 'Stampede' };
 	const others = $derived(epic.tickets.filter((other) => other.number !== ticket.number));
 	const blockedBy = $derived(others.filter((other) => ticket.blockers.includes(other.number)));
 	const blocks = $derived(others.filter((other) => other.blockers.includes(ticket.number)));
@@ -78,7 +78,7 @@
 		event.preventDefault();
 		if (adding || !draft.trim()) return;
 		adding = true;
-		unsaved = await record(epic.slug, { kind: 'note.added', ticket: ticket.number, author: 'david', text: draft.trim() });
+		unsaved = await record(epic.slug, { kind: 'note.added', ticket: ticket.number, author: 'user', text: draft.trim() });
 		adding = false;
 		if (!unsaved) draft = '';
 	}

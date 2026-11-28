@@ -94,7 +94,7 @@ async function epicTab(page: Page, slug: string, ...tickets: [string, string, ..
 	execFileSync('git', ['-C', root, 'init', '-q']);
 	const cli = (stdin: string, ...args: string[]) =>
 		execFileSync(stampede, [...args, '--data-dir', `${process.env.STAMPEDE_E2E_ROOT}/data`], { cwd: root, input: stdin });
-	cli('# Plan\n\nEdited from the Epic tab.\n', 'epic', 'add', slug, '--title', 'Edited by David', '--brief', '-');
+	cli('# Plan\n\nEdited from the Epic tab.\n', 'epic', 'add', slug, '--title', 'Edited by the user', '--brief', '-');
 	for (const [index, [title, body, ...blockedBy]] of tickets.entries()) {
 		const blockers = blockedBy.length ? ['--blocked-by', blockedBy.join(',')] : [];
 		cli(body, 'ticket', 'add', slug, String(index + 1), '--title', title, ...blockers, '--body', '-');
@@ -169,7 +169,7 @@ test('Ticket tags and rigs can be chosen independently and persist on desktop an
 	await showFiles(await showSidebar(page));
 });
 
-test('a Ticket body and David’s Note, edited in the Epic tab, persist across a reload', { tag: '@desktop' }, async ({ page }) => {
+test('a Ticket body and the user’s Note, edited in the Epic tab, persist across a reload', { tag: '@desktop' }, async ({ page }) => {
 	const slug = 'edits';
 	const panel = await epicTab(page, slug, ['The store', 'Build the store.\n'], ['The tab', 'Show the tab.\n', '1']);
 	await openTicket(panel, false, 2);
@@ -185,11 +185,11 @@ test('a Ticket body and David’s Note, edited in the Epic tab, persist across a
 	await expect(body).toHaveText('Show the tab, edited as Markdown.');
 
 	const note = panel.getByRole('textbox', { name: 'Add a Note' });
-	await note.fill('Decided by David.');
+	await note.fill('Decided by the user.');
 	await note.press('Enter');
 	const notes = panel.getByRole('region', { name: 'Notes' });
-	await expect(notes).toContainText('David · ');
-	await expect(notes).toContainText('Decided by David.');
+	await expect(notes).toContainText('You · ');
+	await expect(notes).toContainText('Decided by the user.');
 	await expect(note).toHaveValue('');
 
 	await expect.poll(() => page.evaluate(async (slug) => {
@@ -201,17 +201,17 @@ test('a Ticket body and David’s Note, edited in the Epic tab, persist across a
 	await page.reload();
 	await openTicket(panel, false, 2);
 	await expect(body).toHaveText('Show the tab, edited as Markdown.');
-	await expect(notes).toContainText('Decided by David.');
-	await expect(notes).toContainText('David · ');
+	await expect(notes).toContainText('Decided by the user.');
+	await expect(notes).toContainText('You · ');
 	const log = readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/data/epics/${slug}.jsonl`, 'utf8').trim().split('\n').slice(-2);
 	expect(log.map((line) => ({ ...JSON.parse(line), at: 0 }))).toEqual([
 		{ at: 0, kind: 'ticket.body.set', ticket: 2, body: 'Show the tab, edited as Markdown.' },
-		{ at: 0, kind: 'note.added', ticket: 2, author: 'david', text: 'Decided by David.' }
+		{ at: 0, kind: 'note.added', ticket: 2, author: 'user', text: 'Decided by the user.' }
 	]);
 	await showFiles(await showSidebar(page));
 });
 
-test('David changes Blockers, adds a Ticket, edits the Brief and Setup Command, and archives the Epic', async ({ page }, { project }) => {
+test('The user changes Blockers, adds a Ticket, edits the Brief and Setup Command, and archives the Epic', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
 	const slug = `plans-${project.name}`;
 	const panel = await epicTab(page, slug, ['The store', 'Build the store.\n'], ['The tab', 'Show the tab.\n', '1']);
@@ -260,9 +260,9 @@ test('David changes Blockers, adds a Ticket, edits the Brief and Setup Command, 
 	const editor = panel.getByRole('textbox', { name: 'Brief' });
 	await editor.click();
 	await page.keyboard.press('ControlOrMeta+End');
-	await page.keyboard.type('\nRevised by David.');
+	await page.keyboard.type('\nRevised by the user.');
 	await panel.getByRole('button', { name: 'Save', exact: true }).click();
-	await expect(phone ? panel : brief).toContainText('Revised by David.');
+	await expect(phone ? panel : brief).toContainText('Revised by the user.');
 	if (phone) await back.click();
 
 	await panel.getByRole('button', { name: 'Archive Epic' }).click();

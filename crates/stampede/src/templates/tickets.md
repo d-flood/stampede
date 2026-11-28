@@ -19,7 +19,7 @@ Look for prefactoring that makes the change easy: "Make the change easy, then ma
 
 Give each Ticket its Blockers; a Ticket with none can be taken immediately.
 
-Give each Ticket zero or more of these tags, independently: `routine` (a clear contract and predictable implementation), `judgment` (requires autonomous decisions during implementation), and `frontend-design` (includes visual or interaction design). Tags may overlap; leave them empty when none apply. For `judgment`, name the open decisions and their constraints in the Contract. Tags describe the work; David chooses its Rig.
+Give each Ticket zero or more of these tags, independently: `routine` (a clear contract and predictable implementation), `judgment` (requires autonomous decisions during implementation), and `frontend-design` (includes visual or interaction design). Tags may overlap; leave them empty when none apply. For `judgment`, name the open decisions and their constraints in the Contract. Tags describe the work; the user chooses its Rig.
 
 When the Brief has user stories, **every story is covered by exactly one Ticket**: the one that makes it true end to end. Check coverage both ways: every story in the Brief appears on some Ticket, and every story cited on a Ticket exists in the Brief. Report any story you could not place and why, rather than dropping it or splitting it so that no single Ticket delivers it.
 

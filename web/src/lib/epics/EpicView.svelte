@@ -89,7 +89,7 @@
 		const kept = tickets.filter((ticket) => ticket.worktree && ticket.attention && resolved(ticket.status));
 		return [...(epic.kept ? [epic.kept] : []), ...kept.map((ticket) => `${epic.slug}/${ticket.number}: ${ticket.attention}`)];
 	});
-	const authors = { agent: 'Agent', david: 'David', stampede: 'Stampede' };
+	const authors = { agent: 'Agent', user: 'You', stampede: 'Stampede' };
 	const working = $derived(tickets.filter((ticket) => ticket.status === 'in-progress'));
 	const named = (name?: string) => choices.some((choice) => choice.name === name);
 	const reviewers = $derived(epic?.run ? (epic.run.reviewers ?? []) : open.reviewers.filter(named));
@@ -385,7 +385,7 @@
 		{#if live?.paused}
 			<IconButton label="Resume" onclick={() => run({ kind: 'run.resumed' })}><Play /></IconButton>
 		{:else}
-			<IconButton label="Pause" onclick={() => run({ kind: 'run.paused', reason: 'david' })}><Pause /></IconButton>
+			<IconButton label="Pause" onclick={() => run({ kind: 'run.paused', reason: 'user' })}><Pause /></IconButton>
 		{/if}
 	{/snippet}
 	{#snippet stop()}
@@ -410,7 +410,7 @@
 				{#if live.paused}
 					<IconButton label="Resume" onclick={() => run({ kind: 'run.resumed' })}><Play /></IconButton>
 				{:else}
-					<IconButton label="Pause" onclick={() => run({ kind: 'run.paused', reason: 'david' })}><Pause /></IconButton>
+					<IconButton label="Pause" onclick={() => run({ kind: 'run.paused', reason: 'user' })}><Pause /></IconButton>
 				{/if}
 				<IconButton label="Stop" onclick={stopRun}><Stop /></IconButton>
 				<IconButton label="Run settings" aria-expanded={open.showRun} onclick={() => (open.showRun = !open.showRun)}><SlidersHorizontal /></IconButton>

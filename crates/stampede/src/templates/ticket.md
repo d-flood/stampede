@@ -19,6 +19,6 @@ You hold one Ticket of an Epic, named with its reference, such as chat-ui/4, at 
 - A decision the Ticket left open: take the option the Brief and the rest of the Epic imply, record it as a `note`, and continue. Name the alternative you rejected.
 - A stale pointer is a wrong hint, not a stop. Find the real code and carry on.
 - A test failure you inherited is not your Ticket. Show it failing at the base commit, Note it, and still complete. When an acceptance command is wrong as written, such as a missing script or the wrong package, run the real one and Note the correction.
-- Ask David only when finishing the Contract needs a decision that changes what ships and nothing in the Brief points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; he answers in this Chat. Then carry on with his answer.
-- A turn that ends without a Verdict leaves the Ticket in progress, waiting for David. Don't end one without a Verdict unless you are waiting on his answer.
+- Ask the user only when finishing the Contract needs a decision that changes what ships and nothing in the Brief points either way. Ask with your question tool if you have one, otherwise in plain text, ending your turn; they answer in this Chat. Then carry on with their answer.
+- A turn that ends without a Verdict leaves the Ticket in progress, waiting for the user. Don't end one without a Verdict unless you are waiting on their answer.
 - Never push, and never merge other branches into this one. Stampede merges the Ticket once it is complete.

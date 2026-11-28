@@ -420,7 +420,7 @@ async fn preview_theme(Path(name): Path<String>) -> Result<Json<Theme>, files::F
 
 async fn record_epic(State(state): State<AppState>, Path(slug): Path<String>, Json(event): Json<Event>) -> Result<StatusCode, files::Failure> {
     let editable = match &event {
-        Event::NoteAdded { author, .. } => *author == Author::David,
+        Event::NoteAdded { author, .. } => *author == Author::User,
         Event::BriefSet { .. }
         | Event::SetupSet { .. }
         | Event::TicketAdded { .. }
@@ -432,13 +432,13 @@ async fn record_epic(State(state): State<AppState>, Path(slug): Path<String>, Js
         | Event::Archived
         | Event::RunStarted { .. }
         | Event::RunChanged { .. }
-        | Event::RunPaused { pause: Pause::David }
+        | Event::RunPaused { pause: Pause::User }
         | Event::RunResumed
         | Event::RunStopped => true,
         _ => false,
     };
     if !editable {
-        return Err((StatusCode::FORBIDDEN, "a Device records only David's edits; Epics come from the CLI".to_owned()));
+        return Err((StatusCode::FORBIDDEN, "a Device records only the user's edits; Epics come from the CLI".to_owned()));
     }
     let named: Vec<&String> = match &event {
         Event::RunStarted { rig, reviewers, remediator, .. } => [rig].into_iter().chain(reviewers).chain(remediator).collect(),

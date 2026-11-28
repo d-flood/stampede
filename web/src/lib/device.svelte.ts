@@ -161,7 +161,7 @@ export type FoundSession = Session & { item?: number; matches: number; excerpt?:
 export type TicketStatus = 'not-started' | 'in-progress' | 'merging' | 'merged' | 'skipped';
 export type TicketTag = 'routine' | 'judgment' | 'frontend-design';
 
-export type Note = { author: 'agent' | 'david' | 'stampede'; text: string; at: number };
+export type Note = { author: 'agent' | 'user' | 'stampede'; text: string; at: number };
 
 export type Claim = { chat: string; rig: string; edited?: boolean };
 
@@ -181,7 +181,7 @@ export type Ticket = {
 	releasing?: boolean;
 };
 
-export type Run = { rig: string; parallel: number; reviewers?: string[]; remediator?: string; paused?: { reason: 'david' } | { reason: 'storage'; message: string } | { reason: 'usage'; agent: Agent; window: Reading['window']; resetsAt?: number } };
+export type Run = { rig: string; parallel: number; reviewers?: string[]; remediator?: string; paused?: { reason: 'user' } | { reason: 'storage'; message: string } | { reason: 'usage'; agent: Agent; window: Reading['window']; resetsAt?: number } };
 
 export type Epic = {
 	slug: string;
