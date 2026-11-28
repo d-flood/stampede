@@ -2,7 +2,8 @@ use std::{
     collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -27,21 +28,38 @@ pub struct InstallArgs {
 
 #[derive(clap::Args)]
 pub struct UninstallArgs {
+    #[arg(long, help = "Also remove Stampede data and configuration")]
+    pub purge: bool,
     #[arg(long, hide = true, default_value = "stampede")]
     pub unit_name: String,
 }
 
-struct Installed {
-    port: u16,
-    https_port: u16,
+#[derive(clap::Args)]
+pub struct ServiceArgs {
+    #[arg(long, hide = true, default_value = "stampede")]
+    pub unit_name: String,
+}
+
+pub struct Installed {
+    pub port: u16,
+    pub https_port: u16,
+    pub data_dir: PathBuf,
+    pub config: PathBuf,
+    pub program: PathBuf,
     added_linger: bool,
+}
+
+impl Installed {
+    fn address(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
 }
 
 pub fn install(args: InstallArgs) -> io::Result<()> {
     let user = user()?;
     let path = unit_path(&args.unit_name);
     let lingering = Path::new("/var/lib/systemd/linger").join(&user).exists();
-    let kept_linger = lingering && installed(&path).is_ok_and(|installed| installed.added_linger);
+    let kept_linger = lingering && installed(&args.unit_name).is_ok_and(|installed| installed.added_linger);
     let https = format!("--https={}", args.https_port);
     let target = format!("http://127.0.0.1:{}", args.port);
     let linger = ["loginctl", "enable-linger", &user];
@@ -64,16 +82,17 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&path, unit(&args, added_linger)?)?;
     commands.iter().try_for_each(|command| run(command))?;
-    if !args.local_only {
+    if !args.local_only && available("tailscale") {
         attempt(&serve, &format!("sudo tailscale set --operator={user} && {}", serve.join(" ")));
     }
+    toolkit_report();
     Ok(())
 }
 
 pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
     let path = unit_path(&args.unit_name);
-    let installed = installed(&path)?;
-    if installed.https_port != 0 && serving(&installed)? {
+    let installed = installed(&args.unit_name)?;
+    if installed.https_port != 0 && available("tailscale") && serving(&installed)? {
         run(&["tailscale", "serve", &format!("--https={}", installed.https_port), "off"])?;
     }
     run(&["systemctl", "--user", "disable", "--now", &args.unit_name])?;
@@ -82,7 +101,146 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
     if installed.added_linger {
         run(&["loginctl", "disable-linger", &user()?])?;
     }
+    remove_program(&installed.program)?;
+    if args.purge {
+        remove_dir(&installed.data_dir)?;
+        remove_dir(&crate::home().join(".config/stampede"))?;
+    }
     Ok(())
+}
+
+fn remove_dir(path: &Path) -> io::Result<()> {
+    fs::remove_dir_all(path).or_else(ignore_missing)
+}
+
+fn remove_program(program: &Path) -> io::Result<()> {
+    let directory = crate::home().join(".local/lib/stampede");
+    if !directory.is_dir() || directory.is_symlink() {
+        return Ok(());
+    }
+    let directory = directory.canonicalize()?;
+    let link = crate::home().join(".local/bin/stampede");
+    if let Ok(target) = fs::read_link(&link) {
+        let target = link.parent().unwrap().join(target);
+        if target.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path())
+        {
+            fs::remove_file(link)?;
+        }
+    }
+    if program.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path()) {
+        fs::remove_file(program).or_else(ignore_missing)?;
+        let mut previous = program.as_os_str().to_owned();
+        previous.push(".previous");
+        fs::remove_file(Path::new(&previous)).or_else(ignore_missing)?;
+    }
+    Ok(())
+}
+
+fn ignore_missing(error: io::Error) -> io::Result<()> {
+    if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
+}
+
+pub fn start(args: ServiceArgs) -> io::Result<()> {
+    run(&["systemctl", "--user", "start", &args.unit_name])
+}
+
+pub fn stop(args: ServiceArgs) -> io::Result<()> {
+    run(&["systemctl", "--user", "stop", &args.unit_name])
+}
+
+pub async fn status(args: ServiceArgs) -> io::Result<i32> {
+    let installed = installed(&args.unit_name)?;
+    let running = succeeds(&["systemctl", "--user", "is-active", "--quiet", &args.unit_name]);
+    println!("Service: {}", if running { "running" } else { "stopped" });
+    let address = installed.address();
+    let version = if running {
+        async {
+            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().ok()?;
+            let response = client.get(format!("{address}/api/version")).send().await.ok()?.error_for_status().ok()?;
+            let body: Value = serde_json::from_slice(&response.bytes().await.ok()?).ok()?;
+            Some(body["version"].as_str()?.to_owned())
+        }.await
+    } else {
+        Command::new(&installed.program).arg("--version").output().ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map(|version| version.trim().strip_prefix("stampede ").unwrap_or(version.trim()).to_owned())
+    };
+    println!("Version: {}", version.as_deref().unwrap_or("unavailable"));
+    println!("Local: {address}");
+    if installed.https_port != 0 {
+        if let Some(name) = tailnet_name() {
+            println!("Tailnet: https://{name}:{}", installed.https_port);
+        }
+    }
+    toolkit_report();
+    Ok(if running { 0 } else { 3 })
+}
+
+pub fn open(args: ServiceArgs) -> io::Result<()> {
+    let address = installed(&args.unit_name)?.address();
+    if available("xdg-open") {
+        run(&["xdg-open", &address])
+    } else {
+        println!("{address}");
+        Ok(())
+    }
+}
+
+fn tailnet_name() -> Option<String> {
+    let output = Command::new("tailscale").args(["status", "--json"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let status: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let name = status["Self"]["DNSName"].as_str()?.trim_end_matches('.');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn available(command: &str) -> bool {
+    use nix::unistd::{access, AccessFlags};
+    let executable = |path: &Path| path.is_file() && access(path, AccessFlags::X_OK).is_ok();
+    let path = Path::new(command);
+    if command.contains('/') {
+        executable(path)
+    } else {
+        env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|dir| executable(&dir.join(path))))
+    }
+}
+
+fn succeeds(command: &[&str]) -> bool {
+    Command::new(command[0]).args(&command[1..]).stdin(Stdio::null())
+        .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+}
+
+fn toolkit_report() {
+    if !available("claude") {
+        println!("Optional: install Claude Code with: curl -fsSL https://claude.ai/install.sh | bash");
+    } else {
+        let config = env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| crate::home().join(".claude"));
+        if !config.join(".credentials.json").exists() && !env::var_os("ANTHROPIC_API_KEY").is_some_and(|key| !key.is_empty()) {
+            println!("Log in to Claude Code: run claude, then /login");
+        }
+    }
+    if !available("codex") {
+        println!("Optional: install Codex with: npm install --global --prefix ~/.local @openai/codex");
+    } else if !succeeds(&["codex", "login", "status"]) {
+        println!("Log in to Codex: codex login");
+    }
+    for (name, variable, command) in [("GitHub Copilot", "COPILOT_CLI_PATH", "copilot"), ("Google Antigravity", "AGY_CLI_PATH", "agy")] {
+        if !available(&env::var(variable).unwrap_or_else(|_| command.to_owned())) {
+            println!("Missing: {name} ({command})");
+        }
+    }
+    if !available("gh") {
+        println!("Missing: GitHub CLI (gh)");
+    } else if !succeeds(&["gh", "auth", "status"]) {
+        println!("Log in to GitHub CLI: gh auth login");
+    }
+    if !available("tailscale") {
+        println!("Optional, for phones and other computers: install Tailscale (https://tailscale.com/download/linux), then rerun stampede install");
+    }
 }
 
 fn unit(args: &InstallArgs, added_linger: bool) -> io::Result<String> {
@@ -93,6 +251,8 @@ fn unit(args: &InstallArgs, added_linger: bool) -> io::Result<String> {
     if let Some(config) = &args.config {
         exec += &format!(" --config {}", argument(&std::path::absolute(config)?.to_string_lossy()));
     }
+    let data_dir = std::path::absolute(args.data_dir.clone().unwrap_or_else(crate::data_dir))?;
+    let config = std::path::absolute(args.config.clone().unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")))?;
     let path = quoted(&format!("PATH={}", env::var("PATH").unwrap_or_default()));
     Ok(format!(
         "[Unit]
@@ -101,6 +261,7 @@ Description=Stampede
 [Service]
 ExecStart={exec}
 Environment={path}
+Environment=STAMPEDE_UNIT={}
 Restart=on-failure
 KillMode=process
 
@@ -111,10 +272,15 @@ WantedBy=default.target
 Port={}
 HttpsPort={}
 AddedLinger={}
+DataDir={}
+Config={}
 ",
+        args.unit_name,
         args.port,
         if args.local_only { 0 } else { args.https_port },
         if added_linger { "yes" } else { "no" },
+        data_dir.display(),
+        config.display(),
     ))
 }
 
@@ -126,8 +292,9 @@ fn argument(value: &str) -> String {
     quoted(&value.replace('$', "$$"))
 }
 
-fn installed(path: &Path) -> io::Result<Installed> {
-    let text = fs::read_to_string(path)
+pub fn installed(name: &str) -> io::Result<Installed> {
+    let path = unit_path(name);
+    let text = fs::read_to_string(&path)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     let fields: HashMap<_, _> = text
         .lines()
@@ -141,7 +308,13 @@ fn installed(path: &Path) -> io::Result<Installed> {
         })
     };
     let port = |key| field(key)?.parse().map_err(io::Error::other);
+    let program = text.lines().find_map(|line| line.strip_prefix("ExecStart="))
+        .and_then(shlex::split).and_then(|parts| parts.into_iter().next())
+        .ok_or_else(|| io::Error::other(format!("cannot read ExecStart in {}", path.display())))?;
     Ok(Installed {
+        program: PathBuf::from(program.replace("%%", "%").replace("$$", "$")),
+        data_dir: fields.get("DataDir").map(PathBuf::from).unwrap_or_else(crate::data_dir),
+        config: fields.get("Config").map(PathBuf::from).unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")),
         port: port("Port")?,
         https_port: port("HttpsPort")?,
         added_linger: field("AddedLinger")? == "yes",
