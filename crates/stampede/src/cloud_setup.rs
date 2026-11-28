@@ -66,7 +66,6 @@ impl Run {
 
 pub struct CloudSetup {
     data_dir: PathBuf,
-    exe: PathBuf,
     run: watch::Sender<Option<Run>>,
     turn: Mutex<()>,
 }
@@ -86,7 +85,7 @@ impl CloudSetup {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { data_dir: data_dir.to_owned(), exe: std::env::current_exe()?, run: watch::Sender::new(run), turn: Mutex::new(()) })
+        Ok(Self { data_dir: data_dir.to_owned(), run: watch::Sender::new(run), turn: Mutex::new(()) })
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Option<Run>> {
@@ -105,7 +104,7 @@ impl CloudSetup {
     /// Writes the script the Terminal runs, so that the line typed there is short and means the same in any shell.
     fn script(&self, run: &Run, root: &str) -> io::Result<PathBuf> {
         let mut script = format!("report() {{ {} cloud-setup-exit \"$1\" --data-dir {}; exit \"$1\"; }}\n",
-            quote(&self.exe.to_string_lossy()), quote(&self.data_dir.to_string_lossy()));
+            quote(&crate::program_path().to_string_lossy()), quote(&self.data_dir.to_string_lossy()));
         // Ctrl-C or closing the Tab would otherwise end the script before it reports.
         script += "trap 'report 129' HUP\ntrap 'report 130' INT\ntrap 'report 143' TERM\n";
         for path in &run.skipped {

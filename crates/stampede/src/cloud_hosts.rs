@@ -407,7 +407,7 @@ impl CloudHosts {
         let home = remote(id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
         let next = format!("{binary}.next");
-        cloud::push(id, &std::env::current_exe().map_err(|error| error.to_string())?, FsPath::new(&next)).await?;
+        cloud::push(id, crate::program_path(), FsPath::new(&next)).await?;
         remote(id, &["chmod", "+x", &next], None).await?;
         remote(id, &["mv", "-f", &next, &binary], None).await?;
         remote(id, &["rm", "-f", &format!("{home}/.local/share/stampede/port")], None).await?;
@@ -492,7 +492,7 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         step("install");
         let home = remote(&id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
-        cloud::push(&id, &std::env::current_exe().map_err(|error| error.to_string())?, FsPath::new(&binary)).await?;
+        cloud::push(&id, crate::program_path(), FsPath::new(&binary)).await?;
         remote(&id, &["chmod", "+x", &binary], None).await?;
         let shared = config::shared(&state.config_path).map_err(|error| error.to_string())?;
         remote(&id, &["sh", "-c", "mkdir -p \"$HOME/.config/stampede\" && cat > \"$HOME/.config/stampede/config.toml\""], Some(shared.as_bytes())).await?;

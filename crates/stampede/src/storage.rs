@@ -54,7 +54,7 @@ fn lease(path: &Path) -> io::Result<Lease> {
 }
 
 fn path_with_stampede(configured: Option<&String>) -> Option<String> {
-    let binary = std::env::current_exe().ok()?;
+    let binary = crate::program_path();
     let inherited = configured.cloned().or_else(|| std::env::var("PATH").ok())?;
     Some(format!("{}:{inherited}", binary.parent()?.display()))
 }
