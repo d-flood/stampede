@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { hardwareLaunchOptions } from './e2e/gpu.ts';
+import { browserLaunchOptions } from './e2e/gpu.ts';
 
 if (!process.env.STAMPEDE_E2E_ROOT || !process.env.STAMPEDE_E2E_BINARY) {
 	throw new Error('Run Playwright through ./check e2e');
@@ -14,7 +14,7 @@ export default defineConfig({
 	fullyParallel: !performance,
 	workers: performance ? 1 : 3,
 	reporter: [['dot'], ['json', { outputFile: performance ? '../target/check/e2e-perf-results.json' : '../target/check/e2e-results.json' }]],
-	use: { launchOptions: hardwareLaunchOptions, reducedMotion: 'reduce' },
+	use: { launchOptions: browserLaunchOptions, reducedMotion: 'reduce' },
 	projects: performance ? [
 		{ name: 'desktop-perf', testMatch: 'perf.spec.ts', use: desktop }
 	] : [
