@@ -6,6 +6,11 @@ package = "@typescript/typescript-linux-x64"
 url = "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"
 sha256 = "7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3"
 
+[typescript.linux-arm64]
+package = "@typescript/typescript-linux-arm64"
+url = "https://registry.npmjs.org/@typescript/typescript-linux-arm64/-/typescript-linux-arm64-7.0.2.tgz"
+sha256 = "c83d931ac9dd7549cde6e71246aa9d6a9812843023df3e277fe3b5dcf41dd0ea"
+
 [node]
 version = "24.22.0"
 
@@ -13,6 +18,11 @@ version = "24.22.0"
 url = "https://nodejs.org/dist/v{version}/node-v{version}-linux-x64.tar.gz"
 checksums = "https://nodejs.org/dist/v{version}/SHASUMS256.txt"
 sha256 = "28ea0a438de9a13bd7891fd758eee6c7819ee8af5442dfd8d45bd65e56d4228c"
+
+[node.linux-arm64]
+url = "https://nodejs.org/dist/v{version}/node-v{version}-linux-arm64.tar.gz"
+checksums = "https://nodejs.org/dist/v{version}/SHASUMS256.txt"
+sha256 = "b7e7991d5407815adfa74a2a9cd4db683552c8ce32ff4a295c22e972849c3f5d"
 
 [ty]
 version = "0.0.88"
@@ -22,6 +32,11 @@ url = "https://github.com/astral-sh/ty/releases/download/{version}/ty-x86_64-unk
 checksums = "https://github.com/astral-sh/ty/releases/download/{version}/ty-x86_64-unknown-linux-gnu.tar.gz.sha256"
 sha256 = "acbfa2b23e93d75eb47a2b764c2ad80621d9b6385f1aa5213cef05d734c3ad65"
 
+[ty.linux-arm64]
+url = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-unknown-linux-gnu.tar.gz"
+checksums = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-unknown-linux-gnu.tar.gz.sha256"
+sha256 = "22de1540df66b99796686a435ff4370785388649d8d5a389e30e05a2c023531d"
+
 [ruff]
 version = "0.17.4"
 
@@ -29,3 +44,8 @@ version = "0.17.4"
 url = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-x86_64-unknown-linux-gnu.tar.gz"
 checksums = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-x86_64-unknown-linux-gnu.tar.gz.sha256"
 sha256 = "3ab2b34aeacdbc1ea5c529cdbda3e05792633d587228123fd09f3b5a0facb27a"
+
+[ruff.linux-arm64]
+url = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-unknown-linux-gnu.tar.gz"
+checksums = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-unknown-linux-gnu.tar.gz.sha256"
+sha256 = "b939676db4532f748dc38c41361a29260f18b3e24a787d46d9278e449c25c2cf"
