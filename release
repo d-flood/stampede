@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+CHANGESETS = ROOT / ".changeset"
+CHANGELOG = ROOT / "CHANGELOG.md"
+MANIFEST = ROOT / "crates/stampede/Cargo.toml"
+LOCKFILE = ROOT / "Cargo.lock"
+PACKAGE = ROOT / "web/package.json"
+BUMPS = ("patch", "minor")
+VERSION_FILES = (
+    (MANIFEST, r'(?m)^(version = ")([^"]+)(")'),
+    (LOCKFILE, r'(\[\[package\]\]\nname = "stampede"\nversion = ")([^"]+)(")'),
+    (PACKAGE, r'(?m)^(\s*"version":\s*")([^"]+)(")'),
+)
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def changeset(path):
+    match = re.fullmatch(r"---\s*\nbump:\s*(\S+)\s*\n---\s*\n(.*)", path.read_text(), re.DOTALL)
+    if not match:
+        raise ValueError(f"{path.name}: expected front matter with bump, then a note")
+    bump, note = match[1], " ".join(match[2].split())
+    if bump not in BUMPS:
+        raise ValueError(f"{path.name}: bump must be patch or minor, not {bump}")
+    if not note:
+        raise ValueError(f"{path.name}: note is empty")
+    return bump, note
+
+
+def entries():
+    if not CHANGELOG.exists():
+        return []
+    result = []
+    for line in CHANGELOG.read_text().splitlines():
+        if line.startswith("## "):
+            result.append(dict(version=line[3:].strip(), notes=[]))
+        elif line.startswith("- ") and result:
+            result[-1]["notes"].append(line[2:].strip())
+    return result
+
+
+def next_version(current, bump):
+    major, minor, patch = map(int, current.split("."))
+    return f"{major}.{minor + 1}.0" if bump == "minor" else f"{major}.{minor}.{patch + 1}"
+
+
+def release():
+    if git("symbolic-ref", "--short", "HEAD") != "main":
+        raise ValueError("run on main")
+    paths = sorted(CHANGESETS.glob("*.md"))
+    if not paths:
+        raise ValueError("no pending changesets")
+    written = [CHANGELOG, *(path for path, _ in VERSION_FILES), *paths]
+    dirty = git("status", "--porcelain", "--", *written)
+    if dirty:
+        raise ValueError(f"commit or discard these first:\n{dirty}")
+    pending = [changeset(path) for path in paths]
+    current = re.search(VERSION_FILES[0][1], MANIFEST.read_text())[2]
+    version = next_version(current, "minor" if any(bump == "minor" for bump, _ in pending) else "patch")
+    tag = f"v{version}"
+    if git("tag", "--list", tag):
+        raise ValueError(f"tag {tag} already exists")
+    updates = {}
+    for path, pattern in VERSION_FILES:
+        text, count = re.subn(pattern, rf"\g<1>{version}\g<3>", path.read_text(), count=1)
+        if count != 1:
+            raise ValueError(f"no stampede version in {path.relative_to(ROOT)}")
+        updates[path] = text
+    section = f"## {version}\n\n" + "".join(f"- {note}\n" for _, note in pending)
+    previous = CHANGELOG.read_text() if CHANGELOG.exists() else ""
+    updates[CHANGELOG] = section + ("\n" + previous if previous else "")
+
+    for path, text in updates.items():
+        path.write_text(text)
+    for path in paths:
+        path.unlink()
+    git("add", "--", CHANGELOG)
+    git("commit", "-m", f"Release {version}", "--", *written)
+    git("tag", "-a", tag, "-m", f"Release {version}")
+    print(f"Released {version}. Publish with:\n  git push origin main {tag}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fold pending changesets into the version and changelog, commit, and tag main.")
+    parser.add_argument("--entries", action="store_true", help="print the changelog as JSON and change nothing")
+    if parser.parse_args().entries:
+        print(json.dumps(entries(), indent=2))
+    else:
+        release()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        message = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else error
+        print(f"release: {message or 'interrupted'}", file=sys.stderr)
+        sys.exit(1)
