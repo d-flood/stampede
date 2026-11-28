@@ -92,6 +92,10 @@ def main(args):
             if option(flags, '-s') != name or '--stdin' not in flags or '--no-port-forward' not in flags:
                 fail(f'fake sprite: unsupported exec flags {flags}')
             command = args[args.index('--') + 1:]
+            arch = base / 'sprite-arch'
+            if command == ['uname', '-m'] and arch.exists():
+                print(arch.read_text())
+                return
             os.chdir(home / option(flags, '--dir', '.'))
             os.execvpe(command[0], command, environment(home, option(flags, '--env', '')))
         case 'file' if args[:5] == ['file', 'push', '-p', '-s', name] and len(args) == 7:

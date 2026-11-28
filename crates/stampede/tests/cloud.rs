@@ -723,3 +723,77 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
     assert_eq!(delete(&stray, false).await.unwrap().status(), 204);
     assert_eq!(list().await, json!([]));
 }
+
+#[tokio::test]
+async fn a_cloud_host_of_another_architecture_gets_the_verified_release_for_it() {
+    use crate::common::{control, next_control};
+    use axum::{Router, http::{StatusCode, Uri}};
+    use sha2::{Digest, Sha256};
+    use std::{collections::HashMap, io::Cursor, sync::{Arc, Mutex}};
+    use tokio_tungstenite::connect_async;
+
+    let sign = |bytes: &[u8]| {
+        let key = minisign::SecretKeyBox::from_string(include_str!("../keys/gate.key")).unwrap().into_unencrypted_secret_key().unwrap();
+        minisign::sign(None, &key, Cursor::new(bytes), None, None).unwrap().into_string().into_bytes()
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let arch = if env::consts::ARCH == "x86_64" { "aarch64" } else { "x86_64" };
+    let program = format!("#!/bin/sh\n# The {arch} Release\nexec {} \"$@\"\n", env!("CARGO_BIN_EXE_stampede"));
+    let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_mode(0o755);
+    archive.append_data(&mut header, "stampede", program.as_bytes()).unwrap();
+    let archive = archive.into_inner().unwrap().finish().unwrap();
+    let sha256: String = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
+    let manifest = |version: &str| {
+        let manifest = json!({ "version": version, "holders": { "terminal": 1, "chat": 1 }, "entries": [], "artifacts": { format!("{arch}-linux"): { "sha256": sha256 } } });
+        serde_json::to_vec(&manifest).unwrap()
+    };
+    let release = format!("/releases/download/v{version}");
+    let name = format!("stampede-{arch}-linux.tar.gz");
+    let serve = |manifest: Vec<u8>, archive_signature: Vec<u8>| HashMap::from([
+        (format!("{release}/release.json.minisig"), sign(&manifest)),
+        (format!("{release}/release.json"), manifest),
+        (format!("{release}/{name}"), archive.clone()),
+        (format!("{release}/{name}.minisig"), archive_signature),
+    ]);
+    let files = Arc::new(Mutex::new(serve(manifest(version), sign(b"another archive"))));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}/releases", listener.local_addr().unwrap());
+    let served = Arc::clone(&files);
+    let app = Router::new().fallback(async move |uri: Uri| {
+        served.lock().unwrap().get(uri.path()).map_or((StatusCode::NOT_FOUND, Vec::new()), |file| (StatusCode::OK, file.clone()))
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let server = Server::with_env("cloud-release-", "", vec![("STAMPEDE_RELEASES_URL", root.into())]).await;
+    let root = server.root.path().to_owned();
+    fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
+    fs::write(root.join("sprite-arch"), arch).unwrap();
+    let repo = init(&root, "repo");
+    fs::create_dir(repo.join(".stampede")).unwrap();
+    fs::write(repo.join(".stampede/cloud-setup.toml"), "run = \"true\"\n").unwrap();
+    git(&repo, &["add", ".stampede"]);
+    git(&repo, &["commit", "-m", "Cloud Setup"]);
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({"type":"project.open","path":repo})).await;
+    let parent = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
+    let create = |branch: &str| {
+        let request = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/projects/{parent}/worktrees", server.port))
+            .header("content-type", "application/json").body(json!({"cloud":"sprite","branch":branch,"from":"HEAD"}).to_string());
+        async move { serde_json::from_str::<Value>(request.send().await.unwrap().text().await.unwrap().lines().last().unwrap()).unwrap() }
+    };
+
+    let refused = format!("Cannot get Stampede {version} for {arch}: {name} is not signed by a trusted key");
+    assert_eq!(create("bad-signature").await, json!({ "error": refused }));
+    *files.lock().unwrap() = serve(manifest("9.9.9"), sign(&archive));
+    assert_eq!(create("other-version").await, json!({ "error": format!("Cannot get Stampede {version} for {arch}: release.json is for 9.9.9") }));
+    assert!(!root.join("sprites").read_dir().unwrap().any(|_| true), "a refused Cloud Host was kept");
+
+    *files.lock().unwrap() = serve(manifest(version), sign(&archive));
+    let created = create("verified").await;
+    let host = created["host"].as_str().unwrap_or_else(|| panic!("{created}"));
+    assert_eq!(fs::read_to_string(root.join("sprites").join(host).join("home/.local/bin/stampede")).unwrap(), program);
+    setup_reaches(&mut socket, &created["projectId"], "ready").await;
+}

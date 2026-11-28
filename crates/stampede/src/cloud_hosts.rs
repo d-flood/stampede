@@ -46,6 +46,8 @@ pub struct CloudHosts {
     held: watch::Sender<HashMap<String, usize>>,
     failures: watch::Sender<HashMap<String, Option<String>>>,
     client: reqwest::Client,
+    /// Release programs for Cloud Hosts of other architectures.
+    programs: PathBuf,
 }
 
 /// Counts one connection to a Cloud Host until it drops.
@@ -85,6 +87,8 @@ impl CloudHosts {
             }
             Err(error) => return Err(error),
         };
+        let programs = data_dir.join("cloud-programs");
+        crate::release::prune(&programs);
         let file = data_dir.join("cloud-hosts.json");
         let records = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -94,6 +98,7 @@ impl CloudHosts {
         Ok(Self {
             home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
             client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?,
+            programs,
         })
     }
 
@@ -401,13 +406,28 @@ impl CloudHosts {
         let forward = cloud::forward(id, remote_port).await?;
         Ok(held.insert(forward).port)
     }
+    /// The program Cloud Host `id` runs: this one, or this Release built for its architecture.
+    async fn program(&self, id: &str) -> Result<PathBuf, String> {
+        if !crate::release::released() {
+            return Ok(crate::program_path().to_owned());
+        }
+        let arch = remote(id, &["uname", "-m"], None).await?;
+        if arch == std::env::consts::ARCH {
+            return Ok(crate::program_path().to_owned());
+        }
+        if !["x86_64", "aarch64"].contains(&arch.as_str()) {
+            return Err(format!("Cloud Hosts on {arch} are not supported"));
+        }
+        crate::release::program(&self.programs, &arch).await
+    }
+
     pub async fn replace_build(&self, id: &str) -> Result<(), String> {
         let reach = self.reach(id);
         let mut forward = reach.forward.lock().await;
         let home = remote(id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
         let next = format!("{binary}.next");
-        cloud::push(id, crate::program_path(), FsPath::new(&next)).await?;
+        cloud::push(id, &self.program(id).await?, FsPath::new(&next)).await?;
         remote(id, &["chmod", "+x", &next], None).await?;
         remote(id, &["mv", "-f", &next, &binary], None).await?;
         remote(id, &["rm", "-f", &format!("{home}/.local/share/stampede/port")], None).await?;
@@ -492,7 +512,7 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         step("install");
         let home = remote(&id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
-        cloud::push(&id, crate::program_path(), FsPath::new(&binary)).await?;
+        cloud::push(&id, &state.cloud_hosts.program(&id).await?, FsPath::new(&binary)).await?;
         remote(&id, &["chmod", "+x", &binary], None).await?;
         let shared = config::shared(&state.config_path).map_err(|error| error.to_string())?;
         remote(&id, &["sh", "-c", "mkdir -p \"$HOME/.config/stampede\" && cat > \"$HOME/.config/stampede/config.toml\""], Some(shared.as_bytes())).await?;
