@@ -61,12 +61,15 @@ impl Push {
             Ok(pem) => ES256KeyPair::from_pem(&pem).map_err(io::Error::other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let key = ES256KeyPair::generate();
+                let tmp = path.with_extension("pem.tmp");
                 fs::OpenOptions::new()
                     .write(true)
-                    .create_new(true)
+                    .create(true)
+                    .truncate(true)
                     .mode(0o600)
-                    .open(&path)?
+                    .open(&tmp)?
                     .write_all(key.to_pem().map_err(io::Error::other)?.as_bytes())?;
+                fs::rename(tmp, &path)?;
                 key
             }
             Err(error) => return Err(error),
