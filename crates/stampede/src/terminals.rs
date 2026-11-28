@@ -566,7 +566,8 @@ async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHal
         None => None,
     };
     match hello {
-        Some(Message::Hello(hello)) if hello.protocol <= protocol::VERSION => {
+        Some(Message::Hello(hello)) if (protocol::OLDEST..=protocol::VERSION).contains(&hello.protocol) => {
+            holder::SPOKEN.insert(holder::socket_path(data_dir, id), hello.protocol);
             let initial = if hello.protocol >= 6 {
                 loop {
                     let frame = frames.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
@@ -580,8 +581,9 @@ async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHal
         Some(Message::Hello(hello)) => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "holder {id} speaks protocol {}, newer than {}; leaving it running",
+                "holder {id} speaks protocol {}, outside {}..={}; leaving it running",
                 hello.protocol,
+                protocol::OLDEST,
                 protocol::VERSION
             ),
         )),

@@ -133,6 +133,8 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .env_remove("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING")
         .env("STAMPEDE_TEST_ROOT", root)
         .env("STAMPEDE_TEST_OWNER", format!("{pid}:{started}"))
+        // Tests run gate builds, which check for Releases; refuse those checks unless a test serves Releases.
+        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/")
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .kill_on_drop(true)

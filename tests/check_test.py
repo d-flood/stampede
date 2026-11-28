@@ -99,7 +99,7 @@ if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
         result = self.run_check()
         self.assertTrue(self.calls("pnpm -C web check"))
         self.assertTrue(self.calls("cargo test --workspace --no-run"))
-        self.assertFalse(self.calls("cargo build"))
+        self.assertEqual(len(self.calls("cargo build")), 1)
         self.assertFalse(self.calls("--ignored"))
         self.assertFalse(self.calls("--release"))
         browser = json.loads((self.root / "browser-runs.jsonl").read_text())

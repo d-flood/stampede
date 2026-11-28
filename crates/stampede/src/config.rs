@@ -42,6 +42,7 @@ struct Settings {
     r#loop: Loop,
     storage: Storage,
     auto_fetch: bool,
+    update_check: bool,
     #[serde(deserialize_with = "addresses")]
     addresses: Vec<Address>,
 }
@@ -69,6 +70,7 @@ impl Default for Settings {
             r#loop: Loop::default(),
             storage: Storage::default(),
             auto_fetch: true,
+            update_check: true,
             addresses: Vec::new(),
         }
     }
@@ -339,6 +341,7 @@ pub struct Config {
     pub pause_at: f64,
     pub storage: Storage,
     pub auto_fetch: bool,
+    pub update_check: bool,
     pub addresses: Vec<Address>,
 }
 
@@ -365,6 +368,7 @@ impl Default for Config {
             pause_at: Loop::default().pause_at,
             storage: Storage::default(),
             auto_fetch: Settings::default().auto_fetch,
+            update_check: Settings::default().update_check,
             addresses: Vec::new(),
         }
     }
@@ -441,6 +445,7 @@ impl Config {
             r#loop,
             storage,
             auto_fetch,
+            update_check,
             addresses,
         } = toml::from_str(text)?;
         Ok(Self {
@@ -464,6 +469,7 @@ impl Config {
             pause_at: r#loop.pause_at,
             storage,
             auto_fetch,
+            update_check,
             addresses,
         })
     }

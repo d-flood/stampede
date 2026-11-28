@@ -17,6 +17,7 @@ use crate::{
     config::Config,
     git::{self, Git},
     projects::{List, Project},
+    release,
 };
 
 const EVERY: Duration = Duration::from_secs(30 * 60);
@@ -43,26 +44,35 @@ pub struct Trunk {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Update {
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Update {
+    Source(Source),
+    Release(release::Available),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Source {
     behind: u32,
     subjects: Vec<String>,
     pulled: bool,
     head: String,
 }
 
-/// Fetches every open repository once a Device connects and every EVERY while one stays connected, when settings
-/// allow, and reads origin again as git changes each Project.
+/// Fetches every open repository, and on a Release build checks for a newer Release, once a Device connects and every
+/// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project.
 pub fn spawn(
     mut projects: watch::Receiver<List>,
     config: watch::Receiver<Arc<Config>>,
     mut devices: watch::Receiver<usize>,
     git: Git,
+    cloud: bool,
 ) -> watch::Receiver<Origin> {
     let (sender, receiver) = watch::channel(Origin::default());
     tokio::spawn(async move {
         let mut changes = git.subscribe();
         let (mut due, mut settled) = (Instant::now(), None);
         let (mut all, mut stale) = (true, HashSet::new());
+        let mut newer = None;
         projects.mark_changed();
         loop {
             let connected = *devices.borrow_and_update() > 0;
@@ -71,6 +81,9 @@ pub fn spawn(
                     if config.borrow().auto_fetch {
                         let list = projects.borrow().clone();
                         fetch(&list, &git).await;
+                    }
+                    if release::released() && !cloud {
+                        newer = if config.borrow().update_check { check(newer).await } else { None };
                     }
                     due = Instant::now() + EVERY;
                     all = true;
@@ -101,8 +114,10 @@ pub fn spawn(
                 };
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
-            if source {
-                origin.update = update(Path::new(SOURCE), BUILT).await;
+            if release::released() {
+                origin.update = newer.clone().map(Update::Release);
+            } else if source {
+                origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);
             }
             (all, settled) = (false, None);
             stale.clear();
@@ -114,6 +129,20 @@ pub fn spawn(
         }
     });
     receiver
+}
+
+/// The newest Release when it is newer than this one, keeping `previous` when the endpoint cannot be reached.
+async fn check(previous: Option<release::Available>) -> Option<release::Available> {
+    match release::latest().await {
+        Ok(manifest) => {
+            let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
+            release::available(manifest?, env!("CARGO_PKG_VERSION"), terminal, chat)
+        }
+        Err(error) => {
+            eprintln!("cannot check for a newer Release: {error}");
+            previous
+        }
+    }
 }
 
 /// Fetches each repository once, however many open Projects share it, then has those Projects read again.
@@ -163,7 +192,7 @@ async fn trunk(dir: &Path) -> Option<Trunk> {
 }
 
 /// What origin's default branch has beyond `built`, when the build trails it rather than diverging from it.
-async fn update(dir: &Path, built: &str) -> Option<Update> {
+async fn update(dir: &Path, built: &str) -> Option<Source> {
     if built.is_empty() {
         return None;
     }
@@ -176,7 +205,7 @@ async fn update(dir: &Path, built: &str) -> Option<Update> {
     let subjects = git::run(dir, &["log", "--format=%s", &listed, &range, "--"]).await.ok()?;
     let pulled = git::run(dir, &["merge-base", "--is-ancestor", &origin, "HEAD"]).await.is_ok();
     let head = git::run(dir, &["rev-parse", &origin]).await.ok()?;
-    Some(Update { behind, subjects: subjects.lines().map(str::to_owned).collect(), pulled, head })
+    Some(Source { behind, subjects: subjects.lines().map(str::to_owned).collect(), pulled, head })
 }
 
 /// The branch origin's HEAD names, else main or master, whichever origin has.
@@ -230,9 +259,9 @@ mod tests {
         git(&other, &["push", "-q", "origin", "main"]);
         git(&source, &["fetch", "-q"]);
         let (subjects, head) = (vec!["Third".to_owned(), "Second".to_owned()], git(&source, &["rev-parse", "origin/main"]));
-        assert_eq!(update(&source, &built).await, Some(Update { behind: 2, subjects: subjects.clone(), pulled: false, head: head.clone() }));
+        assert_eq!(update(&source, &built).await, Some(Source { behind: 2, subjects: subjects.clone(), pulled: false, head: head.clone() }));
         git(&source, &["pull", "-q", "--ff-only"]);
-        assert_eq!(update(&source, &built).await, Some(Update { behind: 2, subjects, pulled: true, head }));
+        assert_eq!(update(&source, &built).await, Some(Source { behind: 2, subjects, pulled: true, head }));
 
         git(&source, &["commit", "-q", "--allow-empty", "-m", "Mine"]);
         let diverged = git(&source, &["rev-parse", "HEAD"]);

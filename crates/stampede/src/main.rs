@@ -26,6 +26,8 @@ enum Command {
     Status(ServiceArgs),
     /// Open Stampede in a browser
     Open(ServiceArgs),
+    #[command(hide = true)]
+    ReleaseInfo,
     #[command(flatten)]
     Cli(CliCommand),
 }
@@ -47,6 +49,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(code);
         }
         Command::Open(args) => Ok(stampede::open(args)?),
+        Command::ReleaseInfo => {
+            println!("{}", stampede::release_info());
+            Ok(())
+        }
         Command::Cli(command) => {
             if let Err(error) = stampede::cli(command) {
                 eprintln!("error: {error}");

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::MAX_FRAME;
 
 pub const VERSION: u16 = 2;
+pub const OLDEST: u16 = 1;
 
 const HELLO: u8 = 1;
 const LINE: u8 = 2;

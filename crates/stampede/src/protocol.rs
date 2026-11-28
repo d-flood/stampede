@@ -6,6 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u16 = 7;
+pub const OLDEST: u16 = 1;
 pub const MAX_FRAME: usize = 256 << 20;
 
 const HELLO: u8 = 1;
