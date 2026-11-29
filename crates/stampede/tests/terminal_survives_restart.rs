@@ -9,8 +9,7 @@ use tokio::time::{sleep, timeout};
 async fn an_interrupted_test_owner_ends_its_server_and_terminal() {
     let mut owner = tokio::process::Command::new("sleep").arg("60").kill_on_drop(true).spawn().unwrap();
     let pid = owner.id().unwrap();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let started = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19).unwrap();
+    let started = stampede::processes::started(pid).unwrap();
     let identity = format!("{pid}:{started}");
     let server = Server::with_env("interrupted-owner", "", vec![("STAMPEDE_TEST_OWNER", identity.into())]).await;
     let mut view = View::open(server.port, "device", None).await;
@@ -89,6 +88,5 @@ pub(crate) fn marker(text: &str) -> Option<u32> {
 }
 
 pub(crate) fn alive(pid: u32) -> bool {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    stat.rsplit_once(") ").is_some_and(|(_, fields)| !fields.starts_with('Z'))
+    stampede::processes::started(pid).is_some()
 }

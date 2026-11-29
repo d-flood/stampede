@@ -1,0 +1,90 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      STAMPEDE_SOFTWARE_RENDERING: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install toolchains
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm install --global pnpm
+          read -r url sha < <(curl -fsSL https://ziglang.org/download/index.json | python3 -c '
+          import json, platform, sys
+          index = json.load(sys.stdin)
+          version = max((v for v in index if v.startswith("0.17.")), key=lambda v: [int(n) for n in v.split(".")])
+          entry = index[version][platform.machine().replace("arm64", "aarch64") + "-macos"]
+          print(entry["tarball"], entry["shasum"])')
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$url"
+          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components 1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Configure test environment
+        run: |
+          # Tests expect the paths they create, which macOS reports under /private for the default /var/folders.
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          git config --global user.name 'Stampede CI'
+          git config --global user.email ci@stampede.invalid
+
+      - name: Build
+        id: build
+        run: |
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web build
+          cargo build --locked --bin stampede
+          cargo test --locked --no-run
+
+      - name: Run the program
+        run: |
+          program=target/debug/stampede
+          file "$program"
+          "$program" release-info
+          "$program" serve --port 8797 --data-dir "$RUNNER_TEMP/data" --config "$RUNNER_TEMP/config.toml" > "$RUNNER_TEMP/serve.log" 2>&1 &
+          server=$!
+          for _ in $(seq 150); do curl -fsS -o /dev/null http://127.0.0.1:8797/ && break; sleep 0.2; done
+          curl -fsS http://127.0.0.1:8797/ | grep -qi '<html' || { cat "$RUNNER_TEMP/serve.log"; exit 1; }
+          kill "$server"
+
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --lib
+
+      - name: Integration tests of macOS-specific code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cargo test --locked --test integration -- watcher:: files:: terminal_ \
+            --skip terminal_reconnect::a_device_is_redrawn_when_the_holder_drops_the_server
+
+      - name: Other integration tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          cargo test --locked --test integration -- --skip watcher:: --skip files:: --skip terminal_

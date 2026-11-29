@@ -219,7 +219,7 @@ pub async fn spawn<'a>(
     env: impl IntoIterator<Item = (&'a str, &'a str)>,
     command: impl IntoIterator<Item = impl AsRef<OsStr>>,
 ) -> io::Result<()> {
-    let status = tokio::process::Command::new("/proc/self/exe")
+    let status = tokio::process::Command::new(crate::processes::executable()?)
         .arg("hold-chat")
         .arg("--data-dir")
         .arg(data_dir)

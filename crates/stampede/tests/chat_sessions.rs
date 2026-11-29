@@ -104,7 +104,9 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     let indexed = search(&mut socket, &project_id, "Crimson", |results| results.len() == 1).await;
     assert_eq!(indexed[0]["excerpt"]["who"], "agent");
     let home = server.root.path().join("home");
+    #[cfg(target_os = "linux")]
     let mut watcher = inotify::Inotify::init().unwrap();
+    #[cfg(target_os = "linux")]
     watcher.watches().add(sessions(&server).join(format!("{COLOR}.jsonl")), inotify::WatchMask::OPEN).unwrap();
     let hold = home.join(".hold-session-list");
     fs::write(&hold, "").unwrap();
@@ -126,8 +128,8 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     fs::write(&grill, format!("{content}\n{}\n", json!({ "customTitle": "Changed session" }))).unwrap();
     let updated = list(&mut socket, &project_id, |rows| rows.iter().any(|row| row["title"] == "Changed session")).await;
     assert_eq!(updated.as_array().unwrap().len(), 4);
-    let mut events = [0u8; 4096];
-    assert!(matches!(watcher.read_events(&mut events), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock), "unchanged transcript was opened");
+    #[cfg(target_os = "linux")]
+    assert!(matches!(watcher.read_events(&mut [0u8; 4096]), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock), "unchanged transcript was opened");
     assert!(list(&mut socket, &json!("not-open"), |rows| rows.is_empty()).await.as_array().unwrap().is_empty());
     fs::remove_file(hold).unwrap();
 

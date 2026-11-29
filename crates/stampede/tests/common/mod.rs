@@ -131,8 +131,7 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
 /// Runs `program` in the environment of a test server under `root`.
 pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
     let pid = std::process::id();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let started = stat.rsplit_once(") ").unwrap().1.split_whitespace().nth(19).unwrap();
+    let started = stampede::processes::started(pid).unwrap();
     let mut command = Command::new(program);
     command
         .env("PATH", format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap()))
@@ -429,14 +428,12 @@ pub fn reboot(root: &Path) {
 fn processes(root: &Path) -> Vec<(i32, String)> {
     let canonical = fs::canonicalize(root).unwrap();
     let root = root.to_str().unwrap();
-    fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
-            let cmdline = String::from_utf8_lossy(&fs::read(entry.path().join("cmdline")).ok()?).replace('\0', " ");
-            let inside = fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&canonical));
-            ((cmdline.contains(root) || inside) && !cmdline.contains(" serve ")).then_some((pid, cmdline))
+    stampede::processes::pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let cmdline = stampede::processes::command(pid)?;
+            let inside = stampede::processes::cwd(pid).is_some_and(|cwd| cwd.starts_with(&canonical));
+            ((cmdline.contains(root) || inside) && !cmdline.contains(" serve ")).then_some((pid as i32, cmdline))
         })
         .collect()
 }

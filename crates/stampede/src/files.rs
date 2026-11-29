@@ -14,10 +14,11 @@ use axum::{
 };
 use futures_util::StreamExt;
 use ignore::WalkBuilder;
+#[cfg(target_os = "linux")]
+use nix::{fcntl::{OFlag, openat}, sys::stat::Mode};
 use nix::{
     errno::Errno,
-    fcntl::{AT_FDCWD, AtFlags, OFlag, RenameFlags, openat, renameat2},
-    sys::stat::Mode,
+    fcntl::{AT_FDCWD, AtFlags},
     unistd::linkat,
 };
 use serde::{Deserialize, Serialize};
@@ -232,7 +233,11 @@ pub async fn upload(
         let parent = path.parent().unwrap();
         let dir = fs::File::open(parent).map_err(failure)?;
         // Stages an unnamed file so the watcher, tree, and Git never see a partial upload.
-        let (file, temporary) = match openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666)) {
+        #[cfg(target_os = "linux")]
+        let unnamed = openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666));
+        #[cfg(not(target_os = "linux"))]
+        let unnamed: nix::Result<std::os::fd::OwnedFd> = Err(Errno::EOPNOTSUPP);
+        let (file, temporary) = match unnamed {
             Ok(fd) => (fs::File::from(fd), None),
             Err(Errno::EOPNOTSUPP | Errno::EISDIR) => {
                 let (file, temporary) = tempfile::Builder::new()
@@ -382,11 +387,26 @@ pub async fn rename(
         }
         let parent = relative.parent().unwrap_or(Path::new(""));
         let dir = resolve(&root, &parent.to_string_lossy())?;
-        renameat2(AT_FDCWD, &dir.join(name), AT_FDCWD, &dir.join(&rename.name), RenameFlags::RENAME_NOREPLACE)
-            .map_err(|error| failure(error.into()))?;
+        rename_new(&dir.join(name), &dir.join(&rename.name)).map_err(failure)?;
         Ok(Json(json!({ "path": parent.join(&rename.name) })).into_response())
     })
     .await
+}
+
+/// Renames `from` to `to`, failing rather than replacing an existing `to`.
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    Ok(nix::fcntl::renameat2(AT_FDCWD, from, AT_FDCWD, to, nix::fcntl::RenameFlags::RENAME_NOREPLACE)?)
+}
+
+#[cfg(target_os = "macos")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let (from, to) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
+    match unsafe { nix::libc::renamex_np(from.as_ptr(), to.as_ptr(), nix::libc::RENAME_EXCL) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {

@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     ops::Deref,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -85,7 +85,7 @@ impl Storage {
         cache_lease.lock_shared()?;
         fs::write(scratch.join(".cache"), cache.as_os_str().as_encoded_bytes())?;
         fs::write(cache.join(".used"), b"")?;
-        let temp = alias(&scratch).unwrap_or_else(|error| {
+        let temp = crate::unix::alias(&scratch).unwrap_or_else(|error| {
             eprintln!("cannot alias temporary storage for {owner}: {error}");
             scratch.clone()
         });
@@ -129,7 +129,7 @@ impl Storage {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {},
                 result => result?,
             }
-            if let Ok(link) = alias_path(path) { let _ = fs::remove_file(link); }
+            let _ = fs::remove_file(crate::unix::alias_path(path));
         }
         Ok(())
     }
@@ -176,7 +176,7 @@ impl Storage {
         if required == 0 { return Ok(None) }
         for path in [&self.data, project] {
             let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
-            let available = filesystem.blocks_available().saturating_mul(filesystem.fragment_size());
+            let available = u64::from(filesystem.blocks_available()).saturating_mul(u64::from(filesystem.fragment_size()));
             if available >= required { continue }
             let mut consumers = Vec::new();
             for candidate in [self.root.join("scratch"), self.root.join("cache"), self.data.join("worktrees"), project.join("target")] {
@@ -218,39 +218,10 @@ pub fn inherited_leases() -> io::Result<Vec<Lease>> {
     }).collect()
 }
 
-fn alias_path(scratch: &Path) -> io::Result<PathBuf> {
-    let uid = fs::metadata("/proc/self")?.uid();
-    let name: String = Sha256::digest(scratch.as_os_str().as_encoded_bytes()).iter().take(8).map(|byte| format!("{byte:02x}")).collect();
-    Ok(PathBuf::from(format!("/tmp/stampede-{uid}")).join(name))
-}
-
-/// Links a short path to `scratch` for TMPDIR, since Chrome and others bind Unix sockets under TMPDIR and a socket
-/// path must fit in 108 bytes.
-fn alias(scratch: &Path) -> io::Result<PathBuf> {
-    let link = alias_path(scratch)?;
-    let base = link.parent().expect("an alias has a parent");
-    match fs::DirBuilder::new().mode(0o700).create(base) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
-        result => result?,
-    }
-    let metadata = fs::symlink_metadata(base)?;
-    if !metadata.is_dir() || metadata.uid() != fs::metadata("/proc/self")?.uid() || metadata.mode() & 0o077 != 0 {
-        return Err(io::Error::other(format!("{} is not a private directory", base.display())));
-    }
-    match std::os::unix::fs::symlink(scratch, &link) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && fs::read_link(&link)? == scratch => {},
-        result => result?,
-    }
-    Ok(link)
-}
-
 fn active_storage() -> HashSet<PathBuf> {
     let mut paths = HashSet::new();
-    let Ok(entries) = fs::read_dir("/proc") else { return paths };
-    for process in entries.flatten() {
-        if process.file_name().to_str().is_none_or(|name| !name.bytes().all(|byte| byte.is_ascii_digit())) { continue }
-        let Ok(environment) = fs::read(process.path().join("environ")) else { continue };
-        for entry in environment.split(|byte| *byte == 0) {
+    for pid in crate::processes::pids() {
+        for entry in crate::processes::environment(pid) {
             for prefix in [b"STAMPEDE_SCRATCH=".as_slice(), b"STAMPEDE_CACHE=".as_slice()] {
                 if let Some(value) = entry.strip_prefix(prefix).and_then(|value| std::str::from_utf8(value).ok()) {
                     paths.insert(PathBuf::from(value));
@@ -261,8 +232,9 @@ fn active_storage() -> HashSet<PathBuf> {
     paths
 }
 
+/// The directories in `path`, canonical like the paths sessions record and hand to processes.
 fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(path) {
+    let entries = match fs::canonicalize(path).and_then(fs::read_dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
@@ -308,6 +280,7 @@ mod tests {
         let scratch = session.scratch.clone();
         let cache = session.cache.clone();
         fs::write(scratch.join("keep"), b"work").unwrap();
+        fs::write(cache.join("data"), vec![0; 8192]).unwrap();
         drop(session);
         storage.maintain(&config::Storage { cache_max_gib: 0, ..config::Storage::default() }).unwrap();
         assert!(scratch.join("keep").exists());
@@ -332,6 +305,7 @@ mod tests {
         assert!(!cache.exists());
         let session = storage.prepare("setup-2", root.path(), &BTreeMap::new()).await.unwrap();
         let cache = session.cache.clone();
+        fs::write(cache.join("data"), vec![0; 8192]).unwrap();
         drop(session);
         storage.trim(0, Duration::MAX, &HashSet::new()).unwrap();
         assert!(!cache.exists());

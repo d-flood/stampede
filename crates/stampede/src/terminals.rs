@@ -232,7 +232,7 @@ impl Terminals {
     ) -> io::Result<Terminal> {
         let id = format!("{:016x}", Uuid::new_v4().as_u64_pair().1);
         let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-        let mut command = Command::new("/proc/self/exe");
+        let mut command = Command::new(crate::processes::executable()?);
         for key in ["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"] {
             command.env_remove(key);
         }
