@@ -155,6 +155,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft));
     let mut settings = Router::new()
         .route("/api/host-name", get(host_name).put(set_host_name))
+        .route("/api/project-locations", get(project_locations).put(set_project_locations))
         .route("/api/auto-fetch", get(auto_fetch).put(set_auto_fetch))
         .route("/api/update-check", get(update_check).put(set_update_check))
         .route("/api/theme", get(theme).put(set_theme))
@@ -371,6 +372,19 @@ async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {
 
 async fn set_host_name(State(state): State<AppState>, Json(name): Json<Option<String>>) -> Result<Json<Option<String>>, files::Failure> {
     tokio::task::spawn_blocking(move || config::write_host_name(&state.config_path, name.as_deref()))
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+}
+
+async fn project_locations(State(state): State<AppState>) -> Json<Vec<config::ProjectLocation>> {
+    let roots = state.config.borrow().roots.clone();
+    Json(tokio::task::spawn_blocking(move || config::project_locations(&roots)).await.unwrap_or_default())
+}
+
+async fn set_project_locations(State(state): State<AppState>, Json(locations): Json<Vec<String>>) -> Result<Json<Vec<config::ProjectLocation>>, files::Failure> {
+    tokio::task::spawn_blocking(move || config::write_project_locations(&state.config_path, &locations))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map(Json)

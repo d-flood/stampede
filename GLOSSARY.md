@@ -58,6 +58,10 @@ _Avoid_: lease, lock, desktop access
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
 _Avoid_: workspace, repo, folder
 
+**Project location**:
+A folder on a Host whose subfolders Open Project offers as Projects; the home folder unless set.
+_Avoid_: root, projects folder, search path
+
 **Focused Project**:
 The one open Project a Device is currently showing; every other open Project keeps running in the background.
 _Avoid_: active project, current project

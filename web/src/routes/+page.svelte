@@ -45,7 +45,7 @@
 	import ChatList from '#lib/shell/ChatList.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
 	import ThemeBar from '#lib/shell/ThemeBar.svelte';
-	import Settings from '#lib/shell/Settings.svelte';
+	import Settings, { openSettings } from '#lib/shell/Settings.svelte';
 	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
 	import Stopping, { type Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
@@ -170,7 +170,7 @@
 	let tabTarget = $state<string>();
 	let afterPalette: (() => void) | undefined;
 	let unfocused = $state(false);
-	let directories = $state<string[]>([]);
+	let directories = $state<string[]>();
 	let listed = $state(false);
 	const panel = $derived(phonePanel());
 	let pull = $state(0);
@@ -613,6 +613,9 @@
 			case 'picker.listed':
 				directories = message.directories;
 				break;
+			case 'config.changed':
+				if (picking || !projects.length) home.send({ type: 'picker.list' });
+				break;
 			case 'project.opened':
 				focus(message.projectId);
 				picking = false;
@@ -714,7 +717,7 @@
 	}
 
 	function pick() {
-		directories = [];
+		directories = undefined;
 		picking = true;
 		home.send({ type: 'picker.list' });
 	}
@@ -1616,7 +1619,7 @@
 					<h2>Open a Project</h2>
 					<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
 					{#await loadPicker() then { default: Picker }}
-						<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} autofocus={!phone} />
+						<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
 					{/await}
 				</div>
 			{/if}
@@ -1801,7 +1804,7 @@
 
 <Dialog bind:open={picking} full={phone} title="Open Project">
 	{#await loadPicker() then { default: Picker }}
-		<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} autofocus={false} />
+		<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => ((picking = false), openSettings('projects'))} autofocus={false} />
 	{/await}
 </Dialog>
 

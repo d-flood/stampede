@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	type Page = 'general' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'cloud-hosts';
+	type Page = 'general' | 'projects' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'cloud-hosts';
 
 	let open = $state(false);
 	let chosen = $state<Page>();
@@ -11,7 +11,7 @@
 </script>
 
 <script lang="ts">
-	import { agentNames, autoFetch, clips, commitInstructions, commitRig, fontNames, hostName, modes, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveHostName, saveModes, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
+	import { agentNames, autoFetch, clips, commitInstructions, commitRig, fontNames, hostName, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveHostName, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
 	import type { Device } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
@@ -44,11 +44,13 @@
 	import CaretRight from '~icons/ph/caret-right';
 	import Check from '~icons/ph/check-bold';
 	import Cloud from '~icons/ph/cloud';
+	import FolderSimple from '~icons/ph/folder-simple';
 	import Gear from '~icons/ph/gear';
 	import PaintBrush from '~icons/ph/paint-brush';
 	import Robot from '~icons/ph/robot';
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
+	import X from '~icons/ph/x';
 
 	let { update, running, device, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void } = $props();
 
@@ -103,6 +105,10 @@
 	let modesRefusal = $state<string | null>(null);
 	let fetchRefusal = $state<string | null>(null);
 	let checkRefusal = $state<string | null>(null);
+	let locationRefusal = $state<string | null>(null);
+	let savingLocations = $state(false);
+	let newLocation = $state('');
+	let locationField = $state<HTMLInputElement>();
 	let confirming = $state(false);
 	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
@@ -127,6 +133,7 @@
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const pages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => 'Commit messages and modes' },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
@@ -271,6 +278,27 @@
 		docking = undefined;
 	}
 
+	async function locate(paths: string[]) {
+		savingLocations = true;
+		try {
+			await saveProjectLocations(paths);
+			locationRefusal = null;
+			return true;
+		} catch (error) {
+			locationRefusal = (error as Error).message;
+			return false;
+		} finally {
+			savingLocations = false;
+		}
+	}
+
+	async function addLocation(event: SubmitEvent) {
+		event.preventDefault();
+		if (!(await locate([...projectLocations().map(({ path }) => path), newLocation.trim()]))) return;
+		newLocation = '';
+		locationField?.focus();
+	}
+
 	async function rename(input: HTMLInputElement) {
 		try {
 			await saveHostName(input.value.trim() || null);
@@ -400,6 +428,24 @@
 							</section>
 						{/if}
 					</div>
+				{:else if current === 'projects'}
+					<p class="lede">Open Project lists the folders inside each location. {@render scope(true)}</p>
+					<div class="group">
+						{#each projectLocations() as { path, found } (path)}
+							<section class="row location" aria-label={path}>
+								<div class="text">
+									<span class="label">{path}</span>
+									{#if !found}<p>Not found on this Host</p>{/if}
+								</div>
+								<IconButton label="Remove {path}" disabled={savingLocations} onclick={() => locate(projectLocations().map((other) => other.path).filter((other) => other !== path))}><X /></IconButton>
+							</section>
+						{/each}
+						<form class="row location" onsubmit={addLocation}>
+							<TextField aria-label="Folder path" placeholder="~/code" bind:value={newLocation} bind:ref={locationField} oninput={() => (locationRefusal = null)} autocapitalize="off" autocomplete="off" spellcheck={false} />
+							<Button type="submit" disabled={savingLocations || !newLocation.trim()}>Add</Button>
+						</form>
+					</div>
+					{#if locationRefusal}<p role="alert">{locationRefusal}</p>{/if}
 				{:else if current === 'appearance'}
 					<div class="group">
 						<section class="row" aria-labelledby="scheme-label">
@@ -610,11 +656,13 @@
 </Dialog>
 
 <style>
-	.cloud-host {
+	.cloud-host,
+	.row.location {
 		flex-wrap: nowrap;
 		gap: var(--space-3);
 	}
-	.cloud-host .text {
+	.cloud-host .text,
+	.location .text {
 		overflow-wrap: anywhere;
 	}
 	.waiting {

@@ -1,12 +1,18 @@
 <script lang="ts">
+	import { projectLocations } from '#lib/config.svelte.ts';
+	import Button from '#lib/ui/Button.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { Command, computeCommandScore } from 'bits-ui';
 	import FolderSimple from '~icons/ph/folder-simple';
 
-	let { directories, onopen, autofocus = true }: { directories: string[]; onopen(path: string): Promise<string | undefined>; autofocus?: boolean } =
-		$props();
+	let {
+		directories,
+		onopen,
+		onlocate,
+		autofocus = true
+	}: { directories?: string[]; onopen(path: string): Promise<string | undefined>; onlocate(): void; autofocus?: boolean } = $props();
 
 	let query = $state('');
 	let error = $state<string>();
@@ -14,13 +20,14 @@
 	const typed = $derived(/^[~/]/.test(query) ? query : undefined);
 	const matches = $derived(
 		query
-			? directories
+			? (directories ?? [])
 					.map((path) => ({ path, score: computeCommandScore(typed ? path : name(path), query) }))
 					.filter(({ score }) => score > 0)
 					.sort((a, b) => b.score - a.score)
 					.map(({ path }) => path)
-			: directories
+			: (directories ?? [])
 	);
+	const locations = $derived(projectLocations().map(({ path }) => path).join(', '));
 
 	const parents = $derived(new Set(matches.map((path) => path.slice(0, path.lastIndexOf('/')))));
 	const shared = $derived(parents.size === 1 && matches.length > 1 ? [...parents][0].replace(/^(?:\/home|\/Users)\/[^/]+/, '~') : undefined);
@@ -73,14 +80,18 @@
 							{/snippet}
 						</Command.Item>
 					{/each}
-					{#if !typed && matches.length === 0}
-						<ListLabel element="p">{directories.length ? 'No matching folder' : 'No folders under the configured roots'}</ListLabel>
+					{#if !typed && directories?.length && matches.length === 0}
+						<ListLabel element="p">No matching folder</ListLabel>
 					{/if}
 				</Command.Viewport>
 			</div>
 		{/snippet}
 	</Command.List>
 </Command.Root>
+{#if !typed && directories?.length === 0}
+	<ListLabel element="p">{locations ? `No folders in ${locations}` : 'No Project locations'}</ListLabel>
+	<div class="locate"><Button variant="link" onclick={onlocate}>Choose Project locations</Button></div>
+{/if}
 
 <style>
 	.error {
@@ -93,6 +104,10 @@
 		max-height: min(24rem, 50dvh);
 		margin-top: var(--space-2);
 		overflow-y: auto;
+	}
+
+	.locate {
+		padding: 0 var(--space-2);
 	}
 
 	.path {

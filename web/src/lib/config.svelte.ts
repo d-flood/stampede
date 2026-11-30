@@ -26,6 +26,7 @@ export type Rig = { name: string; agent: Agent; shortcut?: string; model?: strin
 export type Template = { name: string; description: string };
 export type Mode = { value: string; label: string; available: boolean };
 export type Clip = { name: string; text: string };
+export type ProjectLocation = { path: string; found: boolean };
 
 let revision = $state(0);
 let faces: FontFace[] = [];
@@ -40,6 +41,7 @@ let chord = $state('ctrl+;');
 let extras = $state.raw<string[]>([]);
 let scrollback = $state(10_000);
 let named = $state<string | null>(null);
+let locations = $state.raw<ProjectLocation[]>([]);
 let fetching = $state(true);
 let checking = $state(true);
 let committer = $state<string | null>(null);
@@ -64,6 +66,7 @@ async function get<T>(path: string): Promise<T> {
 function fetchConfig() {
 	return Promise.all([
 		get<string | null>('/api/host-name'),
+		get<ProjectLocation[]>('/api/project-locations'),
 		get<ThemeResponse>('/api/theme'),
 		get<Font>('/api/font'),
 		get<Font | null>('/api/font-choice/ui'),
@@ -92,8 +95,9 @@ export async function loadConfig() {
 	loadSidebarSide();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
-	const [name, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
+	const [name, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
 	named = name;
+	locations = places;
 	fetching = autoFetching;
 	checking = updateChecking;
 	committer = commitRigName;
@@ -320,6 +324,20 @@ export async function saveHostName(name: string | null) {
 	});
 	if (!response.ok) throw new Error(await response.text());
 	named = await response.json();
+}
+
+export function projectLocations(): ProjectLocation[] {
+	return locations;
+}
+
+export async function saveProjectLocations(paths: string[]) {
+	const response = await fetch('/api/project-locations', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(paths)
+	});
+	if (!response.ok) throw new Error(await response.text());
+	locations = await response.json();
 }
 
 export function autoFetch(): boolean {

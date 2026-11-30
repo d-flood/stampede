@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::config::expand;
+use crate::config::{abbreviate, expand};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -215,20 +215,13 @@ fn id(path: &str) -> String {
 }
 
 pub fn directories(roots: &[PathBuf]) -> Vec<String> {
-    let home = crate::home();
     let mut directories = Vec::new();
     for root in roots {
         let Ok(entries) = fs::read_dir(root) else { continue };
         let mut children: Vec<_> = entries
             .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.is_dir())
-            .filter_map(|path| {
-                let path = match path.strip_prefix(&home) {
-                    Ok(rest) => Path::new("~").join(rest),
-                    Err(_) => path,
-                };
-                path.into_os_string().into_string().ok()
-            })
+            .filter(|path| path.is_dir() && !path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")))
+            .filter_map(|path| abbreviate(&path).into_os_string().into_string().ok())
             .collect();
         children.sort();
         directories.extend(children);

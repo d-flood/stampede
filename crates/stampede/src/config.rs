@@ -52,7 +52,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: None,
-            roots: vec!["~/repos".into()],
+            roots: vec!["~".into()],
             leader: "ctrl+;".to_owned(),
             scrollback: 10_000,
             theme: Theme::default(),
@@ -453,9 +453,15 @@ impl Config {
             addresses,
             tailnet_users,
         } = toml::from_str(text)?;
+        let mut unique = Vec::new();
+        for root in roots.into_iter().map(expand) {
+            if !unique.contains(&root) {
+                unique.push(root);
+            }
+        }
         Ok(Self {
             name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
-            roots: roots.into_iter().map(expand).collect(),
+            roots: unique,
             leader,
             scrollback,
             theme,
@@ -573,6 +579,41 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
     let text = with_host_name(text, name)?;
     fs::write(path, text)?;
     Ok(name.map(str::to_owned))
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ProjectLocation {
+    path: String,
+    found: bool,
+}
+
+pub fn project_locations(roots: &[PathBuf]) -> Vec<ProjectLocation> {
+    roots.iter().map(|root| ProjectLocation { path: abbreviate(root).display().to_string(), found: root.is_dir() }).collect()
+}
+
+/// Checks only added locations, so a saved one that has since vanished never blocks other changes.
+pub fn write_project_locations(path: &Path, locations: &[String]) -> Result<Vec<ProjectLocation>, Error> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let saved = Config::parse(&text)?.roots;
+    let mut roots = Vec::new();
+    for location in locations {
+        let root = expand(Path::new(location).components().collect());
+        if !saved.contains(&root) && !root.is_absolute() {
+            return Err(format!("{location} is not a full path. Start it with / or ~.").into());
+        }
+        if !saved.contains(&root) && !root.is_dir() {
+            return Err(format!("{location} is not a folder on this Host.").into());
+        }
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    let shown: Vec<String> = roots.iter().map(|root| abbreviate(root).display().to_string()).collect();
+    fs::write(path, with_value(text, "roots", Some(toml::Value::try_from(shown)?))?)?;
+    Ok(project_locations(&roots))
 }
 
 pub fn write_auto_fetch(path: &Path, on: bool) -> Result<bool, Error> {
@@ -953,6 +994,14 @@ pub fn expand(path: PathBuf) -> PathBuf {
     }
 }
 
+pub fn abbreviate(path: &Path) -> PathBuf {
+    match path.strip_prefix(crate::home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => path.to_owned(),
+    }
+}
+
 /// Each face file's weight, style and stretch, by its path, modification time and length.
 static FACES: Mutex<BTreeMap<(PathBuf, Option<SystemTime>, u64), (String, &'static str, String)>> = Mutex::new(BTreeMap::new());
 
@@ -1049,6 +1098,22 @@ mod tests {
         Config::seed_rigs(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(Config::load(&path).unwrap().rigs, [rig, config.rigs[1].clone()]);
+    }
+
+    #[test]
+    fn project_locations_refuse_only_added_folders_that_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let [gone, code, absent] = ["gone", "code", "absent"].map(|name| dir.path().join(name).display().to_string());
+        fs::create_dir(&code).unwrap();
+        fs::write(&path, format!("# Mine\nroots = [{gone:?}, \"{gone}/\"]\n[editor]\nkeymap = 'vim'\n")).unwrap();
+        assert_eq!(Config::load(&path).unwrap().roots, [PathBuf::from(&gone)]);
+        let refusal = write_project_locations(&path, &[gone.clone(), absent.clone()]).unwrap_err();
+        assert_eq!(refusal.to_string(), format!("{absent} is not a folder on this Host."));
+        let saved = write_project_locations(&path, &[gone.clone(), format!("{code}/"), code.clone()]).unwrap();
+        let [gone, code] = [gone, code].map(|path| abbreviate(Path::new(&path)).display().to_string());
+        assert_eq!(saved, [ProjectLocation { path: gone.clone(), found: false }, ProjectLocation { path: code.clone(), found: true }]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Mine\nroots = [{gone:?}, {code:?}]\n[editor]\nkeymap = 'vim'\n"));
     }
 
     #[test]
