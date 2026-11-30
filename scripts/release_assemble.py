@@ -9,24 +9,24 @@ import sys
 import tarfile
 import tempfile
 
-from release_build import ROOT, architecture
+from release_build import ROOT, architecture, operating_system
 
 
-ARCHITECTURES = ("x86_64", "aarch64")
+PLATFORMS = ("x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos")
 
 
 def assemble(directory):
     artifacts = {}
-    for arch in ARCHITECTURES:
-        archive = directory / f"stampede-{arch}-linux.tar.gz"
+    for target in PLATFORMS:
+        archive = directory / f"stampede-{target}.tar.gz"
         if not archive.exists():
             continue
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         recorded = (directory / f"{archive.name}.sha256").read_text().split()[0]
         if recorded != digest:
             raise RuntimeError(f"{archive.name}.sha256 does not match {archive.name}")
-        artifacts[f"{arch}-linux"] = dict(sha256=digest)
-    native = directory / f"stampede-{architecture()}-linux.tar.gz"
+        artifacts[target] = dict(sha256=digest)
+    native = directory / f"stampede-{architecture()}-{operating_system()}.tar.gz"
     if not native.exists():
         raise RuntimeError(f"{native.name} is required to read the Release's version")
     with tempfile.TemporaryDirectory() as scratch:

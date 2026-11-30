@@ -112,7 +112,8 @@ impl Loop {
     async fn review(&self, parallel: u32, reviewers: &[&str]) {
         let run = json!({ "kind": "run.started", "rig": "Done", "parallel": parallel, "reviewers": reviewers, "remediator": "Remediator" });
         self.record(run).await.unwrap();
-        self.until("the Ticket's Claim", |lp| !lp.entries("ticket.claimed").is_empty()).await;
+        // Wait for the Done rig to reach its gate so the Claim is applied in memory (past sync_data) before completing.
+        self.until("the Ticket's Claim at its gate", |lp| lp.gates.path().join("work").exists() && !lp.entries("ticket.claimed").is_empty()).await;
         let worktree = self.worktree("1");
         fs::write(worktree.join("work.txt"), "HELLO\n").unwrap();
         self.cli.ok(&worktree, &["complete", "work/1", "-m", "Shout"], "");

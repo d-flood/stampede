@@ -8,6 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import socket
@@ -19,10 +20,12 @@ import threading
 import time
 
 from build_environment import build_environment, target_directory
-from release_build import ROOT, architecture
+from release_build import ROOT, architecture, operating_system
 
 
-UNITS = Path.home() / ".config/systemd/user"
+OS = operating_system()
+LABEL = "io.github.d-flood.stampede"
+UNITS = Path.home() / ("Library/LaunchAgents" if OS == "macos" else ".config/systemd/user")
 PROGRAM = Path.home() / ".local/lib/stampede/stampede"
 LINK = Path.home() / ".local/bin/stampede"
 GATE_KEY = ROOT / "crates/stampede/keys/gate.key"
@@ -33,6 +36,14 @@ class Failure(Exception):
 
 
 def installed_services():
+    if OS == "macos":
+        plists = [path for path in sorted(UNITS.glob("*.plist")) if path.is_file() and "<key>X-Stampede</key>" in path.read_text()]
+        named = [f"{path.name} ({path})" for path in plists]
+        loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                                capture_output=True, text=True).returncode == 0
+        if loaded and not any(path.name == f"{LABEL}.plist" for path in plists):
+            named.append(LABEL)
+        return named
     units = [path for path in sorted(UNITS.glob("*.service")) if path.is_file() and "[X-Stampede]" in path.read_text().splitlines()]
     named = [f"{path.name} ({path})" for path in units]
     loaded = subprocess.run(["systemctl", "--user", "show", "-p", "LoadState", "--value", "stampede.service"],
@@ -51,7 +62,7 @@ def run(*command, env=None, check=True):
 
 
 def archive(program, directory):
-    name = f"stampede-{architecture()}-linux.tar.gz"
+    name = f"stampede-{architecture()}-{OS}.tar.gz"
 
     def anonymous(info):
         info.uid = info.gid = 0
@@ -172,6 +183,10 @@ class Device:
 
 
 def alive(pid):
+    if OS == "macos":
+        result = subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True)
+        state = result.stdout.strip()
+        return result.returncode == 0 and bool(state) and not state.startswith("Z")
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
     except (OSError, IndexError):
@@ -194,6 +209,9 @@ def reports(version, leg, seconds=60):
 
 
 def unit():
+    if OS == "macos":
+        meta = plistlib.loads((UNITS / f"{LABEL}.plist").read_bytes())["X-Stampede"]
+        return int(meta["Port"]), Path(meta["DataDir"])
     parsed = configparser.ConfigParser(interpolation=None, strict=False)
     parsed.read_string((UNITS / "stampede.service").read_text())
     return int(parsed["X-Stampede"]["Port"]), Path(parsed["X-Stampede"]["DataDir"])
@@ -284,7 +302,7 @@ def restores(releases, scratch):
     staged.mkdir()
     archive(program, staged)
     run(sys.executable, ROOT / "scripts/release_assemble.py", staged)
-    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(staged.glob("stampede-*-linux.tar.gz")), staged / "release.json")
+    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(staged.glob(f"stampede-*-{OS}.tar.gz")), staged / "release.json")
     releases.add(staged)
     releases.latest(version)
     install(releases, 3)
@@ -299,9 +317,9 @@ def restores(releases, scratch):
     digest = archive(exits, broken)
     holders = json.loads((staged / "release.json").read_text())["holders"]
     entries = [{"version": broken_version, "notes": ["A Release that cannot start."]}]
-    manifest = {"version": broken_version, "holders": holders, "entries": entries, "artifacts": {f"{architecture()}-linux": {"sha256": digest}}}
+    manifest = {"version": broken_version, "holders": holders, "entries": entries, "artifacts": {f"{architecture()}-{OS}": {"sha256": digest}}}
     (broken / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(broken.glob("stampede-*-linux.tar.gz")), broken / "release.json")
+    run(signer, "-S", "-s", GATE_KEY, "-m", *sorted(broken.glob(f"stampede-*-{OS}.tar.gz")), broken / "release.json")
     releases.add(broken)
     releases.latest(broken_version)
 
@@ -319,11 +337,18 @@ def restores(releases, scratch):
 
 
 def gate(previous_files, candidate_files):
-    archive_name = f"stampede-{architecture()}-linux.tar.gz"
-    for files in filter(None, [previous_files, candidate_files]):
-        for name in ("release.json", "install.sh", archive_name):
-            if not (files / name).is_file():
-                raise Failure(f"{files / name} is missing")
+    archive_name = f"stampede-{architecture()}-{OS}.tar.gz"
+    for name in ("release.json", "install.sh", archive_name):
+        if not (candidate_files / name).is_file():
+            raise Failure(f"{candidate_files / name} is missing")
+    if previous_files is not None:
+        if not (previous_files / archive_name).is_file():
+            print(f"previous Release has no {archive_name}; skipping upgrade from previous Release", flush=True)
+            previous_files = None
+        else:
+            for name in ("release.json", "install.sh"):
+                if not (previous_files / name).is_file():
+                    raise Failure(f"{previous_files / name} is missing")
     with tempfile.TemporaryDirectory(prefix="stampede-gate-") as scratch:
         scratch = Path(scratch)
         site = scratch / "site"

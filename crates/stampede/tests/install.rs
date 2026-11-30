@@ -13,8 +13,20 @@ fn install_survives_refused_linger_and_tailscale() {
     let home = TempDir::new().unwrap();
     let bin = home.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    fake(&bin, "systemctl", 0);
-    fake(&bin, "loginctl", 1);
+    #[cfg(not(target_os = "macos"))]
+    {
+        fake(&bin, "systemctl", 0);
+        fake(&bin, "loginctl", 1);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let launchctl = bin.join("launchctl");
+        fs::write(
+            &launchctl,
+            "#!/bin/sh\nif [ \"$1\" = print ]; then exit 113; fi\necho \"launchctl $*\" >> \"${0%/*}/calls\"\nexit 0\n",
+        ).unwrap();
+        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fake(&bin, "tailscale", 1);
     let output = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .args(["install", "--unit-name", "stampede-install-test", "--port", "4999", "--https-port", "8443"])
@@ -25,18 +37,34 @@ fn install_survives_refused_linger_and_tailscale() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("run: sudo loginctl enable-linger stampede-install-test"), "{stderr}");
     assert!(stderr.contains("run: sudo tailscale set --operator=stampede-install-test && tailscale serve --bg --https=8443 http://127.0.0.1:4999"), "{stderr}");
 
-    let unit = fs::read_to_string(home.path().join(".config/systemd/user/stampede-install-test.service")).unwrap();
-    assert!(unit.contains("\nHttpsPort=8443\nAddedLinger=no\n"), "{unit}");
-    assert_eq!(fs::read_to_string(bin.join("calls")).unwrap(), [
-        "loginctl enable-linger stampede-install-test",
-        "systemctl --user daemon-reload",
-        "systemctl --user enable --now stampede-install-test",
-        "tailscale serve --bg --https=8443 http://127.0.0.1:4999",
-        "",
-    ].join("\n"));
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(stderr.contains("run: sudo loginctl enable-linger stampede-install-test"), "{stderr}");
+        let unit = fs::read_to_string(home.path().join(".config/systemd/user/stampede-install-test.service")).unwrap();
+        assert!(unit.contains("\nHttpsPort=8443\nAddedLinger=no\n"), "{unit}");
+        assert_eq!(fs::read_to_string(bin.join("calls")).unwrap(), [
+            "loginctl enable-linger stampede-install-test",
+            "systemctl --user daemon-reload",
+            "systemctl --user enable --now stampede-install-test",
+            "tailscale serve --bg --https=8443 http://127.0.0.1:4999",
+            "",
+        ].join("\n"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = home.path().join("Library/LaunchAgents/io.github.d-flood.stampede-install-test.plist");
+        let plist = fs::read_to_string(&plist_path).unwrap();
+        assert!(plist.contains("<key>HttpsPort</key>\n        <integer>8443</integer>"), "{plist}");
+        assert!(plist.contains("<key>AbandonProcessGroup</key>\n    <true/>"), "{plist}");
+        let domain = format!("gui/{}", nix::unistd::Uid::current());
+        assert_eq!(fs::read_to_string(bin.join("calls")).unwrap(), [
+            format!("launchctl bootstrap {domain} {}", plist_path.display()),
+            "tailscale serve --bg --https=8443 http://127.0.0.1:4999".to_owned(),
+            String::new(),
+        ].join("\n"));
+    }
 }
 
 #[test]
@@ -50,8 +78,17 @@ fn uninstall_preserves_data_unless_purged() {
     fs::create_dir_all(&config).unwrap();
     fs::write(data.join("session"), "data").unwrap();
     fs::write(config.join("config.toml"), "config").unwrap();
-    fake(&bin, "systemctl", 0);
-    fake(&bin, "loginctl", 0);
+    #[cfg(not(target_os = "macos"))]
+    {
+        fake(&bin, "systemctl", 0);
+        fake(&bin, "loginctl", 0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let launchctl = bin.join("launchctl");
+        fs::write(&launchctl, "#!/bin/sh\nif [ \"$1\" = print ]; then exit 113; fi\nexit 0\n").unwrap();
+        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     let stampede = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_stampede"))
@@ -84,10 +121,25 @@ fn uninstall_preserves_data_unless_purged() {
     fs::create_dir(&legacy).unwrap();
     fs::create_dir_all(&default).unwrap();
     fs::write(default.join("session"), "data").unwrap();
-    let escaped = legacy.to_str().unwrap().replace('$', "$$").replace('%', "%%");
-    fs::write(home.path().join(".config/systemd/user/stampede.service"), format!(
-        "[Service]\nExecStart=\"/usr/bin/stampede\" serve --port 4580 --data-dir \"{escaped}\"\n\n[X-Stampede]\nPort=4580\nHttpsPort=0\nAddedLinger=no\n"
-    )).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let escaped = legacy.to_str().unwrap().replace('$', "$$").replace('%', "%%");
+        fs::write(home.path().join(".config/systemd/user/stampede.service"), format!(
+            "[Service]\nExecStart=\"/usr/bin/stampede\" serve --port 4580 --data-dir \"{escaped}\"\n\n[X-Stampede]\nPort=4580\nHttpsPort=0\nAddedLinger=no\n"
+        )).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let agents = home.path().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("io.github.d-flood.stampede.plist"), format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>ProgramArguments</key><array><string>/usr/bin/stampede</string><string>serve</string><string>--port</string><string>4580</string><string>--data-dir</string><string>{}</string></array>\
+             <key>X-Stampede</key><dict><key>Port</key><integer>4580</integer><key>HttpsPort</key><integer>0</integer></dict>\
+             </dict></plist>\n",
+            legacy.display()
+        )).unwrap();
+    }
     stampede(&["uninstall", "--purge"]);
     assert!(!legacy.exists());
     assert_eq!(fs::read_to_string(default.join("session")).unwrap(), "data");

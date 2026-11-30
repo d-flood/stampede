@@ -3,6 +3,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -14,7 +15,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "install.sh"
 
 
 class Installer(unittest.TestCase):
-    def test_install_verified_release_once(self):
+    def _run_platform_test(self, *, os_name, arch, uname_m, archive_name, service_file, setup_fakes):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             downloads = root / "latest/download"
@@ -25,18 +26,17 @@ class Installer(unittest.TestCase):
             home.mkdir()
             program = home / ".local/lib/stampede/stampede"
             link = home / ".local/bin/stampede"
-            unit = home / ".config/systemd/user/stampede.service"
+            unit = home / service_file
             calls = root / "calls"
 
             def executable(path, body):
                 path.write_text("#!/bin/sh\n" + body + "\n")
                 path.chmod(0o755)
 
-            executable(fakes / "uname", 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac')
-            executable(fakes / "getconf", 'echo "glibc 2.28"')
-            executable(fakes / "systemctl", 'exit 0')
+            executable(fakes / "uname", f'case "$1" in -s) echo {os_name} ;; -m) echo {uname_m} ;; esac')
+            setup_fakes(fakes, executable)
             executable(root / "stampede", 'printf "%s\\n" "$@" >> "$CALLS"')
-            archive = downloads / "stampede-x86_64-linux.tar.gz"
+            archive = downloads / archive_name
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(root / "stampede", arcname="stampede")
             checksum = archive.with_suffix(".gz.sha256")
@@ -84,3 +84,35 @@ class Installer(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join()
+
+    def test_install_verified_release_once_on_linux(self):
+        def setup_fakes(fakes, executable):
+            executable(fakes / "getconf", 'echo "glibc 2.28"')
+            executable(fakes / "systemctl", 'exit 0')
+            if not shutil.which("sha256sum"):
+                executable(fakes / "sha256sum", 'exec shasum -a 256 "$@"')
+
+        self._run_platform_test(
+            os_name="Linux",
+            arch="x86_64",
+            uname_m="x86_64",
+            archive_name="stampede-x86_64-linux.tar.gz",
+            service_file=".config/systemd/user/stampede.service",
+            setup_fakes=setup_fakes,
+        )
+
+    def test_install_verified_release_once_on_macos(self):
+        def setup_fakes(fakes, executable):
+            executable(fakes / "sw_vers", 'echo "15.2"')
+            executable(fakes / "launchctl", 'case "$1:$2" in print:gui/*/*) exit 113 ;; print:gui/*) exit 0 ;; *) exit 0 ;; esac')
+            if not shutil.which("shasum"):
+                executable(fakes / "shasum", 'shift 2; exec sha256sum "$@"')
+
+        self._run_platform_test(
+            os_name="Darwin",
+            arch="aarch64",
+            uname_m="arm64",
+            archive_name="stampede-aarch64-macos.tar.gz",
+            service_file="Library/LaunchAgents/io.github.d-flood.stampede.plist",
+            setup_fakes=setup_fakes,
+        )

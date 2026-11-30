@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 90
     env:
       STAMPEDE_SOFTWARE_RENDERING: '1'
+      RUST_TEST_THREADS: '4'
+      TOKIO_WORKER_THREADS: '2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +78,10 @@ jobs:
       - name: Unit tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --lib
+
+      - name: Installer script tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 -m unittest tests/install_script_test.py
 
       - name: Integration tests of macOS-specific code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

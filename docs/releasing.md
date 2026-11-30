@@ -7,10 +7,10 @@ Every user-visible change on main carries a changeset in `.changeset/`. Pushing 
 1. **Pending**: stops when no changesets are pending, and, with a warning, while either trusted key is a placeholder.
 2. **Cut**: `./release` folds the changesets into the version and `CHANGELOG.md`, bumping minor if any changeset is `minor` and patch otherwise, commits, and tags. The job pushes the commit and tag to main. If main has moved on, it stops, and the newer commit's run releases instead.
 3. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
-4. **Build**: `scripts/release_build.py` on each architecture, without secrets.
+4. **Build**: `scripts/release_build.py` on each platform (`x86_64` and `aarch64` on Linux and macOS), without secrets.
 5. **Assemble**: `release.json` and `install.sh` beside the archives.
 6. **Sign**: `scripts/release_sign` with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
-7. **Gate**: `scripts/release_gate.py` on each architecture installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
+7. **Gate**: `scripts/release_gate.py` on each platform installs the previous Release with `install.sh`, Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs a real user service, so it refuses to run where Stampede is installed.
 8. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest unless a newer Release already is.
 
 Don't run `./release` yourself: a tag pushed by hand starts no workflow. If a job after Cut fails, the tag stays; fix the cause and re-run the failed jobs from the run's page. If Checks failed or Cut never ran, run Checks on main again from the Actions tab; Release follows when it passes.

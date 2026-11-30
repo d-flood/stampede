@@ -32,6 +32,7 @@ const GATE_RECOVERY: &str = include_str!("../keys/gate-recovery.key");
 const UNIT: &str = "stampede-update";
 const RUNNING: &str = "0.1.0";
 const ARCH: &str = std::env::consts::ARCH;
+const OS: &str = std::env::consts::OS;
 
 fn manifest() -> Vec<u8> {
     described(1, b"")
@@ -42,7 +43,7 @@ fn described(terminal: u16, archive: &[u8]) -> Vec<u8> {
     let entry = |version: &str| json!({ "version": version, "notes": [format!("Notes for {version}.")] });
     let entries = ["0.3.1", "0.2.0", "0.1.0", "0.0.9"].map(entry);
     let sha256: String = Sha256::digest(archive).iter().map(|byte| format!("{byte:02x}")).collect();
-    let artifacts = json!({ format!("{ARCH}-linux"): { "sha256": sha256 } });
+    let artifacts = json!({ format!("{ARCH}-{OS}"): { "sha256": sha256 } });
     let manifest = json!({ "version": "0.3.1", "holders": { "terminal": terminal, "chat": 1 }, "entries": entries, "artifacts": artifacts });
     serde_json::to_vec(&manifest).unwrap()
 }
@@ -84,8 +85,8 @@ async fn release(terminal: u16, program: &str, signed: Option<&[u8]>) -> OsStrin
     let files = [
         ("latest/download/release.json.minisig".to_owned(), sign(GATE, &manifest)),
         ("latest/download/release.json".to_owned(), manifest),
-        (format!("download/v0.3.1/stampede-{ARCH}-linux.tar.gz.minisig"), sign(GATE, signed.unwrap_or(&archive))),
-        (format!("download/v0.3.1/stampede-{ARCH}-linux.tar.gz"), archive),
+        (format!("download/v0.3.1/stampede-{ARCH}-{OS}.tar.gz.minisig"), sign(GATE, signed.unwrap_or(&archive))),
+        (format!("download/v0.3.1/stampede-{ARCH}-{OS}.tar.gz"), archive),
     ];
     serving(files).await.0
 }
@@ -96,6 +97,7 @@ fn newer() -> String {
 }
 
 /// Starts or stops the unit it names with its ExecStart, as systemd would with KillMode=process.
+#[cfg(not(target_os = "macos"))]
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "${0%/*}/calls"
 unit="$HOME/.config/systemd/user/$3.service"
@@ -132,7 +134,68 @@ case $2 in
 esac
 "#;
 
-/// A Stampede service installed under a temporary home, run by a fake systemctl.
+/// Starts or stops the LaunchAgent it names with its ProgramArguments, as launchd would with AbandonProcessGroup.
+#[cfg(target_os = "macos")]
+const LAUNCHCTL: &str = r#"#!/bin/sh
+dir="${0%/*}"
+label() { printf '%s\n' "${1##*/}"; }
+stop() {
+    pidfile="$dir/$1.pid"
+    [ -f "$pidfile" ] || return 0
+    pid=$(cat "$pidfile")
+    kill "$pid" 2>/dev/null
+    tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 200 ]; do
+        case "$(ps -o state= -p "$pid" 2>/dev/null)" in Z*) break ;; esac
+        tries=$((tries + 1))
+        sleep 0.05
+    done
+    rm -f "$pidfile"
+}
+start() {
+    plist="$1"
+    name=$(basename "$plist" .plist)
+    python3 -c '
+import os, plistlib, subprocess, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+env = os.environ | {k: str(v) for k, v in data.get("EnvironmentVariables", {}).items()}
+with open(sys.argv[2], "ab") as log:
+    proc = subprocess.Popen(data["ProgramArguments"], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+with open(sys.argv[3], "w") as pid:
+    pid.write(str(proc.pid))
+' "$plist" "$dir/$name.log" "$dir/$name.pid"
+    : > "$dir/$name.loaded"
+}
+case $1 in
+    print)
+        name=$(label "$2")
+        [ -f "$dir/$name.loaded" ] || exit 113
+        echo "state = running"
+        ;;
+    bootstrap)
+        echo "$*" >> "$dir/calls"
+        start "$3"
+        ;;
+    bootout)
+        echo "$*" >> "$dir/calls"
+        name=$(label "$2")
+        stop "$name"
+        rm -f "$dir/$name.loaded"
+        ;;
+    kickstart)
+        echo "$*" >> "$dir/calls"
+        shift
+        [ "$1" = "-k" ] && shift
+        name=$(label "$1")
+        stop "$name"
+        start "$HOME/Library/LaunchAgents/$name.plist"
+        ;;
+    *) exit 1 ;;
+esac
+"#;
+
+/// A Stampede service installed under a temporary home, run by a fake service manager.
 struct Host {
     root: TempDir,
     port: u16,
@@ -149,23 +212,87 @@ impl Host {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_stampede"), &program).unwrap();
         fs::create_dir(root.path().join("bin")).unwrap();
-        let systemctl = root.path().join("bin/systemctl");
-        fs::write(&systemctl, SYSTEMCTL).unwrap();
-        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
         let (data, config) = (root.path().join("data"), root.path().join("config.toml"));
         fs::write(&config, "").unwrap();
         let port = PortListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let units = home.join(".config/systemd/user");
-        fs::create_dir_all(&units).unwrap();
-        let (program_, data_, config_) = (program.display(), data.display(), config.display());
-        fs::write(units.join(format!("{UNIT}.service")), format!(
-            "[Service]\nEnvironment=STAMPEDE_UNIT={UNIT}\nEnvironment=STAMPEDE_GATE_VERSION={RUNNING}\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
-             [X-Stampede]\nPort={port}\nHttpsPort=0\nAddedLinger=no\nDataDir={data_}\nConfig={config_}\n"
-        )).unwrap();
-        let host = Self { root, port, program, releases };
-        assert!(host.command("systemctl").args(["--user", "start", UNIT]).status().await.unwrap().success());
+        #[cfg(not(target_os = "macos"))]
+        let host = {
+            let systemctl = root.path().join("bin/systemctl");
+            fs::write(&systemctl, SYSTEMCTL).unwrap();
+            fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+            let units = home.join(".config/systemd/user");
+            fs::create_dir_all(&units).unwrap();
+            let (program_, data_, config_) = (program.display(), data.display(), config.display());
+            fs::write(units.join(format!("{UNIT}.service")), format!(
+                "[Service]\nEnvironment=STAMPEDE_UNIT={UNIT}\nEnvironment=STAMPEDE_GATE_VERSION={RUNNING}\nExecStart=\"{program_}\" serve --port {port} --data-dir \"{data_}\" --config \"{config_}\"\nKillMode=process\n\n\
+                 [X-Stampede]\nPort={port}\nHttpsPort=0\nAddedLinger=no\nDataDir={data_}\nConfig={config_}\n"
+            )).unwrap();
+            let host = Self { root, port, program, releases };
+            assert!(host.command("systemctl").args(["--user", "start", UNIT]).status().await.unwrap().success());
+            host
+        };
+        #[cfg(target_os = "macos")]
+        let host = {
+            let launchctl = root.path().join("bin/launchctl");
+            fs::write(&launchctl, LAUNCHCTL).unwrap();
+            fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+            let agents = home.join("Library/LaunchAgents");
+            fs::create_dir_all(&agents).unwrap();
+            let label = format!("io.github.d-flood.{UNIT}");
+            let plist = agents.join(format!("{label}.plist"));
+            let (program_, data_, config_) = (program.display(), data.display(), config.display());
+            fs::write(&plist, format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <plist version=\"1.0\"><dict>\n\
+                 <key>Label</key><string>{label}</string>\n\
+                 <key>ProgramArguments</key><array>\
+                 <string>{program_}</string><string>serve</string><string>--port</string><string>{port}</string>\
+                 <string>--data-dir</string><string>{data_}</string><string>--config</string><string>{config_}</string>\
+                 </array>\n\
+                 <key>EnvironmentVariables</key><dict>\
+                 <key>STAMPEDE_UNIT</key><string>{UNIT}</string>\
+                 <key>STAMPEDE_GATE_VERSION</key><string>{RUNNING}</string>\
+                 </dict>\n\
+                 <key>X-Stampede</key><dict>\
+                 <key>Port</key><integer>{port}</integer>\
+                 <key>HttpsPort</key><integer>0</integer>\
+                 <key>DataDir</key><string>{data_}</string>\
+                 <key>Config</key><string>{config_}</string>\
+                 </dict>\n\
+                 </dict></plist>\n"
+            )).unwrap();
+            let domain = format!("gui/{}", nix::unistd::Uid::current());
+            let host = Self { root, port, program, releases };
+            assert!(host.command("launchctl").args(["bootstrap", &domain, plist.to_str().unwrap()]).status().await.unwrap().success());
+            host
+        };
         common::listening(port).await;
         host
+    }
+
+    fn start_call(&self) -> String {
+        #[cfg(not(target_os = "macos"))]
+        {
+            format!("--user start {UNIT}\n")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let domain = format!("gui/{}", nix::unistd::Uid::current());
+            let plist = self.root.path().join(format!("home/Library/LaunchAgents/io.github.d-flood.{UNIT}.plist"));
+            format!("bootstrap {domain} {}\n", plist.display())
+        }
+    }
+
+    fn restarted(&self) -> bool {
+        let calls = self.calls();
+        #[cfg(not(target_os = "macos"))]
+        {
+            calls.contains("restart")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            calls.contains("kickstart")
+        }
     }
 
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -319,11 +446,11 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
     sleep(Duration::from_secs(2)).await;
-    assert_eq!((host.calls(), host.progress()), (format!("--user start {UNIT}\n"), interrupted));
+    assert_eq!((host.calls(), host.progress()), (host.start_call(), interrupted));
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.1", "endsTerminals": false })).await;
     timeout(Duration::from_secs(60), async {
-        while !host.calls().contains("restart") || !host.progress().is_null() { sleep(Duration::from_millis(50)).await; }
+        while !host.restarted() || !host.progress().is_null() { sleep(Duration::from_millis(50)).await; }
     }).await.expect("the Update never finished");
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
     common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;
@@ -340,7 +467,7 @@ async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone()
     let output = host.update(&host.program, &[]).await;
     assert!(!output.status.success(), "{}", stderr(&output));
     assert_eq!(fs::read(&host.program).unwrap(), original);
-    assert_eq!(host.calls(), format!("--user start {UNIT}\n"));
+    assert_eq!(host.calls(), host.start_call());
     let refused = reaches(&mut socket, "refused").await;
     assert!(refused["failure"].as_str().unwrap().contains("not signed by a trusted key"), "{refused}");
 }

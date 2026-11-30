@@ -99,7 +99,7 @@ jobs:
     name: build (${{ matrix.runner }})
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -108,19 +108,45 @@ jobs:
           ref: ${{ needs.cut.outputs.tag }}
           persist-credentials: false
 
-      - name: Install system packages
+      - name: Install system packages (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git curl xz-utils python3
 
-      - name: Install toolchains
+      - name: Install toolchains (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: |
           ./setup --toolchain
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Install cargo-zigbuild
+      - name: Install cargo-zigbuild (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: cargo install --locked cargo-zigbuild@0.24.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: startsWith(matrix.runner, 'macos-')
+        with:
+          node-version: 24
+
+      - name: Install toolchains (macOS)
+        if: startsWith(matrix.runner, 'macos-')
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm install --global pnpm
+          read -r url sha < <(curl -fsSL https://ziglang.org/download/index.json | python3 -c '
+          import json, platform, sys
+          index = json.load(sys.stdin)
+          version = max((v for v in index if v.startswith("0.17.")), key=lambda v: [int(n) for n in v.split(".")])
+          entry = index[version][platform.machine().replace("arm64", "aarch64") + "-macos"]
+          print(entry["tarball"], entry["shasum"])')
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$url"
+          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components 1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Build
         run: scripts/release_build.py out
@@ -189,10 +215,10 @@ jobs:
           key=$(sed -n 's/^const SIGNING: &str = "\(.*\)";$/\1/p' crates/stampede/src/release.rs)
           [ -n "$key" ] || { echo 'no SIGNING key in release.rs' >&2; exit 1; }
           test -f release/install.sh
-          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz release.json; do
+          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz release.json; do
             minisign -V -P "$key" -m "release/$file"
           done
-          (cd release && sha256sum -c stampede-*-linux.tar.gz.sha256)
+          (cd release && sha256sum -c stampede-*.tar.gz.sha256)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -206,7 +232,7 @@ jobs:
     name: gate (${{ matrix.runner }})
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -215,12 +241,14 @@ jobs:
           ref: ${{ needs.cut.outputs.tag }}
           persist-credentials: false
 
-      - name: Install system packages
+      - name: Install system packages (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git curl xz-utils python3 dbus-user-session
 
-      - name: Start a systemd user session
+      - name: Start a systemd user session (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: |
           sudo loginctl enable-linger "$(id -un)"
           runtime=/run/user/$(id -u)
@@ -232,11 +260,37 @@ jobs:
           echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" >> "$GITHUB_ENV"
 
-      - name: Install toolchains
+      - name: Install toolchains (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: |
           ./setup --toolchain
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: startsWith(matrix.runner, 'macos-')
+        with:
+          node-version: 24
+
+      - name: Install toolchains (macOS)
+        if: startsWith(matrix.runner, 'macos-')
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm install --global pnpm
+          read -r url sha < <(curl -fsSL https://ziglang.org/download/index.json | python3 -c '
+          import json, platform, sys
+          index = json.load(sys.stdin)
+          version = max((v for v in index if v.startswith("0.17.")), key=lambda v: [int(n) for n in v.split(".")])
+          entry = index[version][platform.machine().replace("arm64", "aarch64") + "-macos"]
+          print(entry["tarball"], entry["shasum"])')
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$url"
+          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components 1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          launchctl print "gui/$(id -u)" >/dev/null
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -260,9 +314,13 @@ jobs:
             scripts/release_gate.py candidate
           fi
 
-      - name: Service journal
-        if: failure()
+      - name: Service journal (Linux)
+        if: failure() && startsWith(matrix.runner, 'ubuntu-')
         run: sudo journalctl --no-pager -n 300 _UID="$(id -u)"
+
+      - name: Service log (macOS)
+        if: failure() && startsWith(matrix.runner, 'macos-')
+        run: cat "$HOME/Library/Logs/stampede.log" 2>/dev/null || true
 
   publish:
     needs: [cut, verify, build, assemble, sign, gate]

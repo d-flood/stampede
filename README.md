@@ -4,10 +4,8 @@ A self-hosted IDE for directing AI coding agents, served from your development m
 
 ## Requirements
 
-- Linux on `x86_64` or `aarch64`
-- `glibc` 2.28 or later (roughly distributions from 2019 on)
-- A systemd user session
-- `curl`, `tar`, and `sha256sum`
+- Linux on `x86_64` or `aarch64` with `glibc` 2.28 or later (roughly distributions from 2019 on), a systemd user session, `curl`, `tar`, and `sha256sum`
+- macOS 13 or later on Apple Silicon (`arm64`) or Intel (`x86_64`) (`curl`, `tar`, and `shasum` are included with macOS)
 - Optional Toolkit programs: Agent CLIs such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), `gh` for GitHub pull requests, and [Tailscale](https://tailscale.com) to reach the Host from other Devices
 
 A Host must be a single-user computer: Stampede does not ask for a sign-in, and everyone with an account on the Host can reach it.
@@ -18,9 +16,9 @@ A Host must be a single-user computer: Stampede does not ask for a sign-in, and 
 curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install.sh | sh
 ```
 
-The installer checks your platform, `glibc` version, and systemd user session, downloads the newest Release for your architecture over HTTPS, verifies its SHA-256 checksum, installs Stampede to `~/.local/lib/stampede/stampede` with a link at `~/.local/bin/stampede`, and registers and starts the `stampede` systemd user service at `http://127.0.0.1:4580` (configuring Tailscale Serve if Tailscale is available). It finishes by printing the addresses to open and any missing or logged-out parts of the Toolkit.
+The installer checks your platform and user session (`glibc` and `systemd` on Linux, macOS 13+ and `launchd` on macOS), downloads the newest Release for your OS and architecture over HTTPS, verifies its SHA-256 checksum, installs Stampede to `~/.local/lib/stampede/stampede` with a link at `~/.local/bin/stampede`, and registers and starts the `stampede` user service (`systemd` on Linux, `launchd` LaunchAgent on macOS) at `http://127.0.0.1:4580` (configuring Tailscale Serve if Tailscale is available). It finishes by printing the addresses to open and any missing or logged-out parts of the Toolkit.
 
-The installer never runs `sudo`. If enabling linger or Tailscale operator access requires elevated privileges, it prints the `sudo` commands so you can choose to run them yourself.
+The installer never runs `sudo`. If enabling linger (Linux) or Tailscale operator access requires elevated privileges, it prints the `sudo` commands so you can choose to run them yourself.
 
 ## Updating
 
@@ -43,10 +41,16 @@ stampede status
 stampede open
 ```
 
-Follow service logs with:
+Follow service logs on Linux with:
 
 ```sh
 journalctl --user -u stampede -f
+```
+
+On macOS:
+
+```sh
+tail -f ~/Library/Logs/stampede.log
 ```
 
 ## Other devices
@@ -60,7 +64,7 @@ journalctl --user -u stampede -f
 stampede uninstall
 ```
 
-Removes the systemd user service, any Tailscale Serve route Stampede configured, linger if Stampede enabled it, and the installed program, while keeping your data and configuration.
+Removes the user service (`systemd` on Linux, `launchd` LaunchAgent on macOS), any Tailscale Serve route Stampede configured, linger if Stampede enabled it (Linux), and the installed program, while keeping your data and configuration.
 
 To also remove Stampede's data and configuration:
 
@@ -71,8 +75,9 @@ stampede uninstall --purge
 ## Platforms
 
 - Linux on `x86_64` and `aarch64` is supported.
+- macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported.
 - Windows is supported experimentally through WSL2; see [docs/wsl2.md](docs/wsl2.md).
-- macOS and native Windows are not planned yet.
+- Native Windows is not planned yet.
 
 ## Privacy
 

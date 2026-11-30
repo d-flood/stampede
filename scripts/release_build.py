@@ -16,13 +16,23 @@ from build_environment import build_environment, target_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 GLIBC = (2, 28)
+MACOS = (13, 0)
 ARCHITECTURES = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+OPERATING_SYSTEMS = {"Linux": "linux", "Darwin": "macos"}
+
+
+def operating_system():
+    system = platform.system()
+    if system not in OPERATING_SYSTEMS:
+        raise RuntimeError(f"Releases build on Linux or macOS, not {system}")
+    return OPERATING_SYSTEMS[system]
 
 
 def architecture():
     machine = platform.machine()
-    if platform.system() != "Linux" or machine not in ARCHITECTURES:
-        raise RuntimeError(f"Releases build on x86_64 or aarch64 Linux, not {platform.system()} {machine}")
+    operating_system()
+    if machine not in ARCHITECTURES:
+        raise RuntimeError(f"Releases build on x86_64 or aarch64, not {platform.system()} {machine}")
     return ARCHITECTURES[machine]
 
 
@@ -37,6 +47,21 @@ def glibc_failures(program):
         if tuple(map(int, version.split("."))) > GLIBC:
             newer.setdefault(version, []).append(symbol)
     return [f"needs glibc {version} for {', '.join(sorted(names))}" for version, names in sorted(newer.items())]
+
+
+def macos_failures(program):
+    load_commands = run("otool", "-l", program, capture_output=True, text=True).stdout
+    versions = re.findall(r"^\s*minos\s+([0-9.]+)\s*$", load_commands, re.MULTILINE)
+    if not versions:
+        versions = re.findall(r"LC_VERSION_MIN_MACOSX[\s\S]*?^\s*version\s+([0-9.]+)\s*$", load_commands, re.MULTILINE)
+    if not versions:
+        return ["has no macOS deployment target"]
+    failures = []
+    for version in versions:
+        parsed = tuple(map(int, version.split(".")))
+        if parsed > MACOS:
+            failures.append(f"needs macOS {version} (max {MACOS[0]}.{MACOS[1]})")
+    return failures
 
 
 def gate_failures(program):
@@ -59,17 +84,20 @@ def version_failures(program):
 
 
 def check(program):
-    failures = [*glibc_failures(program), *gate_failures(program), *version_failures(program)]
+    os_name = operating_system()
+    platform_failures = glibc_failures(program) if os_name == "linux" else macos_failures(program)
+    failures = [*platform_failures, *gate_failures(program), *version_failures(program)]
     for failure in failures:
         print(f"{program}: {failure}", file=sys.stderr)
     if failures:
         raise RuntimeError(f"{program} is not fit to publish")
-    print(f"{program}: glibc <= {GLIBC[0]}.{GLIBC[1]}, no test key, version matches")
+    requirement = f"glibc <= {GLIBC[0]}.{GLIBC[1]}" if os_name == "linux" else f"macOS <= {MACOS[0]}.{MACOS[1]}"
+    print(f"{program}: {requirement}, no test key, version matches")
 
 
 def build(out):
     arch = architecture()
-    target = f"{arch}-unknown-linux-gnu"
+    os_name = operating_system()
     commit = run("git", "-C", ROOT, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     directory = target_directory(ROOT)
     with build_environment(directory, "stampede-release-") as environment:
@@ -78,17 +106,28 @@ def build(out):
             "STAMPEDE_RELEASE": "1",
             "STAMPEDE_COMMIT": commit,
             "ZIG": str(ROOT / "scripts/release_zig"),
-            "STAMPEDE_ZIG_TARGET": f"{arch}-linux-gnu.{GLIBC[0]}.{GLIBC[1]}",
         }
         run("pnpm", "-C", "web", "install", "--frozen-lockfile", cwd=ROOT, env=environment)
         run("pnpm", "-C", "web", "build", cwd=ROOT, env=environment)
-        run("cargo", "zigbuild", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
-            "--target", f"{target}.{GLIBC[0]}.{GLIBC[1]}", cwd=ROOT, env=environment)
+        if os_name == "linux":
+            target = f"{arch}-unknown-linux-gnu"
+            environment["STAMPEDE_ZIG_TARGET"] = f"{arch}-linux-gnu.{GLIBC[0]}.{GLIBC[1]}"
+            run("cargo", "zigbuild", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
+                "--target", f"{target}.{GLIBC[0]}.{GLIBC[1]}", cwd=ROOT, env=environment)
+        else:
+            target = f"{arch}-apple-darwin"
+            deployment = f"{MACOS[0]}.{MACOS[1]}"
+            environment |= {
+                "MACOSX_DEPLOYMENT_TARGET": deployment,
+                "STAMPEDE_ZIG_TARGET": f"{arch}-macos.{deployment}-none",
+            }
+            run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
+                "--target", target, cwd=ROOT, env=environment)
     program = directory / target / "release/stampede"
     check(program)
 
     out.mkdir(parents=True, exist_ok=True)
-    archive = out / f"stampede-{arch}-linux.tar.gz"
+    archive = out / f"stampede-{arch}-{os_name}.tar.gz"
 
     def anonymous(info):
         info.uid = info.gid = 0
@@ -103,7 +142,7 @@ def build(out):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build this computer's Release archive for glibc 2.28 and later. Reads no signing key.")
+    parser = argparse.ArgumentParser(description="Build this computer's Release archive for Linux (glibc 2.28+) or macOS (13+). Reads no signing key.")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("out", nargs="?", type=Path, help="directory to write the archive and its .sha256 into")
     action.add_argument("--check", type=Path, metavar="PROGRAM", help="only check an existing program")

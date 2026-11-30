@@ -14,7 +14,7 @@ trap 'exit 1' HUP INT TERM
 printf '%s\n' "$STAMPEDE_SIGNING_KEY" > "$key"
 
 archives=0
-for file in "$dir"/stampede-*-linux.tar.gz; do
+for file in "$dir"/stampede-*-linux.tar.gz "$dir"/stampede-*-macos.tar.gz; do
     [ -f "$file" ] || continue
     "${MINISIGN:-minisign}" -S -s "$key" -m "$file" </dev/null
     archives=$((archives + 1))

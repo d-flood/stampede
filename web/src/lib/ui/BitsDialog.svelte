@@ -29,14 +29,49 @@
 
 	let { open = $bindable(false), full = false, sheet = false, wide = false, closeButton = true, dismissible = true, fit = false, bare = false, title, nav, heading, description, children, actions, oncloseautofocus }: Props = $props();
 	let content = $state<HTMLElement | null>(null);
+	let awaitingAutofocus = false;
 
 	// Focusing here, after the focus scope records what to restore on close, keeps a field that focuses itself from becoming that target.
 	function autofocus(event: Event) {
 		const field = content?.querySelector<HTMLElement>('[data-autofocus]');
-		if (!field) return;
+		if (!field) {
+			awaitingAutofocus = true;
+			return;
+		}
+		awaitingAutofocus = false;
 		event.preventDefault();
 		field.focus();
 	}
+
+	// Lazy dialog children ({#await ...}) can mount after onOpenAutoFocus runs; focus their [data-autofocus] field once it arrives.
+	$effect(() => {
+		const node = content;
+		if (!open || !node) {
+			awaitingAutofocus = false;
+			return;
+		}
+		const cancel = () => (awaitingAutofocus = false);
+		const focusPending = () => {
+			if (!awaitingAutofocus) return false;
+			const field = node.querySelector<HTMLElement>('[data-autofocus]');
+			if (!field) return false;
+			awaitingAutofocus = false;
+			field.focus();
+			return true;
+		};
+		if (focusPending()) return;
+		node.addEventListener('pointerdown', cancel, { capture: true, once: true });
+		node.addEventListener('keydown', cancel, { capture: true, once: true });
+		const observer = new MutationObserver(() => {
+			if (focusPending()) observer.disconnect();
+		});
+		observer.observe(node, { childList: true, subtree: true });
+		return () => {
+			observer.disconnect();
+			node.removeEventListener('pointerdown', cancel, { capture: true });
+			node.removeEventListener('keydown', cancel, { capture: true });
+		};
+	});
 
 	function hold(node: HTMLElement) {
 		let tallest = 0;

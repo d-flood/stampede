@@ -34,8 +34,9 @@ use crate::{
 };
 
 const ARCH: &str = std::env::consts::ARCH;
+const OS: &str = std::env::consts::OS;
 const READY: Duration = Duration::from_secs(30);
-const SYSTEMCTL: Duration = Duration::from_secs(45);
+const SERVICE_TIMEOUT: Duration = Duration::from_secs(45);
 const ENDING: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
@@ -95,7 +96,7 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     };
     let manifest = release::latest().await.map_err(refuse)?.ok_or_else(|| refuse("the newest release.json is not signed by a trusted key".to_owned()))?;
     let running = release::version();
-    let sha256 = manifest.artifacts.get(&format!("{ARCH}-linux")).map(|artifact| artifact.sha256.clone());
+    let sha256 = manifest.artifacts.get(&format!("{ARCH}-{OS}")).map(|artifact| artifact.sha256.clone());
     let newest = manifest.version.clone();
     let holders = holders(&installed.data_dir);
     let (terminal, chat) = spoken(&installed.data_dir, &holders);
@@ -198,9 +199,9 @@ fn lock(program: &Path) -> Result<Flock<fs::File>, String> {
 
 async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, String> {
     recorder.set(State::Downloading, None);
-    let sha256 = sha256.ok_or_else(|| format!("release.json lists no archive for {ARCH} Linux"))?;
+    let sha256 = sha256.ok_or_else(|| format!("release.json lists no archive for {ARCH} {OS}"))?;
     let (root, client) = (release::root()?, release::downloader()?);
-    let name = release::archive_name(ARCH);
+    let name = release::archive_name(ARCH, OS);
     let path = format!("download/v{}/{name}", recorder.version);
     let archive = release::fetch(&client, &root, &path).await?;
     let signature = release::fetch(&client, &root, &format!("{path}.minisig")).await?;
@@ -229,6 +230,7 @@ fn swap(program: &Path, previous: &Path, new: &[u8]) -> io::Result<()> {
     swapped
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
     if ends_terminals {
         systemctl(&["stop", unit]).await?;
@@ -239,6 +241,25 @@ async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminal
     answers(installed.port, version).await
 }
 
+#[cfg(target_os = "macos")]
+async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
+    let service = install::launchd_service(unit);
+    let domain = install::launchd_domain();
+    let plist = install::plist_path(unit);
+    let plist = plist.to_string_lossy();
+    if ends_terminals {
+        bootout(&service).await;
+        end(&installed.data_dir, &holders(&installed.data_dir));
+        bootstrap(&domain, &plist).await?;
+    } else if launchctl_ok(&["print", &service]).await {
+        launchctl(&["kickstart", "-k", &service]).await?;
+    } else {
+        bootstrap(&domain, &plist).await?;
+    }
+    answers(installed.port, version).await
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn restore(
     unit: &str,
     installed: &Installed,
@@ -258,16 +279,87 @@ async fn restore(
     answers(installed.port, running).await
 }
 
+#[cfg(target_os = "macos")]
+async fn restore(
+    unit: &str,
+    installed: &Installed,
+    previous: &Path,
+    before: &HashSet<Holder>,
+    running: &str,
+    recorder: &Recorder,
+    failure: &str,
+) -> Result<(), String> {
+    let service = install::launchd_service(unit);
+    let domain = install::launchd_domain();
+    let plist = install::plist_path(unit);
+    let plist = plist.to_string_lossy();
+    bootout(&service).await;
+    let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
+    end(&installed.data_dir, &started);
+    fs::rename(previous, &installed.program).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
+    recorder.set(State::Restored, Some(failure));
+    bootstrap(&domain, &plist).await?;
+    answers(installed.port, running).await
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn systemctl(args: &[&str]) -> Result<(), String> {
     let command = || format!("systemctl --user {}", args.join(" "));
     let mut systemctl = Command::new("systemctl");
     systemctl.arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match timeout(SYSTEMCTL, systemctl.status()).await {
+    match timeout(SERVICE_TIMEOUT, systemctl.status()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
         Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
         Err(_) => Err(format!("`{}` timed out", command())),
     }
+}
+
+#[cfg(target_os = "macos")]
+async fn launchctl(args: &[&str]) -> Result<(), String> {
+    let command = || format!("launchctl {}", args.join(" "));
+    let mut cmd = Command::new("launchctl");
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
+    match timeout(SERVICE_TIMEOUT, cmd.status()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
+        Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
+        Err(_) => Err(format!("`{}` timed out", command())),
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn launchctl_ok(args: &[&str]) -> bool {
+    let mut cmd = Command::new("launchctl");
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    matches!(timeout(SERVICE_TIMEOUT, cmd.status()).await, Ok(Ok(status)) if status.success())
+}
+
+#[cfg(target_os = "macos")]
+async fn bootout(service: &str) {
+    if !launchctl_ok(&["print", service]).await {
+        return;
+    }
+    let _ = launchctl_ok(&["bootout", service]).await;
+    let deadline = Instant::now() + ENDING;
+    while launchctl_ok(&["print", service]).await && Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn bootstrap(domain: &str, plist: &str) -> Result<(), String> {
+    let mut last = None;
+    for attempt in 0..5 {
+        if attempt > 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        match launchctl(&["bootstrap", domain, plist]).await {
+            Ok(()) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap())
 }
 
 /// Waits for the service on `port` to report `version`.

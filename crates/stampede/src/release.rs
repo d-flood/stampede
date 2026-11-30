@@ -290,7 +290,7 @@ pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
             return Err(format!("release.json is for {}", manifest.version));
         }
         let expected = &manifest.artifacts.get(&format!("{arch}-linux")).ok_or("release.json lists no archive for it")?.sha256;
-        let name = archive_name(arch);
+        let name = archive_name(arch, "linux");
         let archive = fetch(&client, &root, &format!("{release}{name}")).await?;
         let signature = fetch(&client, &root, &format!("{release}{name}.minisig")).await?;
         let program = program_in(&name, &archive, &signature, expected)?;
@@ -300,8 +300,8 @@ pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
     download.await.map_err(|error: String| format!("Cannot get Stampede {version} for {arch}: {error}"))
 }
 
-pub fn archive_name(arch: &str) -> String {
-    format!("stampede-{arch}-linux.tar.gz")
+pub fn archive_name(arch: &str, os: &str) -> String {
+    format!("stampede-{arch}-{os}.tar.gz")
 }
 
 /// The program in the archive `name`, once a trusted key made `signature` over it and it has the digest `sha256`.
