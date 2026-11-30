@@ -32,6 +32,8 @@ test('a Cloud Host worktree created from New worktree runs its Cloud Setup on it
 	await expect(page.getByText('Reconnecting…')).toBeHidden();
 	await expect(page.getByRole('radiogroup', { name: 'Sections' }).getByRole('radio')).toHaveText(['Files', 'Git', 'Compare']);
 	await newTab(page, 'Terminal');
+	await expect(page.getByRole('tab', { name: /^bash/, selected: true })).toBeVisible();
+	await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
 	await page.keyboard.type('echo $HOME');
 	await page.keyboard.press('Enter');

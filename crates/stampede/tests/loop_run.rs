@@ -965,15 +965,13 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
 struct UsageFixture {
     root: tempfile::TempDir,
     rigs: String,
-    resets_at: Option<u64>,
 }
 
 impl UsageFixture {
-    fn new(ending: &str, reset_after: Option<Duration>) -> Self {
+    fn new(ending: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let resets_at = reset_after.map(|after| (SystemTime::now() + after).duration_since(UNIX_EPOCH).unwrap().as_secs() * 1000);
         let usage = |used: f64| json!({ "stdout": { "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": {
-            "five_hour": { "utilization": used, "resetsAt": resets_at.map(|at| at / 1000) }
+            "five_hour": { "utilization": used }
         } } } });
         let mut entries = vec![
             json!({ "stdin": { "type": "control_request", "request_id": "init", "request": { "subtype": "initialize" } } }),
@@ -1018,7 +1016,21 @@ impl UsageFixture {
         }
         fs::write(root.path().join("usage.jsonl"), entries.into_iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
         let rigs = format!("{RIGS}\n[[rig]]\nname = \"Usage\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{}\", STAMPEDE_FAKE_GATES = \"{}\" }}\n", root.path().join("usage.jsonl").display(), root.path().display());
-        Self { root, rigs, resets_at }
+        Self { root, rigs }
+    }
+
+    fn reset_after(&self, after: Duration) -> u64 {
+        let resets_at = (SystemTime::now() + after).duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let path = self.root.path().join("usage.jsonl");
+        let entries = fs::read_to_string(&path).unwrap().lines().map(|line| {
+            let mut entry: Value = serde_json::from_str(line).unwrap();
+            if entry["stdout"]["type"] == "rate_limit_event" {
+                entry["stdout"]["rate_limit_info"]["unifiedWindows"]["five_hour"]["resetsAt"] = json!(resets_at);
+            }
+            format!("{entry}\n")
+        }).collect::<String>();
+        fs::write(path, entries).unwrap();
+        resets_at * 1000
     }
 
     fn release(&self, gate: &str) {
@@ -1036,9 +1048,10 @@ impl UsageFixture {
 
 #[tokio::test]
 async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts() {
-    let fixture = UsageFixture::new("limit", Some(Duration::from_secs(6)));
+    let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("ur", &[(1, ""), (2, "1")], &fixture.rigs).await;
     let mut pushes = subscribe(&lp.server, &["away"]).await;
+    let resets_at = fixture.reset_after(Duration::from_secs(15));
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
@@ -1046,12 +1059,12 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     assert_eq!(paused["reason"], "usage");
     assert_eq!(paused["agent"], "claude-code");
     assert_eq!(paused["window"], "five-hour");
-    assert_eq!(paused["resetsAt"], fixture.resets_at.unwrap());
+    assert_eq!(paused["resetsAt"], resets_at);
     assert_eq!(epic_pushed(&mut pushes).await.1["status"], "waiting");
     let attention = feed(lp.server.port).await;
     assert!(attention.as_array().unwrap().iter().any(|item| item["epic"] == "work" && item["status"] == "waiting"));
     lp.server.stop().await;
-    let until_reset = fixture.resets_at.unwrap().saturating_sub(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
+    let until_reset = resets_at.saturating_sub(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
     sleep(Duration::from_millis(until_reset + 80)).await;
     fixture.release("reset");
     fixture.gated("after-reset").await;
@@ -1072,7 +1085,7 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
 #[tokio::test]
 async fn usage_resets_resume_normal_done_and_waiting_chats_without_continuing_them() {
     for ending in ["done", "waiting"] {
-        let fixture = UsageFixture::new(ending, None);
+        let fixture = UsageFixture::new(ending);
         let lp = Loop::with_rigs("un", &[(1, "")], &fixture.rigs).await;
         lp.run("Usage", 1).await;
         fixture.gated("reset").await;
@@ -1089,7 +1102,7 @@ async fn usage_resets_resume_normal_done_and_waiting_chats_without_continuing_th
 
 #[tokio::test]
 async fn usage_from_a_ticket_rig_pauses_a_run_with_another_default_agent() {
-    let fixture = UsageFixture::new("limit", None);
+    let fixture = UsageFixture::new("limit");
     let lp = Loop::with_rigs("trusage", &[(1, "")], &fixture.rigs).await;
     lp.record(json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Usage" })).await.unwrap();
     lp.run("Codex Done", 1).await;
@@ -1102,7 +1115,7 @@ async fn usage_from_a_ticket_rig_pauses_a_run_with_another_default_agent() {
 #[tokio::test]
 async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() {
     for action in [json!({ "kind": "run.paused", "reason": "user" }), json!({ "kind": "run.stopped" })] {
-        let fixture = UsageFixture::new("limit", None);
+        let fixture = UsageFixture::new("limit");
         let mut lp = Loop::with_rigs("uc", &[(1, "")], &fixture.rigs).await;
         lp.run("Usage", 1).await;
         fixture.gated("reset").await;
@@ -1125,7 +1138,7 @@ async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() 
 
 #[tokio::test]
 async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
-    let fixture = UsageFixture::new("limit", None);
+    let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("um", &[(1, "")], &fixture.rigs).await;
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
@@ -1145,23 +1158,26 @@ async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
 
 #[tokio::test]
 async fn a_known_usage_reset_ignores_early_low_readings_and_resumes_on_time() {
-    let fixture = UsageFixture::new("limit", Some(Duration::from_secs(5)));
+    let fixture = UsageFixture::new("limit");
     let lp = Loop::with_rigs("ut", &[(1, "")], &fixture.rigs).await;
+    let resets_at = fixture.reset_after(Duration::from_secs(15));
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     fixture.release("reset");
     fixture.gated("after-reset").await;
+    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() < u128::from(resets_at));
     sleep(SETTLE).await;
-    assert!(lp.entries("run.resumed").is_empty());
     fixture.release("after-reset");
     lp.until("the timer resumes and continues", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
-    assert_eq!(lp.entries("run.resumed").len(), 1);
+    let resumed = lp.entries("run.resumed");
+    assert_eq!(resumed.len(), 1);
+    assert!(resumed[0]["at"].as_u64().unwrap() >= resets_at);
 }
 
 #[tokio::test]
 async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_transcript() {
-    let fixture = UsageFixture::new("limit", None);
+    let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("ud", &[(1, "")], &fixture.rigs).await;
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
@@ -1183,7 +1199,7 @@ async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_tr
 
 #[tokio::test]
 async fn usage_pauses_at_the_configured_threshold_and_rechecks_when_it_changes() {
-    let fixture = UsageFixture::new("limit", None);
+    let fixture = UsageFixture::new("limit");
     let rigs = format!("[loop]\npause_at = 0.99\n{}", fixture.rigs);
     let lp = Loop::with_rigs("uf", &[(1, "")], &rigs).await;
     lp.run("Usage", 1).await;
@@ -1200,7 +1216,7 @@ async fn usage_pauses_at_the_configured_threshold_and_rechecks_when_it_changes()
 
 #[tokio::test]
 async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation_finishes() {
-    let fixture = UsageFixture::new("queued", None);
+    let fixture = UsageFixture::new("queued");
     let mut lp = Loop::with_rigs("uq", &[(1, "")], &fixture.rigs).await;
     lp.run("Usage", 1).await;
     fixture.gated("turn").await;
@@ -1244,25 +1260,28 @@ async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation
 
 #[tokio::test]
 async fn changing_the_rig_does_not_bypass_the_old_agents_usage_reset() {
-    let fixture = UsageFixture::new("limit", Some(Duration::from_secs(5)));
+    let fixture = UsageFixture::new("limit");
     let lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
+    let resets_at = fixture.reset_after(Duration::from_secs(15));
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
     sleep(SETTLE).await;
-    assert!(lp.entries("run.resumed").is_empty());
-    assert_eq!(lp.sent().len(), 1);
     fixture.release("reset");
     fixture.gated("after-reset").await;
+    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() < u128::from(resets_at));
+    assert_eq!(lp.sent().len(), 1);
     fixture.release("after-reset");
     lp.until("the old Agent resets before continuation", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
-    assert_eq!(lp.entries("run.resumed").len(), 1);
+    let resumed = lp.entries("run.resumed");
+    assert_eq!(resumed.len(), 1);
+    assert!(resumed[0]["at"].as_u64().unwrap() >= resets_at);
 }
 
 #[tokio::test]
 async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing_a_reset() {
-    let fixture = UsageFixture::new("notice-only", None);
+    let fixture = UsageFixture::new("notice-only");
     let lp = Loop::with_rigs("ul", &[(1, "")], &fixture.rigs).await;
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
@@ -1281,7 +1300,7 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
 #[tokio::test]
 async fn a_usage_pause_without_a_reset_adopts_the_next_readings_reset_time() {
     for seconds_ahead in [0, 4] {
-        let fixture = UsageFixture::new("limit", None);
+        let fixture = UsageFixture::new("limit");
         let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
         let path = fixture.root.path().join("usage.jsonl");
         let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
