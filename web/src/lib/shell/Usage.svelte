@@ -290,7 +290,7 @@
 		--logo: 14px;
 		position: relative;
 		display: grid;
-		grid-template-columns: auto repeat(4, auto) minmax(0, var(--space-3)) repeat(4, auto) minmax(0, 1fr) auto;
+		grid-template-columns: auto auto 1fr auto auto minmax(0, var(--space-3)) auto 1fr auto auto auto auto;
 		row-gap: var(--space-3);
 		align-items: center;
 		padding: var(--space-4);
@@ -375,7 +375,7 @@
 
 	.gauge {
 		align-self: center;
-		width: calc(1.5 * var(--logo));
+		min-width: calc(1.5 * var(--logo));
 		height: calc(4 * var(--border-width));
 		margin-right: var(--space-2);
 		overflow: hidden;
