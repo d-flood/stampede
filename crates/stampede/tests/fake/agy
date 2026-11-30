@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -124,6 +125,7 @@ def prompt(request):
                 break
         elif 'usage' in step:
             usage = step['usage']
+    session['updatedAt'] = (datetime.fromisoformat(session['updatedAt'].replace('Z', '+00:00')) + timedelta(seconds=1)).isoformat().replace('+00:00', 'Z')
     save(id, session)
     result = {'stopReason': stop}
     if usage and stop != 'cancelled':
@@ -145,7 +147,7 @@ def handle(request):
         fail(request, -32000, 'Authentication required')
     elif method == 'session/new':
         id = str(uuid.uuid4())
-        session = {'cwd': params['cwd'], 'title': None, 'model': 'gemini-3.8-flash', 'effort': 'high', 'mode': 'default', 'history': []}
+        session = {'cwd': params['cwd'], 'title': None, 'model': 'gemini-3.8-flash', 'effort': 'high', 'mode': 'default', 'history': [], 'updatedAt': UPDATED}
         save(id, session)
         reply(request, opened(id, session))
     elif method == 'session/load':
@@ -159,7 +161,7 @@ def handle(request):
     elif method == 'session/list':
         if params.get('cursor'):
             listed = [load(path.stem) | {'sessionId': path.stem} for path in stored.glob('*.json')]
-            sessions = [{'sessionId': session['sessionId'], 'cwd': session['cwd'], 'title': session['title'], 'updatedAt': UPDATED} for session in listed if session['title']]
+            sessions = [{'sessionId': session['sessionId'], 'cwd': session['cwd'], 'title': session['title'], 'updatedAt': session['updatedAt']} for session in listed if session['title']]
             reply(request, {'sessions': sessions})
         else:
             elsewhere = {'sessionId': 'elsewhere-session', 'cwd': '/elsewhere', 'title': 'Another project', 'updatedAt': UPDATED}

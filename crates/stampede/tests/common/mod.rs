@@ -461,8 +461,11 @@ impl Cli {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let written = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let output = child.wait_with_output().unwrap();
+        if let Err(error) = written {
+            assert!(!output.status.success() && error.kind() == std::io::ErrorKind::BrokenPipe, "{args:?}: {error}");
+        }
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         if output.status.success() {

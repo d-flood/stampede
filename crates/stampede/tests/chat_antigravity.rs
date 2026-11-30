@@ -71,6 +71,18 @@ async fn done(socket: &mut Socket) {
     }).await.unwrap();
 }
 
+async fn search_session(socket: &mut Socket, project: &Value, search_id: &str, query: &str) -> Value {
+    control(socket, json!({ "type": "sessions.search", "searchId": search_id, "projectId": project, "query": query })).await;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let message = next_control(socket, "sessions.found").await;
+            if message["searchId"] == search_id && !message["results"].as_array().unwrap().is_empty() {
+                break message["results"][0]["key"].clone();
+            }
+        }
+    }).await.unwrap_or_else(|_| panic!("Session search never found {query:?}"))
+}
+
 /// The Antigravity Readings, without their read times, from the first `usage.changed` whose Gemini group used `gemini`.
 async fn quota(socket: &mut Socket, gemini: f64) -> Value {
     loop {
@@ -162,6 +174,7 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
         json!({ "kind": "user", "text": "Hello", "images": 0 }),
         json!({ "kind": "text", "text": "Welcome—**glad** you’re here.", "streaming": false, "phase": "final" }),
     ]);
+    let first = search_session(&mut socket, &project, "agy-first-turn", "glad").await;
     server.restart().await;
     let mut socket = device(server.port).await;
     assert_eq!(attached(&mut socket, &chat).await["items"], json!(transcript));
@@ -173,26 +186,20 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     let session = received(&server).iter().find(|message| message["method"] == "session/load").expect("the Chat never loaded its session")["params"]["sessionId"].clone();
     close_chat(&mut socket, server.root.path(), id).await;
     control(&mut socket, json!({ "type": "sessions.list", "projectId": project })).await;
+    let updated_at = json!(1795066941000_u64);
     let sessions = timeout(Duration::from_secs(15), async {
         loop {
             let listed = next_control(&mut socket, "sessions.listed").await["sessions"].clone();
-            if listed.as_array().unwrap().iter().any(|row| row["key"]["agent"] == "antigravity") { break listed; }
+            if listed.as_array().unwrap().iter().any(|row| row["key"]["agent"] == "antigravity" && row["updatedAt"] == updated_at) { break listed; }
         }
-    }).await.unwrap();
+    }).await.expect("the second turn never updated the Session");
     let listed: Vec<_> = sessions.as_array().unwrap().iter().filter(|session| session["key"]["agent"] == "antigravity").collect();
     assert_eq!(listed.len(), 1, "{sessions}");
-    assert_eq!((&listed[0]["key"]["sessionId"], &listed[0]["title"], &listed[0]["updatedAt"]), (&session, &json!("Shell Command Execution Test"), &json!(1795066939000_u64)));
+    assert_eq!((&listed[0]["key"]["sessionId"], &listed[0]["title"], &listed[0]["updatedAt"]), (&session, &json!("Shell Command Execution Test"), &updated_at));
     assert_eq!(listed[0]["key"]["store"], json!(server.root.path().join("home/.gemini/antigravity-cli")));
-    // Wait for Turn 2 ("Again") to be indexed too, since fake agy keeps a constant updatedAt across turns.
+    assert_eq!(first, listed[0]["key"]);
     for (search_id, query) in [("agy-reply", "glad"), ("agy-turn-2", "Again")] {
-        control(&mut socket, json!({ "type": "sessions.search", "searchId": search_id, "projectId": project, "query": query })).await;
-        let found = timeout(Duration::from_secs(15), async {
-            loop {
-                let message = next_control(&mut socket, "sessions.found").await;
-                if message["searchId"] == search_id && !message["results"].as_array().unwrap().is_empty() { break message; }
-            }
-        }).await.unwrap();
-        assert_eq!(found["results"][0]["key"], listed[0]["key"]);
+        assert_eq!(search_session(&mut socket, &project, search_id, query).await, listed[0]["key"]);
     }
     let calls = received(&server);
     assert!(calls.iter().any(|call| call["method"] == "session/list" && call["params"]["cwd"].is_null() && call["params"]["cursor"] == "more"));

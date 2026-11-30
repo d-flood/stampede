@@ -23,8 +23,10 @@ async fn ticket_tags_are_optional_overlapping_validated_and_persistent() {
     assert!(!cli.ok(&repo, &["ticket", "tags/1"], "").contains("Tags:"));
     assert!(cli.ok(&repo, &["ticket", "tags/2"], "").contains("Tags: routine\n"));
     assert!(cli.ok(&repo, &["ticket", "tags/3"], "").contains("Tags: routine, judgment, frontend-design\n"));
+    let unread = "Body".repeat(256 * 1024);
     for tags in ["unknown", "routine,routine"] {
-        let error = cli.refused(&repo, &["ticket", "add", "tags", "4", "--title", "Bad", "--tags", tags, "--body", "-"], "Body");
+        let body = if tags == "unknown" { &unread } else { "Body" };
+        let error = cli.refused(&repo, &["ticket", "add", "tags", "4", "--title", "Bad", "--tags", tags, "--body", "-"], body);
         assert!(error.contains(if tags == "unknown" { "invalid value" } else { "must be unique" }), "{error}");
     }
     cli.ok(&repo, &["ticket", "set-tags", "tags/2", "judgment,frontend-design"], "");
