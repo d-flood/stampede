@@ -75,7 +75,7 @@ stampede uninstall --purge
 ## Platforms
 
 - Linux on `x86_64` and `aarch64` is supported.
-- macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported.
+- macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported; see [docs/macos.md](docs/macos.md).
 - Windows is supported experimentally through WSL2; see [docs/wsl2.md](docs/wsl2.md).
 - Native Windows is not planned yet.
 

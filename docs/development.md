@@ -12,7 +12,15 @@ cd stampede
 
 `./setup` installs missing toolchains without sudo: Rust via rustup, Zig 0.17 in `~/.local/zig`, and Node with pnpm in `~/.local`. Tools already present at a suitable version are reused. When Tailscale is running with HTTPS certificates enabled, it serves Stampede at `https://<machine>.<tailnet>.ts.net:8443`. It then builds Stampede, installs it as a systemd user service and starts it at http://127.0.0.1:4580 via `./rebuild`, and prints the remaining sudo commands (base packages, lingering, Tailscale operator) and agent logins. Rerun `./setup` after those steps; it accepts the same options as `./rebuild`. `./setup --toolchain` installs only the toolchains and stops, needing no systemd session; CI uses it.
 
-A source-built Host never self-updates; update it from a checkout with `git pull && ./rebuild`.
+On macOS, `./setup` and `./rebuild` are not yet supported (they require Linux `systemd`), but building and running from source works directly once Rust (stable), Zig 0.17, Node 24, and `pnpm` are installed:
+
+```sh
+./serve --dev --port 4581
+```
+
+Or build a release binary with `./serve` (or `pnpm -C web install --frozen-lockfile && pnpm -C web build && cargo build --release`).
+
+A source-built Host never self-updates; update it from a checkout with `git pull && ./rebuild` on Linux (or rebuild from your checkout on macOS).
 
 ## Rebuilding
 
