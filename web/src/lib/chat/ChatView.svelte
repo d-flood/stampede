@@ -494,8 +494,10 @@
 		line-height: 1.55;
 	}
 
+	/* Lifts the Composer's comet glow over the transcript's bottom fade. */
 	.foot {
 		position: relative;
+		z-index: 1;
 		display: flex;
 		flex: none;
 		flex-direction: column;
