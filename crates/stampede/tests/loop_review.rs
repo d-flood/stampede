@@ -20,7 +20,7 @@ const RIGS: &str = r#"
 [[rig]]
 name = "Done"
 agent = "claude-code"
-env = { STAMPEDE_FAKE_FIXTURE = "simple-turn" }
+env = { STAMPEDE_FAKE_FIXTURE = "DONE_FIXTURE" }
 
 [[rig]]
 name = "Reviewer A"
@@ -61,9 +61,20 @@ impl Loop {
     async fn new(prefix: &str) -> Self {
         let gates = tempfile::tempdir().unwrap();
         let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
+        let done_fixture = gates.path().join("done.jsonl");
+        let mut gated = String::new();
+        for line in fs::read_to_string(format!("{fixtures}/claude-code/simple-turn.recorded.jsonl")).unwrap().lines() {
+            if serde_json::from_str::<Value>(line).unwrap()["stdout"]["type"] == "result" {
+                gated.push_str("{\"gate\":\"work\"}\n");
+            }
+            gated.push_str(line);
+            gated.push('\n');
+        }
+        fs::write(&done_fixture, gated).unwrap();
         let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
         let env = vec![("PATH", path.into()), ("STAMPEDE_FAKE_GATES", gates.path().into())];
-        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), env).await;
+        let config = RIGS.replace("FIXTURES", &fixtures).replace("DONE_FIXTURE", done_fixture.to_str().unwrap());
+        let server = Server::with_env(prefix, &config, env).await;
         let root = fs::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {

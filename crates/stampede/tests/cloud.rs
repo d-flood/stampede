@@ -213,14 +213,19 @@ async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
 
     // The dev server sees the Host it would locally.
     let mut page = sprite(&["exec", "-s", host, "--no-port-forward", "--stdin", "--", "python3", "-u", "-c", r#"
+import socketserver
 from http.server import HTTPServer, BaseHTTPRequestHandler
+class Server(HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = '127.0.0.1', self.server_address[1]
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         if self.headers['Host'] == f'127.0.0.1:{self.server.server_port}':
             self.wfile.write(f'Cloud page: {self.path}'.encode())
-server = HTTPServer(('127.0.0.1', 0), Handler)
+server = Server(('127.0.0.1', 0), Handler)
 print(server.server_port)
 server.serve_forever()
 "#]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
