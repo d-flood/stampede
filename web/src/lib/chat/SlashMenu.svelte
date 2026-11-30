@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { builtins, describe, offered } from '#lib/chat/commands.ts';
+	import { builtins, describe, filterChoices, offered } from '#lib/chat/commands.ts';
 	import { agentNames, templates, type Agent } from '#lib/config.svelte.ts';
 	import { chosen, type Builtin, type Capabilities, type Choice, type Setting, type Settings } from '#lib/device.svelte.ts';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -19,6 +19,7 @@
 	};
 
 	type Row = {
+		key: string;
 		label: string;
 		detail?: string;
 		choices?: Choice[];
@@ -45,16 +46,17 @@
 
 	function now(command: 'compact' | 'rewind'): Row {
 		const later = working ? 'after this turn' : describe(command, capabilities);
-		return { label: `/${command}`, detail: later, disabled: working, choose: () => run(command) };
+		return { key: `/${command}`, label: `/${command}`, detail: later, disabled: working, choose: () => run(command) };
 	}
 
 	const groups = $derived.by((): { heading: string; rows: Row[] }[] => {
-		const picking = query.match(/^\/(model|effort|speed|ultracode|mode) (\S*)$/);
+		const picking = query.match(/^\/(model|effort|speed|ultracode|mode) ([^\n]*)$/);
 		if (picking) {
 			const setting = picking[1] as Setting;
 			const current = chosen(setting, settings, choices);
-			const matching = choices[setting].filter((choice) => choice.label.startsWith(picking[2]));
+			const matching = filterChoices(choices[setting], picking[2]);
 			const rows = matching.map((choice) => ({
+				key: choice.value,
 				label: choice.label,
 				detail: choice.value !== current ? (choice.detail ?? '') : settings.pending?.includes(setting) ? 'next turn' : 'current',
 				choose: () => run(setting, choice.value)
@@ -65,21 +67,23 @@
 		const model = choices.model.find((choice) => choice.value === settings.model);
 		const usable = templates().filter(({ name }) => !cloud || !homeOnly.includes(name));
 		const stampede: Row[] = [
-			{ label: '/effort', choices: choices.effort, current: settings.effort, choose: () => replace('/effort ') },
-			{ label: '/model', detail: model?.label ?? settings.model ?? '', choose: () => replace('/model ') },
+			{ key: '/effort', label: '/effort', choices: choices.effort, current: settings.effort, choose: () => replace('/effort ') },
+			{ key: '/model', label: '/model', detail: model?.label ?? settings.model ?? '', choose: () => replace('/model ') },
 			...(['speed', 'ultracode'] as const).filter((setting) => offered(setting, choices)).map((setting) => ({
+				key: `/${setting}`,
 				label: `/${setting}`,
 				choices: choices[setting],
 				current: chosen(setting, settings, choices),
 				choose: () => replace(`/${setting} `)
 			})),
-			{ label: '/mode', choices: choices.mode, current: settings.mode, choose: () => replace('/mode ') },
+			{ key: '/mode', label: '/mode', choices: choices.mode, current: settings.mode, choose: () => replace('/mode ') },
 			...(['compact', 'rewind'] as const).filter((command) => builtins(capabilities).includes(command)).map(now),
-			...usable.map(({ name, description }) => ({ label: `/${name}`, detail: description, choose: () => replace(`/${name} `) }))
+			...usable.map(({ name, description }) => ({ key: `/${name}`, label: `/${name}`, detail: description, choose: () => replace(`/${name} `) }))
 		];
 		const taken = [...builtins(capabilities), ...usable.map((template) => template.name)];
 		const commands = capabilities.commands.filter((command) => !taken.includes(command.name));
 		const own = commands.map((command) => ({
+			key: `/${command.name}`,
 			label: `/${command.name}`,
 			detail: command.hint || command.description,
 			choose: () => replace(`/${command.name} `)
@@ -97,7 +101,7 @@
 	const rows: Row[] = $derived(groups.flatMap((group) => group.rows));
 	let highlighted = $state<string>();
 	const highlight = $derived.by(() => {
-		const hovered = rows.findIndex((row) => row.label === highlighted);
+		const hovered = rows.findIndex((row) => row.key === highlighted);
 		return hovered >= 0 ? hovered : Math.max(0, rows.findIndex((row) => row.label.startsWith(`/${typed}`)));
 	});
 	let dismissed = $state<string>();
@@ -118,7 +122,7 @@
 	export function key(event: KeyboardEvent) {
 		if (!open) return;
 		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-			highlighted = rows[(highlight + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length].label;
+			highlighted = rows[(highlight + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length].key;
 		} else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
 			if (!rows[highlight].disabled) rows[highlight].choose();
 		} else if (event.key === 'Escape') {
@@ -135,12 +139,12 @@
 		{#each groups as group, index (group.heading)}
 			{#if index}<div class="separator"></div>{/if}
 			<ListLabel>{group.heading}</ListLabel>
-			{#each group.rows as row}
+			{#each group.rows as row (row.key)}
 				<ListItem
 					element="button"
 					highlighted={rows.indexOf(row) === highlight}
 					disabled={row.disabled}
-					onpointerenter={() => (highlighted = row.label)}
+					onpointerenter={() => (highlighted = row.key)}
 					onmousedown={(event) => event.preventDefault()}
 					onclick={row.choose}
 				>

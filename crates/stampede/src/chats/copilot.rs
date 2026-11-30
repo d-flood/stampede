@@ -152,6 +152,12 @@ async fn models(session: &CopilotSession) -> io::Result<Vec<Value>> {
     rpc(session.rpc().model().list_with_params(ModelListRequest { skip_cache: Some(true) })).await.map(|catalog| catalog.list)
 }
 
+pub fn model_choice(model: &Value) -> Option<Choice> {
+    let value = model["id"].as_str()?;
+    let label = model["name"].as_str().unwrap_or(value);
+    Some(Choice { value: value.to_owned(), label: label.to_owned(), detail: None })
+}
+
 pub fn efforts(model: &Value) -> Vec<&str> {
     model["capabilities"]["supports"]["reasoning_effort"].as_array()
         .or_else(|| model["supportedReasoningEfforts"].as_array())
@@ -790,7 +796,7 @@ impl Transcript {
     fn apply_metadata(&mut self, metadata: Metadata) -> io::Result<()> {
         self.capabilities.ready = true;
         let listed = metadata.models.map(|models| {
-            self.capabilities.models = models.iter().filter_map(|model| model["id"].as_str().map(str::to_owned)).collect();
+            self.capabilities.models = models.iter().filter_map(model_choice).collect();
             self.efforts = models.iter().filter_map(|model| {
                 let id = model["id"].as_str()?.to_owned();
                 let efforts = efforts(model).into_iter().map(str::to_owned).collect();

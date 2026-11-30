@@ -164,14 +164,14 @@
 	const choices = $derived<Record<Setting, Choice[]>>(
 		resumable
 			? {
-					model: options?.models.map(({ value, label }) => ({ value, label })) ?? [{ value: 'default', label: 'Default model' }],
+					model: options?.models.map(({ value, label, detail }) => ({ value, label, detail })) ?? [{ value: 'default', label: 'Default model' }],
 					effort: (options?.models.find(({ value }) => value === settings.model)?.efforts ?? []).map((value) => ({ value, label: value })),
 					speed: [],
 					ultracode: [],
 					mode: modes(chat.agent).filter(({ available }) => available).map(({ value, label }) => ({ value, label }))
 				}
 			: {
-					model: capabilities.models.map((value) => ({ value, label: value })),
+					model: capabilities.models.map((choice) => (typeof choice === 'string' ? { value: choice, label: choice } : choice)),
 					effort: capabilities.efforts.map((value) => ({ value, label: value })),
 					speed: capabilities.speeds,
 					ultracode: capabilities.ultracode ? ['off', 'on'].map((value) => ({ value, label: value })) : [],
@@ -266,7 +266,7 @@
 	function run(command: Builtin, value?: string | number) {
 		if (command === 'rewind') { rewindTarget = typeof value === 'number' ? value : undefined; rewinding = true; return; }
 		rewinding = false;
-		if (resumable && command === 'model' && value === 'default') return;
+		if (resumable && !options && command === 'model' && value === 'default') return;
 		device.send({ type: 'chat.run', chatId: chat.id, command, value });
 	}
 

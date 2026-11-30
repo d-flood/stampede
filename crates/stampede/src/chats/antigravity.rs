@@ -201,6 +201,12 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
     }).collect())
 }
 
+pub fn model_choice(model: &Value) -> Option<Choice> {
+    let value = model["value"].as_str()?;
+    let label = model["name"].as_str().unwrap_or(value);
+    Some(Choice { value: value.to_owned(), label: label.to_owned(), detail: None })
+}
+
 pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &AgentSettings) -> io::Result<(Vec<Value>, AgentSettings)> {
     let connection = Connection::open(cwd, env, false, &[]).await?;
     let mut connection = connection;
@@ -910,7 +916,7 @@ impl Transcript {
     }
 
     fn adopt_options(&mut self) {
-        self.capabilities.models = values(&self.options, "model").iter().filter_map(|model| model["value"].as_str().map(str::to_owned)).collect();
+        self.capabilities.models = values(&self.options, "model").iter().filter_map(model_choice).collect();
         self.capabilities.efforts = values(&self.options, "thought_level").iter().filter_map(|effort| effort["value"].as_str().map(str::to_owned)).collect();
         self.settings.chosen.model = current(&self.options, "model").or(self.settings.chosen.model.take());
         self.settings.chosen.effort = current(&self.options, "thought_level").or(self.settings.chosen.effort.take());

@@ -58,6 +58,29 @@ const MANAGEMENT: &[&str] = &[
     "agents", "login", "logout", "config", "heapdump", "fast", "clear",
 ];
 
+pub fn model_choice(models: &[Value], model: &Value) -> Option<Choice> {
+    let value = model["value"].as_str()?;
+    let label = if value == "default" {
+        let resolved = model["resolvedModel"].as_str().and_then(|target| {
+            models.iter()
+                .find(|other| other["value"] != "default" && other["resolvedModel"] == target)
+                .and_then(|other| other["displayName"].as_str())
+                .or(Some(target))
+        });
+        match resolved {
+            Some(name) => format!("Default ({name})"),
+            None => model["displayName"].as_str().unwrap_or(value).to_owned(),
+        }
+    } else {
+        model["displayName"].as_str().unwrap_or(value).to_owned()
+    };
+    let detail = (value != "default")
+        .then(|| model["resolvedModel"].as_str().filter(|resolved| *resolved != value))
+        .flatten()
+        .map(|_| "latest".to_owned());
+    Some(Choice { value: value.to_owned(), label, detail })
+}
+
 pub fn speeds(model: &Value) -> Vec<Choice> {
     if model["supportsFastMode"] != true {
         return Vec::new();
@@ -1475,7 +1498,7 @@ impl Transcript {
             forks: true,
             rewinds: true,
             compacts: true,
-            models: self.models.iter().filter_map(|model| model["value"].as_str()).map(str::to_owned).collect(),
+            models: self.models.iter().filter_map(|model| model_choice(&self.models, model)).collect(),
             efforts: efforts.filter_map(Value::as_str).map(str::to_owned).collect(),
             speeds: listed.map(speeds).unwrap_or_default(),
             ultracode: self.ultracode,

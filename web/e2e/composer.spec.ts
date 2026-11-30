@@ -176,14 +176,14 @@ test('Shift+Tab moves focus backward from the composer and leaves the Chat mode'
 test('the model control holds Speed and shows it only once it differs from the default', async ({ page }, { project }) => {
 	const name = `composer-speed-${project.name}`;
 	const { panel } = await launch(page, name);
-	const model = panel.getByRole('button', { name: 'Model: opus xhigh', exact: true });
-	await expect(model).toHaveText(/^\s*opus\s+xhigh\s*$/);
+	const model = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true });
+	await expect(model).toHaveText(/^\s*Opus 5\.5\s+xhigh\s*$/);
 	await model.click();
 	for (const heading of ['Model', 'Effort', 'Speed', 'Ultracode']) await expect(page.getByRole('menu').getByText(heading, { exact: true })).toBeVisible();
 	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'true');
 	await page.getByRole('menuitemcheckbox', { name: 'fast' }).click();
-	const fast = panel.getByRole('button', { name: 'Model: opus xhigh fast', exact: true });
-	await expect(fast).toHaveText(/^\s*opus\s+xhigh\s+fast\s*$/);
+	const fast = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true });
+	await expect(fast).toHaveText(/^\s*Opus 5\.5\s+xhigh\s+fast\s*$/);
 	await fast.click();
 	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
 	await expect(model).toBeVisible();

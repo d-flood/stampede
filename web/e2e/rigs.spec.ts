@@ -211,6 +211,9 @@ test('named rigs can be created, selected and renamed', async ({ page }) => {
 	const effort = dialog.getByRole('combobox', { name: 'Effort level', exact: true });
 	const mode = dialog.getByRole('combobox', { name: 'Permission mode', exact: true });
 	await expect(model).toBeEnabled();
+	await expect(model.locator('option').nth(0)).toHaveText('Provider default (Opus 5.5)');
+	await expect(model.locator('option').nth(1)).toHaveText('Default (Opus 5.5)');
+	await expect(model.locator('option').nth(2)).toHaveText('Opus 5.5 (latest)');
 	await expect(dialog.getByRole('button', { name: 'Save rig', exact: true })).toBeDisabled();
 	await name.fill('  Reviewer  ');
 	await model.selectOption('opus');
@@ -233,6 +236,7 @@ test('named rigs can be created, selected and renamed', async ({ page }) => {
 	await openSettings(page, 'Rigs');
 	await row(dialog, created).click();
 	await expect(model).toBeEnabled();
+	await expect(model.locator('option').first()).toHaveText('Provider default');
 	await expect(model).toHaveValue('opus');
 	await expect(effort).toHaveValue('high');
 	await expect(mode).toHaveValue('plan');
@@ -391,9 +395,9 @@ test('Copilot rigs use CLI models and open a chat', { tag: '@desktop' }, async (
 	await page.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
 	const panel = page.getByRole('tabpanel').filter({ has: composer });
-	await panel.getByRole('button', { name: 'Model: gemini-3.8-flash high', exact: true }).click();
+	await panel.getByRole('button', { name: 'Model: Gemini 3.8 Flash high', exact: true }).click();
 	await page.getByRole('menuitemcheckbox', { name: 'low', exact: true }).click();
-	await expect(panel.getByRole('button', { name: 'Model: gemini-3.8-flash low', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Gemini 3.8 Flash low', exact: true })).toBeVisible();
 	await expect.poll(() => page.getByRole('tabpanel').filter({ has: composer }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 

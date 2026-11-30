@@ -14,7 +14,7 @@
 	import DotsSixVertical from '~icons/ph/dots-six-vertical';
 	import Plus from '~icons/ph/plus';
 
-	type Model = { value: string; label: string; efforts: string[]; speeds: { value: string; label: string; detail?: string }[]; ultracode: boolean };
+	type Model = { value: string; label: string; detail?: string; efforts: string[]; speeds: { value: string; label: string; detail?: string }[]; ultracode: boolean };
 	type Options = { models: Model[]; modes: { value: string; label: string }[]; settings?: { model?: string; effort?: string } };
 
 	const tools = [
@@ -57,6 +57,13 @@
 	const from = $derived(rigs().findIndex((rig) => rig.name === dragging));
 	let request = 0;
 	const listed = $derived(options.models.find((choice) => choice.value === model));
+	const currentRig = $derived(rigs().find((rig) => rig.name === selected && rig.agent === agent));
+	const providerDefault = $derived.by(() => {
+		if (currentRig?.model) return;
+		const choice = options.models.find((choice) => choice.value === (options.settings?.model ?? 'default'));
+		if (!choice) return;
+		return choice.value === 'default' ? choice.label.match(/^Default \((.+)\)$/)?.[1] : choice.label;
+	});
 	const efforts = $derived(listed?.efforts ?? []);
 	const speeds = $derived(listed?.speeds ?? []);
 
@@ -207,9 +214,9 @@
 			</Select>
 			<label for="rig-model">Model</label>
 			<Select id="rig-model" bind:value={model} disabled={loading || !options.models.length} onchange={() => { effort = ''; speed = ''; ultracode = ''; saved = ''; }}>
-				<option value="">Provider default</option>
+				<option value="">Provider default{providerDefault ? ` (${providerDefault})` : ''}</option>
 				{#if model && !options.models.some((choice) => choice.value === model)}<option value={model}>{model} (configured)</option>{/if}
-				{#each options.models as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
+				{#each options.models as choice (choice.value)}<option value={choice.value}>{choice.label}{choice.detail ? ` (${choice.detail})` : ''}</option>{/each}
 			</Select>
 			<label for="rig-effort">Effort level</label>
 			<Select id="rig-effort" bind:value={effort} disabled={loading || !efforts.length} onchange={() => (saved = '')}>

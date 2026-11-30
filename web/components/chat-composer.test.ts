@@ -160,20 +160,40 @@ test('working composer hides Queue and Steer until a draft is entered and phone 
 });
 
 test('the model menu shows it is loading, then its models, above the Composer', async () => {
-	const { view } = await mount({ settings: { model: 'opus' } });
+	const onrun = vi.fn();
+	const { view, composer } = await mount({ settings: { model: 'opus' } });
 	view.container.style.cssText = 'position: fixed; inset: auto 0 10rem';
-	const chip = view.getByRole('button', { name: 'Model: opus', exact: true });
+	const chip = view.getByRole('button', { name: /^Model:/ });
+	await expect.element(chip).toHaveAccessibleName('Model: opus');
 	await chip.click();
 	const menu = page.getByRole('menu');
 	const above = () => expect.poll(() => menu.element().getBoundingClientRect().bottom <= chip.element().getBoundingClientRect().top).toBe(true);
 	await expect.element(menu.getByRole('status')).toHaveTextContent('Loading models…');
 	await above();
-	const models = ['opus', 'sonnet', 'haiku'].map((value) => ({ value, label: value }));
-	await view.rerender({ choices: { model: models, effort: [], speed: [], ultracode: [], mode: [] } });
-	await expect.element(menu.getByRole('menuitemcheckbox', { name: 'haiku' })).toBeVisible();
+	const models = [
+		{ value: 'default', label: 'Default (Opus 5.5)' },
+		{ value: 'opus', label: 'Opus 5.5', detail: 'latest' },
+		{ value: 'fable', label: 'Fable 5.2', detail: 'latest' },
+		{ value: 'claude-opus-5', label: 'Opus 5' },
+		{ value: 'claude-fable-5-1', label: 'Fable 5.1' }
+	];
+	await view.rerender({ choices: { model: models, effort: [], speed: [], ultracode: [], mode: [] }, onrun });
+	await expect.element(view.getByRole('button', { name: 'Model: Opus 5.5', exact: true })).toBeVisible();
+	await expect.element(menu.getByRole('menuitemcheckbox', { name: 'Fable 5.2' })).toHaveTextContent('Fable 5.2 latest');
 	await expect.element(menu.getByRole('status')).not.toBeInTheDocument();
 	await above();
+	await userEvent.keyboard('{Escape}');
+	await composer.click();
+	await composer.fill('/model claude-fable');
+	await expect.element(view.getByRole('region', { name: 'Commands' }).getByRole('button', { name: 'Fable 5.1', exact: true })).toBeVisible();
+	await composer.fill('/model Opus 5');
+	await userEvent.keyboard('{Enter}');
+	expect(onrun).toHaveBeenLastCalledWith('model', 'claude-opus-5');
+	await composer.fill('/model Fable 5.2');
+	await view.getByRole('button', { name: 'Run', exact: true }).click();
+	expect(onrun).toHaveBeenLastCalledWith('model', 'fable');
 	await view.rerender({ ready: true, choices: { model: [], effort: [], speed: [], ultracode: [], mode: [] } });
+	await view.getByRole('button', { name: 'Model: opus', exact: true }).click();
 	await expect.element(menu.getByText('No models available')).toBeVisible();
 	await expect.element(menu.getByRole('status')).not.toBeInTheDocument();
 });

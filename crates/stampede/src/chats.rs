@@ -711,7 +711,7 @@ pub struct Capabilities {
     pub forks: bool,
     pub rewinds: bool,
     pub compacts: bool,
-    pub models: Vec<String>,
+    pub models: Vec<Choice>,
     pub efforts: Vec<String>,
     pub speeds: Vec<Choice>,
     pub ultracode: bool,

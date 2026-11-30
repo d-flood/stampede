@@ -97,7 +97,8 @@ export type Capabilities = {
 	forks: boolean;
 	rewinds: boolean;
 	compacts: boolean;
-	models: string[];
+	/** Older Hosts send raw model ids. */
+	models: (Choice | string)[];
 	efforts: string[];
 	speeds: Choice[];
 	ultracode: boolean;

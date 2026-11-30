@@ -1,4 +1,4 @@
-export type Options = { models: { value: string; label: string; efforts: string[] }[]; settings?: { model?: string; effort?: string } };
+export type Options = { models: { value: string; label: string; detail?: string; efforts: string[] }[]; settings?: { model?: string; effort?: string } };
 
 /** Listing models starts the provider's CLI, so each Rig asks once per session, and only when someone reaches for the chips. */
 const listings = new Map<string, Promise<Options>>();

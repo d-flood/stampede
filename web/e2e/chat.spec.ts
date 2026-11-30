@@ -236,8 +236,8 @@ test('long model and mode chips stay on one line', { tag: '@phone' }, async ({ p
 });
 
 const slashed = [
-	{ agent: 'claude', rig: 'Fake Claude', command: '/code-review', before: /^Model: \S+ xhigh$/, after: /^Model: \S+ low$/ },
-	{ agent: 'codex', rig: 'Fake Codex', command: '/openai-docs', before: /^Model: \S+ high$/, after: /^Model: \S+ low, next turn$/ }
+	{ agent: 'claude', rig: 'Fake Claude', command: '/code-review', before: /^Model: .+ xhigh$/, after: /^Model: .+ low$/ },
+	{ agent: 'codex', rig: 'Fake Codex', command: '/openai-docs', before: /^Model: .+ high$/, after: /^Model: .+ low, next turn$/ }
 ];
 
 for (const { agent, rig, command, before, after } of slashed) {
@@ -290,7 +290,7 @@ test('/clear is not offered and is refused when typed', { tag: '@desktop' }, asy
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: opus xhigh', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
 	await composer.fill('/');
 	await expect(menu.getByRole('button', { name: /^\/compact/ })).toBeVisible();
 	await expect(menu.getByRole('button', { name: /^\/clear/ })).toHaveCount(0);
@@ -311,7 +311,7 @@ test('the slash menu matches any part of a command name and prefers prefix match
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: opus xhigh', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
 	await composer.fill('/review');
 	await expect(menu.getByRole('button', { name: /^\/code-review/ })).toBeVisible();
 	await composer.fill('/in');
@@ -329,21 +329,21 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: opus xhigh', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
 	await expect(panel.getByRole('button', { name: /^(Speed|Ultracode):/ })).toHaveCount(0);
 	if (project.name !== 'pixel') {
 		const size = page.viewportSize()!;
 		await page.setViewportSize({ width: 900, height: size.height });
-		await expect.poll(() => panel.getByRole('button', { name: 'Model: opus xhigh', exact: true }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+		await expect.poll(() => panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 		await page.setViewportSize(size);
 	}
 
 	await composer.fill('/speed ');
 	await menu.getByRole('button', { name: /^fast/ }).click();
-	await expect(panel.getByRole('button', { name: 'Model: opus xhigh fast', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true })).toBeVisible();
 	await composer.fill('/ultracode ');
 	await menu.getByRole('button', { name: /^on/ }).click();
-	const model = panel.getByRole('button', { name: 'Model: opus xhigh fast ultracode on', exact: true });
+	const model = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast ultracode on', exact: true });
 	await expect(model).toContainText('ultracode on');
 	await expect.poll(() => panel.locator('.chips').first().evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
@@ -351,7 +351,7 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'false');
 	await expect(page.getByRole('menuitemcheckbox', { name: 'fast' })).toContainText('Costs more; plans use usage credits');
 	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
-	await expect(panel.getByRole('button', { name: 'Model: opus xhigh ultracode on', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh ultracode on', exact: true })).toBeVisible();
 });
 
 test('/speed takes the name Codex shows for a tier and applies on the next turn', { tag: '@desktop' }, async ({ page }, { project }) => {

@@ -48,7 +48,7 @@ async fn claude_built_ins_reach_the_agent_as_control_requests_and_user_text() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = clear_fixture("claude-code", directory.path());
     let (server, mut socket, chat_id, mut view) = launch_fixture("claude-code", env, &fixture).await;
-    view.follow(&mut socket, &chat_id, |view| view.setting("effort").is_some() && view.capabilities["models"][0].is_string()).await;
+    view.follow(&mut socket, &chat_id, |view| view.setting("effort").is_some() && view.capabilities["models"][0].is_object()).await;
     assert_eq!(view.last(), json!({ "model": "opus", "effort": "xhigh", "mode": "default", "pending": [] }));
     let initialize = &recorded("claude-code")[3]["stdout"]["response"]["response"];
     let commands: Vec<Value> = initialize["commands"]
@@ -60,13 +60,18 @@ async fn claude_built_ins_reach_the_agent_as_control_requests_and_user_text() {
             json!({ "name": command["name"], "description": command["description"], "hint": command["argumentHint"] })
         })
         .collect();
-    let models: Vec<&Value> = initialize["models"].as_array().unwrap().iter().map(|model| &model["value"]).collect();
+    let listed = initialize["models"].as_array().unwrap();
     assert_eq!(view.capabilities["commands"], json!(commands));
     assert!(view.capabilities["commands"].as_array().unwrap().iter().all(|command| {
         let name = command["name"].as_str().unwrap();
         !MANAGEMENT.contains(&name) && !name.starts_with("__")
     }));
-    assert_eq!(view.capabilities["models"], json!(models));
+    let models = view.capabilities["models"].as_array().unwrap();
+    assert_eq!(models.len(), listed.len());
+    assert_eq!(models[0], json!({ "value": "default", "label": "Default (Opus 5.5)" }));
+    assert_eq!(models[1], json!({ "value": "opus", "label": "Opus 5.5", "detail": "latest" }));
+    assert_eq!(models[2], json!({ "value": "fable", "label": "Fable 5.1", "detail": "latest" }));
+    assert_eq!(models[7], json!({ "value": "claude-opus-5", "label": "Opus 5" }));
     assert_eq!(view.capabilities["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
     assert_eq!(view.capabilities["modes"], modes(CLAUDE_MODES));
 
@@ -233,7 +238,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
     let (server, mut socket, chat_id, mut view) = launch_fixture("codex", Vec::new(), &fixture).await;
     let declared = |view: &View| {
         view.setting("model").is_some()
-            && view.capabilities["models"][0].is_string()
+            && view.capabilities["models"][0].is_object()
             && view.capabilities["commands"][0].is_object()
     };
     view.follow(&mut socket, &chat_id, declared).await;
@@ -243,7 +248,11 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
         let answer = fixture.iter().find(|entry| entry["stdout"]["id"] == id && entry["stdout"]["result"].is_object());
         &answer.unwrap()["stdout"]["result"]["data"]
     };
-    let models: Vec<&Value> = listed(2).as_array().unwrap().iter().map(|model| &model["model"]).collect();
+    let models: Vec<Value> = listed(2).as_array().unwrap().iter().map(|model| {
+        let value = model["model"].as_str().unwrap();
+        let label = model["displayName"].as_str().unwrap_or(value);
+        json!({ "value": value, "label": label })
+    }).collect();
     let skills: Vec<&Value> = listed(3)[0]["skills"].as_array().unwrap().iter().map(|skill| &skill["name"]).collect();
     assert_eq!(view.capabilities["models"], json!(models));
     let commands = view.capabilities["commands"].as_array().unwrap();
@@ -340,7 +349,7 @@ async fn a_codex_choice_made_while_a_turn_starts_stays_pending_for_the_next_turn
     let fixture = write_fixture(directory.path(), &entries);
     let env = vec![("STAMPEDE_FAKE_GATES", directory.path().into())];
     let (server, mut socket, chat_id, mut view) = launch_fixture("codex", env, &fixture).await;
-    view.follow(&mut socket, &chat_id, |view| view.capabilities["models"][0].is_string()).await;
+    view.follow(&mut socket, &chat_id, |view| view.capabilities["models"][0].is_object()).await;
     run(&mut socket, &chat_id, json!({ "command": "effort", "value": "low" })).await;
     view.follow(&mut socket, &chat_id, |view| view.last()["effort"] == "low").await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": OK })).await;

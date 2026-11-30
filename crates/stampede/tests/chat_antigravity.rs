@@ -110,7 +110,10 @@ async fn antigravity_maps_updates_settings_and_permissions() {
             }
         }).await.expect("capabilities never arrived")
     };
-    assert_eq!(models, json!(["gemini-3.8-flash", "claude-opus-4-6-thinking"]));
+    assert_eq!(models, json!([
+        { "value": "gemini-3.8-flash", "label": "Gemini 3.8 Flash" },
+        { "value": "claude-opus-4-6-thinking", "label": "Claude Opus 4.6 (Thinking)" }
+    ]));
     for allow in [true, false] {
         control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
         let request = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap()["request"].clone();

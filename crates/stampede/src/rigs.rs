@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, io, path::Path, process::Stdio, time::Duration};
 
 use axum::{Json, extract::{Query, State}, http::StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command};
 
-use crate::{AppState, chats::{Choice, antigravity, claude, codex, copilot}, config::{self, Agent, Rig}, files::Failure};
+use crate::{AppState, chats::{Choice, antigravity, claude, codex, copilot}, config::{self, Agent, AgentSettings, Rig}, files::Failure};
 
 #[derive(Deserialize)]
 pub struct Selection {
@@ -14,47 +14,56 @@ pub struct Selection {
 }
 
 pub async fn options(State(state): State<AppState>, Query(selection): Query<Selection>) -> Result<Json<Value>, Failure> {
-    let rig = {
+    let (env, settings) = {
         let config = state.config.borrow();
-        selection.rig.as_ref().and_then(|name| config.rigs.iter().find(|rig| rig.name == *name && rig.agent == selection.agent))
-            .cloned().unwrap_or_else(|| config.rig_for(selection.agent))
+        match selection.rig.as_ref().and_then(|name| config.rigs.iter().find(|rig| rig.name == *name && rig.agent == selection.agent)) {
+            Some(rig) => (rig.env.clone(), rig.settings()),
+            None => (config.rig_for(selection.agent).env, AgentSettings::default()),
+        }
     };
     let cwd = crate::home();
-    let settings = rig.settings();
     let (listed, settings) = tokio::time::timeout(Duration::from_secs(15), async {
         match selection.agent {
-            Agent::ClaudeCode => claude::options(&cwd, &rig.env, &settings).await,
-            Agent::Codex => codex::options(&cwd, &rig.env, &settings).await,
-            Agent::Copilot => copilot::options(&cwd, &rig.env, &settings).await,
-            Agent::Antigravity => antigravity::options(&cwd, &rig.env, &settings).await,
+            Agent::ClaudeCode => claude::options(&cwd, &env, &settings).await,
+            Agent::Codex => codex::options(&cwd, &env, &settings).await,
+            Agent::Copilot => copilot::options(&cwd, &env, &settings).await,
+            Agent::Antigravity => antigravity::options(&cwd, &env, &settings).await,
         }
     }).await.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Provider took too long to list models. Try again.".to_owned()))?
         .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
-    let models: Vec<Value> = listed.iter().filter_map(|model| {
-        let (value, label, efforts, speeds) = match selection.agent {
+    #[derive(Serialize)]
+    struct ModelOption<'a> {
+        #[serde(flatten)]
+        choice: Choice,
+        efforts: Vec<&'a str>,
+        speeds: Vec<Choice>,
+        ultracode: bool,
+    }
+    let models: Vec<ModelOption<'_>> = listed.iter().filter_map(|model| {
+        let (choice, efforts, speeds) = match selection.agent {
             Agent::ClaudeCode => (
-                model["value"].as_str()?, model["displayName"].as_str().or(model["value"].as_str())?,
+                claude::model_choice(&listed, model)?,
                 model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>(),
                 claude::speeds(model),
             ),
             Agent::Codex => (
-                model["model"].as_str()?, model["displayName"].as_str().or(model["model"].as_str())?,
+                codex::model_choice(model)?,
                 model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str()).collect(),
                 codex::speeds(model),
             ),
             Agent::Copilot => (
-                model["id"].as_str()?, model["name"].as_str().or(model["id"].as_str())?,
+                copilot::model_choice(model)?,
                 copilot::efforts(model),
                 Vec::new(),
             ),
             Agent::Antigravity => (
-                model["value"].as_str()?, model["name"].as_str().or(model["value"].as_str())?,
+                antigravity::model_choice(model)?,
                 model["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
                 Vec::new(),
             ),
         };
         let ultracode = selection.agent == Agent::ClaudeCode && efforts.contains(&"xhigh");
-        Some(json!({ "value": value, "label": label, "efforts": efforts, "speeds": speeds, "ultracode": ultracode }))
+        Some(ModelOption { choice, efforts, speeds, ultracode })
     }).collect();
     let available = state.config.borrow().available_modes(selection.agent);
     let modes: Vec<Choice> = selection.agent.modes().iter().filter(|mode| available.contains(mode)).map(|mode| Choice::mode(mode)).collect();

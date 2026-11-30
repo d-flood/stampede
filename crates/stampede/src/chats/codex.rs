@@ -1012,6 +1012,12 @@ fn enabled(skills: &Value) -> Vec<Value> {
     skills.filter(|skill| skill["enabled"] != false).cloned().collect()
 }
 
+pub fn model_choice(model: &Value) -> Option<Choice> {
+    let value = model["model"].as_str()?;
+    let label = model["displayName"].as_str().unwrap_or(value);
+    Some(Choice { value: value.to_owned(), label: label.to_owned(), detail: None })
+}
+
 pub fn speeds(model: &Value) -> Vec<Choice> {
     let tiers = model["serviceTiers"].as_array().into_iter().flatten().filter_map(|tier| {
         Some(Choice::speed(tier["id"].as_str()?, tier["name"].as_str()?, tier["description"].as_str()))
@@ -1146,7 +1152,7 @@ impl Transcript {
             forks: true,
             rewinds: true,
             compacts: true,
-            models: self.models.iter().filter_map(|model| model["model"].as_str()).map(str::to_owned).collect(),
+            models: self.models.iter().filter_map(model_choice).collect(),
             efforts: self.efforts(),
             speeds: self.listed().map(speeds).unwrap_or_default(),
             ultracode: false,

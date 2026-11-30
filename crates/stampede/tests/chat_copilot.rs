@@ -486,6 +486,9 @@ async fn copilot_uses_the_fresh_session_catalog_in_rigs_and_chat_models() {
     let models: Vec<&Value> = response["models"].as_array().unwrap().iter().map(|model| &model["value"]).collect();
     assert_eq!(models, [&json!("claude-sonnet-4.6"), &json!("gemini-3.8-flash")]);
     assert_eq!(response["models"][1]["efforts"], json!(["low", "high"]));
-    assert_eq!(capabilities["models"], json!(["claude-sonnet-4.6", "gemini-3.8-flash"]));
+    assert_eq!(capabilities["models"], json!([
+        { "value": "claude-sonnet-4.6", "label": "Claude Sonnet 4.6" },
+        { "value": "gemini-3.8-flash", "label": "Gemini 3.8 Flash" }
+    ]));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }

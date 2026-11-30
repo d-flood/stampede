@@ -2,7 +2,7 @@
 	import { agentNames } from '#lib/config.svelte.ts';
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
-	import { builtins, recognize } from '#lib/chat/commands.ts';
+	import { builtins, matchChoice, recognize } from '#lib/chat/commands.ts';
 	import ContextBar from '#lib/chat/ContextBar.svelte';
 	import { count } from '#lib/chat/count.ts';
 	import FileMenu from '#lib/chat/FileMenu.svelte';
@@ -166,14 +166,14 @@
 			error = `/${typed} isn't available here. Open a new Chat instead.`;
 			return false;
 		}
-		const [, command, value] = text.trim().match(/^\/(\w+)(?: +(\S+))?$/) ?? [];
+		const [, command, value] = text.trim().match(/^\/(\w+)(?: +([^\n]+))?$/) ?? [];
 		if (!images.length && (command === 'compact' || command === 'rewind') && builtins(capabilities).includes(command)) {
 			if (chat.status !== 'done' || value) return false;
 			onrun(command);
 			return true;
 		}
 		if (!images.length && (command === 'model' || command === 'effort' || command === 'speed' || command === 'ultracode' || command === 'mode')) {
-			const choice = choices[command].find((choice) => choice.value === value || choice.label === value);
+			const choice = value ? matchChoice(choices[command], value) : undefined;
 			if (!choice) return false;
 			onrun(command, choice.value);
 			return true;

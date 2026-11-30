@@ -15,14 +15,27 @@ export function offered(setting: Setting, choices: Record<Setting, Choice[]>) {
 	return (setting !== 'speed' && setting !== 'ultracode') || choices[setting].length > 0;
 }
 
+export function matchChoice(list: Choice[], query: string) {
+	const needle = query.trim().toLowerCase();
+	return list.find((choice) => choice.value.toLowerCase() === needle || choice.label.toLowerCase() === needle);
+}
+
+export function filterChoices(list: Choice[], query: string) {
+	const needle = query.trim().toLowerCase();
+	if (!needle) return list;
+	const exact = list.filter((choice) => choice.value.toLowerCase() === needle || choice.label.toLowerCase() === needle);
+	const prefixed = list.filter((choice) => !exact.includes(choice) && (choice.label.toLowerCase().startsWith(needle) || choice.value.toLowerCase().startsWith(needle)));
+	return [...exact, ...prefixed, ...list.filter((choice) => !exact.includes(choice) && !prefixed.includes(choice) && (choice.label.toLowerCase().includes(needle) || choice.value.toLowerCase().includes(needle)))];
+}
+
 /** Finds the slash command that leads `text`, if Stampede or the Agent knows it. */
 export function recognize(text: string, capabilities: Capabilities, choices: Record<Setting, Choice[]>) {
-	const [, name, value] = text.match(/^\/(\S+)(?: +(\S+))?/) ?? [];
+	const [, name, value] = text.match(/^\/(\S+)(?: +([^\n]+))?/) ?? [];
 	if (!name) return;
 	const token = `/${name}`;
 	if ((name === 'compact' || name === 'rewind') && builtins(capabilities).includes(name)) return { token, builtin: true, detail: describe(name, capabilities) };
 	const setting = settings.find((setting) => setting === name && offered(setting, choices));
-	if (setting) return { token, builtin: true, detail: choices[setting].find((choice) => choice.value === value || choice.label === value)?.label ?? '' };
+	if (setting) return { token, builtin: true, detail: value ? (matchChoice(choices[setting], value)?.label ?? '') : '' };
 	const template = templates().find((template) => template.name === name);
 	if (template) return { token, builtin: false, detail: template.description };
 	const command = capabilities.commands.find((command) => command.name === name);
