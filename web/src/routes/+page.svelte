@@ -24,7 +24,6 @@
 		type ResetCredits,
 		type ServerMessage,
 		type Session,
-		type Setting,
 		type Terminal,
 		type CloudSetup
 	} from '#lib/device.svelte.ts';
@@ -474,10 +473,6 @@
 				place(message.chat.projectId, message.chat.id);
 				choose(message.chat.projectId, message.chat.id);
 				if (message.chat.projectId === focused?.id) closePanel();
-				if (prompting && prompting.projectId === message.chat.projectId && prompting.rig === message.chat.rig) {
-					devices.of(message.chat.projectId).send({ type: 'chat.send', chatId: message.chat.id, text: prompting.text, queue: false, images: [] });
-					prompting = undefined;
-				}
 				break;
 			}
 			case 'chat.moved': {
@@ -776,7 +771,7 @@
 
 	function newTab(projectId: string) {
 		return tabItems(rigs(), sessions[projectId] ?? [], {
-			launch: (rig, text, settings) => launch(rig, projectId, text, settings),
+			launch: (rig) => launch(rig, projectId),
 			terminal: () => devices.of(projectId).send({ type: 'terminal.create', projectId }),
 			browser: () => openBrowser(projectId),
 			files: () => openPalette('files'),
@@ -815,13 +810,9 @@
 		});
 	}
 
-	/** A first message waiting for its Chat, which the server creates before it can take input. */
-	let prompting: { projectId: string; rig: string; text: string } | undefined;
-
-	function launch(rig: Rig, projectId = focused?.id, text?: string, settings?: Partial<Record<Setting, string>>) {
+	function launch(rig: Rig, projectId = focused?.id) {
 		if (!projectId) return;
-		prompting = text ? { projectId, rig: rig.name, text } : undefined;
-		devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name, settings });
+		devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name });
 	}
 
 	function jump(index: number) {
@@ -1184,6 +1175,7 @@
 			waiting={allChats.filter((chat) => waitingChats.has(chat.id) && projects.find((other) => other.id === chat.projectId)?.worktree?.parent === project.id)}
 			labels={projectLabels}
 			onread={() => readSessions(project.id)}
+			onrigs={() => (phone ? (starting = true) : openTabPicker())}
 			onsession={resume}
 			onchat={(chat) => attend(chat.projectId, chat.id)}
 		/>

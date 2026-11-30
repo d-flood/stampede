@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { openProject } from './shell.ts';
+import { closeTab, expectCurrent, openProject } from './shell.ts';
 
 test.use({ starterRigs: true });
 
@@ -52,11 +52,6 @@ test('New Tab shows session loading and fits the loaded sessions', async ({ page
 
 test('the Launchpad offers the New Tab items and comes back focused when the last Tab closes', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
-	const created: Record<string, unknown>[] = [];
-	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
-		const message = typeof payload === 'string' && JSON.parse(payload);
-		if (message?.type === 'chat.create') created.push(message);
-	}));
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
 		server.onMessage((message) => {
@@ -77,12 +72,7 @@ test('the Launchpad offers the New Tab items and comes back focused when the las
 	const recent = launchpad.getByRole('region', { name: 'Recent sessions' });
 	await expect(recent.getByRole('combobox', { name: 'Search sessions' })).toBeVisible();
 	await expect(recent.getByRole('option', { name: /^Continue the collation/ })).toBeVisible();
-	const chip = launchpad.getByRole('button', { name: 'Rig: Claude Code', exact: true });
-	await chip.click();
-	const choices = page.getByRole('menu').getByRole('menuitemcheckbox');
-	await expect(choices).toHaveCount(rigs.length);
-	for (const [index, label] of rigs.entries()) await expect(choices.nth(index)).toHaveAccessibleName(label);
-	await page.keyboard.press('Escape');
+	for (const [index, label] of rigs.entries()) await expect(launchpad.getByRole('button').nth(index)).toHaveAccessibleName(label);
 
 	if (!phone) {
 		await page.getByRole('button', { name: 'New Tab', exact: true }).click();
@@ -92,23 +82,13 @@ test('the Launchpad offers the New Tab items and comes back focused when the las
 		await page.keyboard.press('Escape');
 	}
 
-	const mode = launchpad.getByRole('button', { name: /^Mode: / });
-	await mode.click();
-	const other = page.getByRole('menu').getByRole('menuitemcheckbox', { checked: false }).last();
-	const label = (await other.textContent())!.trim();
-	await other.click();
-	await expect(mode).toHaveAccessibleName(`Mode: ${label}`);
-	const value = await page.evaluate(() => fetch('/api/modes').then((response) => response.json()));
-
-	const composer = launchpad.getByRole('textbox', { name: 'Composer' });
-	await composer.fill('Start from the Launchpad');
-	await launchpad.getByRole('button', { name: 'Send', exact: true }).click();
+	const primary = launchpad.getByRole('button', { name: 'Claude Code', exact: true });
+	await primary.click();
+	await expectCurrent(page, 'Claude Code');
 	await expect(launchpad).toHaveCount(0);
-	await expect(page.getByRole('region', { name: 'User message 1', exact: true })).toContainText('Start from the Launchpad');
-	expect(created.at(-1)?.settings).toEqual({ mode: value['claude-code'].find((mode: { label: string }) => mode.label === label).value });
-	await page.getByRole('tablist', { name: 'Tabs' }).getByRole('button', { name: /^Close / }).click();
+	await closeTab(page, 'Claude Code');
 	await expect(launchpad).toBeVisible();
-	if (!phone) await expect(composer).toBeFocused();
+	if (!phone) await expect(primary).toBeFocused();
 });
 
 test('a Launchpad without Rigs offers Create a Rig, which opens Rigs settings', async ({ page }) => {

@@ -1,6 +1,6 @@
 import { ago, logos } from '#lib/chat/sessions.ts';
 import { runsOn, type Rig } from '#lib/config.svelte.ts';
-import type { Session, Setting, Settings } from '#lib/device.svelte.ts';
+import type { Session } from '#lib/device.svelte.ts';
 import type { Component } from 'svelte';
 import FileCode from '~icons/ph/file-code';
 import Globe from '~icons/ph/globe';
@@ -10,11 +10,11 @@ import TerminalWindow from '~icons/ph/terminal-window';
 export const RECENT = 5;
 
 export type TabItem = { label: string; icon?: Component; hint?: string; shortcut?: string; onselect: () => void };
-export type RigItem = TabItem & { rig: Rig; model: string; onprompt(text: string, settings?: Settings): void };
+export type RigItem = TabItem & { rig: Rig; model: string };
 export type TabItems = { rigs: RigItem[]; tools: TabItem[]; sessions: TabItem[]; search: TabItem };
 
 type Actions = {
-	launch(rig: Rig, text?: string, settings?: Partial<Record<Setting, string>>): void;
+	launch(rig: Rig): void;
 	terminal(): void;
 	browser(): void;
 	files(): void;
@@ -31,8 +31,7 @@ export function tabItems(rigs: Rig[], sessions: Session[], actions: Actions, hos
 			icon: logos[rig.agent],
 			shortcut: index < 9 ? `Ctrl+Shift+${index + 1}` : undefined,
 			model: [rig.model, rig.effort].filter(Boolean).join(', '),
-			onselect: () => actions.launch(rig),
-			onprompt: (text, settings) => actions.launch(rig, text, settings)
+			onselect: () => actions.launch(rig)
 		})).filter(({ rig }) => runsOn(host, rig.agent)),
 		tools: [
 			{ label: 'Terminal', shortcut: 'Ctrl+Shift+T', icon: TerminalWindow, onselect: actions.terminal },
