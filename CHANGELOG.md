@@ -1,3 +1,11 @@
+## 0.3.0
+
+- The Composer's working comet now glows softly above its top edge instead of being cut off by the transcript's fade.
+- The Launchpad shows Rig cards again in place of its composer, so a new Chat always starts in the full Composer with slash commands, file references and the real model picker. Terminal, Browser and Open file are now cards too.
+- Clean up macOS Tailscale previews reliably on exit.
+- Ship signed macOS binaries for Apple Silicon and Intel, with `install.sh`, `launchd` user service management, and self-updating Releases on macOS 13 and later.
+- Show each model's full display name and version in live Chat model pickers across all Agents, and label Claude Code's default option with the concrete model it resolves to (such as `Default (Opus 5.5)`).
+
 ## 0.2.0
 
 - Support pinned language servers, native system font discovery, Cloud Host creation from Apple Silicon, and holder detection during updates on macOS.
