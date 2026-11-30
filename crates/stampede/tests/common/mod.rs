@@ -423,7 +423,10 @@ pub fn without_storage(params: &Value) -> Value {
 }
 
 pub fn reboot(root: &Path) {
-    for (pid, _) in processes(root) {
+    let mut found = processes(root);
+    // Kill holders before their children so a dying agent cannot let its holder exit cleanly and remove its socket.
+    found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
+    for (pid, _) in found {
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }
 }

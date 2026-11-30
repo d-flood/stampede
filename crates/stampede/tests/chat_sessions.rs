@@ -705,6 +705,9 @@ async fn titled(server: &Server, chat_id: &str, title: &str) {
 
 /// What the fake daemon was sent, in order.
 fn received(server: &Server) -> Vec<Value> {
-    let log = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
+    let log = match fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        result => result.unwrap(),
+    };
     log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }

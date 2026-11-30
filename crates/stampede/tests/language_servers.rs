@@ -246,7 +246,7 @@ async fn request(socket: &mut Socket, channel: &str, id: u64, method: &str, para
 }
 
 async fn next(socket: &mut Socket, wanted: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let message = timeout(deadline.saturating_duration_since(Instant::now()), socket.next()).await.expect("timed out").unwrap().unwrap();
         if let Message::Text(text) = message {

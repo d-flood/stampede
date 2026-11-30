@@ -463,9 +463,9 @@ async fn claude_tools_thinking_and_commands_normalize_alike_live_and_from_the_se
 async fn codex_tools_reasoning_and_commands_normalize_to_blocks_live_and_from_the_thread() {
     let (mut server, mut socket, chat_id) = launch("codex", "tools").await;
     let mut view = View::default();
-    for prompt in [CODEX_PROMPT, DONE] {
-        view.turn(&mut socket, &chat_id, prompt).await;
-    }
+    view.turn(&mut socket, &chat_id, CODEX_PROMPT).await;
+    view.follow(&mut socket, &chat_id, |view| view.statuses == ["working", "done", "working", "done"]).await;
+    view.turn(&mut socket, &chat_id, DONE).await;
     let mut expected = [
         user(CODEX_PROMPT),
         json!({ "kind": "thinking", "seconds": 3 }),

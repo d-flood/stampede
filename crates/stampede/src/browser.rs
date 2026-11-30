@@ -1,4 +1,6 @@
-use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashMap, os::fd::OwnedFd, process::Stdio, sync::Arc, time::Duration};
+#[cfg(target_os = "macos")]
+use std::os::fd::{AsRawFd, FromRawFd};
 
 use axum::{
     Json, Router,
@@ -46,6 +48,7 @@ struct Preview {
     port: u16,
     task: JoinHandle<()>,
     tailscale: Option<Child>,
+    _tailscale_guard: Option<OwnedFd>,
     forward: Option<cloud::Forward>,
 }
 
@@ -129,15 +132,15 @@ impl Browsers {
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(upstream)?;
         let port = listener.local_addr().map_err(upstream)?.port();
-        let (origin, tailscale) = if device.scheme() == "http" && loopback(device) {
-            (format!("http://127.0.0.1:{port}"), None)
+        let (origin, tailscale, tailscale_guard) = if device.scheme() == "http" && loopback(device) {
+            (format!("http://127.0.0.1:{port}"), None, None)
         } else if device.scheme() == "https"
             && device
                 .host_str()
                 .is_some_and(|host| host.ends_with(".ts.net"))
         {
-            let (origin, child) = expose(port, device.host_str().unwrap()).await?;
-            (origin, Some(child))
+            let (origin, child, guard) = expose(port, device.host_str().unwrap()).await?;
+            (origin, Some(child), guard)
         } else {
             return Err(bad(
                 "Browser previews require Stampede over local HTTP or Tailscale HTTPS.",
@@ -173,6 +176,7 @@ impl Browsers {
                 port,
                 task,
                 tailscale,
+                _tailscale_guard: tailscale_guard,
                 forward: cloud_forward,
             },
         );
@@ -251,29 +255,89 @@ fn upstream(error: impl std::fmt::Display) -> Failure {
     )
 }
 
-async fn expose(port: u16, hostname: &str) -> Result<(String, Child), Failure> {
-    let mut command = Command::new("tailscale");
-    command
-        .args([
-            "serve",
-            "--yes",
-            &format!("--https={port}"),
-            &format!("http://127.0.0.1:{port}"),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(target_os = "linux")]
-    unsafe {
-        command.pre_exec(|| {
-            nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGTERM)
-                .map_err(std::io::Error::from)
-        });
+#[cfg(target_os = "macos")]
+fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    if unsafe { nix::libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    for fd in fds {
+        if unsafe { nix::libc::fcntl(fd, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                nix::libc::close(fds[0]);
+                nix::libc::close(fds[1]);
+            }
+            return Err(error);
+        }
+    }
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<OwnedFd>), Failure> {
+    let (mut command, guard): (Command, Option<(OwnedFd, OwnedFd)>) = {
+        #[cfg(target_os = "macos")]
+        {
+            let (read, write) = pipe().map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+            let read_fd = read.as_raw_fd();
+            let mut command = Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    "\"$@\" 3<&- &\nchild=$!\n(IFS= read -r _ <&3; kill -TERM \"$child\" 2>/dev/null) >/dev/null 2>&1 &\nwatcher=$!\nexec 3<&-\nwait \"$child\"\nstatus=$?\nkill \"$watcher\" 2>/dev/null\nexit \"$status\"",
+                    "sh",
+                    "tailscale",
+                    "serve",
+                    "--yes",
+                    &format!("--https={port}"),
+                    &format!("http://127.0.0.1:{port}"),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            unsafe {
+                command.pre_exec(move || {
+                    if read_fd != 3 {
+                        if nix::libc::dup2(read_fd, 3) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    } else if nix::libc::fcntl(3, nix::libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            (command, Some((read, write)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut command = Command::new("tailscale");
+            command
+                .args([
+                    "serve",
+                    "--yes",
+                    &format!("--https={port}"),
+                    &format!("http://127.0.0.1:{port}"),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            #[cfg(target_os = "linux")]
+            unsafe {
+                command.pre_exec(|| {
+                    nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGTERM)
+                        .map_err(std::io::Error::from)
+                });
+            }
+            (command, None)
+        }
+    };
     let mut child = command
         .spawn()
         .map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+    let guard = guard.map(|(_read, write)| write);
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = timeout(Duration::from_secs(15), async {
         while let Some(line) = lines.next_line().await.map_err(upstream)? {
@@ -289,7 +353,7 @@ async fn expose(port: u16, hostname: &str) -> Result<(String, Child), Failure> {
         }
         Err(upstream(format!("Tailscale Serve: {}", error.trim())))
     }).await.map_err(|_| upstream("Tailscale Serve timed out. Check that Serve is enabled and available to the Host user."))??;
-    Ok((ready, child))
+    Ok((ready, child, guard))
 }
 
 async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Response, Failure> {

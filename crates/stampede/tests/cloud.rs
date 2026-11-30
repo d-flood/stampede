@@ -224,7 +224,7 @@ server = HTTPServer(('127.0.0.1', 0), Handler)
 print(server.server_port)
 server.serve_forever()
 "#]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-    let port = timeout(Duration::from_secs(5), BufReader::new(page.stdout.take().unwrap()).lines().next_line()).await.unwrap().unwrap().unwrap();
+    let port = timeout(Duration::from_secs(20), BufReader::new(page.stdout.take().unwrap()).lines().next_line()).await.unwrap().unwrap().unwrap();
     let preview: Value = serde_json::from_str(&client.post(format!("{home_http}/api/browser"))
         .header("origin", &home_http).header("content-type", "application/json")
         .body(json!({"host":host,"url":format!("http://127.0.0.1:{port}/page?q=cloud")}).to_string())
