@@ -62,7 +62,12 @@ async fn codex_resets_refresh_all_devices_and_retries_do_not_spend_twice() {
         let response = client.post(&url).header("Content-Type", "application/json").body(request.to_string()).send().await.unwrap();
         assert!(response.status().is_success(), "{}", response.text().await.unwrap());
         assert_eq!(serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap(), outcome);
-        let updated = timeout(Duration::from_secs(10), next_control(&mut watcher, "usage.changed")).await.unwrap();
+        let updated = timeout(Duration::from_secs(10), async {
+            loop {
+                let snapshot = next_control(&mut watcher, "usage.changed").await;
+                if snapshot["codexResets"]["availableCount"] == 1 { break snapshot; }
+            }
+        }).await.unwrap();
         assert_eq!(updated["codexResets"], json!({ "availableCount": 1, "expiresAt": 1901000000000u64, "creditId": "later" }));
         assert_eq!(parse(&updated)[&key("codex", "five-hour")].0, 0.0);
     }

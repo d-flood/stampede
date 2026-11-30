@@ -500,7 +500,12 @@ async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
     assert!(stderr(&unaccepted).contains("--yes"), "{}", stderr(&unaccepted));
 
     let log = host.root.path().join("typed.log");
-    before.send(&format!("\r'{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", host.program.display(), log.display())).await;
+    before.send(&format!(
+        "\rPATH='{}':\"$PATH\" '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r",
+        host.root.path().join("bin").display(),
+        host.program.display(),
+        log.display()
+    )).await;
     timeout(Duration::from_secs(60), async {
         while host.version().await.as_deref() != Some("0.3.1") { sleep(Duration::from_millis(250)).await; }
     }).await.unwrap_or_else(|_| panic!("the Update typed in the Terminal never finished: {}", fs::read_to_string(&log).unwrap_or_default()));
