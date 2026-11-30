@@ -408,18 +408,20 @@ impl CloudHosts {
     }
     /// The program Cloud Host `id` runs: this one, or this Release built for its architecture.
     async fn program(&self, id: &str) -> Result<PathBuf, String> {
+        let os = remote(id, &["uname", "-s"], None).await?;
+        let same_os = matches!((std::env::consts::OS, os.as_str()), ("linux", "Linux") | ("macos", "Darwin"));
         if !crate::release::released() {
+            if !same_os {
+                return Err(format!("Cannot upload a {} development build to a {os} Cloud Host", std::env::consts::OS));
+            }
             return Ok(crate::program_path().to_owned());
         }
         let arch = match remote(id, &["uname", "-m"], None).await?.as_str() {
             "arm64" => "aarch64".to_owned(),
             arch => arch.to_owned(),
         };
-        if arch == std::env::consts::ARCH {
-            let os = remote(id, &["uname", "-s"], None).await?;
-            if matches!((std::env::consts::OS, os.as_str()), ("linux", "Linux") | ("macos", "Darwin")) {
-                return Ok(crate::program_path().to_owned());
-            }
+        if same_os && arch == std::env::consts::ARCH {
+            return Ok(crate::program_path().to_owned());
         }
         if !["x86_64", "aarch64"].contains(&arch.as_str()) {
             return Err(format!("Cloud Hosts on {arch} are not supported"));

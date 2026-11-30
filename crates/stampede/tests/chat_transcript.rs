@@ -361,10 +361,12 @@ async fn current_activity_is_reported_before_a_step_completes() {
                 fs::remove_file(directory.path().join("compacting")).unwrap();
             }
             let mut remaining = if agent == "codex" && thinking { 2 } else { 1 };
-            while remaining > 0 {
-                let status = next_control(&mut socket, "chat.status").await;
-                if status["status"] == "done" { remaining -= 1; }
-            }
+            timeout(Duration::from_secs(20), async {
+                while remaining > 0 {
+                    let status = next_control(&mut socket, "chat.status").await;
+                    if status["status"] == "done" { remaining -= 1; }
+                }
+            }).await.expect("timed out waiting for turn completion");
             control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
             let snapshot = next_control(&mut socket, "hello").await;
             let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();

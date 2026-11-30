@@ -1,3 +1,4 @@
+from collections import defaultdict
 import ctypes
 import os
 from pathlib import Path
@@ -13,12 +14,43 @@ test_marker = b"STAMPEDE_TEST_ROOT=" + root
 CTL_KERN = 1
 KERN_ARGMAX = 8
 KERN_PROCARGS2 = 49
+PROC_PIDTBSDINFO = 3
+SZOMB = 5
+
+
+class ProcBsdInfo(ctypes.Structure):
+    _fields_ = [
+        ("pbi_flags", ctypes.c_uint32),
+        ("pbi_status", ctypes.c_uint32),
+        ("pbi_xstatus", ctypes.c_uint32),
+        ("pbi_pid", ctypes.c_uint32),
+        ("pbi_ppid", ctypes.c_uint32),
+        ("pbi_uid", ctypes.c_uint32),
+        ("pbi_gid", ctypes.c_uint32),
+        ("pbi_ruid", ctypes.c_uint32),
+        ("pbi_rgid", ctypes.c_uint32),
+        ("pbi_svuid", ctypes.c_uint32),
+        ("pbi_svgid", ctypes.c_uint32),
+        ("rfu_1", ctypes.c_uint32),
+        ("pbi_comm", ctypes.c_char * 16),
+        ("pbi_name", ctypes.c_char * 32),
+        ("pbi_nfiles", ctypes.c_uint32),
+        ("pbi_pgid", ctypes.c_uint32),
+        ("pbi_pjobc", ctypes.c_uint32),
+        ("e_tdev", ctypes.c_uint32),
+        ("e_tpgid", ctypes.c_uint32),
+        ("pbi_nice", ctypes.c_int32),
+        ("pbi_start_tvsec", ctypes.c_uint64),
+        ("pbi_start_tvusec", ctypes.c_uint64),
+    ]
 
 
 def macos_processes():
     libc = ctypes.CDLL(None)
     libc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
     libc.proc_listallpids.restype = ctypes.c_int
+    libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    libc.proc_pidinfo.restype = ctypes.c_int
     libc.sysctl.argtypes = [
         ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
@@ -35,12 +67,20 @@ def macos_processes():
     pids = (ctypes.c_int * (count + 32))()
     n = libc.proc_listallpids(pids, ctypes.sizeof(pids))
     buf = ctypes.create_string_buffer(argmax.value)
-    found = []
-    skip = (os.getpid(), os.getppid())
+    info = ProcBsdInfo()
+    info_size = ctypes.sizeof(info)
+    children = defaultdict(list)
+    matched = []
+    skip = {os.getpid(), os.getppid()}
     for i in range(max(n, 0)):
         pid = pids[i]
         if pid <= 0 or pid in skip:
             continue
+        if libc.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ctypes.byref(info), info_size) != info_size:
+            continue
+        if info.pbi_status == SZOMB:
+            continue
+        children[info.pbi_ppid].append(pid)
         size = ctypes.c_size_t(argmax.value)
         if libc.sysctl((ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid), 3, buf, ctypes.byref(size), None, 0) != 0 or size.value < 4:
             continue
@@ -53,10 +93,19 @@ def macos_processes():
         idx += argc
         while idx < len(parts) and parts[idx]:
             if parts[idx] in (marker, test_marker):
-                found.append(pid)
+                matched.append(pid)
                 break
             idx += 1
-    return found
+    # Include descendants of matched processes so SIP-restricted children (whose env KERN_PROCARGS2 hides) are cleaned up too.
+    seen = set(matched)
+    queue = list(matched)
+    while queue:
+        parent = queue.pop()
+        for child in children.get(parent, ()):
+            if child not in seen and child not in skip:
+                seen.add(child)
+                queue.append(child)
+    return list(seen)
 
 
 def processes():

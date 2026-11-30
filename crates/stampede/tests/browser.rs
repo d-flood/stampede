@@ -406,6 +406,7 @@ async fn tailscale_preview_uses_a_temporary_foreground_endpoint() {
         serde_json::from_str(&request().send().await.unwrap().text().await.unwrap()).unwrap();
     assert_eq!(first, second);
     let pid: i32 = std::fs::read_to_string(pid).unwrap().parse().unwrap();
+    assert!(stampede::processes::started(pid as u32).is_some(), "tailscale preview {pid} was not observable");
     server.stop().await;
     timeout(Duration::from_secs(3), async {
         while stampede::processes::started(pid as u32).is_some() {

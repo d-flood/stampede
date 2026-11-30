@@ -1,6 +1,6 @@
 use std::{collections::HashMap, os::fd::OwnedFd, process::Stdio, sync::Arc, time::Duration};
 #[cfg(target_os = "macos")]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 
 use axum::{
     Json, Router,
@@ -255,32 +255,16 @@ fn upstream(error: impl std::fmt::Display) -> Failure {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    if unsafe { nix::libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    for fd in fds {
-        if unsafe { nix::libc::fcntl(fd, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC) } != 0 {
-            let error = std::io::Error::last_os_error();
-            unsafe {
-                nix::libc::close(fds[0]);
-                nix::libc::close(fds[1]);
-            }
-            return Err(error);
-        }
-    }
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
-}
-
 async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<OwnedFd>), Failure> {
     let (mut command, guard): (Command, Option<(OwnedFd, OwnedFd)>) = {
         #[cfg(target_os = "macos")]
         {
-            let (read, write) = pipe().map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+            let (read, write) = std::io::pipe().map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+            let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
             let read_fd = read.as_raw_fd();
             let mut command = Command::new("/bin/sh");
+            // Do not set kill_on_drop: killing the supervising shell would skip forwarding SIGTERM to tailscale.
+            // Dropping `write` (or server death) closes fd 3, waking the watchdog to terminate tailscale and reap it.
             command
                 .args([
                     "-c",
@@ -294,8 +278,7 @@ async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<Owne
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+                .stderr(Stdio::piped());
             unsafe {
                 command.pre_exec(move || {
                     if read_fd != 3 {

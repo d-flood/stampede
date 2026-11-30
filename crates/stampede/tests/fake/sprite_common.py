@@ -1,9 +1,9 @@
+from collections import defaultdict
 import ctypes
 import json
 import os
 import signal
 import struct
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -11,6 +11,64 @@ from pathlib import Path
 CTL_KERN = 1
 KERN_ARGMAX = 8
 KERN_PROCARGS2 = 49
+PROC_PIDTBSDINFO = 3
+SZOMB = 5
+
+
+class ProcBsdInfo(ctypes.Structure):
+    _fields_ = [
+        ("pbi_flags", ctypes.c_uint32),
+        ("pbi_status", ctypes.c_uint32),
+        ("pbi_xstatus", ctypes.c_uint32),
+        ("pbi_pid", ctypes.c_uint32),
+        ("pbi_ppid", ctypes.c_uint32),
+        ("pbi_uid", ctypes.c_uint32),
+        ("pbi_gid", ctypes.c_uint32),
+        ("pbi_ruid", ctypes.c_uint32),
+        ("pbi_rgid", ctypes.c_uint32),
+        ("pbi_svuid", ctypes.c_uint32),
+        ("pbi_svgid", ctypes.c_uint32),
+        ("rfu_1", ctypes.c_uint32),
+        ("pbi_comm", ctypes.c_char * 16),
+        ("pbi_name", ctypes.c_char * 32),
+        ("pbi_nfiles", ctypes.c_uint32),
+        ("pbi_pgid", ctypes.c_uint32),
+        ("pbi_pjobc", ctypes.c_uint32),
+        ("e_tdev", ctypes.c_uint32),
+        ("e_tpgid", ctypes.c_uint32),
+        ("pbi_nice", ctypes.c_int32),
+        ("pbi_start_tvsec", ctypes.c_uint64),
+        ("pbi_start_tvusec", ctypes.c_uint64),
+    ]
+
+
+_MACOS_LIBC = None
+
+
+def _macos_libc():
+    global _MACOS_LIBC
+    if _MACOS_LIBC is None:
+        libc = ctypes.CDLL(None)
+        libc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        libc.proc_listallpids.restype = ctypes.c_int
+        libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        libc.proc_pidinfo.restype = ctypes.c_int
+        libc.sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p, ctypes.c_size_t,
+        ]
+        libc.sysctl.restype = ctypes.c_int
+        _MACOS_LIBC = libc
+    return _MACOS_LIBC
+
+
+def _macos_bsdinfo(pid):
+    libc = _macos_libc()
+    info = ProcBsdInfo()
+    if libc.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+        return None
+    return info
 
 
 def fail(message):
@@ -41,11 +99,11 @@ def state_and_started(pid):
             return fields[0], fields[19]
         except FileNotFoundError:
             return None, None
-    out = subprocess.run(['ps', '-o', 'state=,lstart=', '-p', str(pid)], capture_output=True, text=True)
-    if out.returncode != 0 or not out.stdout.strip():
+    info = _macos_bsdinfo(pid)
+    if info is None:
         return None, None
-    parts = out.stdout.strip().split(None, 1)
-    return (parts[0], parts[1]) if len(parts) == 2 else (None, None)
+    state = 'Z' if info.pbi_status == SZOMB else 'R'
+    return state, f'{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}'
 
 
 def started(pid):
@@ -68,15 +126,7 @@ def stop(record, group=False):
 
 
 def macos_descendants(marker):
-    libc = ctypes.CDLL(None)
-    libc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    libc.proc_listallpids.restype = ctypes.c_int
-    libc.sysctl.argtypes = [
-        ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
-        ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
-        ctypes.c_void_p, ctypes.c_size_t,
-    ]
-    libc.sysctl.restype = ctypes.c_int
+    libc = _macos_libc()
     argmax = ctypes.c_int(0)
     size = ctypes.c_size_t(ctypes.sizeof(argmax))
     if libc.sysctl((ctypes.c_int * 2)(CTL_KERN, KERN_ARGMAX), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0 or argmax.value <= 0:
@@ -87,11 +137,19 @@ def macos_descendants(marker):
     pids = (ctypes.c_int * (count + 32))()
     n = libc.proc_listallpids(pids, ctypes.sizeof(pids))
     buf = ctypes.create_string_buffer(argmax.value)
-    found = []
+    children = defaultdict(list)
+    stamps = {}
+    matched = []
     for i in range(max(n, 0)):
         pid = pids[i]
         if pid <= 0:
             continue
+        info = _macos_bsdinfo(pid)
+        if info is None or info.pbi_status == SZOMB:
+            continue
+        stamp = f'{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}'
+        stamps[pid] = stamp
+        children[info.pbi_ppid].append(pid)
         size = ctypes.c_size_t(argmax.value)
         if libc.sysctl((ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid), 3, buf, ctypes.byref(size), None, 0) != 0 or size.value < 4:
             continue
@@ -104,19 +162,25 @@ def macos_descendants(marker):
         idx += argc
         while idx < len(parts) and parts[idx]:
             if parts[idx] == marker:
-                found.append(pid)
+                matched.append(pid)
                 break
             idx += 1
-    return found
+    seen = set(matched)
+    queue = list(matched)
+    while queue:
+        parent = queue.pop()
+        for child in children.get(parent, ()):
+            if child not in seen:
+                seen.add(child)
+                queue.append(child)
+    return [(pid, stamps[pid]) for pid in seen if pid in stamps]
 
 
 def stop_descendants(home):
     marker = b'STAMPEDE_FAKE_SPRITE=' + os.fsencode(home)
     if not Path('/proc').is_dir():
-        for pid in macos_descendants(marker):
-            stamp = started(pid)
-            if stamp is not None:
-                stop({'pid': pid, 'started': stamp})
+        for pid, stamp in macos_descendants(marker):
+            stop({'pid': pid, 'started': stamp})
         return
     for entry in Path('/proc').iterdir():
         if not entry.name.isdigit():

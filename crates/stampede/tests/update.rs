@@ -105,7 +105,12 @@ stop() {
     [ -f "$pidfile" ] || return 0
     pid=$(cat "$pidfile")
     kill "$pid" 2>/dev/null
-    while kill -0 "$pid" 2>/dev/null; do case "$(ps -o state= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac; sleep 0.05; done
+    tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 200 ]; do
+        case "$(ps -o state= -p "$pid" 2>/dev/null)" in Z*) break ;; esac
+        tries=$((tries + 1))
+        sleep 0.05
+    done
     rm -f "$pidfile"
 }
 start() {
