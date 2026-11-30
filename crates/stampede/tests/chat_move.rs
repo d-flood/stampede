@@ -167,12 +167,14 @@ fn received(server: &Server, log: &str, method: &str) -> Value {
 }
 
 async fn running_in(dir: &Path) -> Vec<String> {
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let running: Vec<String> = fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| {
-            entry.file_name().to_str()?.parse::<i32>().ok()?;
-            (fs::read_link(entry.path().join("cwd")).ok()? == dir).then_some(())?;
-            Some(String::from_utf8_lossy(&fs::read(entry.path().join("cmdline")).ok()?).replace('\0', " "))
+        let running: Vec<String> = stampede::processes::pids().into_iter().filter_map(|pid| {
+            let cwd = stampede::processes::cwd(pid)?;
+            let cwd = fs::canonicalize(&cwd).unwrap_or(cwd);
+            (cwd == dir).then_some(())?;
+            stampede::processes::command(pid)
         }).collect();
         if !running.is_empty() {
             return running;

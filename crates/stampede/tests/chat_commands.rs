@@ -155,21 +155,28 @@ async fn claude_speed_and_ultracode_reach_the_agent_as_flag_settings() {
     assert_eq!(view.capabilities["speeds"], json!([]));
     assert_eq!(view.setting("speed"), None, "a model without Fast stops asking for it");
 
-    let log = fs::read_to_string(config.path().join("fake-received.jsonl")).unwrap();
-    let requests: Vec<Value> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["request"].clone()).collect();
-    assert_eq!(
-        requests,
-        [
-            json!({ "subtype": "initialize" }),
-            json!({ "subtype": "get_settings" }),
-            json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": true } }),
-            json!({ "subtype": "apply_flag_settings", "settings": { "ultracode": true } }),
-            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low", "ultracode": true } }),
-            json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": false } }),
-            json!({ "subtype": "set_model", "model": "sonnet" }),
-            json!({ "subtype": "get_settings" }),
-        ]
-    );
+    let expected = [
+        json!({ "subtype": "initialize" }),
+        json!({ "subtype": "get_settings" }),
+        json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": true } }),
+        json!({ "subtype": "apply_flag_settings", "settings": { "ultracode": true } }),
+        json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low", "ultracode": true } }),
+        json!({ "subtype": "apply_flag_settings", "settings": { "fastMode": false } }),
+        json!({ "subtype": "set_model", "model": "sonnet" }),
+        json!({ "subtype": "get_settings" }),
+    ];
+    let requests = timeout(Duration::from_secs(5), async {
+        loop {
+            let log = fs::read_to_string(config.path().join("fake-received.jsonl")).unwrap();
+            let requests: Vec<Value> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["request"].clone()).collect();
+            if requests.len() >= expected.len() { break requests; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap_or_else(|_| {
+        let log = fs::read_to_string(config.path().join("fake-received.jsonl")).unwrap();
+        log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["request"].clone()).collect()
+    });
+    assert_eq!(requests, expected);
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 }
 

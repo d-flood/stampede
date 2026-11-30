@@ -1,6 +1,6 @@
 use std::{io, path::PathBuf};
 
-pub use platform::{children, cwd, environment, parents, pids, started};
+pub use platform::{arguments, children, cwd, environment, parents, pids, started};
 
 #[cfg(target_os = "linux")]
 mod platform {

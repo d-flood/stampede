@@ -436,6 +436,12 @@ async fn copilot_lists_models_and_saved_sessions() {
 async fn copilot_settings_compaction_and_rewind_use_sdk_operations() {
     let (server, mut socket, chat) = launch("simple-turn", "default").await;
     let id = chat["id"].as_str().unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.capabilities").await;
+            if message["chatId"] == chat["id"] && !message["capabilities"]["models"].as_array().unwrap().is_empty() { break; }
+        }
+    }).await.expect("Copilot capabilities never arrived");
     chat_turn(&mut socket, id, &chat["status"], "Hello").await;
     control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "effort", "value": "high" })).await;
     timeout(Duration::from_secs(10), async {

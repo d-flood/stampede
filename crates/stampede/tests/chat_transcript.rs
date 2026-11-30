@@ -360,9 +360,10 @@ async fn current_activity_is_reported_before_a_step_completes() {
                 assert_eq!(chat["status"], "working", "a turn started after completion must reactivate the tab");
                 fs::remove_file(directory.path().join("compacting")).unwrap();
             }
-            loop {
+            let mut remaining = if agent == "codex" && thinking { 2 } else { 1 };
+            while remaining > 0 {
                 let status = next_control(&mut socket, "chat.status").await;
-                if status["status"] == "done" { break; }
+                if status["status"] == "done" { remaining -= 1; }
             }
             control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
             let snapshot = next_control(&mut socket, "hello").await;

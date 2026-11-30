@@ -11,6 +11,16 @@ package = "@typescript/typescript-linux-arm64"
 url = "https://registry.npmjs.org/@typescript/typescript-linux-arm64/-/typescript-linux-arm64-7.0.2.tgz"
 sha256 = "c83d931ac9dd7549cde6e71246aa9d6a9812843023df3e277fe3b5dcf41dd0ea"
 
+[typescript.macos-x64]
+package = "@typescript/typescript-darwin-x64"
+url = "https://registry.npmjs.org/@typescript/typescript-darwin-x64/-/typescript-darwin-x64-7.0.2.tgz"
+sha256 = "eba158cb54050f723d5ff781438f33de5640054440bb4f2bd170cfe9bc2eb551"
+
+[typescript.macos-arm64]
+package = "@typescript/typescript-darwin-arm64"
+url = "https://registry.npmjs.org/@typescript/typescript-darwin-arm64/-/typescript-darwin-arm64-7.0.2.tgz"
+sha256 = "902e2fe1cf0799198ef902c6b8c310a450fef629a6baba41d45641ef75c04ebd"
+
 [node]
 version = "24.22.0"
 
@@ -23,6 +33,16 @@ sha256 = "28ea0a438de9a13bd7891fd758eee6c7819ee8af5442dfd8d45bd65e56d4228c"
 url = "https://nodejs.org/dist/v{version}/node-v{version}-linux-arm64.tar.gz"
 checksums = "https://nodejs.org/dist/v{version}/SHASUMS256.txt"
 sha256 = "b7e7991d5407815adfa74a2a9cd4db683552c8ce32ff4a295c22e972849c3f5d"
+
+[node.macos-x64]
+url = "https://nodejs.org/dist/v{version}/node-v{version}-darwin-x64.tar.gz"
+checksums = "https://nodejs.org/dist/v{version}/SHASUMS256.txt"
+sha256 = "495e3f273c645f3c4677d438304cdfc701729ea5dec5728f5c8e76a2dece4b91"
+
+[node.macos-arm64]
+url = "https://nodejs.org/dist/v{version}/node-v{version}-darwin-arm64.tar.gz"
+checksums = "https://nodejs.org/dist/v{version}/SHASUMS256.txt"
+sha256 = "6a9724d9b50a5f22b4816cded441b5a8d9ddae546191a5e5b7efa5a5e2ee26d5"
 
 [ty]
 version = "0.0.88"
@@ -37,6 +57,16 @@ url = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-un
 checksums = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-unknown-linux-gnu.tar.gz.sha256"
 sha256 = "22de1540df66b99796686a435ff4370785388649d8d5a389e30e05a2c023531d"
 
+[ty.macos-x64]
+url = "https://github.com/astral-sh/ty/releases/download/{version}/ty-x86_64-apple-darwin.tar.gz"
+checksums = "https://github.com/astral-sh/ty/releases/download/{version}/ty-x86_64-apple-darwin.tar.gz.sha256"
+sha256 = "150acd6291793e95e031e5b466ba642c18006eb77df1de4e4f3407ce8454f3c3"
+
+[ty.macos-arm64]
+url = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-apple-darwin.tar.gz"
+checksums = "https://github.com/astral-sh/ty/releases/download/{version}/ty-aarch64-apple-darwin.tar.gz.sha256"
+sha256 = "6d1c7dc1385f7e42c355e6bc32d5e8bf68f54efef3f64dfb593105be1fcb1e06"
+
 [ruff]
 version = "0.17.4"
 
@@ -49,3 +79,13 @@ sha256 = "3ab2b34aeacdbc1ea5c529cdbda3e05792633d587228123fd09f3b5a0facb27a"
 url = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-unknown-linux-gnu.tar.gz"
 checksums = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-unknown-linux-gnu.tar.gz.sha256"
 sha256 = "b939676db4532f748dc38c41361a29260f18b3e24a787d46d9278e449c25c2cf"
+
+[ruff.macos-x64]
+url = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-x86_64-apple-darwin.tar.gz"
+checksums = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-x86_64-apple-darwin.tar.gz.sha256"
+sha256 = "0475a156ae8d73ba3386c90207804a72b3d7002ceb9dbca38dabc5d84aa95c9b"
+
+[ruff.macos-arm64]
+url = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-apple-darwin.tar.gz"
+checksums = "https://github.com/astral-sh/ruff/releases/download/{version}/ruff-aarch64-apple-darwin.tar.gz.sha256"
+sha256 = "6ef8b3a7fd5294f5e8384ceb29784a6f5657da0853824312b1d2cef53aef17af"

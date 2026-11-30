@@ -411,9 +411,15 @@ impl CloudHosts {
         if !crate::release::released() {
             return Ok(crate::program_path().to_owned());
         }
-        let arch = remote(id, &["uname", "-m"], None).await?;
+        let arch = match remote(id, &["uname", "-m"], None).await?.as_str() {
+            "arm64" => "aarch64".to_owned(),
+            arch => arch.to_owned(),
+        };
         if arch == std::env::consts::ARCH {
-            return Ok(crate::program_path().to_owned());
+            let os = remote(id, &["uname", "-s"], None).await?;
+            if matches!((std::env::consts::OS, os.as_str()), ("linux", "Linux") | ("macos", "Darwin")) {
+                return Ok(crate::program_path().to_owned());
+            }
         }
         if !["x86_64", "aarch64"].contains(&arch.as_str()) {
             return Err(format!("Cloud Hosts on {arch} are not supported"));

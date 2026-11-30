@@ -408,9 +408,7 @@ async fn tailscale_preview_uses_a_temporary_foreground_endpoint() {
     let pid: i32 = std::fs::read_to_string(pid).unwrap().parse().unwrap();
     server.stop().await;
     timeout(Duration::from_secs(3), async {
-        while std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|stat| !stat.contains(") Z "))
-        {
+        while stampede::processes::started(pid as u32).is_some() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

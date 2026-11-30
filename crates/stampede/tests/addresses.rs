@@ -47,7 +47,7 @@ async fn tailnet_requests_require_an_allowed_login() {
     fs::write(&script, r#"#!/bin/sh
 case "$*" in
     "serve status --json")
-        port=$(tr '\000' '\n' < /proc/$PPID/cmdline | sed -n '/^--port$/{n;p;q;}')
+        port=$(ps -ww -o args= -p "$PPID" | sed -n 's/.*--port \([0-9]*\).*/\1/p')
         printf '{"Web":{"host.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%s"}}}}}\n' "$port"
         ;;
     "status --json")

@@ -84,6 +84,10 @@ struct Pin {
     linux_x64: Download,
     #[serde(rename = "linux-arm64")]
     linux_arm64: Download,
+    #[serde(rename = "macos-x64")]
+    macos_x64: Download,
+    #[serde(rename = "macos-arm64")]
+    macos_arm64: Download,
 }
 
 #[derive(Deserialize)]
@@ -332,7 +336,9 @@ impl LanguageServers {
         let download = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => &pin.linux_x64,
             ("linux", "aarch64") => &pin.linux_arm64,
-            _ => return Err("stampede: pinned language servers are built for Linux x64 and arm64 only".to_owned()),
+            ("macos", "x86_64") => &pin.macos_x64,
+            ("macos", "aarch64") => &pin.macos_arm64,
+            _ => return Err("stampede: pinned language servers are built for Linux and macOS x64 and arm64 only".to_owned()),
         };
         let version = version.unwrap_or_else(|| pin.version.clone());
         let dir = self.dir.join(name).join(&version);

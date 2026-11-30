@@ -85,6 +85,5 @@ jobs:
 
       - name: Other integration tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
         run: |
           cargo test --locked --test integration -- --skip watcher:: --skip files:: --skip terminal_

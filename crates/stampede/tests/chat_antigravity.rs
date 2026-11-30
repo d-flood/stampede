@@ -193,7 +193,17 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     assert_eq!(calls.iter().filter(|call| call["method"] == "session/prompt").count(), 2);
     control(&mut socket, json!({ "type": "chat.open", "projectId": project, "key": listed[0]["key"] })).await;
     let resumed = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.unwrap()["chat"].clone();
-    assert_eq!(attached(&mut socket, &resumed).await["items"].as_array().unwrap().len(), 4);
+    let mut items = attached(&mut socket, &resumed).await["items"].as_array().unwrap().len();
+    if items != 4 {
+        items = timeout(Duration::from_secs(10), async {
+            loop {
+                let message = next_control(&mut socket, "chat.items").await;
+                let count = message["items"].as_array().unwrap().len();
+                if message["chatId"] == resumed["id"] && count == 4 { break count; }
+            }
+        }).await.unwrap_or(items);
+    }
+    assert_eq!(items, 4);
     control(&mut socket, json!({ "type": "chat.send", "chatId": resumed["id"], "text": "Once more" })).await;
     done(&mut socket).await;
     assert_eq!(attached(&mut socket, &resumed).await["items"].as_array().unwrap().len(), 6);

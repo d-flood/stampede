@@ -234,7 +234,7 @@ server.serve_forever()
     let relayed = fs::read_dir(root.join("sprites").join(host)).unwrap().filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("proxy-"))
         .filter_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).ok()?).ok())
-        .filter_map(|record| fs::read(format!("/proc/{}/cmdline", record["pid"])).ok())
+        .filter_map(|record| stampede::processes::arguments(record["pid"].as_u64()? as u32))
         .any(|cmdline| cmdline.split(|byte| *byte == 0).any(|arg| arg.ends_with(format!(":{port}").as_bytes())));
     assert!(relayed, "the preview did not go through a forward to port {port}");
     drop(page);

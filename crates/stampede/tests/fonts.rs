@@ -31,13 +31,63 @@ async fn settled(client: &reqwest::Client, base: &str, role: &str, expected: &Va
     }).await.unwrap();
 }
 
+#[cfg(target_os = "macos")]
+fn minimal_ttf(family: &str) -> Vec<u8> {
+    let mut head = vec![0u8; 54];
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    let mut hhea = vec![0u8; 36];
+    hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
+    let mut maxp = vec![0u8; 6];
+    maxp[0..4].copy_from_slice(&0x0000_5000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+    let utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let mut name = Vec::new();
+    name.extend_from_slice(&0u16.to_be_bytes());
+    name.extend_from_slice(&1u16.to_be_bytes());
+    name.extend_from_slice(&18u16.to_be_bytes());
+    name.extend_from_slice(&3u16.to_be_bytes());
+    name.extend_from_slice(&1u16.to_be_bytes());
+    name.extend_from_slice(&0x0409u16.to_be_bytes());
+    name.extend_from_slice(&1u16.to_be_bytes());
+    name.extend_from_slice(&(utf16.len() as u16).to_be_bytes());
+    name.extend_from_slice(&0u16.to_be_bytes());
+    name.extend_from_slice(&utf16);
+    let tables: [(&[u8; 4], &[u8]); 4] = [(b"head", &head), (b"hhea", &hhea), (b"maxp", &maxp), (b"name", &name)];
+    let mut font = Vec::new();
+    font.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    font.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    font.extend_from_slice(&64u16.to_be_bytes());
+    font.extend_from_slice(&2u16.to_be_bytes());
+    font.extend_from_slice(&0u16.to_be_bytes());
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, data) in tables {
+        font.extend_from_slice(tag);
+        font.extend_from_slice(&0u32.to_be_bytes());
+        font.extend_from_slice(&(offset as u32).to_be_bytes());
+        font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += (data.len() + 3) & !3;
+    }
+    for (_, data) in tables {
+        font.extend_from_slice(data);
+        while font.len() % 4 != 0 { font.push(0); }
+    }
+    font
+}
+
 #[tokio::test]
 async fn installed_fonts_are_listed_served_and_saved_without_rewriting_other_settings() {
     let server = Server::with_config("fonts-", ORIGINAL).await;
-    let data = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/static/fonts/SymbolsNerdFontMono-Regular.woff2")).unwrap();
-    let installed = server.root.path().join("home/.local/share/fonts");
+    #[cfg(target_os = "macos")]
+    let (data, installed, file) = (minimal_ttf(FAMILY), server.root.path().join("home/Library/Fonts"), "Symbols.ttf");
+    #[cfg(not(target_os = "macos"))]
+    let (data, installed, file) = (
+        fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/static/fonts/SymbolsNerdFontMono-Regular.woff2")).unwrap(),
+        server.root.path().join("home/.local/share/fonts"),
+        "Symbols.woff2",
+    );
     fs::create_dir_all(&installed).unwrap();
-    fs::write(installed.join("Symbols.woff2"), &data).unwrap();
+    fs::write(installed.join(file), &data).unwrap();
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", server.port);
     let config = server.root.path().join("config.toml");

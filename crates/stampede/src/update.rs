@@ -300,9 +300,8 @@ struct Holder {
 
 fn holders(data_dir: &Path) -> Vec<Holder> {
     let data_dir = data_dir.as_os_str().as_bytes();
-    let found = fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| {
-        let pid = entry.file_name().to_str()?.parse().ok()?;
-        let cmdline = fs::read(entry.path().join("cmdline")).ok()?;
+    let found = crate::processes::pids().into_iter().filter_map(|pid| {
+        let cmdline = crate::processes::arguments(pid)?;
         let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
         let chat = match *args.get(1)? {
             b"hold" => false,
@@ -314,18 +313,9 @@ fn holders(data_dir: &Path) -> Vec<Holder> {
             return None;
         }
         let id = String::from_utf8(value(b"--id")?.to_vec()).ok()?;
-        Some(Holder { pid, started: started(pid)?, chat, id })
+        Some(Holder { pid: pid as i32, started: crate::processes::started(pid)?, chat, id })
     });
     found.collect()
-}
-
-fn stat(pid: i32) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    Some(stat.rsplit_once(") ")?.1.to_owned())
-}
-
-fn started(pid: i32) -> Option<String> {
-    stat(pid)?.split(' ').nth(19).map(str::to_owned)
 }
 
 /// The oldest Terminal and Chat holder protocols spoken among `holders`.
@@ -360,13 +350,13 @@ fn connect(socket: &Path) -> Option<UnixStream> {
 fn end(data_dir: &Path, holders: &[Holder]) {
     let snapshots: Vec<(&Holder, Vec<u8>)> =
         holders.iter().filter(|holder| !holder.chat).filter_map(|holder| Some((holder, snapshot(data_dir, &holder.id)?))).collect();
-    let pids: Vec<i32> = holders.iter().filter(|holder| started(holder.pid).as_ref() == Some(&holder.started)).map(|holder| holder.pid).collect();
+    let pids: Vec<i32> = holders.iter().filter(|holder| crate::processes::started(holder.pid as u32).as_ref() == Some(&holder.started)).map(|holder| holder.pid).collect();
     // Spares this updater, which descends from the holder of a Terminal it was typed in.
     for pid in descendants(&pids).into_iter().filter(|pid| *pid as u32 != std::process::id()) {
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }
     let deadline = std::time::Instant::now() + ENDING;
-    while pids.iter().any(|pid| stat(*pid).is_some_and(|stat| !stat.starts_with('Z'))) && std::time::Instant::now() < deadline {
+    while pids.iter().any(|pid| crate::processes::started(*pid as u32).is_some()) && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     for (holder, snapshot) in snapshots {
@@ -407,13 +397,8 @@ fn dormant(record: &Path) -> io::Result<()> {
 /// `pids` and every live process descended from them.
 fn descendants(pids: &[i32]) -> Vec<i32> {
     let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
-        let Some(stat) = stat(pid) else { continue };
-        let mut fields = stat.split(' ');
-        if let (Some(state), Some(Ok(parent))) = (fields.next(), fields.next().map(str::parse)) && state != "Z" {
-            children.entry(parent).or_default().push(pid);
-        }
+    for (pid, parent) in crate::processes::parents() {
+        children.entry(parent as i32).or_default().push(pid as i32);
     }
     let mut found = pids.to_vec();
     let mut index = 0;

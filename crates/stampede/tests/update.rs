@@ -105,7 +105,7 @@ stop() {
     [ -f "$pidfile" ] || return 0
     pid=$(cat "$pidfile")
     kill "$pid" 2>/dev/null
-    while kill -0 "$pid" 2>/dev/null && [ "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" != Z ]; do sleep 0.05; done
+    while kill -0 "$pid" 2>/dev/null; do case "$(ps -o state= -p "$pid" 2>/dev/null)" in ''|Z*) break ;; esac; sleep 0.05; done
     rm -f "$pidfile"
 }
 start() {
