@@ -12,8 +12,15 @@ async fn a_title_set_by_a_program_clears_when_the_shell_takes_the_foreground_bac
     else { assert!(shell.starts_with("pwsh.exe — ") || shell.starts_with("powershell.exe — "), "{shell}"); }
 
     view.send(shell_command("sh -c 'printf \"\\033]0;PROGRAM\\007\"; read -r _'\r",
-        "cmd.exe /d /c 'title PROGRAM & pause >nul'\r")).await;
-    view.wait(|view| view.label == "PROGRAM").await;
+        "cmd.exe /d /c 'title PROGRAM& pause >nul'\r")).await;
+    view.wait(|view| {
+        let title = &view.label;
+        if cfg!(windows) {
+            title.strip_prefix("Administrator:").unwrap_or(title).trim() == "PROGRAM"
+        } else {
+            title == "PROGRAM"
+        }
+    }).await;
     view.send("\r").await;
     view.wait(|view| view.label == shell).await;
 
