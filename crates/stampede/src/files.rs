@@ -239,10 +239,10 @@ pub async fn upload(
     }).await
 }
 
-#[cfg(unix)]
 enum StagedUpload {
     #[cfg(target_os = "linux")]
     Unnamed(fs::File),
+    #[cfg(unix)]
     Named(tempfile::TempPath),
 }
 
@@ -443,6 +443,14 @@ pub(crate) fn create_private_file(path: &Path, exclusive: bool) -> io::Result<fs
     if exclusive { options.create_new(true); } else { options.create(true).truncate(true); }
     options.open(path)
 }
+
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{stage_upload, publish_upload, rename_new, copy_symlink};
+#[cfg(windows)]
+pub(crate) use windows::create_private_file;
 
 fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;

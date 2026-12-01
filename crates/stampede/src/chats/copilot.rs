@@ -1323,6 +1323,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn new_chat_opens_without_waiting_for_copilot_startup() {
         use std::os::unix::fs::PermissionsExt;
 

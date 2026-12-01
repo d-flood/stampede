@@ -202,6 +202,7 @@ pub async fn spawn<'a>(
     env: impl IntoIterator<Item = (&'a str, &'a str)>,
     command: impl IntoIterator<Item = impl AsRef<OsStr>>,
 ) -> io::Result<()> {
+    if cfg!(windows) { return Err(io::Error::new(io::ErrorKind::Unsupported, "Chat holders are not supported on Windows yet")); }
     let status = tokio::process::Command::new(crate::processes::executable()?)
         .arg("hold-chat")
         .arg("--data-dir")

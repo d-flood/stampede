@@ -260,7 +260,22 @@ pub fn program_path() -> &'static FsPath {
     &PROGRAM
 }
 
+#[cfg(windows)]
+pub(crate) fn windows_unsupported(operation: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{operation} is not supported on Windows yet"))
+}
+
+fn optional_listener(result: std::io::Result<ipc::Listener>) -> std::io::Result<Option<ipc::Listener>> {
+    match result {
+        #[cfg(windows)]
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if args.cloud.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Cloud Hosts are not available on this Host")); }
     program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
@@ -270,8 +285,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     let epics = Arc::new(Epics::load(&args.data_dir, args.cloud)?);
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
-    let requests = cli::bind(&args.data_dir)?;
-    let delegations = chats::bind_delegations(&args.data_dir)?;
+    let requests = optional_listener(cli::bind(&args.data_dir))?;
+    let delegations = optional_listener(chats::bind_delegations(&args.data_dir))?;
     let projects = Arc::new(Projects::load(&args.data_dir)?);
     let push = Arc::new(Push::load(&args.data_dir)?);
     let languages = Arc::new(LanguageServers::load(&args.data_dir)?);
@@ -295,7 +310,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if let Some(cloud::Service::Sprite) = args.cloud {
         keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed())?;
     }
-    chats::listen_delegations(delegations, Arc::clone(&chats), Arc::clone(&terminals), config.clone());
+    if let Some(delegations) = delegations { chats::listen_delegations(delegations, Arc::clone(&chats), Arc::clone(&terminals), config.clone()); }
     memory::trim_periodically();
     let runs = Runs::new(
         &args.data_dir,
@@ -308,7 +323,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         Arc::clone(&attention),
         Arc::clone(&usage),
     )?;
-    cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews), Arc::clone(&cloud_setup));
+    if let Some(requests) = requests { cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews), Arc::clone(&cloud_setup)); }
     let devices = device::Devices::default();
     if args.cloud.is_none() {
         usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));

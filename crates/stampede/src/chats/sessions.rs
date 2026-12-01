@@ -14,7 +14,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 use super::{Chat, Chats, Item, Landing, Lifecycle, Status, antigravity, claude, codex, copilot};
 use crate::{config::{Agent, Config, Rig}, epics::Epics, projects::{Project, Projects}};
 
-#[path = "sessions/unix.rs"]
+#[cfg_attr(unix, path = "sessions/unix.rs")]
+#[cfg_attr(windows, path = "sessions/windows.rs")]
 mod platform;
 use platform::fingerprint;
 

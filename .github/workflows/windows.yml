@@ -103,3 +103,86 @@ jobs:
           if (Test-Path $stdoutFile) { Get-Content -Raw $stdoutFile }
           Write-Host "--- stderr ---"
           if (Test-Path $stderrFile) { Get-Content -Raw $stderrFile }
+
+  host:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install toolchains
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm install --global pnpm
+          rustc --version
+          cargo --version
+          rustup show active-toolchain
+
+          $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
+          $version = $index.PSObject.Properties.Name |
+            Where-Object { $_ -match '^0\.17\.\d+$' } |
+            Sort-Object { [version]$_ } |
+            Select-Object -Last 1
+          if (-not $version) { throw 'No Zig 0.17.x release found in index' }
+          $entry = $index.$version.'x86_64-windows'
+          Write-Host "Downloading Zig $version from $($entry.tarball)"
+          $zip = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          Invoke-WebRequest -Uri $entry.tarball -OutFile $zip
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $entry.shasum.ToLowerInvariant()) {
+            throw "Zig SHA-256 mismatch: expected $($entry.shasum), got $actual"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'zig-extract'
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          $zigDir = (Get-ChildItem -Path $extract -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path (Join-Path $zigDir 'zig.exe'))) {
+            throw "zig.exe not found under $zigDir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $zigDir
+          & (Join-Path $zigDir 'zig.exe') version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web build
+          cargo build --locked --bin stampede
+
+      - name: Run the program
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $program = Join-Path $PWD 'target/debug/stampede.exe'
+          & $program release-info
+          $data = Join-Path $env:RUNNER_TEMP 'data'
+          $config = Join-Path $env:RUNNER_TEMP 'config.toml'
+          $stdout = Join-Path $env:RUNNER_TEMP 'serve.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'serve-error.log'
+          $server = Start-Process -FilePath $program -ArgumentList "serve --port 8797 --data-dir `"$data`" --config `"$config`"" -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          try {
+            $body = $null
+            for ($i = 0; $i -lt 150; $i++) {
+              try {
+                $body = (Invoke-WebRequest -Uri 'http://127.0.0.1:8797/' -TimeoutSec 2).Content
+                break
+              } catch {
+                if ($server.HasExited) { break }
+                Start-Sleep -Milliseconds 200
+              }
+            }
+            if ($body -notmatch '<html') { throw 'Stampede did not serve the web client' }
+            $version = Invoke-RestMethod -Uri 'http://127.0.0.1:8797/api/version'
+            if (-not $version.version) { throw 'Stampede did not serve its version' }
+          } finally {
+            if (-not $server.HasExited) { Stop-Process -Id $server.Id }
+            Get-Content $stdout, $stderr
+          }

@@ -2,12 +2,13 @@ use crate::common;
 
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use common::{Cli, Server, control, git, init, leftovers, next, reboot, subscribe};
+#[cfg(unix)]
+use {std::os::unix::fs::PermissionsExt, common::reboot};
+use common::{Cli, Server, control, git, init, leftovers, next, subscribe};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -872,6 +873,7 @@ fn roles(message: &Value) -> Vec<Value> {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_epics_worktrees_open_as_projects_beside_its_own_and_close_once_resolved_or_removed() {
     let mut lp = Loop::new("loop-run-nest", &[(1, ""), (2, "")]).await;
     let (adding, overlapped) = (lp.root.join("adding"), lp.root.join("overlapped"));
@@ -1349,6 +1351,7 @@ async fn interruptible(lp: &mut Loop, gates: &Path) {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattachments() {
     for rig in ["Claude Reboot", "Codex Reboot"] {
         let gates = tempfile::tempdir().unwrap();
@@ -1390,6 +1393,7 @@ async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattach
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn paused_and_archived_runs_leave_rebooted_chats_interrupted() {
     for rig in ["Claude Reboot", "Codex Reboot"] {
         for action in ["run.paused", "epic.archived"] {
@@ -1412,6 +1416,7 @@ async fn paused_and_archived_runs_leave_rebooted_chats_interrupted() {
 
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
     for rig in ["Claude Reboot", "Codex Reboot"] {
         for restored in [false, true] {
@@ -1451,6 +1456,7 @@ fn append_event(lp: &Loop, mut event: Value) {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn stopped_runs_released_claims_and_resolvers_never_receive_recovery_input() {
     for rig in ["Claude Reboot", "Codex Reboot"] {
         for state in ["stopped", "released", "resolver"] {

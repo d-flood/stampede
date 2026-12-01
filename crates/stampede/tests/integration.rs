@@ -29,10 +29,12 @@ mod chat_terminals;
 mod chat_transcript;
 mod cloud;
 mod data_compatibility;
+#[cfg(unix)]
 mod files;
 mod fonts;
 mod git;
 mod host_name;
+#[cfg(unix)]
 mod install;
 mod language_servers;
 mod loop_cli;

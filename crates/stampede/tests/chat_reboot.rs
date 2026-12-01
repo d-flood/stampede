@@ -2,7 +2,9 @@ use crate::common;
 
 use std::{env, fs, path::Path, time::Duration};
 
-use common::{Server, apply, close_chat, control, next, next_control, pushed, reboot, subscribe};
+#[cfg(unix)]
+use common::reboot;
+use common::{Server, apply, close_chat, control, next, next_control, pushed, subscribe};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -41,6 +43,7 @@ struct View {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_claude_chat_whose_holder_is_gone_resumes_its_session_and_is_interrupted() {
     let (mut server, gates, mut pushes) = start().await;
     let (mut socket, project_id) = open(server.port).await;
@@ -106,6 +109,7 @@ async fn a_codex_chat_whose_daemon_restarts_mid_turn_is_interrupted() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_codex_chat_whose_daemon_forgot_its_turn_across_a_reboot_is_interrupted() {
     let (mut server, gates, mut pushes) = start().await;
     let (mut socket, project_id) = open(server.port).await;

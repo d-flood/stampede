@@ -5,6 +5,11 @@ mod unix;
 #[cfg(unix)]
 pub use unix::{BlockingListener, BlockingStream, Listener, Stream, OwnedReadHalf, OwnedWriteHalf, connect, connect_blocking, remove};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
 pub fn gone(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
 }

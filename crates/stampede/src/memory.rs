@@ -13,7 +13,7 @@ pub fn trim_periodically() {
     });
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> i32;
@@ -21,5 +21,5 @@ fn trim() {
     unsafe { malloc_trim(0) };
 }
 
-#[cfg(not(target_env = "gnu"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn trim() {}

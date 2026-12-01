@@ -141,6 +141,7 @@ async fn commands_are_visible_before_their_results_arrive() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn claude_shells_survive_reattachment_but_stop_when_the_holder_is_lost() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/claude-code/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();

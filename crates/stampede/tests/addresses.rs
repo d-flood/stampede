@@ -1,4 +1,6 @@
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use crate::common::Server;
 
@@ -41,6 +43,7 @@ async fn only_requests_addressed_to_the_host_are_served() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn tailnet_requests_require_an_allowed_login() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("tailscale");
