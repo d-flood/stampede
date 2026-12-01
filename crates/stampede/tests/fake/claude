@@ -27,7 +27,7 @@ FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures/chats/claude-code'
 
 def fixture():
     name = os.environ.get('STAMPEDE_FAKE_FIXTURE') or fail('STAMPEDE_FAKE_FIXTURE is not set')
-    if '/' in name:
+    if '/' in name or os.sep in name:
         return Path(name)
     return FIXTURES / f'{name}.recorded.jsonl'
 
@@ -114,7 +114,7 @@ def read(expected):
 
 
 def remap(message):
-    text = json.dumps(message, ensure_ascii=False).replace(RECORDED_CWD, os.getcwd())
+    text = json.dumps(message, ensure_ascii=False).replace(RECORDED_CWD, json.dumps(os.getcwd(), ensure_ascii=False)[1:-1])
     for recorded, sent in uuids.items():
         text = text.replace(recorded, sent)
     return text

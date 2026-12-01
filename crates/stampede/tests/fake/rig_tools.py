@@ -26,7 +26,7 @@ def delegate(config, arguments):
 
 
 def ask(config, arguments):
-    arguments = json.loads(json.dumps(arguments).replace('/tmp/stampede-chat', str(Path.cwd())))
+    arguments = json.loads(json.dumps(arguments).replace('/tmp/stampede-chat', json.dumps(str(Path.cwd()))[1:-1]))
     result = call(config, 'ask_questions', arguments, timeout=120)
     Path('questions-result.json').write_text(json.dumps(result))
     return result
