@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -36,27 +36,11 @@ fn modified(directory: &Path) -> Option<SystemTime> {
     fs::metadata(directory).and_then(|metadata| metadata.modified()).ok()
 }
 
-fn roots() -> Vec<PathBuf> {
-    let home = crate::home();
-    let data = env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
-    if cfg!(target_os = "macos") {
-        vec![
-            home.join("Library/Fonts"),
-            PathBuf::from("/Library/Fonts"),
-            PathBuf::from("/System/Library/Fonts"),
-            data.join("fonts"),
-            home.join(".fonts"),
-        ]
-    } else {
-        vec![data.join("fonts"), home.join(".fonts"), PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")]
-    }
-}
-
 /// The usual font roots and every directory below them, each directory between them and a listed font, and
 /// each font's own directory, so that installing or removing a font anywhere below them changes one of their
 /// modification times.
 fn directories(families: &Families) -> BTreeSet<PathBuf> {
-    let roots = roots();
+    let roots = crate::dirs::font_roots();
     let mut directories = BTreeSet::new();
     for root in &roots {
         walk(root, &mut directories);
@@ -100,7 +84,7 @@ fn list() -> io::Result<Families> {
 #[cfg(target_os = "macos")]
 fn list() -> io::Result<Families> {
     let mut families = Families::new();
-    for root in roots() {
+    for root in crate::dirs::font_roots() {
         scan(&root, &mut families);
     }
     Ok(families)

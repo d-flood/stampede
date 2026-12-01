@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     fs, io,
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -14,13 +13,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use ignore::WalkBuilder;
-#[cfg(target_os = "linux")]
-use nix::{fcntl::{OFlag, openat}, sys::stat::Mode};
-use nix::{
-    errno::Errno,
-    fcntl::{AT_FDCWD, AtFlags},
-    unistd::linkat,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -223,34 +215,15 @@ pub async fn upload(
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected application/octet-stream".to_owned()));
     }
     let root = root(&state, &id)?;
-    let (path, dir, file, temporary) = tokio::task::spawn_blocking(move || {
+    let (path, file, staged) = tokio::task::spawn_blocking(move || {
         let path = new_path(&root, &query.path)?;
         match fs::symlink_metadata(&path) {
             Ok(_) => return Err((StatusCode::CONFLICT, "A file or directory with that name already exists.".to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
             Err(error) => return Err(failure(error)),
         }
-        let parent = path.parent().unwrap();
-        let dir = fs::File::open(parent).map_err(failure)?;
-        // Stages an unnamed file so the watcher, tree, and Git never see a partial upload.
-        #[cfg(target_os = "linux")]
-        let unnamed = openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666));
-        #[cfg(not(target_os = "linux"))]
-        let unnamed: nix::Result<std::os::fd::OwnedFd> = Err(Errno::EOPNOTSUPP);
-        let (file, temporary) = match unnamed {
-            Ok(fd) => (fs::File::from(fd), None),
-            Err(Errno::EOPNOTSUPP | Errno::EISDIR) => {
-                let (file, temporary) = tempfile::Builder::new()
-                    .prefix(".stampede-upload-")
-                    .permissions(fs::Permissions::from_mode(0o666))
-                    .tempfile_in(parent)
-                    .map_err(failure)?
-                    .into_parts();
-                (file, Some(temporary))
-            }
-            Err(error) => return Err(failure(error.into())),
-        };
-        Ok((path, dir, file, temporary))
+        let (file, staged) = stage_upload(path.parent().unwrap()).map_err(failure)?;
+        Ok((path, file, staged))
     }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
     let mut file = tokio::fs::File::from_std(file);
     let mut stream = body.into_data_stream();
@@ -261,13 +234,60 @@ pub async fn upload(
     file.flush().await.map_err(failure)?;
     let file = file.into_std().await;
     blocking(move || {
-        match temporary {
-            None => linkat(AT_FDCWD, format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(), &dir, path.file_name().unwrap(), AtFlags::AT_SYMLINK_FOLLOW)
-                .map_err(|error| failure(error.into()))?,
-            Some(temporary) => temporary.persist_noclobber(path).map_err(|error| failure(error.error))?,
-        }
+        publish_upload(staged, file, &path).map_err(failure)?;
         Ok(StatusCode::CREATED.into_response())
     }).await
+}
+
+#[cfg(unix)]
+enum StagedUpload {
+    #[cfg(target_os = "linux")]
+    Unnamed(fs::File),
+    Named(tempfile::TempPath),
+}
+
+#[cfg(target_os = "linux")]
+fn stage_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    use nix::{errno::Errno, fcntl::{OFlag, openat}, sys::stat::Mode};
+    let dir = fs::File::open(parent)?;
+    // Stage an unnamed file so the watcher, tree, and Git never see a partial upload.
+    match openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666)) {
+        Ok(fd) => Ok((fs::File::from(fd), StagedUpload::Unnamed(dir))),
+        Err(Errno::EOPNOTSUPP | Errno::EISDIR) => stage_named_upload(parent),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stage_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    let _dir = fs::File::open(parent)?;
+    stage_named_upload(parent)
+}
+
+#[cfg(unix)]
+fn stage_named_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, temporary) = tempfile::Builder::new()
+        .prefix(".stampede-upload-")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(parent)?
+        .into_parts();
+    Ok((file, StagedUpload::Named(temporary)))
+}
+
+#[cfg(unix)]
+fn publish_upload(staged: StagedUpload, file: fs::File, path: &Path) -> io::Result<()> {
+    let result = match staged {
+        #[cfg(target_os = "linux")]
+        StagedUpload::Unnamed(dir) => {
+            use nix::{fcntl::{AT_FDCWD, AtFlags}, unistd::linkat};
+            use std::os::fd::AsRawFd;
+            linkat(AT_FDCWD, format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(), &dir, path.file_name().unwrap(), AtFlags::AT_SYMLINK_FOLLOW).map_err(io::Error::from)
+        }
+        StagedUpload::Named(temporary) => temporary.persist_noclobber(path).map_err(|error| error.error),
+    };
+    drop(file);
+    result
 }
 
 pub async fn download(
@@ -396,7 +416,8 @@ pub async fn rename(
 /// Renames `from` to `to`, failing rather than replacing an existing `to`.
 #[cfg(target_os = "linux")]
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    Ok(nix::fcntl::renameat2(AT_FDCWD, from, AT_FDCWD, to, nix::fcntl::RenameFlags::RENAME_NOREPLACE)?)
+    use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+    Ok(renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE)?)
 }
 
 #[cfg(target_os = "macos")]
@@ -409,10 +430,24 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(unix)]
+fn copy_symlink(source: &Path, destination: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(source)?, destination)
+}
+
+#[cfg(unix)]
+pub(crate) fn create_private_file(path: &Path, exclusive: bool) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).mode(0o600);
+    if exclusive { options.create_new(true); } else { options.create(true).truncate(true); }
+    options.open(path)
+}
+
 fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_symlink() {
-        return std::os::unix::fs::symlink(fs::read_link(source)?, destination);
+        return copy_symlink(source, destination);
     }
     if metadata.is_dir() {
         fs::create_dir(destination)?;

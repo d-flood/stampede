@@ -1,8 +1,7 @@
-use std::{collections::HashMap, fs, io::Read, net::IpAddr, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, time::Duration};
+use std::{collections::HashMap, fs, io::Read, net::IpAddr, path::{Path, PathBuf}, time::Duration};
 
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
-use nix::fcntl::{Flock, FlockArg};
 use notify::{RecursiveMode, Watcher};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -133,7 +132,9 @@ fn read_progress(data_dir: &Path) -> Option<Progress> {
 }
 
 /// Whether `stampede update` or `./rebuild` holds the lock beside the program.
+#[cfg(unix)]
 fn updating() -> bool {
+    use nix::fcntl::{Flock, FlockArg};
     let Ok(file) = fs::File::open(crate::program_path().with_file_name("rebuild.lock")) else { return false };
     Flock::lock(file, FlockArg::LockSharedNonblock).is_err()
 }
@@ -333,8 +334,14 @@ fn cached(path: &Path, program: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let partial = dir.join(format!(".{}", uuid::Uuid::new_v4()));
     fs::write(&partial, program)?;
-    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))?;
+    mark_executable(&partial)?;
     fs::rename(partial, path)
+}
+
+#[cfg(unix)]
+fn mark_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 /// Deletes programs cached under `cache` for any Release but this one.

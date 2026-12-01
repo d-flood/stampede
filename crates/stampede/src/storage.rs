@@ -3,7 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     ops::Deref,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -56,7 +55,8 @@ fn lease(path: &Path) -> io::Result<Lease> {
 fn path_with_stampede(configured: Option<&String>) -> Option<String> {
     let binary = crate::program_path();
     let inherited = configured.cloned().or_else(|| std::env::var("PATH").ok())?;
-    Some(format!("{}:{inherited}", binary.parent()?.display()))
+    std::env::join_paths(std::iter::once(binary.parent()?.to_owned()).chain(std::env::split_paths(&inherited)))
+        .ok().map(|paths| paths.to_string_lossy().into_owned())
 }
 
 impl Storage {
@@ -175,8 +175,7 @@ impl Storage {
         let required = min_free_gib.saturating_mul(GIB);
         if required == 0 { return Ok(None) }
         for path in [&self.data, project] {
-            let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
-            let available = u64::from(filesystem.blocks_available()).saturating_mul(u64::from(filesystem.fragment_size()));
+            let available = free_space(path)?;
             if available >= required { continue }
             let mut consumers = Vec::new();
             for candidate in [self.root.join("scratch"), self.root.join("cache"), self.data.join("worktrees"), project.join("target")] {
@@ -249,13 +248,25 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     }).collect()
 }
 
+#[cfg(unix)]
+fn free_space(path: &Path) -> io::Result<u64> {
+    let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
+    Ok(u64::from(filesystem.blocks_available()).saturating_mul(u64::from(filesystem.fragment_size())))
+}
+
+#[cfg(unix)]
+fn disk_usage(metadata: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.blocks().saturating_mul(512)
+}
+
 fn size(path: &Path) -> io::Result<u64> {
     let metadata = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         metadata => metadata?,
     };
     if metadata.is_symlink() { return Ok(0) }
-    let mut bytes = metadata.blocks().saturating_mul(512);
+    let mut bytes = disk_usage(&metadata);
     if metadata.is_dir() {
         let entries = match fs::read_dir(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -355,8 +366,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let overrides = BTreeMap::from([("PATH".to_owned(), "/rig/bin".to_owned())]);
         let session = Storage::new(root.path()).prepare("setup", root.path(), &overrides).await.unwrap();
-        let directory = std::env::current_exe().unwrap().parent().unwrap().display().to_string();
-        assert_eq!(session.env["PATH"], format!("{directory}:/rig/bin"));
+        let binary = std::env::current_exe().unwrap();
+        assert_eq!(std::env::split_paths(&session.env["PATH"]).collect::<Vec<_>>(), [binary.parent().unwrap().to_owned(), PathBuf::from("/rig/bin")]);
     }
 
     #[tokio::test]
