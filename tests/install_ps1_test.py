@@ -26,6 +26,7 @@ class Installer(unittest.TestCase):
             calls = root / "calls"
             shutil.copyfile(SCRIPT, downloads / "install.ps1")
             fake = root / "stampede.exe"
+            environment = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
             compiler = root / "compile.ps1"
             compiler.write_text(r"""
                 Add-Type -OutputAssembly $env:FAKE -OutputType ConsoleApplication -TypeDefinition @'
@@ -45,7 +46,7 @@ class Installer(unittest.TestCase):
 '@
                 """)
             subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(compiler)],
-                           env=os.environ | {"FAKE": str(fake)}, check=True)
+                           env=environment | {"FAKE": str(fake)}, check=True)
             archive = downloads / ARCHIVE
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(fake, arcname=fake.name)
@@ -85,7 +86,7 @@ class Installer(unittest.TestCase):
                     runner = root / "test.ps1"
                     runner.write_text(command)
                     return subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
-                                          env=os.environ | {"LOCALAPPDATA": str(local), "CALLS": str(calls),
+                                          env=environment | {"LOCALAPPDATA": str(local), "CALLS": str(calls),
                                                             "STAMPEDE_RELEASES_URL": url, "STAMPEDE_RELEASE_VERSION": ""},
                                           capture_output=True, text=True)
 

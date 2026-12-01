@@ -46,7 +46,15 @@
             if ($LASTEXITCODE -ne 0) { throw 'Cannot download the Stampede Release.' }
         }
         $expected = ((Get-Content -LiteralPath "$archive.sha256" -Raw).Trim() -split '\s+')[0]
-        if ($expected -ne (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash) {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($archive)
+        try {
+            $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+            $sha256.Dispose()
+        }
+        if ($expected -ne $actual) {
             throw 'The Stampede Release checksum does not match.'
         }
 
@@ -105,7 +113,7 @@
                 if (Test-Path -LiteralPath $placed) { Start-Sleep -Milliseconds 500 }
             }
         }
-        Write-Error $_ -ErrorAction Continue
+        [Console]::Error.WriteLine("install.ps1: $($_.Exception.Message)")
         exit 1
     } finally {
         if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }

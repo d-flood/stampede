@@ -44,16 +44,25 @@ class Failure(Exception):
     pass
 
 
-def powershell(script, **kwargs):
-    return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                          capture_output=True, text=True, check=True, **kwargs).stdout.strip()
+def windows_shell(script):
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+
+
+def windows_environment():
+    return {key: value for key, value in os.environ.items() if key.lower() != "psmodulepath"}
+
+
+def powershell(script):
+    return subprocess.run(windows_shell(script), env=windows_environment(),
+                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 def windows_task():
     return powershell("""
         $name = 'stampede-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-        if ($task) { $task.Description }
+        if ($task) { if ($task.Description) { $task.Description } else { $task.TaskName } }
         exit 0
     """)
 
@@ -269,8 +278,8 @@ def install(releases, leg):
             & ([scriptblock]::Create($installer)) --local-only
             exit 0
         """
-        result = run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script,
-                     env=os.environ | {"STAMPEDE_RELEASES_URL": releases.url}, check=False)
+        result = run(*windows_shell(script),
+                     env=windows_environment() | {"STAMPEDE_RELEASES_URL": releases.url}, check=False)
         if result.returncode:
             raise Failure(f"leg {leg}: install.ps1 exited with {result.returncode}")
         return
