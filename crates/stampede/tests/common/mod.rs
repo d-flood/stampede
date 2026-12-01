@@ -458,7 +458,9 @@ pub fn reboot(root: &Path) {
 
 #[cfg(windows)]
 pub fn reboot(root: &Path) {
-    for (pid, _) in processes(root) {
+    let mut found = processes(root);
+    found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
+    for (pid, _) in found {
         let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
@@ -468,13 +470,13 @@ pub fn reboot(root: &Path) {
 fn processes(root: &Path) -> Vec<(i32, String)> {
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command",
-            "@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'gh.exe', 'python.exe') -and $_.CommandLine -notmatch ' serve ' } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'gh.exe', 'python.exe') -and $_.CommandLine -notmatch ' serve ' } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
         .env("STAMPEDE_REBOOT_ROOT", root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let values = match serde_json::from_slice::<Value>(&output.stdout) {
         Ok(Value::Array(values)) => values,
         Ok(value) => vec![value],
-        Err(_) if output.stdout.is_empty() => Vec::new(),
+        Err(_) if output.stdout.iter().all(u8::is_ascii_whitespace) => Vec::new(),
         Err(error) => panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)),
     };
     values.into_iter().filter_map(|value| Some((value["ProcessId"].as_i64()? as i32, value["CommandLine"].as_str()?.to_owned()))).collect()

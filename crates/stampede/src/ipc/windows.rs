@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read, Write}, net::Shutdown, os::windows::io::{FromRawHandle, OwnedHandle},
+    future::Future, io::{self, Read, Write}, net::Shutdown, os::windows::io::{FromRawHandle, OwnedHandle},
     path::Path, pin::Pin, ptr, sync::{Arc, Mutex as BlockingMutex, OnceLock},
     task::{Context, Poll}, time::Duration,
 };
@@ -21,7 +21,9 @@ use windows_sys::Win32::{
 
 fn name(path: &Path) -> io::Result<String> {
     let path = std::path::absolute(path)?;
-    let hash: String = Sha256::digest(path.to_string_lossy().replace('/', "\\").to_lowercase()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = path.to_string_lossy();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let hash: String = Sha256::digest(path.replace('/', "\\").to_lowercase()).iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(format!(r"\\.\pipe\stampede-{hash}"))
 }
 
@@ -90,10 +92,11 @@ impl Listener {
 
 pub async fn connect(path: &Path) -> io::Result<Stream> {
     let name = name(path)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         match ClientOptions::new().open(&name) {
             Ok(client) => return Ok(Stream::Client(client)),
-            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tokio::time::Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(10)).await,
             Err(error) => return Err(error),
         }
     }
@@ -145,9 +148,18 @@ fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("IPC runtime"))
 }
 
+fn block_on<T: Send>(future: impl Future<Output = T> + Send) -> T {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        // Callers such as Update also use blocking IPC inside an async runtime.
+        std::thread::scope(|scope| scope.spawn(|| runtime().block_on(future)).join().unwrap())
+    } else {
+        runtime().block_on(future)
+    }
+}
+
 struct BlockingConnection {
-    reader: BlockingMutex<OwnedReadHalf>,
-    writer: BlockingMutex<OwnedWriteHalf>,
+    reader: Mutex<Option<OwnedReadHalf>>,
+    writer: Mutex<Option<OwnedWriteHalf>>,
     timeout: BlockingMutex<Option<Duration>>,
     shutdown: watch::Sender<(bool, bool)>,
 }
@@ -159,7 +171,7 @@ impl BlockingStream {
     fn new(stream: Stream) -> Self {
         let (reader, writer) = stream.into_split();
         Self(Arc::new(BlockingConnection {
-            reader: BlockingMutex::new(reader), writer: BlockingMutex::new(writer),
+            reader: Mutex::new(Some(reader)), writer: Mutex::new(Some(writer)),
             timeout: BlockingMutex::new(None), shutdown: watch::channel((false, false)).0,
         }))
     }
@@ -171,6 +183,12 @@ impl BlockingStream {
             *read |= how != Shutdown::Write;
             *write |= how != Shutdown::Read;
         });
+        if how == Shutdown::Both {
+            block_on(async {
+                self.0.reader.lock().await.take();
+                self.0.writer.lock().await.take();
+            });
+        }
         Ok(())
     }
 
@@ -183,10 +201,11 @@ impl BlockingStream {
 
 impl Read for BlockingStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut reader = self.0.reader.lock().unwrap();
         let mut shutdown = self.0.shutdown.subscribe();
         let timeout = *self.0.timeout.lock().unwrap();
-        runtime().block_on(async {
+        block_on(async {
+            let mut reader = self.0.reader.lock().await;
+            let Some(reader) = reader.as_mut() else { return Ok(0); };
             let read = async {
                 tokio::select! {
                     biased;
@@ -207,9 +226,10 @@ impl Read for BlockingStream {
 
 impl Write for BlockingStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut writer = self.0.writer.lock().unwrap();
         let mut shutdown = self.0.shutdown.subscribe();
-        runtime().block_on(async {
+        block_on(async {
+            let mut writer = self.0.writer.lock().await;
+            let Some(writer) = writer.as_mut() else { return Err(io::ErrorKind::BrokenPipe.into()); };
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|state| state.1) => Err(io::ErrorKind::BrokenPipe.into()),
@@ -219,7 +239,12 @@ impl Write for BlockingStream {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        runtime().block_on(self.0.writer.lock().unwrap().flush())
+        block_on(async {
+            match self.0.writer.lock().await.as_mut() {
+                Some(writer) => writer.flush().await,
+                None => Err(io::ErrorKind::BrokenPipe.into()),
+            }
+        })
     }
 }
 
@@ -232,7 +257,7 @@ impl BlockingListener {
     }
 
     pub fn accept(&self) -> io::Result<BlockingStream> {
-        runtime().block_on(self.0.accept()).map(BlockingStream::new)
+        block_on(self.0.accept()).map(BlockingStream::new)
     }
 
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<BlockingStream>> + '_ {
@@ -241,5 +266,5 @@ impl BlockingListener {
 }
 
 pub fn connect_blocking(path: &Path) -> io::Result<BlockingStream> {
-    runtime().block_on(connect(path)).map(BlockingStream::new)
+    block_on(connect(path)).map(BlockingStream::new)
 }

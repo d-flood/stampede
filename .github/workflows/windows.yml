@@ -198,7 +198,6 @@ jobs:
           cargo test --locked --lib -- @skip
 
       - name: Integration tests
-        if: ${{ !cancelled() }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --example fake_agent
