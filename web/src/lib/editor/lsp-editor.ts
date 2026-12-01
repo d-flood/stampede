@@ -1,4 +1,5 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
+import { supports } from '#lib/host-features.ts';
 import { fileUri, join } from '#lib/paths.ts';
 import { languageServers } from '#lib/editor/languages.ts';
 import { type Attached, type LanguageServers, type State } from '#lib/editor/lsp.svelte.ts';
@@ -40,6 +41,7 @@ function offset(doc: Text, { line, character }: Position) {
 }
 
 export function languageServer(servers: LanguageServers, projectId: string, path: string, editor: boolean): Extension {
+	if (!supports(projectHost(projectId), 'language-servers')) return [];
 	const found = languageServers(path);
 	const root = servers.root(projectId);
 	if (!found || !root) return [];

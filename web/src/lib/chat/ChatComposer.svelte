@@ -135,7 +135,7 @@
 	const working = $derived(chat.status !== 'done' && !request);
 	const stoppable = $derived(working || shelling);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
-	const command = (text: string) => recognize(text, capabilities, choices);
+	const command = (text: string) => recognize(text, chat.projectId, capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
@@ -263,7 +263,7 @@
 		{/if}
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
-		<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(chat.projectId)} {replace} {onrun} />
+		<SlashMenu bind:this={slash} {text} projectId={chat.projectId} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(chat.projectId)} {replace} {onrun} />
 		{#if !slash?.isOpen()}
 			<FileMenu bind:this={files} {text} {caret} projectId={chat.projectId} {replace} />
 		{/if}

@@ -12,6 +12,8 @@
 	import { draftComments, draftPosition, openPlacement, openPosition, setDrafts, setReplacing, type Render } from '#lib/editor/drafts.ts';
 	import { comparison } from '#lib/compare.svelte.ts';
 	import { branches, comparing, image, read, RequestError, type Contents, type OpenDiff } from '#lib/files.svelte.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import { baseline, index, indexUrl, show, showUrl, stage, unstage, type Git } from '#lib/git.ts';
@@ -313,7 +315,7 @@
 			return;
 		}
 		const doc = build(left, right.content).b.state.doc;
-		if (editable) sync.start(right.hash, doc);
+		if (editable) sync.start(right, doc);
 	}
 
 	async function committed(sha: string): Promise<[string, Contents]> {
@@ -644,7 +646,7 @@
 		{#if svg}
 			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={rendered} />
 		{/if}
-		{#if analyzed && !pictures}<ServerSwitch {servers} projectId={diff.projectId} path={diff.path} />{/if}
+		{#if analyzed && !pictures && supports(projectHost(diff.projectId), 'language-servers')}<ServerSwitch {servers} projectId={diff.projectId} path={diff.path} />{/if}
 		{#if shown || pictures}
 			{#if layout === 'split'}
 				<IconButton label="Single column" title="Single column" onclick={toggle}><Rows /></IconButton>
