@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/stampede"]
+exclude = ["spike"]
 resolver = "3"
 
 [profile.dev]

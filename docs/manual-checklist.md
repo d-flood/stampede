@@ -140,3 +140,12 @@ Run results, observations and unavailable checks: `epic/loop/16-manual-checklist
 - [ ] Regroup there. The Home Host's copy of the branch follows.
 - [ ] Rebuild and reinstall the Home Host. The Cloud Host takes the new build with its Terminal alive.
 - [ ] Delete the worktree. `sprite list` is empty.
+
+## 8. Windows Host
+
+### Probes before the rest is built
+
+- [ ] Download the `windows-terminal-spike` artifact with a browser, run it in Windows Terminal, and note what Defender, SmartScreen and Smart App Control do.
+- [ ] Download the same file with `Invoke-WebRequest` in PowerShell, run it in Windows Terminal, and note what Defender, SmartScreen and Smart App Control do.
+- [ ] Confirm `windows-terminal-spike.exe` prints `stampede-spike-ok`.
+- [ ] With Codex installed and logged in, run `codex app-server daemon start` and note whether it starts.
