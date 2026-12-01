@@ -15,11 +15,12 @@ use serde::{
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::unix::OwnedWriteHalf,
     process,
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
 };
 use uuid::Uuid;
+
+use crate::ipc::{self, OwnedWriteHalf};
 
 use super::{
     AgentCommand, Answer, Builtin, Cache, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Item, Notice, Outcome, Phase, Setting,
@@ -209,7 +210,7 @@ pub async fn resume(
     env: &BTreeMap<String, String>,
     cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
-    let _ = fs::remove_file(holder::socket_path(data_dir, &chat.id));
+    let _ = ipc::remove(&holder::socket_path(data_dir, &chat.id));
     let session = chat.agent_session.as_deref();
     let (frames, writer, mut transcript, received) =
         launch(data_dir, &chat.id, &chat.cwd, env, &chat.settings.chosen, session, chat.resume_at.as_deref(), chat.forking, None, cloud).await?;
@@ -515,7 +516,7 @@ async fn rewind(
     }).await.map_err(io::Error::other)??;
     writer.write_all(&protocol::encode(&Message::Hangup)).await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async { while frames.next().await.is_some() {} }).await.map_err(io::Error::other)?;
-    let _ = fs::remove_file(holder::socket_path(&location.data_dir, &location.id));
+    let _ = ipc::remove(&holder::socket_path(&location.data_dir, &location.id));
     let events = transcript.events.clone();
     let _ = events.send(Event::QuestionsTruncated(index));
     let _ = events.send(Event::Truncate(0));

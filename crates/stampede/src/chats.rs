@@ -1592,9 +1592,7 @@ impl Chats {
             let env = &storage.env;
             let reattached = match chat.agent {
                 Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env, self.cloud.is_some()).await {
-                    Err(error)
-                        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) =>
-                    {
+                    Err(error) if crate::ipc::gone(&error) => {
                         self.resume(&chat, env).await
                     }
                     reattached => reattached.map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),

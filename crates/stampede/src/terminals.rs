@@ -10,10 +10,6 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
     process::Command,
     sync::{broadcast, mpsc, watch},
     time::Instant,
@@ -23,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     holder::{self, Owner, Record},
+    ipc::{self, OwnedReadHalf, OwnedWriteHalf},
     projects::Project,
     protocol::{self, Message, Size, Title},
 };
@@ -147,12 +144,7 @@ impl Terminals {
         for record in records {
             match self.open(record.clone()).await {
                 Ok(_) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) =>
-                {
+                Err(error) if ipc::gone(&error) => {
                     self.end(record)?;
                 }
                 Err(error) => eprintln!("cannot reattach terminal {}: {error}", record.id),
@@ -418,9 +410,9 @@ impl Terminals {
     pub fn dismiss(&self, id: &str) {
         let Some((terminal, _)) = self.ended(id) else { return };
         self.terminals.lock().unwrap().retain(|(other, _)| other != id);
-        for path in [holder::record_path, holder::socket_path, holder::scrollback_path] {
-            let _ = fs::remove_file(path(&self.data_dir, id));
-        }
+        let _ = fs::remove_file(holder::record_path(&self.data_dir, id));
+        let _ = ipc::remove(&holder::socket_path(&self.data_dir, id));
+        let _ = fs::remove_file(holder::scrollback_path(&self.data_dir, id));
         let _ = fs::remove_file(self.staged_path(id));
         let _ = self.changed.send(terminal.owner);
     }
@@ -556,8 +548,7 @@ fn read_record(path: &Path) -> io::Result<Record> {
 }
 
 async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHalf, Option<Title>)> {
-    let address = crate::unix::path(&holder::socket_path(data_dir, id))?;
-    let socket = UnixStream::connect(&address).await?;
+    let socket = ipc::connect(&holder::socket_path(data_dir, id)).await?;
     let (reader, writer) = socket.into_split();
     let codec = LengthDelimitedCodec::builder().max_frame_length(protocol::MAX_FRAME).new_codec();
     let mut frames = FramedRead::new(reader, codec);

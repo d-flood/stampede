@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{io::{AsyncReadExt, BufReader}, net::unix::OwnedReadHalf, sync::oneshot};
+use tokio::{io::{AsyncReadExt, BufReader}, sync::oneshot};
 use uuid::Uuid;
 
 use super::{Change, Chats, ChoiceDescription, Item, Question, Request, RequestKind, Status};
+use crate::ipc::OwnedReadHalf;
 
 pub const TOOL: &str = "ask_questions";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__ask_questions";

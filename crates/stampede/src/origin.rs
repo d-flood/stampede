@@ -151,7 +151,7 @@ pub fn spawn(
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
             if release::released() {
-                let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
+                let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
                 origin.update = newer.clone().map(|newer| {
                     let ends_terminals = release::ends_terminals(newer.holders, terminal, chat);
                     Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) })
@@ -175,7 +175,7 @@ pub fn spawn(
 async fn check(previous: Option<release::Available>) -> Option<release::Available> {
     match release::latest().await {
         Ok(manifest) => {
-            let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
+            let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
             release::available(manifest?, &release::version(), terminal, chat)
         }
         Err(error) => {

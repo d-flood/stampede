@@ -5,7 +5,6 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
-    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -32,7 +31,7 @@ use nix::{
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{self, Hello, Message, Size, Title};
+use crate::{ipc::{self, BlockingListener, BlockingStream}, protocol::{self, Hello, Message, Size, Title}};
 
 const MAX_CONTINUATION: usize = 1 << 20;
 const FOREGROUND_POLL: Duration = Duration::from_millis(100);
@@ -83,7 +82,7 @@ pub struct Record {
 
 pub static SPOKEN: Spoken = Spoken::new();
 
-/// The protocol each holder this server reached said it speaks, kept while its socket exists.
+/// The protocol each holder this server reached said it speaks, kept while it can still be reached.
 pub struct Spoken(Mutex<BTreeMap<PathBuf, u16>>);
 
 impl Spoken {
@@ -95,10 +94,16 @@ impl Spoken {
         self.0.lock().unwrap().insert(socket, protocol);
     }
 
-    pub fn oldest(&self) -> Option<u16> {
-        let mut spoken = self.0.lock().unwrap();
-        spoken.retain(|socket, _| socket.exists());
-        spoken.values().min().copied()
+    pub async fn oldest(&self) -> Option<u16> {
+        let spoken = self.0.lock().unwrap().clone();
+        let mut oldest = None;
+        for (socket, protocol) in spoken {
+            match ipc::connect(&socket).await {
+                Err(error) if ipc::gone(&error) => { self.0.lock().unwrap().remove(&socket); }
+                _ => { oldest = Some(oldest.map_or(protocol, |current: u16| current.min(protocol))); }
+            }
+        }
+        oldest
     }
 }
 
@@ -185,7 +190,7 @@ impl Files {
 
 impl Drop for Files {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.socket);
+        let _ = ipc::remove(&self.socket);
         let _ = fs::remove_file(&self.record);
         let _ = fs::remove_file(&self.scrollback);
     }
@@ -193,8 +198,7 @@ impl Drop for Files {
 
 pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("terminals"))?;
-    let address = crate::unix::path(&socket_path(&args.data_dir, &args.id))?;
-    let listener = UnixListener::bind(&address)?;
+    let listener = BlockingListener::bind(&socket_path(&args.data_dir, &args.id))?;
     let files = Files {
         socket: socket_path(&args.data_dir, &args.id),
         record: record_path(&args.data_dir, &args.id),
@@ -226,7 +230,7 @@ pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
 enum Event {
     Output(Vec<u8>),
     Exited,
-    Connected(UnixStream),
+    Connected(BlockingStream),
     Received(u64, Message),
     Closed(u64),
     Tick,
@@ -247,7 +251,7 @@ impl Conn {
 }
 
 fn run(
-    listener: UnixListener,
+    listener: BlockingListener,
     files: &Files,
     record: &mut Record,
     scrollback: usize,
@@ -484,7 +488,7 @@ fn resize(terminal: &mut Terminal, pty: &dyn MasterPty, size: Size) -> Result<()
     Ok(())
 }
 
-fn connect(id: u64, stream: UnixStream, events: SyncSender<Event>) -> io::Result<Conn> {
+fn connect(id: u64, stream: BlockingStream, events: SyncSender<Event>) -> io::Result<Conn> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();

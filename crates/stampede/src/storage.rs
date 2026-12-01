@@ -85,7 +85,7 @@ impl Storage {
         cache_lease.lock_shared()?;
         fs::write(scratch.join(".cache"), cache.as_os_str().as_encoded_bytes())?;
         fs::write(cache.join(".used"), b"")?;
-        let temp = crate::unix::alias(&scratch).unwrap_or_else(|error| {
+        let temp = crate::ipc::short_temp_dir(&scratch).unwrap_or_else(|error| {
             eprintln!("cannot alias temporary storage for {owner}: {error}");
             scratch.clone()
         });
@@ -129,7 +129,7 @@ impl Storage {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {},
                 result => result?,
             }
-            let _ = fs::remove_file(crate::unix::alias_path(path));
+            let _ = crate::ipc::remove_temp_alias(path);
         }
         Ok(())
     }
