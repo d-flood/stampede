@@ -9,7 +9,7 @@ async fn a_title_set_by_a_program_clears_when_the_shell_takes_the_foreground_bac
     view.settle(shell_prompt).await;
     let shell = view.label.clone();
     if cfg!(unix) { assert_eq!(shell, "bash — ~"); }
-    else { assert!(shell.ends_with(".exe — ~"), "{shell}"); }
+    else { assert!(shell.starts_with("pwsh.exe — ") || shell.starts_with("powershell.exe — "), "{shell}"); }
 
     view.send(shell_command("sh -c 'printf \"\\033]0;PROGRAM\\007\"; read -r _'\r",
         "cmd.exe /d /c 'title PROGRAM & pause >nul'\r")).await;
