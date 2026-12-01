@@ -1,0 +1,26 @@
+import os
+import pathlib
+import sys
+
+args = sys.argv[1:]
+root = pathlib.Path(os.environ["STAMPEDE_FAKE_TASK_ROOT"])
+task = root / "task.xml"
+running = root / "running"
+verb = args[0].lower()
+if verb == "/create":
+    task.write_bytes(pathlib.Path(args[args.index("/XML") + 1]).read_bytes())
+elif not task.exists():
+    sys.exit(1)
+elif verb == "/query":
+    if "/XML" in args:
+        sys.stdout.buffer.write(task.read_bytes())
+    else:
+        print('"Task","N/A","Running"' if running.exists() else '"Task","N/A","Ready"')
+elif verb == "/run":
+    running.touch()
+elif verb == "/end":
+    running.unlink(missing_ok=True)
+elif verb == "/delete":
+    task.unlink()
+else:
+    sys.exit(1)

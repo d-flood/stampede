@@ -1,4 +1,10 @@
 fn main() {
+    println!("cargo:rerun-if-changed=windows.manifest");
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
+        let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("windows.manifest");
+        println!("cargo:rustc-link-arg-bin=stampede=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=stampede=/MANIFESTINPUT:{}", manifest.display());
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=STAMPEDE_BUILD_ROOT");
     if let Ok(root) = std::env::var("STAMPEDE_BUILD_ROOT") {

@@ -12,9 +12,17 @@ pub struct InstallArgs {
     #[arg(long)]
     pub dry_run: bool,
     #[arg(long, default_value_t = 4580)]
+    #[cfg(unix)]
     pub port: u16,
+    #[cfg(windows)]
+    #[arg(long)]
+    pub port: Option<u16>,
+    #[cfg(unix)]
     #[arg(long, default_value_t = 8443)]
     pub https_port: u16,
+    #[cfg(windows)]
+    #[arg(long)]
+    pub https_port: Option<u16>,
     #[arg(long)]
     pub local_only: bool,
     #[arg(long, value_name = "FILE")]
@@ -39,6 +47,7 @@ pub struct ServiceArgs {
     pub unit_name: String,
 }
 
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct Installed {
     pub port: u16,
     pub https_port: u16,
@@ -69,7 +78,7 @@ mod platform;
 #[cfg(windows)]
 use platform::available;
 #[cfg(windows)]
-pub(crate) use platform::{restore_program, swap};
+pub(crate) use platform::{prepare_login_task, restore_program, swap};
 
 #[cfg(all(target_os = "linux", test))]
 mod launchd;
@@ -138,17 +147,22 @@ pub async fn status(args: ServiceArgs) -> io::Result<i32> {
 
 pub fn open(args: ServiceArgs) -> io::Result<()> {
     let address = installed(&args.unit_name)?.address();
-    let opener = platform::OPENER;
-    if available(opener) {
-        run(&[opener, &address])
-    } else {
-        println!("{address}");
-        Ok(())
+    #[cfg(windows)]
+    return platform::open(&address);
+    #[cfg(unix)]
+    {
+        let opener = platform::OPENER;
+        if available(opener) {
+            run(&[opener, &address])
+        } else {
+            println!("{address}");
+            Ok(())
+        }
     }
 }
 
 fn print_tailnet_address(port: u16) {
-    let Ok(output) = Command::new("tailscale").args(["status", "--json"]).output() else { return };
+    let Ok(output) = command("tailscale").args(["status", "--json"]).output() else { return };
     if output.status.success()
         && let Ok(status) = serde_json::from_slice(&output.stdout)
         && let Some(name) = tailnet_name(&status)
@@ -162,11 +176,13 @@ fn tailnet_name(status: &Value) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+#[cfg(unix)]
 fn succeeds(command: &[&str]) -> bool {
-    Command::new(command[0]).args(&command[1..]).stdin(Stdio::null())
+    self::command(command[0]).args(&command[1..]).stdin(Stdio::null())
         .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
 }
 
+#[cfg(unix)]
 fn toolkit_report() {
     if !available("claude") {
         println!("Optional: install Claude Code with: curl -fsSL https://claude.ai/install.sh | bash");
@@ -199,7 +215,7 @@ fn toolkit_report() {
 }
 
 fn serving(installed: &Installed) -> io::Result<bool> {
-    let output = Command::new("tailscale").args(["serve", "status", "--json"]).output()?;
+    let output = command("tailscale").args(["serve", "status", "--json"]).output()?;
     if !output.status.success() {
         return Err(io::Error::other(format!("`tailscale serve status` {}", output.status)));
     }
@@ -209,7 +225,7 @@ fn serving(installed: &Installed) -> io::Result<bool> {
 }
 
 fn run(command: &[&str]) -> io::Result<()> {
-    let status = Command::new(command[0]).args(&command[1..]).status()?;
+    let status = self::command(command[0]).args(&command[1..]).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -223,6 +239,12 @@ fn attempt(command: &[&str], remedy: &str) -> bool {
         .is_ok()
 }
 
+#[cfg(unix)]
 fn user() -> io::Result<String> {
     env::var("USER").map_err(|_| io::Error::other("USER is not set"))
 }
+
+#[cfg(windows)]
+use platform::{command, toolkit_report};
+#[cfg(unix)]
+fn command(program: &str) -> Command { Command::new(program) }

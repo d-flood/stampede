@@ -33,7 +33,6 @@ mod files;
 mod fonts;
 mod git;
 mod host_name;
-#[cfg(unix)]
 mod install;
 mod language_servers;
 mod loop_cli;

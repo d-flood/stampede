@@ -43,9 +43,10 @@ async fn only_requests_addressed_to_the_host_are_served() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn tailnet_requests_require_an_allowed_login() {
     let root = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let path = {
     let script = root.path().join("tailscale");
     fs::write(&script, r#"#!/bin/sh
 case "$*" in
@@ -60,8 +61,14 @@ case "$*" in
 esac
 "#).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", root.path().display(), std::env::var("PATH").unwrap());
-    let server = Server::with_env("tailnet-users-", "tailnet_users = [\"josé@example.com\"]\n", vec![("PATH", path.into())]).await;
+    std::env::join_paths(std::iter::once(root.path().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap()
+    };
+    #[cfg(windows)]
+    let path = {
+        crate::common::fake_program(root.path(), "tailscale");
+        std::env::join_paths(std::iter::once(root.path().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap()
+    };
+    let server = Server::with_env("tailnet-users-", "tailnet_users = [\"josé@example.com\"]\n", vec![("PATH", path), ("STAMPEDE_FAKE_TAILSCALE_ROOT", root.path().as_os_str().to_owned())]).await;
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}/api/version", server.port);
     let request = || client.get(&base).header("host", "host.example.ts.net");

@@ -90,6 +90,9 @@ struct Spa;
 
 #[derive(clap::Args)]
 pub struct ServeArgs {
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    pub login_task: bool,
     #[arg(long, default_value_t = 4580)]
     pub port: u16,
     #[arg(long, value_enum)]
@@ -276,6 +279,8 @@ fn optional_listener(result: std::io::Result<ipc::Listener>) -> std::io::Result<
 }
 
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if args.login_task { install::prepare_login_task()?; }
     #[cfg(windows)]
     if args.cloud.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Cloud Hosts are not available on this Host")); }
     program_path();
