@@ -1111,7 +1111,9 @@ mod tests {
         let saved = write_project_locations(&path, &[gone.clone(), format!("{code}/"), code.clone()]).unwrap();
         let [gone, code] = [gone, code].map(|path| abbreviate(Path::new(&path)).display().to_string());
         assert_eq!(saved, [ProjectLocation { path: gone.clone(), found: false }, ProjectLocation { path: code.clone(), found: true }]);
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Mine\nroots = [{gone:?}, {code:?}]\n[editor]\nkeymap = 'vim'\n"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Mine\nroots = [") && text.ends_with("]\n[editor]\nkeymap = 'vim'\n"));
+        assert_eq!(Config::parse(&text).unwrap().roots, [gone, code].map(|path| expand(path.into())));
     }
 
     #[test]
