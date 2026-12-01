@@ -81,19 +81,23 @@ async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     assert!(!server.root.path().join("home/result").exists());
 
     let reviewed = shell_command("printf 'reviewed\\n' >> result\r",
-        "[IO.File]::AppendAllText((Join-Path $PWD 'result'), \"reviewed`n\")\r");
+        "Add-Content -LiteralPath result -Value reviewed\r");
+    let expected = shell_command("reviewed\n", "reviewed\r\n");
     for _ in 0..2 {
         control(&mut socket, json!({ "type": "terminal.submit", "terminalId": id, "text": reviewed })).await;
     }
-    timeout(Duration::from_secs(5), async {
-        while fs::read_to_string(server.root.path().join("home/result")).unwrap_or_default() != "reviewed\n" {
+    let finished = timeout(Duration::from_secs(5), async {
+        while fs::read_to_string(server.root.path().join("home/result")).unwrap_or_default() != expected {
             sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    }).await;
+    if finished.is_err() {
+        panic!("reviewed command did not append once: {}", read(&server, &chat, id, 200).await);
+    }
     assert_eq!(read(&server, &chat, id, 200).await["pending"], false);
     server.restart().await;
     assert_eq!(read(&server, &chat, id, 200).await["pending"], false);
-    assert_eq!(fs::read_to_string(server.root.path().join("home/result")).unwrap(), "reviewed\n");
+    assert_eq!(fs::read_to_string(server.root.path().join("home/result")).unwrap(), expected);
 }
 
 #[tokio::test]

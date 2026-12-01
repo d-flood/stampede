@@ -231,7 +231,11 @@ fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
     let pty = native_pty_system().openpty(pty_size(record.size))?;
     let mut command = CommandBuilder::new(&record.command[0]);
     command.args(&record.command[1..]);
-    command.cwd(&record.cwd);
+    let cwd = record.cwd.as_path();
+    #[cfg(windows)]
+    let cwd = cwd.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| path.as_bytes().get(1) == Some(&b':')).map(Path::new).unwrap_or(cwd);
+    command.cwd(cwd);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     processes::adopt_orphans();
