@@ -128,7 +128,6 @@
 		speed = '';
 		ultracode = '';
 		mode = defaultMode(agent);
-		disabled = [];
 		saved = '';
 		void load();
 	}

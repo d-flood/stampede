@@ -536,6 +536,7 @@ async fn changes_stash_and_come_back() {
 async fn the_commit_rig_drafts_a_message_from_the_staged_diff() {
     let received = tempfile::tempdir().unwrap();
     let log = received.path().join("received.jsonl");
+    let agy_log = received.path().join("agy.jsonl");
     let fixture = received.path().join("bare.jsonl");
     let turn = fs::read_to_string(format!("{}/tests/fixtures/chats/claude-code/simple-turn.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let bare = [json!(["--tools", ""]), json!(["--setting-sources", ""]), json!(["--strict-mcp-config"]), json!(["--system-prompt", ""])];
@@ -544,6 +545,9 @@ async fn the_commit_rig_drafts_a_message_from_the_staged_diff() {
 [[rig]]
 name = "Antigravity"
 agent = "antigravity"
+model = "gemini-4-hydrogen"
+effort = "low"
+env = {{ STAMPEDE_FAKE_RECEIVED = "{}" }}
 
 [[rig]]
 name = "Coder"
@@ -554,7 +558,7 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "simple-turn" }}
 name = "Writer"
 agent = "claude-code"
 env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_RECEIVED = "{}" }}
-"#, fixture.display(), log.display());
+"#, agy_log.display(), fixture.display(), log.display());
     let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), std::env::var("PATH").unwrap());
     let server = Server::with_env("git-draft", &config, vec![("PATH", path.into())]).await;
     let repo = repository(&server, "draft");
@@ -566,9 +570,21 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_RECEIVED = "{}" }}
     git(&repo, &["add", "."]);
 
     let choose = |name: &str| put(server.port, "/api/commit-rig", json!(name));
-    assert_eq!(get(server.port, "/api/commit-rig").await, "Coder");
+    assert_eq!(get(server.port, "/api/commit-rig").await, "Antigravity");
+    let (code, body) = post(server.port, &draft, json!(null)).await;
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (200, json!("Drafted by Antigravity")));
+    let agy_call: Value = serde_json::from_str(fs::read_to_string(&agy_log).unwrap().trim()).unwrap();
+    let agy_args: Vec<&str> = agy_call["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
+    assert!(agy_args.windows(2).any(|pair| pair == ["--model", "gemini-4-hydrogen"]), "{agy_args:?}");
+    assert!(agy_args.windows(2).any(|pair| pair == ["--effort", "low"]), "{agy_args:?}");
+    assert!(agy_args.contains(&"--disable-slash-commands"), "{agy_args:?}");
+    let settings_index = agy_args.iter().position(|arg| *arg == "--settings").unwrap();
+    let agy_settings: Value = serde_json::from_str(agy_args[settings_index + 1]).unwrap();
+    assert_eq!((&agy_settings["agentMode"], &agy_settings["toolPermission"]), (&json!(""), &json!("strict")));
+    assert_ne!(agy_call["cwd"].as_str().unwrap(), repo.to_str().unwrap());
+    assert!(agy_call["message"]["message"]["content"].as_str().unwrap().contains("a distinctive line"));
+
     assert_eq!(choose("Nobody").await.0, 400);
-    assert_eq!(choose("Antigravity").await.0, 400);
     assert_eq!(choose("Writer").await.0, 200);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while get(server.port, "/api/commit-rig").await != "Writer" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
@@ -593,10 +609,9 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_RECEIVED = "{}" }}
     assert_eq!(instructions(" ").await, (200, default.to_string()));
     settled(default).await.unwrap();
     assert!(!fs::read_to_string(server.root.path().join("config.toml")).unwrap().contains("commit_instructions"));
-    let config_path = server.root.path().join("config.toml");
-    fs::write(&config_path, format!("commit_rig = 'Antigravity'\n{config}")).unwrap();
+    assert_eq!(choose("Antigravity").await.0, 200);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while get(server.port, "/api/commit-rig").await != "Coder" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        while get(server.port, "/api/commit-rig").await != "Antigravity" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
     }).await.unwrap();
 }
 

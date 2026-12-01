@@ -31,6 +31,7 @@ const UNSOLICITED_IDLE: Duration = Duration::from_secs(3);
 const UNSOLICITED_QUIET: Duration = Duration::from_secs(30);
 const SIGN_IN: &str = "Google Antigravity isn't signed in. Run `agy` in a Terminal and sign in with Google.";
 const AUTH_REQUIRED: i64 = -32000;
+const ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict","permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}"#;
 
 pub struct Antigravity {
     requests: UnboundedSender<Action>,
@@ -199,6 +200,46 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
             Some(reading)
         })
     }).collect())
+}
+
+pub async fn ask(env: &BTreeMap<String, String>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> io::Result<String> {
+    let isolated = tempfile::tempdir()?;
+    let mut child = Command::new(executable(env))
+        .args(["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", ASK_SETTINGS])
+        .args(model.into_iter().flat_map(|model| ["--model", model]))
+        .args(effort.into_iter().flat_map(|effort| ["--effort", effort]))
+        .envs(env)
+        .current_dir(isolated.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut text).await;
+        text
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    let question = json!({ "event": "user", "message": { "content": prompt } });
+    let _ = stdin.write_all(format!("{question}\n").as_bytes()).await;
+    drop(stdin);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    while let Some(line) = lines.next_line().await? {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        if message["event"] != "result" {
+            continue;
+        }
+        let result = &message["result"];
+        if result["status"] == "SUCCESS" {
+            return Ok(result["response"].as_str().unwrap_or_default().trim().to_owned());
+        }
+        let reason = result["error"].as_str().or(result["status"].as_str()).unwrap_or("Google Antigravity failed").trim().to_owned();
+        return Err(io::Error::other(reason));
+    }
+    let errors = errors.await.unwrap_or_default();
+    Err(io::Error::other(Some(errors.trim()).filter(|errors| !errors.is_empty()).unwrap_or("Google Antigravity ended without answering").to_owned()))
 }
 
 pub fn model_choice(model: &Value) -> Option<Choice> {

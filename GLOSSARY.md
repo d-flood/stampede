@@ -7,8 +7,8 @@ A self-hosted IDE for directing AI coding agents, served from the development ma
 ### Structure
 
 **Host**:
-A development machine that runs Stampede, its Projects, and their Terminals.
-_Avoid_: server, box, machine
+An operating system on a development computer that runs Stampede, its Projects, and their Terminals; Windows and a Linux distribution inside it are two Hosts on one computer.
+_Avoid_: server, box, machine, computer
 
 **Cloud Host**:
 A Host that Stampede creates at a cloud service for one worktree and destroys with that worktree.

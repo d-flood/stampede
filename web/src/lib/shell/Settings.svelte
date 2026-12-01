@@ -122,7 +122,6 @@
 	const agents = Object.keys(agentNames) as Agent[];
 	const phone = $derived(form() === 'phone');
 	const current = $derived(chosen ?? (phone ? undefined : 'general'));
-	const commitRigs = $derived(rigs().filter((rig) => rig.agent !== 'antigravity'));
 	const source = $derived(update?.kind === 'source' ? update : undefined);
 	const release = $derived(update?.kind === 'release' ? update : undefined);
 	const shown = $derived(source?.head ?? release?.version);
@@ -514,8 +513,8 @@
 								<p id="commit-rig-help">The Rig that drafts commit messages from staged changes.</p>
 							</div>
 							<div class="control">
-								<Select id="commit-rig" value={commitRig() ?? ''} disabled={!commitRigs.length} onchange={(event) => chooseCommitRig(event.currentTarget.value)} aria-describedby="commit-rig-help">
-									{#each commitRigs as rig (rig.name)}
+								<Select id="commit-rig" value={commitRig() ?? ''} disabled={!rigs().length} onchange={(event) => chooseCommitRig(event.currentTarget.value)} aria-describedby="commit-rig-help">
+									{#each rigs() as rig (rig.name)}
 										<option value={rig.name}>{rig.name}</option>
 									{:else}
 										<option value="">No Rigs</option>

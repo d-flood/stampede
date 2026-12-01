@@ -149,7 +149,7 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
             command.args(rig.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
             once(command, &rig.env, cwd, prompt).await
         }
-        Agent::Antigravity => Err(io::Error::other("Google Antigravity can't draft commit messages. Choose another Rig.")),
+        Agent::Antigravity => antigravity::ask(&rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
     }.map_err(|error| io::Error::other(format!("{} failed: {error}", rig.name)))?;
     if answer.is_empty() {
         return Err(io::Error::other(format!("{} ended without an answer.", rig.name)));

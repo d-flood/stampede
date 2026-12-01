@@ -487,8 +487,8 @@ impl Config {
     }
 
     pub fn commit_rig(&self) -> Option<&Rig> {
-        let chosen = self.commit_rig.as_ref().and_then(|name| self.rigs.iter().find(|rig| rig.name == *name && rig.agent != Agent::Antigravity));
-        chosen.or_else(|| self.rigs.iter().find(|rig| rig.agent != Agent::Antigravity))
+        let chosen = self.commit_rig.as_ref().and_then(|name| self.rigs.iter().find(|rig| rig.name == *name));
+        chosen.or_else(|| self.rigs.first())
     }
 
     pub fn commit_instructions(&self) -> &str {
@@ -649,11 +649,8 @@ pub fn write_commit_rig(path: &Path, name: &str) -> Result<String, Error> {
         text => text?,
     };
     let config = Config::parse(&text)?;
-    let Some(rig) = config.rigs.iter().find(|rig| rig.name == name) else {
+    if !config.rigs.iter().any(|rig| rig.name == name) {
         return Err(format!("there is no Rig {name}").into());
-    };
-    if rig.agent == Agent::Antigravity {
-        return Err("Google Antigravity can't draft commit messages. Choose another Rig.".into());
     }
     fs::write(path, with_top_level(text, "commit_rig", Some(name))?)?;
     Ok(name.to_owned())

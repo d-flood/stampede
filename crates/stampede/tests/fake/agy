@@ -35,6 +35,17 @@ if sys.argv[1:] == ['-p', '/quota', '--output-format', 'json']:
     sys.exit(0)
 
 
+if '--input-format' in sys.argv[1:]:
+    line = sys.stdin.readline()
+    message = json.loads(line) if line else {}
+    record = os.environ.get('STAMPEDE_FAKE_RECEIVED')
+    if record:
+        with Path(record).open('a') as log:
+            log.write(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd(), 'message': message}) + '\n')
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'Drafted by Antigravity\n'}}))
+    sys.exit(0)
+
+
 def send(message):
     sys.stdout.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n')
     sys.stdout.flush()
