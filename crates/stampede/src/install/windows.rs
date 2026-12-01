@@ -67,6 +67,69 @@ fn https_busy(status: &Value, port: u16) -> bool {
             || config["Web"].as_object().is_some_and(|web| web.keys().any(|name| name.ends_with(&format!(":{port}")))))
 }
 
+fn task_xml(task: &Installed) -> io::Result<String> {
+    let account = xml(&account()?);
+    let metadata = Base64::encode_string(&serde_json::to_vec(&task)?);
+    let quote_path = |path: &Path| {
+        let text = path.to_string_lossy();
+        format!("\"{text}{}\"", "\\".repeat(text.chars().rev().take_while(|ch| *ch == '\\').count()))
+    };
+    let arguments = format!("serve --login-task --port {} --data-dir {} --config {}", task.port, quote_path(&task.data_dir), quote_path(&task.config));
+    Ok(format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>X-Stampede:{metadata}</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><UserId>{account}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="User"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="User"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions>
+</Task>
+"#, xml(&task.program.to_string_lossy()), xml(&arguments)))
+}
+
+fn register(unit: &str, task: &Installed) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(task_xml(task)?.as_bytes())?;
+    scheduler(unit, "/Create", &["/XML", &file.path().to_string_lossy(), "/F"])
+}
+
+fn managed(program: &Path) -> bool {
+    program.parent().is_some_and(|folder| {
+        folder.parent() == Some(crate::dirs::program_dir().as_path())
+            && folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| semver::Version::parse(name).is_ok())
+    })
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    staged.write_all(bytes)?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn point_command(program: &Path) -> io::Result<()> {
+    let link = crate::dirs::program_link();
+    fs::create_dir_all(link.parent().unwrap())?;
+    let current = link.with_extension("current");
+    if !managed(program) {
+        return Err(io::Error::other("Stampede must be installed in a versioned program folder"));
+    }
+    let version = program.parent().unwrap().file_name().unwrap().to_string_lossy();
+    let shim = b"@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"stampede_version=\"\r\nset /p \"stampede_version=\"<\"%~dp0stampede.current\"\r\nif not defined stampede_version exit /b 1\r\n\"%~dp0..\\program\\%stampede_version%\\stampede.exe\" %*\r\n";
+    atomic_write(&current, format!("{version}\r\n").as_bytes())?;
+    if fs::read(&link).as_deref().ok() != Some(shim.as_slice()) {
+        atomic_write(&link, shim)?;
+    }
+    Ok(())
+}
+
 pub fn install(args: InstallArgs) -> io::Result<()> {
     let previous = installed(&args.unit_name).ok();
     let previous_running = previous.is_some() && service_running(&args.unit_name);
@@ -90,28 +153,7 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
         config: std::path::absolute(args.config.unwrap_or_else(crate::dirs::config_file))?,
         program: env::current_exe()?,
     };
-    let account = xml(&account()?);
-    let metadata = Base64::encode_string(&serde_json::to_vec(&task)?);
-    let quote_path = |path: &Path| {
-        let text = path.to_string_lossy();
-        format!("\"{text}{}\"", "\\".repeat(text.chars().rev().take_while(|ch| *ch == '\\').count()))
-    };
-    let arguments = format!("serve --login-task --port {port} --data-dir {} --config {}", quote_path(&task.data_dir), quote_path(&task.config));
-    let content = format!(r#"<?xml version="1.0" encoding="UTF-8"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>X-Stampede:{metadata}</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><UserId>{account}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="User"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="User"><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions>
-</Task>
-"#, xml(&task.program.to_string_lossy()), xml(&arguments));
+    let content = task_xml(&task)?;
     let target = task.address();
     let https = format!("--https={https_port}");
     let serve = ["tailscale", "serve", "--bg", &https, &target];
@@ -126,10 +168,8 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
             run(&["tailscale", "serve", &format!("--https={}", previous.https_port), "off"])?;
         }
     }
-    let mut file = tempfile::NamedTempFile::new()?;
-    use std::io::Write;
-    file.write_all(content.as_bytes())?;
-    scheduler(&args.unit_name, "/Create", &["/XML", &file.path().to_string_lossy(), "/F"])?;
+    register(&args.unit_name, &task)?;
+    if managed(&task.program) { point_command(&task.program)?; }
     scheduler(&args.unit_name, "/Run", &[])?;
     let tailnet = https_port != 0 && available("tailscale")
         && attempt(&serve, &format!("{} (in an administrator terminal if required by Tailscale)", serve.join(" ")));
@@ -164,7 +204,41 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
     }
     stop(ServiceArgs { unit_name: args.unit_name.clone() })?;
     scheduler(&args.unit_name, "/Delete", &["/F"])?;
-    if args.purge {
+    if managed(&task.program) {
+        let holders = crate::processes::holders(&task.data_dir);
+        crate::processes::end_holders(&holders, Duration::from_secs(5));
+        let link = crate::dirs::program_link();
+        fs::remove_file(&link).or_else(ignore_missing)?;
+        fs::remove_file(link.with_extension("current")).or_else(ignore_missing)?;
+        let mut cleanup = command("powershell.exe");
+        cleanup.creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS)
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+                Wait-Process -Id $env:STAMPEDE_UNINSTALL_PID -ErrorAction SilentlyContinue
+                $ErrorActionPreference = 'Stop'
+                for ($i = 0; $i -lt 60; $i++) {
+                    try {
+                        if (Test-Path -LiteralPath $env:STAMPEDE_UNINSTALL_PROGRAM) {
+                            Remove-Item -LiteralPath $env:STAMPEDE_UNINSTALL_PROGRAM -Recurse -Force
+                        }
+                        break
+                    } catch {
+                        if ($i -eq 59) { throw }
+                        Start-Sleep -Milliseconds 500
+                    }
+                }
+                if ($env:STAMPEDE_UNINSTALL_PURGE) {
+                    foreach ($path in @($env:STAMPEDE_UNINSTALL_DATA, $env:STAMPEDE_UNINSTALL_CONFIG)) {
+                        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+                    }
+                }
+            "#])
+            .env("STAMPEDE_UNINSTALL_PID", std::process::id().to_string())
+            .env("STAMPEDE_UNINSTALL_PROGRAM", crate::dirs::program_dir())
+            .env("STAMPEDE_UNINSTALL_DATA", &task.data_dir)
+            .env("STAMPEDE_UNINSTALL_CONFIG", crate::dirs::config_dir())
+            .env("STAMPEDE_UNINSTALL_PURGE", if args.purge { "1" } else { "" })
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    } else if args.purge {
         remove_dir(&task.data_dir)?;
         remove_dir(&crate::dirs::config_dir())?;
     }
@@ -204,17 +278,90 @@ pub(super) fn toolkit_report() {
     }
 }
 
-pub(crate) async fn restart(unit: &str, end: Option<impl FnOnce()>) -> Result<(), String> {
+pub(crate) async fn restart_update(unit: &str, installed: &Installed, replacement: &Path, end: Option<impl FnOnce()>) -> Result<(), String> {
     stop(ServiceArgs { unit_name: unit.into() }).map_err(|error| error.to_string())?;
+    let deadline = tokio::time::Instant::now() + SERVICE_TIMEOUT;
+    while tokio::net::TcpStream::connect(("127.0.0.1", installed.port)).await.is_ok() {
+        if tokio::time::Instant::now() >= deadline { return Err("the previous Host did not stop".into()); }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     if let Some(end) = end { end(); }
+    let task = Installed { program: replacement.to_owned(), ..installed.clone() };
+    register(unit, &task).map_err(|error| error.to_string())?;
+    point_command(&task.program).map_err(|error| error.to_string())?;
     start_restored(unit).await
 }
+
 pub(crate) async fn stop_for_restore(unit: &str) { let _ = stop(ServiceArgs { unit_name: unit.into() }); }
 pub(crate) async fn start_restored(unit: &str) -> Result<(), String> { start(ServiceArgs { unit_name: unit.into() }).map_err(|error| error.to_string()) }
-pub(crate) fn swap(_: &Path, _: &Path, _: &[u8]) -> io::Result<()> { Err(crate::windows_unsupported("Update")) }
-pub(crate) fn restore_program(_: &Path, _: &Path) -> io::Result<()> { Err(crate::windows_unsupported("Update")) }
+
+pub(crate) type UpdateFiles = std::collections::HashMap<String, Vec<u8>>;
+const FILES: [&str; 4] = ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"];
+
+pub(crate) fn update_files(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<UpdateFiles, String> {
+    use std::io::Read;
+    crate::release::verify_archive(name, archive, signature, sha256)?;
+    let mut files = UpdateFiles::new();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let error = |error: io::Error| format!("cannot unpack {name}: {error}");
+    for entry in archive.entries().map_err(error)? {
+        let mut entry = entry.map_err(error)?;
+        let path = entry.path().map_err(error)?;
+        let Some(file) = FILES.iter().find(|file| path.as_os_str() == **file) else { continue };
+        if !entry.header().entry_type().is_file() || files.contains_key(*file) {
+            return Err(format!("invalid archive entry {file}"));
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(error)?;
+        files.insert((*file).to_owned(), bytes);
+    }
+    if files.len() != FILES.len() { return Err(format!("{name} is missing Windows Release files")); }
+    Ok(files)
+}
+
+pub(crate) fn update_lock(_: &Path) -> PathBuf { crate::dirs::program_dir().join("rebuild.lock") }
+
+fn remove_release(folder: &Path) -> io::Result<()> {
+    // Do not touch the dependencies while a holder still runs this program.
+    fs::remove_file(folder.join("stampede.exe")).or_else(ignore_missing)?;
+    remove_dir(folder)
+}
+
+pub(crate) fn swap(installed: &Installed, version: &str, new: &UpdateFiles) -> io::Result<PathBuf> {
+    if !managed(&installed.program) {
+        return Err(io::Error::other("Stampede must be installed in a versioned program folder"));
+    }
+    let root = crate::dirs::program_dir();
+    let folder = root.join(version);
+    if folder.exists() { remove_release(&folder)?; }
+    let staged = tempfile::tempdir_in(&root)?;
+    for (file, bytes) in new { fs::write(staged.path().join(file), bytes)?; }
+    fs::rename(staged.path(), &folder)?;
+    Ok(folder.join("stampede.exe"))
+}
+
+pub(crate) fn restore_program(unit: &str, installed: &Installed, _: &Path) -> io::Result<()> {
+    register(unit, installed)?;
+    point_command(&installed.program)
+}
+
+fn clean_releases() {
+    let program = crate::program_path();
+    if !managed(program) { return; }
+    // The updater retains the previous Release until the new Host answers.
+    let Ok(lock) = fs::OpenOptions::new().create(true).write(true).truncate(false).open(update_lock(program)) else { return };
+    if lock.try_lock().is_err() { return; }
+    let Ok(folders) = fs::read_dir(crate::dirs::program_dir()) else { return };
+    for folder in folders.flatten().map(|entry| entry.path()) {
+        let candidate = folder.join("stampede.exe");
+        if candidate != program && managed(&candidate) && folder.is_dir() {
+            let _ = remove_release(&folder);
+        }
+    }
+}
 
 pub(crate) fn prepare_login_task() -> io::Result<()> {
+    clean_releases();
     #[repr(C)]
     struct Options { mode: i32, use_show_window: i32, show_window: u16 }
     #[link(name = "kernel32")]

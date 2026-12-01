@@ -120,18 +120,15 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
         return Err(unaccepted(&recorder, args.to.is_some()));
     }
     recorder.set(State::Swapping, None);
-    let mut previous = installed.program.clone().into_os_string();
-    previous.push(".previous");
-    let previous = PathBuf::from(previous);
-    if let Err(error) = install::swap(&installed.program, &previous, &program) {
+    let replacement = install::swap(&installed, &available.version, &program).map_err(|error| {
         let failure = format!("cannot replace {}: {error}", installed.program.display());
         recorder.set(State::Refused, Some(&failure));
-        return Err(failure);
-    }
+        failure
+    })?;
     recorder.set(State::Restarting, None);
     let before: HashSet<Holder> = self::holders(&installed.data_dir).into_iter().collect();
     let restarted = async {
-        install::restart(&unit, ends_terminals.then_some(|| end(&installed.data_dir, &self::holders(&installed.data_dir)))).await?;
+        install::restart_update(&unit, &installed, &replacement, ends_terminals.then_some(|| end(&installed.data_dir, &self::holders(&installed.data_dir)))).await?;
         answers(installed.port, &available.version).await
     }.await;
     match restarted {
@@ -142,7 +139,7 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
         }
         Err(failure) => {
             complain(format_args!("{failure}; restoring Stampede {running}"));
-            let restored = restore(&unit, &installed, &previous, &before, &running, &recorder, &failure).await;
+            let restored = restore(&unit, &installed, &replacement, &before, &running, &recorder, &failure).await;
             restored.map_err(|error| format!("{failure}, and restoring Stampede {running} failed: {error}"))?;
             Err(format!("{failure}; Stampede {running} is restored"))
         }
@@ -177,13 +174,13 @@ impl Recorder {
 }
 
 fn lock(program: &Path) -> Result<fs::File, String> {
-    let path = program.with_file_name("rebuild.lock");
+    let path = install::update_lock(program);
     let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     file.try_lock().map_err(|_| "another update or ./rebuild is running".to_owned())?;
     Ok(file)
 }
 
-async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, String> {
+async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<install::UpdateFiles, String> {
     recorder.set(State::Downloading, None);
     let sha256 = sha256.ok_or_else(|| format!("release.json lists no archive for {ARCH} {OS}"))?;
     let (root, client) = (release::root()?, release::downloader()?);
@@ -192,7 +189,7 @@ async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, 
     let archive = release::fetch(&client, &root, &path).await?;
     let signature = release::fetch(&client, &root, &format!("{path}.minisig")).await?;
     recorder.set(State::Verifying, None);
-    release::program_in(&name, &archive, &signature, sha256)
+    install::update_files(&name, &archive, &signature, sha256)
 }
 
 async fn restore(
@@ -207,7 +204,7 @@ async fn restore(
     install::stop_for_restore(unit).await;
     let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
     end(&installed.data_dir, &started);
-    install::restore_program(&installed.program, previous).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
+    install::restore_program(unit, installed, previous).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
     recorder.set(State::Restored, Some(failure));
     install::start_restored(unit).await?;
     answers(installed.port, running).await

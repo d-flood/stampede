@@ -47,7 +47,7 @@ pub struct ServiceArgs {
     pub unit_name: String,
 }
 
-#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(windows, derive(Clone, serde::Serialize, serde::Deserialize))]
 pub struct Installed {
     pub port: u16,
     pub https_port: u16,
@@ -76,9 +76,7 @@ mod platform;
 #[path = "install/windows.rs"]
 mod platform;
 #[cfg(windows)]
-use platform::available;
-#[cfg(windows)]
-pub(crate) use platform::{prepare_login_task, restore_program, swap};
+pub(crate) use platform::{prepare_login_task, restore_program, swap, restart_update, update_lock, update_files, UpdateFiles};
 
 #[cfg(all(target_os = "linux", test))]
 mod launchd;
@@ -89,10 +87,10 @@ mod shared;
 #[cfg(unix)]
 use shared::{available, remove_program};
 #[cfg(unix)]
-pub(crate) use shared::{restore_program, swap};
+pub(crate) use shared::{restore_program, swap, restart_update, update_lock, update_files, UpdateFiles};
 
 pub use platform::{install, installed, start, stop, uninstall};
-pub(crate) use platform::{restart, start_restored, stop_for_restore};
+pub(crate) use platform::{start_restored, stop_for_restore};
 
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(45);
 #[cfg(target_os = "macos")]

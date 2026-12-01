@@ -268,3 +268,14 @@ impl BlockingListener {
 pub fn connect_blocking(path: &Path) -> io::Result<BlockingStream> {
     block_on(connect(path)).map(BlockingStream::new)
 }
+
+pub(crate) fn server_pid(path: &Path) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let Stream::Client(client) = block_on(connect(path))? else { unreachable!() };
+    let mut pid = 0;
+    if unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
