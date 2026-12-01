@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
     sync::mpsc,
     thread,

@@ -359,6 +359,9 @@ pub async fn copy(
         let source = resolve(&root, &parent.to_string_lossy())?.join(name);
         let metadata = fs::symlink_metadata(&source).map_err(failure)?;
         let destination = resolve(&root, &copy.destination)?;
+        if !destination.is_dir() {
+            return Err((StatusCode::BAD_REQUEST, "Copy destination must be a directory".to_owned()));
+        }
         if metadata.is_dir() && destination.starts_with(&source) {
             return Err((StatusCode::BAD_REQUEST, "Cannot copy a directory into itself".to_owned()));
         }
