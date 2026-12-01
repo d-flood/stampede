@@ -27,8 +27,11 @@ use crate::{
 pub(crate) fn default_shell() -> [std::ffi::OsString; 2] {
     #[cfg(windows)]
     {
-        let pwsh = crate::programs::resolve("pwsh.exe", None);
-        let shell = if pwsh.is_file() { pwsh } else { crate::programs::resolve("powershell.exe", None) };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let shell = std::env::split_paths(&path).map(|directory| directory.join("pwsh.exe"))
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| std::path::absolute(candidate).ok())
+            .unwrap_or_else(|| crate::programs::resolve("powershell.exe", None));
         [shell.into_os_string(), "-NoLogo".into()]
     }
     #[cfg(unix)]

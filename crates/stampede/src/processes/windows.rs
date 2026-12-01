@@ -1,5 +1,11 @@
-use std::{fmt::Display, fs, io, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, thread, time::{Duration, Instant}};
-use windows_sys::Win32::{Foundation::ERROR_ACCESS_DENIED, System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS}};
+use std::{fmt::Display, fs, io, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, process::Command, ptr, time::{Duration, Instant}};
+use windows_sys::Win32::{
+    Foundation::{ERROR_ACCESS_DENIED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Environment::GetCommandLineW,
+        Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject},
+    },
+};
 
 pub fn executable() -> io::Result<PathBuf> { std::env::current_exe() }
 pub fn pids() -> Vec<u32> { Vec::new() }
@@ -51,38 +57,71 @@ pub(crate) fn detach<A, T, E: From<io::Error> + Display>(
     }
     let directory = tempfile::tempdir()?;
     let ready = directory.path().join("ready");
-    let mut command = Command::new(executable()?);
-    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-    command.args(std::env::args_os().skip(1))
-        .env(READY, &ready)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
-    let mut child = match command.spawn() {
-        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-            command.creation_flags(flags).spawn()?
-        }
-        result => result?,
-    };
+    unsafe { std::env::set_var(READY, &ready); }
+    let child = spawn_detached();
+    unsafe { std::env::remove_var(READY); }
+    let child = child?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        let status = child_status(&child, 10)?;
         match fs::read_to_string(&ready) {
             Ok(reason) if !reason.is_empty() => return Err(io::Error::other(reason).into()),
             Ok(_) => return Ok(match mode {
                 Detach::Background => 0,
-                Detach::Wait => child.wait()?.code().unwrap_or(1),
+                Detach::Wait => child_status(&child, INFINITE)?.unwrap_or(1),
             }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        if let Some(status) = child.try_wait()? {
-            return Err(io::Error::other(format!("holder exited before becoming ready: {status}")).into());
+        if let Some(code) = status {
+            return Err(io::Error::other(format!("holder exited before becoming ready: exit code {code}")).into());
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            if unsafe { TerminateProcess(child.as_raw_handle(), 1) } != 0 {
+                let _ = child_status(&child, INFINITE);
+            }
             return Err(io::Error::new(io::ErrorKind::TimedOut, "holder did not become ready").into());
         }
-        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn spawn_detached() -> io::Result<OwnedHandle> {
+    let exe: Vec<u16> = executable()?.as_os_str().encode_wide().chain([0]).collect();
+    let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut process = PROCESS_INFORMATION::default();
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    // Reuse the original command line without re-quoting it, and inherit no handles.
+    let mut spawn = |flags| unsafe {
+        let original = GetCommandLineW();
+        let len = (0..).take_while(|&i| *original.add(i) != 0).count();
+        let mut command = std::slice::from_raw_parts(original, len + 1).to_vec();
+        if CreateProcessW(exe.as_ptr(), command.as_mut_ptr(), ptr::null(), ptr::null(),
+            0, flags, ptr::null(), ptr::null(), &startup, &mut process) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let _thread = OwnedHandle::from_raw_handle(process.hThread);
+        Ok(OwnedHandle::from_raw_handle(process.hProcess))
+    };
+    match spawn(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => spawn(flags),
+        result => result,
+    }
+}
+
+fn child_status(child: &OwnedHandle, wait: u32) -> io::Result<Option<i32>> {
+    unsafe {
+        match WaitForSingleObject(child.as_raw_handle(), wait) {
+            WAIT_TIMEOUT => Ok(None),
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                if GetExitCodeProcess(child.as_raw_handle(), &mut code) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(code as i32))
+            }
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 }
 pub(crate) enum Group { Independent, WithoutTerminal }

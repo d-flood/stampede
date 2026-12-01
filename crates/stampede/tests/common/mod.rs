@@ -240,13 +240,13 @@ impl View {
                 let opened = next_control(&mut socket, "project.opened").await;
                 let create = json!({ "type": "terminal.create", "projectId": opened["projectId"] });
                 control(&mut socket, create).await;
-                let created = next_control(&mut socket, "terminal.created").await;
+                let created = timeout(Duration::from_secs(45), next_control(&mut socket, "terminal.created")).await.expect("Terminal creation stalled");
                 created["terminal"].clone()
             }
         };
         let attach = json!({ "type": "terminal.attach", "terminalId": listed["id"] });
         control(&mut socket, attach).await;
-        let attached = next_control(&mut socket, "terminal.attached").await;
+        let attached = timeout(Duration::from_secs(45), next_control(&mut socket, "terminal.attached")).await.expect("Terminal attachment stalled");
         let mut terminal = Terminal::new(
             attached["cols"].as_u64().unwrap() as u16,
             attached["rows"].as_u64().unwrap() as u16,

@@ -81,7 +81,7 @@ async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     assert!(!server.root.path().join("home/result").exists());
 
     let reviewed = shell_command("printf 'reviewed\\n' >> result\r",
-        "[IO.File]::WriteAllText((Join-Path $PWD 'result'), \"reviewed`n\")\r");
+        "[IO.File]::AppendAllText((Join-Path $PWD 'result'), \"reviewed`n\")\r");
     for _ in 0..2 {
         control(&mut socket, json!({ "type": "terminal.submit", "terminalId": id, "text": reviewed })).await;
     }
