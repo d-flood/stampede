@@ -604,7 +604,7 @@ async fn change(state: &AppState, id: &str, dir: &Path, args: &[&str]) -> Result
 fn streamed(state: AppState, id: String, mut command: Command) -> Response {
     let (sender, receiver) = mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
-        let ok = match command.spawn() {
+        let ok = match crate::processes::spawn_grouped_async(&mut command, crate::processes::Group::WithoutTerminal) {
             Ok(mut child) => {
                 let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
                 tokio::join!(relay(stdout, &sender), relay(stderr, &sender));
@@ -778,10 +778,6 @@ fn git(dir: &Path, args: &[&str]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // Without a controlling terminal, ssh fails at a passphrase or host key prompt instead of waiting on it forever.
-    unsafe {
-        command.pre_exec(|| nix::unistd::setsid().map(drop).map_err(std::io::Error::from));
-    }
     command
 }
 
@@ -789,7 +785,7 @@ fn git(dir: &Path, args: &[&str]) -> Command {
 async fn output(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut command = git(dir, args);
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn().map_err(|error| format!("cannot run git: {error}"))?;
+    let mut child = crate::processes::spawn_grouped_async(&mut command, crate::processes::Group::WithoutTerminal).map_err(|error| format!("cannot run git: {error}"))?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         stdin.write_all(input).await.map_err(|error| format!("cannot write to git: {error}"))?;
     }
