@@ -22,7 +22,9 @@ use libghostty_vt::{
     screen::Screen,
     snapshot::Decoder,
 };
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, MasterPty, PtySize, native_pty_system};
+#[cfg(unix)]
+use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::{ipc::{self, BlockingListener, BlockingStream}, processes::{self, DescendantKind, DescendantShutdown}, protocol::{self, Hello, Message, Size, Title}};
@@ -119,6 +121,7 @@ pub fn test_owner_alive() -> bool {
     pid.parse().ok().and_then(crate::processes::started).is_some_and(|actual| actual == started)
 }
 
+#[cfg(unix)]
 fn running(shell: Option<u32>) -> Vec<String> {
     let Some(shell) = shell else { return Vec::new() };
     crate::processes::children(shell).into_iter().filter_map(|child| {
@@ -225,12 +228,23 @@ impl Conn {
     }
 }
 
-type Pty = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
+struct Pty {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    #[cfg(windows)]
+    job: processes::Job,
+}
 
 fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
     let pty = native_pty_system().openpty(pty_size(record.size))?;
-    let mut command = CommandBuilder::new(&record.command[0]);
-    command.args(&record.command[1..]);
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = CommandBuilder::new(&record.command[0]);
+        command.args(&record.command[1..]);
+        command
+    };
+    #[cfg(windows)]
+    let (job, mut command) = processes::Job::terminal(&record.command)?;
     let cwd = record.cwd.as_path();
     #[cfg(windows)]
     let cwd = cwd.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
@@ -241,7 +255,11 @@ fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
     processes::adopt_orphans();
     let child = pty.slave.spawn_command(command)?;
     drop(pty.slave);
-    Ok((pty.master, child))
+    Ok(Pty {
+        master: pty.master, child,
+        #[cfg(windows)]
+        job,
+    })
 }
 
 fn run(
@@ -249,11 +267,13 @@ fn run(
     files: &Files,
     record: &mut Record,
     scrollback: usize,
-    (master, mut child): Pty,
+    Pty {
+        master, mut child,
+        #[cfg(windows)]
+        job,
+    }: Pty,
 ) -> Result<(), Box<dyn Error>> {
     let pid = child.process_id();
-    #[cfg(windows)]
-    let mut killer = child.clone_killer();
 
     // A bounded queue stops the reader, so the PTY holds back output the terminal cannot take in yet.
     let (events, received) = mpsc::sync_channel(QUEUED_EVENTS);
@@ -298,10 +318,11 @@ fn run(
 
     // ConPTY may wait for a cursor report during resize; keep consuming output.
     #[cfg(windows)]
-    let (resizes, sizes) = mpsc::channel::<Size>();
+    let (resizes, sizes) = mpsc::channel::<Option<Size>>();
     #[cfg(windows)]
     thread::spawn(move || {
         for size in sizes {
+            let Some(size) = size else { break };
             let _ = master.resize(pty_size(size));
         }
     });
@@ -337,7 +358,10 @@ fn run(
     let mut next_id = 0;
     let mut changed = false;
     let mut saved = Instant::now();
+    #[cfg(unix)]
     let mut closing = DescendantShutdown::default();
+    #[cfg(windows)]
+    let mut closing = DescendantShutdown::with_job(job);
     let mut exited = false;
     let mut printed: Option<Instant> = None;
     for event in received {
@@ -353,8 +377,17 @@ fn run(
                     #[cfg(unix)]
                     let leader = processes::foreground(&*master);
                     #[cfg(windows)]
-                    let leader = None;
+                    let leader = titles.windows_foreground(pid);
+                    #[cfg(unix)]
                     titles.set(title, leader);
+                    #[cfg(windows)]
+                    if leader != titles.root && leader.is_some() {
+                        titles.set(title, leader);
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(cwd) = terminal.pwd().ok().and_then(processes::terminal_cwd) {
+                    titles.current.cwd = cwd;
                 }
                 let frame = protocol::encode(&Message::Output(bytes));
                 conns.retain(|_, conn| !conn.attached || conn.send(frame.clone()));
@@ -393,7 +426,7 @@ fn run(
                 #[cfg(unix)]
                 let resized = resize(&mut terminal, &*master, size).is_ok();
                 #[cfg(windows)]
-                let resized = terminal.resize(size.cols, size.rows, 0, 0).is_ok() && resizes.send(size).is_ok();
+                let resized = terminal.resize(size.cols, size.rows, 0, 0).is_ok() && resizes.send(Some(size)).is_ok();
                 if resized {
                     record.size = size;
                     changed = true;
@@ -408,6 +441,8 @@ fn run(
                 let started = closing.closing();
                 closing.begin(DescendantKind::Terminal, CLOSING);
                 if !started {
+                    #[cfg(windows)]
+                    let _ = resizes.send(None);
                     record.closing = true;
                     let _ = files.write_record(record);
                 }
@@ -419,12 +454,11 @@ fn run(
             Event::Tick => {
                 processes::reap(pid);
                 #[cfg(windows)]
-                if !test_owner_alive() {
-                    let _ = killer.kill();
-                    break;
-                }
+                if !test_owner_alive() { break; }
                 if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
                     closing.begin(DescendantKind::Terminal, CLOSING);
+                    #[cfg(windows)]
+                    let _ = resizes.send(None);
                 }
                 if closing.closing() && !closing.remaining() && exited
                 {
@@ -441,7 +475,10 @@ fn run(
                 if let Some(leader) = processes::foreground(&*master) {
                     titles.foreground(leader);
                 }
-                titles.current.running = running(pid);
+                #[cfg(unix)]
+                { titles.current.running = running(pid); }
+                #[cfg(windows)]
+                titles.windows_foreground(pid);
             }
         }
         if titles.current != reported {
@@ -464,6 +501,17 @@ struct Titles {
 }
 
 impl Titles {
+    #[cfg(windows)]
+    fn windows_foreground(&mut self, launcher: Option<u32>) -> Option<i32> {
+        let (root, foreground, running) = launcher.map(processes::terminal_status).unwrap_or_default();
+        self.root = root;
+        if let Some(foreground) = foreground {
+            self.foreground(foreground);
+        }
+        self.current.running = running;
+        foreground
+    }
+
     fn foreground(&mut self, leader: i32) {
         if self.foreground == Some(leader) {
             return;

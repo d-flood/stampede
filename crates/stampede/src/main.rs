@@ -14,6 +14,13 @@ struct Cli {
 enum Command {
     Serve(ServeArgs),
     Hold(HoldArgs),
+    #[cfg(windows)]
+    #[command(hide = true)]
+    TerminalShell {
+        job: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     HoldChat(HoldChatArgs),
     ChatTools(ChatToolsArgs),
     Install(InstallArgs),
@@ -40,6 +47,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(tokio::runtime::Runtime::new()?.block_on(stampede::serve(args))?)
         }
         Command::Hold(args) => stampede::hold(args),
+        #[cfg(windows)]
+        Command::TerminalShell { job, command } => std::process::exit(stampede::processes::terminal_shell(&job, &command)?),
         Command::HoldChat(args) => stampede::hold_chat(args),
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
         Command::Install(args) => Ok(stampede::install(args)?),

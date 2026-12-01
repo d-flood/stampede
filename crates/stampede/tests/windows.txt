@@ -10,3 +10,6 @@ terminal_survives_restart::
 terminal_reconnect::
 terminal_after_rebuild::
 chat_terminals::
+terminal_close::
+terminal_title::
+terminal_unmanaged::

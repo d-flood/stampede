@@ -45,6 +45,7 @@ type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 pub struct Terminals {
     data_dir: PathBuf,
     cloud: bool,
+    config: watch::Receiver<Arc<crate::config::Config>>,
     terminals: Mutex<Vec<(String, Slot)>>,
     changed: broadcast::Sender<Owner>,
     titles: broadcast::Sender<(String, String)>,
@@ -129,10 +130,11 @@ impl Output {
 }
 
 impl Terminals {
-    pub fn new(data_dir: PathBuf, cloud: bool) -> Self {
+    pub fn new(data_dir: PathBuf, cloud: bool, config: watch::Receiver<Arc<crate::config::Config>>) -> Self {
         Self {
             data_dir,
             cloud,
+            config,
             terminals: Mutex::default(),
             changed: broadcast::Sender::new(64),
             titles: broadcast::Sender::new(64),
@@ -248,7 +250,8 @@ impl Terminals {
         command.arg("--scrollback").arg(scrollback.to_string());
         command.arg("--cwd").arg(cwd);
         if let Owner::Project(id) = owner { command.arg("--project").arg(id); }
-        command.arg("--").args(default_shell());
+        let shell = self.config.borrow().shell.as_ref().map(|args| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>()).unwrap_or_else(|| default_shell().to_vec());
+        command.arg("--").args(shell);
         command.stdin(Stdio::null()).stdout(Stdio::null());
         #[cfg(unix)]
         let status = command.stderr(Stdio::null()).status().await?;
@@ -306,8 +309,8 @@ impl Terminals {
                     frame = frames.next() => {
                         let Some(Ok(frame)) = frame else { break };
                         match protocol::decode(&frame) {
-                            Ok(Some(Message::TitleChanged(mut title))) => {
-                                let running = std::mem::take(&mut title.running);
+                            Ok(Some(Message::TitleChanged(title))) => {
+                                let running = title.running.clone();
                                 if let Some(label) = entry.retitle(title) {
                                     let _ = terminals.titles.send((id.clone(), label));
                                 }
@@ -556,6 +559,8 @@ fn label(shell: &str, title: &Title) -> String {
     if let Some(title) = &title.title {
         return title.clone();
     }
+    #[cfg(windows)]
+    let shell = title.running.last().map_or(shell, String::as_str);
     format!("{shell} — {}", crate::config::abbreviate(&title.cwd).display())
 }
 

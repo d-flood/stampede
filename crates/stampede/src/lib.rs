@@ -303,7 +303,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let usage = Arc::new(Usage::default());
     let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone()));
     let rigs = config.borrow().rigs.clone();
-    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some()));
+    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;
     cloud_setup.interrupted(&terminals)?;
     let sessions = chats::sessions::Sessions::new(&args.data_dir, projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;

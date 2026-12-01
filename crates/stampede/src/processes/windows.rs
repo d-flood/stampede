@@ -1,16 +1,78 @@
-use std::{fmt::Display, fs, io, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, process::Command, ptr, time::{Duration, Instant}};
+use std::{fmt::Display, fs, io, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, process::{Command, Output}, ops::{Deref, DerefMut}, os::windows::process::CommandExt, ptr, time::{Duration, Instant}};
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{ERROR_ACCESS_DENIED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT, HANDLE},
     System::{
         Environment::GetCommandLineW,
-        Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject},
+        Console::{CTRL_C_EVENT, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler},
+        Diagnostics::ToolHelp::*,
+        JobObjects::*,
+        SystemServices::JOB_OBJECT_ASSIGN_PROCESS,
+        Threading::{CREATE_SUSPENDED, CREATE_NO_WINDOW, GetCurrentProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject},
     },
 };
 
 pub fn executable() -> io::Result<PathBuf> { std::env::current_exe() }
-pub fn pids() -> Vec<u32> { Vec::new() }
-pub fn parents() -> Vec<(u32, u32)> { Vec::new() }
-pub fn children(_: u32) -> Vec<u32> { Vec::new() }
+fn snapshot(flags: u32) -> io::Result<OwnedHandle> {
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(flags, 0);
+        if handle == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+        Ok(OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+fn table() -> Vec<PROCESSENTRY32W> {
+    let Ok(snapshot) = snapshot(TH32CS_SNAPPROCESS) else { return Vec::new() };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut entries = Vec::new();
+    unsafe {
+        if Process32FirstW(snapshot.as_raw_handle(), &mut entry) != 0 {
+            loop {
+                entries.push(entry);
+                if Process32NextW(snapshot.as_raw_handle(), &mut entry) == 0 { break; }
+            }
+        }
+    }
+    entries
+}
+
+fn name(entry: &PROCESSENTRY32W) -> String {
+    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+    String::from_utf16_lossy(&entry.szExeFile[..len])
+}
+
+pub fn pids() -> Vec<u32> { table().iter().map(|entry| entry.th32ProcessID).collect() }
+pub fn parents() -> Vec<(u32, u32)> {
+    table().iter().map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)).collect()
+}
+pub fn children(pid: u32) -> Vec<u32> {
+    table().iter().filter(|entry| entry.th32ParentProcessID == pid).map(|entry| entry.th32ProcessID).collect()
+}
+pub fn command(pid: u32) -> Option<String> {
+    table().iter().find(|entry| entry.th32ProcessID == pid).map(name)
+}
+
+pub(crate) fn terminal_status(launcher: u32) -> (Option<i32>, Option<i32>, Vec<String>) {
+    let entries = table();
+    let Some(shell) = entries.iter().find(|entry| entry.th32ParentProcessID == launcher) else {
+        return (None, None, Vec::new());
+    };
+    let shell = shell.th32ProcessID;
+    let Some(shell_started) = started(shell) else { return (None, None, Vec::new()) };
+    let mut running: Vec<_> = entries.iter().filter(|entry| entry.th32ParentProcessID == shell)
+        .filter_map(|entry| {
+            let created = started(entry.th32ProcessID)?;
+            (created >= shell_started).then_some((created, entry))
+        }).collect();
+    running.sort_by(|a, b| a.0.cmp(&b.0));
+    let foreground = running.last().map_or(shell, |(_, entry)| entry.th32ProcessID);
+    (Some(shell as i32), Some(foreground as i32), running.iter().map(|(_, entry)| name(entry)).collect())
+}
+
+pub(crate) fn terminal_cwd(pwd: &[u8]) -> Option<PathBuf> {
+    let pwd = std::str::from_utf8(pwd).ok()?;
+    let path = reqwest::Url::parse(pwd).ok().and_then(|url| url.to_file_path().ok()).unwrap_or_else(|| PathBuf::from(pwd));
+    path.is_absolute().then_some(path)
+}
 pub fn arguments(_: u32) -> Option<Vec<u8>> { None }
 pub fn cwd(_: u32) -> Option<PathBuf> { None }
 pub fn environment(_: u32) -> Vec<Vec<u8>> { Vec::new() }
@@ -33,8 +95,6 @@ pub fn started(pid: u32) -> Option<String> {
 }
 pub(crate) fn adopt_orphans() {}
 pub(crate) fn reap(_: Option<u32>) {}
-
-fn unsupported() -> io::Error { crate::windows_unsupported("Process control") }
 
 pub(crate) enum Detach { Background, Wait }
 pub(crate) fn detach<A, T, E: From<io::Error> + Display>(
@@ -124,18 +184,178 @@ fn child_status(child: &OwnedHandle, wait: u32) -> io::Result<Option<i32>> {
         }
     }
 }
+pub(crate) struct Job(OwnedHandle);
+
+fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain([0]).collect() }
+
+impl Job {
+    fn new(name: Option<&str>) -> io::Result<Self> {
+        let name = name.map(wide);
+        unsafe {
+            let handle = CreateJobObjectW(ptr::null(), name.as_ref().map_or(ptr::null(), |name| name.as_ptr()));
+            if handle.is_null() { return Err(io::Error::last_os_error()); }
+            let job = Self(OwnedHandle::from_raw_handle(handle));
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(handle, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of_val(&limits) as u32) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+
+    fn assign(&self, process: HANDLE) -> io::Result<()> {
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn terminate(&self) {
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1); }
+    }
+
+    fn alive(&self) -> bool {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        unsafe {
+            QueryInformationJobObject(self.0.as_raw_handle(), JobObjectBasicAccountingInformation, (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(), size_of_val(&info) as u32, ptr::null_mut()) == 0 || info.ActiveProcesses != 0
+        }
+    }
+
+    pub(crate) fn terminal(args: &[String]) -> io::Result<(Self, portable_pty::CommandBuilder)> {
+        let name = format!("Stampede-{}", uuid::Uuid::new_v4());
+        let job = Self::new(Some(&name))?;
+        let mut command = portable_pty::CommandBuilder::new(executable()?);
+        command.args(["terminal-shell", &name, "--"]);
+        command.args(args);
+        Ok((job, command))
+    }
+}
+
+// The launcher joins the job before starting the shell; portable-pty cannot spawn suspended.
+pub fn terminal_shell(name: &str, args: &[String]) -> io::Result<i32> {
+    unsafe {
+        let handle = OpenJobObjectW(JOB_OBJECT_ASSIGN_PROCESS, 0, wide(name).as_ptr());
+        if handle.is_null() { return Err(io::Error::last_os_error()); }
+        let job = Job(OwnedHandle::from_raw_handle(handle));
+        job.assign(GetCurrentProcess())?;
+        drop(job);
+        unsafe extern "system" fn ignore_interrupt(event: u32) -> i32 {
+            matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) as i32
+        }
+        SetConsoleCtrlHandler(Some(ignore_interrupt), 1);
+    }
+    let status = Command::new(&args[0]).args(&args[1..]).status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
 pub(crate) enum Group { Independent, WithoutTerminal }
-pub(crate) fn spawn_grouped(_: &mut Command, _: Group) -> io::Result<std::process::Child> { Err(unsupported()) }
-pub(crate) fn spawn_grouped_async(_: &mut tokio::process::Command, _: Group) -> io::Result<tokio::process::Child> { Err(unsupported()) }
-pub(crate) async fn end_group(_: &mut tokio::process::Child, _: Option<u32>, _: Duration) {}
+
+pub(crate) struct Grouped<C> {
+    child: C,
+    job: Job,
+}
+
+impl<C> Deref for Grouped<C> {
+    type Target = C;
+    fn deref(&self) -> &C { &self.child }
+}
+
+impl<C> DerefMut for Grouped<C> {
+    fn deref_mut(&mut self) -> &mut C { &mut self.child }
+}
+
+impl Grouped<tokio::process::Child> {
+    pub(crate) async fn wait_with_output(self) -> io::Result<Output> {
+        let Self { child, job } = self;
+        let result = child.wait_with_output().await;
+        drop(job);
+        result
+    }
+}
+
+fn group(command: &mut Command, mode: Group) {
+    command.creation_flags(CREATE_SUSPENDED | match mode {
+        Group::Independent => CREATE_NEW_PROCESS_GROUP,
+        Group::WithoutTerminal => CREATE_NO_WINDOW,
+    });
+}
+
+fn resume(pid: u32) -> io::Result<()> {
+    let snapshot = snapshot(TH32CS_SNAPTHREAD)?;
+    let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    unsafe {
+        if Thread32First(snapshot.as_raw_handle(), &mut entry) != 0 {
+            loop {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if thread.is_null() { return Err(io::Error::last_os_error()); }
+                    let thread = OwnedHandle::from_raw_handle(thread);
+                    if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                        return Err(io::Error::last_os_error());
+                    }
+                    return Ok(());
+                }
+                if Thread32Next(snapshot.as_raw_handle(), &mut entry) == 0 { break; }
+            }
+        }
+    }
+    Err(io::Error::other("suspended process has no thread"))
+}
+
+pub(crate) fn spawn_grouped(command: &mut Command, mode: Group) -> io::Result<Grouped<std::process::Child>> {
+    let job = Job::new(None)?;
+    group(command, mode);
+    let mut child = command.spawn()?;
+    if let Err(error) = job.assign(child.as_raw_handle()).and_then(|_| resume(child.id())) {
+        let _ = child.kill();
+        return Err(error);
+    }
+    Ok(Grouped { child, job })
+}
+
+pub(crate) fn spawn_grouped_async(command: &mut tokio::process::Command, mode: Group) -> io::Result<Grouped<tokio::process::Child>> {
+    let job = Job::new(None)?;
+    group(command.as_std_mut(), mode);
+    let mut child = command.spawn()?;
+    if let Err(error) = job.assign(child.raw_handle().unwrap()).and_then(|_| resume(child.id().unwrap())) {
+        let _ = child.start_kill();
+        return Err(error);
+    }
+    Ok(Grouped { child, job })
+}
+
+pub(crate) async fn end_group(child: &mut Grouped<tokio::process::Child>, pid: Option<u32>, grace: Duration) {
+    if let Some(pid) = pid {
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid); }
+    }
+    let deadline = Instant::now() + grace;
+    while child.job.alive() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    child.job.terminate();
+    let _ = child.wait().await;
+}
+
 pub(crate) enum DescendantKind { Terminal, Agent }
 #[derive(Default)]
-pub(crate) struct DescendantShutdown;
+pub(crate) struct DescendantShutdown {
+    job: Option<Job>,
+    deadline: Option<Instant>,
+}
 impl DescendantShutdown {
-    pub(crate) fn begin(&mut self, _: DescendantKind, _: Duration) {}
-    pub(crate) fn closing(&self) -> bool { false }
-    pub(crate) fn alive(&self) -> bool { false }
-    pub(crate) fn remaining(&self) -> bool { false }
+    pub(crate) fn with_job(job: Job) -> Self { Self { job: Some(job), deadline: None } }
+    pub(crate) fn begin(&mut self, _: DescendantKind, grace: Duration) {
+        self.deadline.get_or_insert_with(|| Instant::now() + grace);
+    }
+    pub(crate) fn closing(&self) -> bool { self.deadline.is_some() }
+    pub(crate) fn alive(&self) -> bool { self.job.as_ref().is_some_and(Job::alive) }
+    pub(crate) fn remaining(&self) -> bool {
+        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if let Some(job) = &self.job { job.terminate(); }
+        }
+        self.alive()
+    }
 }
 pub(crate) fn lower_priority() {}
 #[derive(Clone, PartialEq, Eq, Hash)]

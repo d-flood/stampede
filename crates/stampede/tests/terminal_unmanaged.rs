@@ -2,16 +2,20 @@ use crate::common;
 
 use std::fs;
 
-use common::{Server, View, control, next_control};
+use common::{Server, View, control, next_control, shell_command, shell_prompt};
 use serde_json::{Value, json};
 use tokio_tungstenite::connect_async;
 
 #[tokio::test]
 async fn a_manually_started_tui_stays_an_ordinary_terminal_across_server_restart() {
-    let mut server = Server::with_config("unmanaged", "[[rig]]\nname = 'Claude'\nagent = 'claude-code'\nenv = { RIG_ONLY = 'present' }\n").await;
+    let config = format!("{}[[rig]]\nname = 'Claude'\nagent = 'claude-code'\nenv = {{ RIG_ONLY = 'present' }}\n", shell_command("shell = ['/bin/sh']\n", ""));
+    let mut server = Server::with_config("unmanaged", &config).await;
     let mut view = View::open(server.port, "device", None).await;
-    view.settle(|text| text.contains('$')).await;
-    view.send("sh -c 'printf \"manual-tui:%s:%s\\n\" \"${RIG_ONLY-unset}\" \"${STAMPEDE_HOOK_URL-unset}\"; read -r _'\r").await;
+    view.settle(shell_prompt).await;
+    #[cfg(unix)]
+    assert_eq!(view.label, "sh — ~");
+    view.send(shell_command("sh -c 'printf \"manual-tui:%s:%s\\n\" \"${RIG_ONLY-unset}\" \"${STAMPEDE_HOOK_URL-unset}\"; read -r _'\r",
+        "cmd.exe /d /c 'if not defined RIG_ONLY if not defined STAMPEDE_HOOK_URL echo manual-tui:unset:unset & pause >nul'\r")).await;
     view.settle(|text| text.lines().any(|line| line == "manual-tui:unset:unset")).await;
 
     server.restart().await;
@@ -30,7 +34,7 @@ async fn a_manually_started_tui_stays_an_ordinary_terminal_across_server_restart
     assert!(terminal.get("status").is_none());
     assert_eq!(next_control(&mut socket, "attention.changed").await["items"], json!([]));
 
-    restored.send("\rprintf 'returned-to-shell\\n'\r").await;
+    restored.send(shell_command("\rprintf 'returned-to-shell\\n'\r", "\rWrite-Output returned-to-shell\r")).await;
     restored.settle(|text| text.lines().any(|line| line == "returned-to-shell")).await;
     restored.send("exit\r").await;
 }
