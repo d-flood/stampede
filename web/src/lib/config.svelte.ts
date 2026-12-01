@@ -1,4 +1,6 @@
 import type { ITheme } from 'ghostty-web';
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { supports } from '#lib/host-features.ts';
 import { isDark } from '#lib/scheme.svelte.ts';
 import { loadSidebarSide } from '#lib/sidebar.svelte.ts';
 import { loadTextSizes, textSize } from '#lib/typography.svelte.ts';
@@ -494,8 +496,8 @@ export async function reorderRigs(order: string[]) {
 	configured = await response.json();
 }
 
-export function templates(): Template[] {
-	return offered;
+export function templates(projectId: string): Template[] {
+	return supports(projectHost(projectId), 'cloud-hosts') ? offered : offered.filter(({ name }) => name !== 'cloud-setup');
 }
 
 export function clips(): Clip[] {

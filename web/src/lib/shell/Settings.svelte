@@ -15,6 +15,8 @@
 	import type { Device } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
@@ -72,7 +74,7 @@
 	}
 
 	$effect(() => {
-		if (!open || current !== 'cloud-hosts' || cloud?.cli !== 'ready') return;
+		if (!cloudSupported || !open || current !== 'cloud-hosts' || cloud?.cli !== 'ready') return;
 		const controller = new AbortController();
 		hosts = undefined;
 		void loadHosts(controller.signal);
@@ -130,7 +132,8 @@
 	const warned = $derived(!!release && (release.interrupts.length > 0 || release.endsTerminals));
 	const progress: Partial<Record<ReleaseState, string>> = { downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
-	const pages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
+	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
+	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
@@ -139,6 +142,7 @@
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
 		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.cli === 'ready' ? 'Ready' : 'Not set up' }
 	];
+	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || cloudSupported));
 	const page = $derived(pages.find(({ id }) => id === current));
 	const roles: { role: FontRole; description: string }[] = [
 		{ role: 'ui', description: 'Menus, buttons, tabs and labels.' },
@@ -175,6 +179,7 @@
 			tokenRefusal = null;
 			return;
 		}
+		if (!cloudSupported) return;
 		const controller = new AbortController();
 		cloud = undefined;
 		cloudError = false;
@@ -551,7 +556,7 @@
 							</div>
 						</section>
 					</div>
-				{:else if current === 'cloud-hosts'}
+				{:else if cloudSupported && current === 'cloud-hosts'}
 					{#if !phone}<p class="lede">A worktree can run on a Fly.io Sprite that is created for it and destroyed with it.</p>{/if}
 					<div class="group">
 						<section class="row" aria-labelledby="fly-label">

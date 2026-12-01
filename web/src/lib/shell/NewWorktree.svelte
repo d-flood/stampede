@@ -3,6 +3,8 @@
 	import type { Project } from '#lib/device.svelte.ts';
 	import { createWorktree, refs, type CloudStep, type Refs } from '#lib/git.ts';
 	import { projectUrl } from '#lib/host.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { supports } from '#lib/host-features.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Select from '#lib/ui/Select.svelte';
@@ -30,6 +32,7 @@
 	let host = $state<'home' | 'cloud'>('home');
 	let cli = $state<'missing' | 'signed-out' | 'ready'>();
 	let setup = $state<{ from: string; present: boolean; error?: string }>();
+	const cloudSupported = $derived(supports(projectHost(project.id), 'cloud-hosts'));
 	let fresh = $derived(!!branch.trim());
 	let checked = $derived(setup?.from === from);
 	let unavailable = $derived(cli !== 'ready' || (setup && !setup.present));
@@ -42,13 +45,13 @@
 			},
 			(cause: Error) => (error = cause.message)
 		);
-		fetch('/api/cloud').then(async (response) => {
+		if (cloudSupported) fetch('/api/cloud').then(async (response) => {
 			if (response.ok) cli = (await response.json()).cli;
 		});
 	});
 
 	$effect(() => {
-		if (!from) return;
+		if (!cloudSupported || !from) return;
 		const asked = from;
 		const controller = new AbortController();
 		fetch(projectUrl(project.id, `cloud-setup?${new URLSearchParams({ from: asked })}`), { signal: controller.signal })
@@ -68,7 +71,7 @@
 		creating = true;
 		error = undefined;
 		try {
-			oncreate(await createWorktree(project.id, from, branch.trim() || undefined, host === 'cloud' ? (next) => (step = next) : undefined));
+			oncreate(await createWorktree(project.id, from, branch.trim() || undefined, cloudSupported && host === 'cloud' ? (next) => (step = next) : undefined));
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -102,32 +105,34 @@
 		spellcheck="false"
 		disabled={creating}
 	/>
-	<span class="label" id="worktree-host">Host</span>
-	<Segmented
-		aria-labelledby="worktree-host"
-		aria-describedby="worktree-host-hint"
-		options={[
-			{ value: 'home', label: hostName() ?? 'Stampede' },
-			{ value: 'cloud', label: 'Cloud Host', icon: Cloud, disabled: unavailable }
-		]}
-		bind:value={host}
-		disabled={creating}
-	/>
-	{#if cli === 'missing'}
-		<p class="hint" id="worktree-host-hint">Install the sprite CLI and sign in to use Cloud Hosts.</p>
-	{:else if cli === 'signed-out'}
-		<p class="hint" id="worktree-host-hint">The sprite CLI is signed out. Run <code>sprite login</code>.</p>
-	{:else if setup && !setup.present}
-		<p class="hint" id="worktree-host-hint">
-			{#if setup.error?.startsWith(`${setup.from} has no Cloud Setup`)}{setup.from} has no Cloud Setup. Type <code>/cloud-setup</code> in a Chat to draft one.{:else}{setup.error}{/if}
-		</p>
-	{:else if host === 'cloud'}
-		<p class="hint" id="worktree-host-hint">Created for this worktree and destroyed with it. Runs the Cloud Setup from {from}.</p>
+	{#if cloudSupported}
+		<span class="label" id="worktree-host">Host</span>
+		<Segmented
+			aria-labelledby="worktree-host"
+			aria-describedby="worktree-host-hint"
+			options={[
+				{ value: 'home', label: hostName() ?? 'Stampede' },
+				{ value: 'cloud', label: 'Cloud Host', icon: Cloud, disabled: unavailable }
+			]}
+			bind:value={host}
+			disabled={creating}
+		/>
+		{#if cli === 'missing'}
+			<p class="hint" id="worktree-host-hint">Install the sprite CLI and sign in to use Cloud Hosts.</p>
+		{:else if cli === 'signed-out'}
+			<p class="hint" id="worktree-host-hint">The sprite CLI is signed out. Run <code>sprite login</code>.</p>
+		{:else if setup && !setup.present}
+			<p class="hint" id="worktree-host-hint">
+				{#if setup.error?.startsWith(`${setup.from} has no Cloud Setup`)}{setup.from} has no Cloud Setup. Type <code>/cloud-setup</code> in a Chat to draft one.{:else}{setup.error}{/if}
+			</p>
+		{:else if host === 'cloud'}
+			<p class="hint" id="worktree-host-hint">Created for this worktree and destroyed with it. Runs the Cloud Setup from {from}.</p>
+		{/if}
 	{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
 	<div class="actions">
 		<Button type="button" disabled={creating} onclick={oncancel}>Cancel</Button>
-		<Button type="submit" variant="primary" busy={step && true} disabled={creating || !from || (host === 'cloud' && !checked)}>
+		<Button type="submit" variant="primary" busy={step && true} disabled={creating || !from || (cloudSupported && host === 'cloud' && !checked)}>
 			{#if step}{steps[step]}{:else if fresh}{creating ? 'Creating…' : 'Create'}{:else}{creating ? 'Opening…' : 'Open'}{/if}
 		</Button>
 	</div>

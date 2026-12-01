@@ -12,6 +12,8 @@
 	import { theme } from '#lib/editor/theme.ts';
 	import { indentedWrap } from '#lib/editor/wrap.ts';
 	import { imageSource, OpenConfig, type OpenFile } from '#lib/files.svelte.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
 	import { baseline, type Git } from '#lib/git.ts';
 	import type { MarkdownMode } from '#lib/layout.ts';
@@ -134,7 +136,7 @@
 						]
 					})
 				});
-				sync.start(contents.hash, view.state.doc);
+				sync.start(contents, view.state.doc);
 			},
 			(error: Error) => (note = error.message)
 		);
@@ -250,7 +252,7 @@
 		{:else if html}
 			<Segmented aria-label="View" options={[{ value: false, label: 'Edit' }, { value: true, label: 'Preview' }]} bind:value={rendered} />
 		{/if}
-		{#if !rendered}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
+		{#if !rendered && supports(projectHost(file.projectId), 'language-servers')}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
 		{#if view && !rendered}
 			<IconButton label="Line wrapping" title="Line wrapping" pressed={wrapped} onclick={toggleWrap}><ArrowUDownLeft /></IconButton>
 			{#if prose}<IconButton label="Spell check" title="Spell check" pressed={spell} onclick={toggleSpell}><span class="squiggle">abc</span></IconButton>{/if}
