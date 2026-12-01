@@ -542,21 +542,28 @@ impl Cli {
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"])
-        .arg(dir)
-        .args(args)
+    let mut command = std::process::Command::new("git");
+    command.args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"]).arg(dir);
+    if args.first() == Some(&"clone") {
+        command.args(["clone", "--config", "core.autocrlf=false"]).args(&args[1..]);
+    } else {
+        command.args(args);
+    }
+    let status = command
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?}");
+    if args.first() == Some(&"init") && !args.contains(&"--bare") {
+        git(dir, &["config", "core.autocrlf", "false"]);
+    }
 }
 
 pub fn init(root: &Path, name: &str) -> PathBuf {
     let repo = root.join(name);
     fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
+    git(&repo, &["init", "-q", "-b", "master"]);
     stampede::paths::canonicalize(repo).unwrap()
 }
 

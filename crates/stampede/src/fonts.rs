@@ -16,11 +16,6 @@ type Families = BTreeMap<String, BTreeSet<PathBuf>>;
 /// The installed families, with the modification time of each directory that holds them when they were listed.
 static INSTALLED: Mutex<Option<(Vec<(PathBuf, Option<SystemTime>)>, Arc<Families>)>> = Mutex::new(None);
 
-#[cfg(windows)]
-fn list() -> io::Result<Families> {
-    Err(crate::windows_unsupported("Font listing"))
-}
-
 fn installed() -> io::Result<Arc<Families>> {
     let mut installed = INSTALLED.lock().unwrap();
     if let Some((directories, families)) = &*installed
@@ -86,7 +81,7 @@ fn list() -> io::Result<Families> {
     Ok(families)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn list() -> io::Result<Families> {
     let mut families = Families::new();
     for root in crate::dirs::font_roots() {
@@ -95,7 +90,7 @@ fn list() -> io::Result<Families> {
     Ok(families)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn scan(directory: &Path, families: &mut Families) {
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -110,7 +105,7 @@ fn scan(directory: &Path, families: &mut Families) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn family_name(path: &Path) -> Option<String> {
     let data = fs::read(path).ok()?;
     let face = ttf_parser::Face::parse(&data, 0).ok()?;

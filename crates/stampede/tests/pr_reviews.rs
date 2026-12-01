@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, io::Write, path::Path, path::PathBuf, process::{Command, Stdio}, time::Duration};
+use std::{fs, io::Write, path::Path, path::PathBuf, process::{Command, Stdio}, time::Duration};
 
 use common::{Server, close_chat, control, git, next_control};
 use serde_json::{Value, json};
@@ -12,8 +12,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const URL: &str = "https://github.com/acme/widgets.git";
 
 async fn server(prefix: &str) -> Server {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    Server::with_env(prefix, "", vec![("PATH", path.into())]).await
+    Server::start(prefix).await
 }
 
 fn fixture(root: &Path, state: &str) {
@@ -43,8 +42,8 @@ fn repository(root: &Path) -> (PathBuf, String) {
     git(&repo, &["push", "-q", "origin", "main"]);
     let pr = push_pr(&repo, "main", "widget.txt", "one\n");
     git(&repo, &["remote", "set-url", "origin", URL]);
-    git(&repo, &["config", &format!("url.{}.insteadOf", origin.display()), URL]);
-    (fs::canonicalize(&repo).unwrap(), pr)
+    git(&repo, &["config", &format!("url.{}.insteadOf", origin.to_string_lossy().replace('\\', "/")), URL]);
+    (stampede::paths::canonicalize(&repo).unwrap(), pr)
 }
 
 /// Commits `file` on `base` and force-pushes it as PR 7's head.
@@ -158,7 +157,7 @@ async fn opening_a_pr_fetches_hidden_refs_that_every_worktree_shares() {
     let worktree = root.join("worktree");
     git(&repo, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
     let mut second = device(server.port, "second").await;
-    let other = open(&mut second, &fs::canonicalize(&worktree).unwrap()).await;
+    let other = open(&mut second, &stampede::paths::canonicalize(&worktree).unwrap()).await;
     control(&mut second, json!({ "type": "pr-reviews.subscribe", "projectId": other })).await;
     assert_eq!(changed(&mut second, &other).await, json!([review]));
     assert_eq!(get(server.port, &format!("/api/projects/{other}/pr-reviews")).await, (200, json!([review])));
@@ -319,7 +318,7 @@ async fn open_as_worktree_detaches_at_the_source_without_a_branch_and_deletes_by
     let worktree = created["projectId"].as_str().unwrap().to_owned();
     let projects = listed(&mut socket, |projects| projects.iter().any(|project| project["id"] == worktree)).await;
     let nested = projects.iter().find(|project| project["id"] == worktree).unwrap();
-    let path = fs::canonicalize(root).unwrap().join(format!("data/worktrees/_branches/{id}/pr-7"));
+    let path = stampede::paths::canonicalize(root.join(format!("data/worktrees/_branches/{id}/pr-7"))).unwrap();
     assert_eq!((&nested["path"], &nested["worktree"]), (&json!(path), &json!({ "parent": id, "commit": pr })));
     assert_eq!(rev_parse(&path, "HEAD"), pr);
     assert!(!Command::new("git").arg("-C").arg(&path).args(["symbolic-ref", "-q", "HEAD"]).status().unwrap().success(), "HEAD is detached");
@@ -329,7 +328,7 @@ async fn open_as_worktree_detaches_at_the_source_without_a_branch_and_deletes_by
     assert_eq!(code, 200, "{again}");
     let taken = again["projectId"].as_str().unwrap().to_owned();
     let projects = listed(&mut socket, |projects| projects.iter().any(|project| project["id"] == taken)).await;
-    assert!(projects.iter().any(|project| project["id"] == taken && project["path"].as_str().unwrap().ends_with("/pr-7-2")));
+    assert!(projects.iter().any(|project| project["id"] == taken && Path::new(project["path"].as_str().unwrap()).ends_with("pr-7-2")));
 
     git(&path, &["commit", "-q", "--allow-empty", "-m", "Local work"]);
     let delete = |project: &str| format!("/api/projects/{project}/worktree?force=false");
@@ -593,10 +592,10 @@ fn pr_review(root: &Path, chat: &str, calls: &[Value]) -> Vec<(String, bool)> {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "Windows Agent startup (Ticket 16)")]
 async fn a_chats_pr_review_tool_suggests_drafts_that_hold_the_send_until_accepted() {
     let config = "[[rig]]\nname = \"opus\"\nagent = \"claude-code\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"simple-turn\" }\n";
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("pr-reviews-tool", config, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("pr-reviews-tool", config).await;
     let root = server.root.path();
     fixture(root, "OPEN");
     let (repo, _) = repository(root);

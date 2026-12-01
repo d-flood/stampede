@@ -14,7 +14,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{process::Command, sync::broadcast, time::timeout};
+use tokio::{sync::broadcast, time::timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -400,7 +400,7 @@ async fn fetch(state: &AppState, dir: &Path, common_dir: &Path, repository: &Rep
     };
     let (source, target) = (format!("refs/stampede/pr/{number}/source"), format!("refs/stampede/pr/{number}/target"));
     let specs = [format!("+refs/pull/{number}/head:{source}"), format!("+refs/heads/{}:{target}", pull.base_ref_name)];
-    let mut command = Command::new("git");
+    let mut command = crate::git::async_command();
     command
         .arg("-C")
         .arg(dir)

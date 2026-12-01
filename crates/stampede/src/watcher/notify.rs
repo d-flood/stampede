@@ -38,7 +38,7 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
 
 pub struct Tree {
     root: PathBuf,
-    /// `root` with its symlinks resolved, as FSEvents reports paths.
+    /// `root` with its symlinks resolved, as notify reports paths.
     real: PathBuf,
     git: Vec<PathBuf>,
     opened: HashSet<PathBuf>,
@@ -113,7 +113,7 @@ impl Tree {
         files
     }
 
-    /// Whether `path` or a directory holding it is ignored, since FSEvents reports inside ignored directories too.
+    /// Whether `path` or a directory holding it is ignored, since notify reports inside ignored directories too.
     fn ignored(&self, path: &Path, dir: bool) -> bool {
         path.ancestors()
             .take_while(|ancestor| *ancestor != self.root)

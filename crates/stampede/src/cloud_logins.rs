@@ -60,7 +60,7 @@ impl Logins {
             .env("GH_TOKEN", token).kill_on_drop(true).output()).await;
         if !matches!(output, Ok(Ok(output)) if output.status.success()) { return false; }
         for prefix in ["git@github.com:", "ssh://git@github.com/"] {
-            let output = timeout(Duration::from_secs(10), Command::new("git")
+            let output = timeout(Duration::from_secs(10), crate::git::async_command()
                 .args(["config", "--global", "--fixed-value", "--replace-all", "url.https://github.com/.insteadOf", prefix, prefix])
                 .kill_on_drop(true).output()).await;
             if !matches!(output, Ok(Ok(output)) if output.status.success()) { return false; }

@@ -6,3 +6,7 @@ themes::
 project_icons::
 files::
 worktrees::
+watcher::
+git::
+pr_reviews::
+fonts::

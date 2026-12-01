@@ -249,7 +249,6 @@ pub async fn upload(
 enum StagedUpload {
     #[cfg(target_os = "linux")]
     Unnamed(fs::File),
-    #[cfg(unix)]
     Named(tempfile::TempPath),
 }
 
@@ -338,11 +337,7 @@ pub async fn delete(
         })?;
         let parent = relative.parent().unwrap_or(Path::new(""));
         let path = resolve(&root, &parent.to_string_lossy())?.join(name);
-        if fs::symlink_metadata(&path).map_err(failure)?.is_dir() {
-            fs::remove_dir_all(path).map_err(failure)?;
-        } else {
-            fs::remove_file(path).map_err(failure)?;
-        }
+        remove_entry(&path).map_err(failure)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
@@ -405,7 +400,7 @@ pub async fn rename(
             return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
         }
         let name = relative.file_name().ok_or_else(|| (StatusCode::BAD_REQUEST, "No name".to_owned()))?;
-        if matches!(rename.name.as_str(), "" | "." | "..") || rename.name.contains('/') {
+        if !matches!(Path::new(&rename.name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]) || rename.name.contains('/') || (cfg!(windows) && rename.name.contains('\\')) {
             return Err((StatusCode::BAD_REQUEST, "Invalid name".to_owned()));
         }
         let parent = relative.parent().unwrap_or(Path::new(""));
@@ -455,6 +450,18 @@ use windows::{stage_upload, publish_upload, rename_new, copy_symlink};
 #[cfg(windows)]
 pub(crate) use windows::create_private_file;
 
+fn remove_entry(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if metadata.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    if metadata.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+}
+
 fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_symlink() {
@@ -480,6 +487,7 @@ fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let mut source = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
     let result = io::copy(&mut source, &mut output).and_then(|_| output.set_permissions(metadata.permissions()));
+    drop(output);
     if result.is_err() {
         let _ = fs::remove_file(destination);
     }

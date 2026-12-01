@@ -13,12 +13,10 @@ use tokio::sync::{broadcast, watch};
 use crate::projects::List;
 
 #[cfg_attr(target_os = "linux", path = "watcher/linux.rs")]
-#[cfg_attr(target_os = "macos", path = "watcher/macos.rs")]
-#[cfg_attr(windows, path = "watcher/windows.rs")]
+#[cfg_attr(any(target_os = "macos", windows), path = "watcher/notify.rs")]
 mod platform;
 
 use platform::{Event, start};
-#[cfg(unix)]
 use platform::Tree;
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -80,7 +78,6 @@ pub fn spawn(mut projects: watch::Receiver<List>) -> (broadcast::Sender<Changed>
 }
 
 /// Sends what `tree` makes of each burst of events until stopped.
-#[cfg(unix)]
 fn debounce(project_id: &str, changes: &broadcast::Sender<Changed>, pending: &mpsc::Receiver<Signal>, tree: &mut Tree) {
     'signals: while let Ok(signal) = pending.recv() {
         let mut batch = match signal {
