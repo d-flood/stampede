@@ -1,13 +1,20 @@
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tarfile
+import sys
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "release"
+sys.path.insert(0, str(SCRIPT.parent / "scripts"))
+import release_build
+import release_assemble
 
 
 class Release(unittest.TestCase):
@@ -49,6 +56,43 @@ class Release(unittest.TestCase):
         self.assertEqual(self.git("tag", "--points-at", "HEAD").split(), ["v0.2.0"])
         self.assertEqual(self.git("log", "-1", "--format=%s"), "Release 0.2.0\n")
         self.assertEqual(self.git("status", "--porcelain"), "?? unrelated.txt\n")
+
+
+class ReleaseArchive(unittest.TestCase):
+    def test_windows_archive_and_manifest(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "target"
+            program = target / "x86_64-pc-windows-msvc/release"
+            program.mkdir(parents=True)
+            for name in ("stampede.exe", "conpty.dll", "OpenConsole.exe"):
+                (program / name).write_text(name)
+            out = Path(scratch) / "out"
+            with patch.object(release_build, "operating_system", return_value="windows"), \
+                 patch.object(release_build, "architecture", return_value="x86_64"), \
+                 patch.object(release_build, "target_directory", return_value=target), \
+                 patch.object(release_build, "run", return_value=subprocess.CompletedProcess([], 0, stdout="commit")), \
+                 patch.object(release_build, "fetch"), patch.object(release_build, "check"):
+                release_build.build(out)
+            archive = out / "stampede-x86_64-windows.tar.gz"
+            with tarfile.open(archive) as tar:
+                self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})
+                self.assertEqual(tar.extractfile("ConPTY-LICENSE.txt").read(),
+                                 (SCRIPT.parent / "licenses/ConPTY.txt").read_bytes())
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual((out / (archive.name + ".sha256")).read_text().split()[0], digest)
+
+            native = out / "stampede-x86_64-linux.tar.gz"
+            with tarfile.open(native, "w:gz") as tar:
+                tar.add(program / "stampede.exe", arcname="stampede")
+            (out / (native.name + ".sha256")).write_text(hashlib.sha256(native.read_bytes()).hexdigest())
+            with patch.object(release_assemble, "operating_system", return_value="linux"), \
+                 patch.object(release_assemble, "architecture", return_value="x86_64"), \
+                 patch.object(release_assemble.subprocess, "run", side_effect=[
+                     subprocess.CompletedProcess([], 0, stdout='{"version":"1.2.3","holders":[]}'),
+                     subprocess.CompletedProcess([], 0, stdout="[]")]):
+                release_assemble.assemble(out)
+            self.assertEqual(json.loads((out / "release.json").read_text())["artifacts"]["x86_64-windows"], {"sha256": digest})
+            self.assertEqual((out / "install.ps1").read_bytes(), (SCRIPT.parent / "install.ps1").read_bytes())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 from contextlib import contextmanager
-import fcntl
 import os
+if os.name != "nt":
+    import fcntl
 from pathlib import Path
 import re
 import subprocess
@@ -31,7 +32,8 @@ def build_environment(target, prefix):
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=prefix, dir=temporary) as scratch:
         with (Path(scratch) / ".lease").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)
+            if os.name != "nt":
+                fcntl.flock(lock, fcntl.LOCK_SH)
             ceilings = os.pathsep.join(filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES"), str(temporary)]))
             yield os.environ | {
                 "CARGO_TARGET_DIR": str(target),
