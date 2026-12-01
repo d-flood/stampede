@@ -167,7 +167,7 @@ impl Rig {
             speed: None,
             ultracode: None,
             mode: Some(mode.to_owned()),
-            disabled_tools: if agent == Agent::Antigravity { vec!["delegate_to_rig".to_owned()] } else { Vec::new() },
+            disabled_tools: Vec::new(),
         }
     }
 

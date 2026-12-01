@@ -128,7 +128,7 @@
 		speed = '';
 		ultracode = '';
 		mode = defaultMode(agent);
-		disabled = agent === 'antigravity' ? ['delegate_to_rig'] : [];
+		disabled = [];
 		saved = '';
 		void load();
 	}
