@@ -242,7 +242,7 @@
 </script>
 
 <div class="editor" role="tabpanel" hidden={!active}>
-	<Toolbar path={file.path} deleted={file.deleted} wrap={previewable}>
+	<Toolbar projectId={file.projectId} path={file.path} deleted={file.deleted} wrap={previewable}>
 		{#if svg}
 			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={rendered} />
 		{:else if markdown}

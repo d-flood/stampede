@@ -1,5 +1,7 @@
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { fileUri, join } from '#lib/paths.ts';
 import { languageServers } from '#lib/editor/languages.ts';
-import { uri, type Attached, type LanguageServers, type State } from '#lib/editor/lsp.svelte.ts';
+import { type Attached, type LanguageServers, type State } from '#lib/editor/lsp.svelte.ts';
 import { forEachDiagnostic, setDiagnostics, type Diagnostic } from '@codemirror/lint';
 import {
 	hoverTooltips,
@@ -50,7 +52,7 @@ export function languageServer(servers: LanguageServers, projectId: string, path
 		return [
 			compartment.of([]),
 			ViewPlugin.define((view) => {
-				const entry = { view, compartment, path: `${root}/${path}`, languageId, editor, shown: false };
+				const entry = { view, compartment, path: join(projectHost(projectId), root, path), languageId, editor, shown: false };
 				session.attach(entry);
 				return {
 					update: (update) => {
@@ -113,7 +115,7 @@ export class Session {
 	detach(entry: Attached) {
 		const before = this.shown;
 		this.views.delete(entry);
-		if (!this.primary) this.#client?.workspace.closeFile(uri(entry.path), entry.view);
+		if (!this.primary) this.#client?.workspace.closeFile(fileUri(entry.path, projectHost(this.projectId)), entry.view);
 		this.visibility(before);
 	}
 
@@ -162,7 +164,7 @@ export class Session {
 		const root = this.servers.root(this.projectId);
 		if (!root) return;
 		this.#client = new LSPClient({
-			rootUri: uri(root),
+			rootUri: fileUri(root, projectHost(this.projectId)),
 			timeout: 30_000,
 			workspace: (client) => new SharedWorkspace(client, this),
 			notificationHandlers: { 'window/showMessage': () => true },
@@ -188,9 +190,9 @@ export class Session {
 	#connect(entry: Attached) {
 		const client = this.#client;
 		if (!client || !this.views.has(entry)) return;
-		if (!this.primary) client.workspace.openFile(uri(entry.path), entry.languageId, entry.view);
+		if (!this.primary) client.workspace.openFile(fileUri(entry.path, projectHost(this.projectId)), entry.languageId, entry.view);
 		else if (!LSPPlugin.get(entry.view)) {
-			entry.view.dispatch({ effects: entry.compartment.reconfigure(client.plugin(uri(entry.path), entry.languageId)) });
+			entry.view.dispatch({ effects: entry.compartment.reconfigure(client.plugin(fileUri(entry.path, projectHost(this.projectId)), entry.languageId)) });
 		}
 		this.refresh();
 	}

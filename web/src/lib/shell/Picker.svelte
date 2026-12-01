@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { basename, dirname, isAbsolute, shortenHome } from '#lib/paths.ts';
 	import { projectLocations } from '#lib/config.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -17,7 +19,8 @@
 	let query = $state('');
 	let error = $state<string>();
 
-	const typed = $derived(/^[~/]/.test(query) ? query : undefined);
+	const host = $derived(hostInfo());
+	const typed = $derived(query.startsWith('~') || isAbsolute(query, host) ? query : undefined);
 	const matches = $derived(
 		query
 			? (directories ?? [])
@@ -29,11 +32,11 @@
 	);
 	const locations = $derived(projectLocations().map(({ path }) => path).join(', '));
 
-	const parents = $derived(new Set(matches.map((path) => path.slice(0, path.lastIndexOf('/')))));
-	const shared = $derived(parents.size === 1 && matches.length > 1 ? [...parents][0].replace(/^(?:\/home|\/Users)\/[^/]+/, '~') : undefined);
+	const parents = $derived(new Set(matches.map((path) => dirname(path, host))));
+	const shared = $derived(parents.size === 1 && matches.length > 1 ? shortenHome([...parents][0], host) : undefined);
 
 	function name(path: string) {
-		return path.slice(path.lastIndexOf('/') + 1);
+		return basename(path, host);
 	}
 
 	async function open(path: string) {
@@ -70,7 +73,7 @@
 					{/if}
 					{#if !typed && matches.length}<ListLabel element="p">{#if shared}<span class="shared">Folders in <bdi>{shared}</bdi></span>{:else}Folders{/if}</ListLabel>{/if}
 					{#each matches as path (path)}
-						{@const cut = path.lastIndexOf('/') + 1}
+						{@const cut = path.length - name(path).length}
 						<Command.Item value={path} onSelect={() => open(path)}>
 							{#snippet child({ props })}
 								<ListItem {...props} aria-label={path}>

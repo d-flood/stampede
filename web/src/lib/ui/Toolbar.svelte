@@ -1,14 +1,16 @@
 <script lang="ts">
+	import { basename } from '#lib/paths.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import type { Snippet } from 'svelte';
 
-	type Props = { path?: string; title?: string; deleted?: boolean; wrap?: boolean; children?: Snippet };
+	type Props = { projectId?: string; path?: string; title?: string; deleted?: boolean; wrap?: boolean; children?: Snippet };
 
-	let { path, title, deleted = false, wrap = false, children }: Props = $props();
+	let { projectId, path, title, deleted = false, wrap = false, children }: Props = $props();
 </script>
 
 <div class="toolbar" class:wrap>
 	{#if path !== undefined}
-		{@const cut = path.lastIndexOf('/') + 1}
+		{@const cut = path.length - basename(path, projectHost(projectId ?? '')).length}
 		<span class="path" title={title ?? path}>{path.slice(0, cut)}<span class="name">{path.slice(cut)}</span></span>
 	{/if}
 	{#if deleted}<span class="deleted">deleted on disk</span>{/if}

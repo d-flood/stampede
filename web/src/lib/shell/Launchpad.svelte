@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { shortenHome } from '#lib/paths.ts';
 	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
 	import type { Git } from '#lib/git.ts';
 	import { form } from '#lib/form.ts';
@@ -15,6 +17,7 @@
 	import Plus from '~icons/ph/plus';
 
 	type Props = {
+		projectId: string;
 		name: string;
 		path: string;
 		git?: Git;
@@ -35,7 +38,7 @@
 		onchat(chat: Chat): void;
 	};
 
-	let { name, path, git, items, sessions, reading, search, searchable, selectable, waiting, labels, onread, onrigs, onsession, onchat }: Props = $props();
+	let { projectId, name, path, git, items, sessions, reading, search, searchable, selectable, waiting, labels, onread, onrigs, onsession, onchat }: Props = $props();
 
 	const id = $props.id();
 	const phone = $derived(form() === 'phone');
@@ -52,7 +55,7 @@
 <section class="launchpad" class:phone aria-labelledby="{id}-name" {@attach enter}>
 	<div class="pad">
 		<h2 id="{id}-name">{name}</h2>
-		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{path.replace(/^(?:\/home|\/Users)\/[^/]+/, '~')}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
+		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{shortenHome(path, projectHost(projectId))}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
 		<div class="rigs">
 			{#each rigs as { label, icon: Icon, model, shortcut, onselect }, index (label)}
 				<Card primary={index === 0} aria-labelledby="{id}-rig-{index}" aria-describedby="{id}-model-{index}" onclick={onselect}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { setChatHost } from '#lib/chat/host-context.ts';
 	import { ago, logos } from '#lib/chat/sessions.ts';
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import type { Device, FoundSession, Item, ServerMessage, Session } from '#lib/device.svelte.ts';
@@ -12,6 +13,7 @@
 	let { device, session }: { device: Device; session?: Session | FoundSession } = $props();
 
 	let shown = $state.raw<{ session: Session; items: Item[]; focus: number }>();
+	setChatHost(() => shown?.session.project.id ?? session?.project.id ?? '');
 	let latest: { id: string; session: Session } | undefined;
 	let scroller = $state<HTMLElement>();
 	let transcript = $state<Transcript>();

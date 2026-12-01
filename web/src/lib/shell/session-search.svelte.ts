@@ -1,3 +1,5 @@
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { basename } from '#lib/paths.ts';
 import { agentNames } from '#lib/config.svelte.ts';
 import type { Coverage, Device, FoundSession, ServerMessage, Session } from '#lib/device.svelte.ts';
 import fuzzysort from 'fuzzysort';
@@ -14,7 +16,7 @@ export function sessionKey({ key }: Session): string {
 }
 
 export function projectName(session: Session, labels?: Map<string, string>): string {
-	return labels?.get(session.project.id) ?? session.project.path.split('/').filter(Boolean).pop() ?? session.project.path;
+	return labels?.get(session.project.id) ?? (basename(session.project.path, projectHost(session.project.id)) || session.project.path);
 }
 
 /** Names the Agents whose Sessions the Host couldn't list or index. */
