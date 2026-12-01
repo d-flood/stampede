@@ -7,7 +7,23 @@ pub fn children(_: u32) -> Vec<u32> { Vec::new() }
 pub fn arguments(_: u32) -> Option<Vec<u8>> { None }
 pub fn cwd(_: u32) -> Option<PathBuf> { None }
 pub fn environment(_: u32) -> Vec<Vec<u8>> { Vec::new() }
-pub fn started(_: u32) -> Option<String> { None }
+pub fn started(pid: u32) -> Option<String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, GetExitCodeProcess},
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None; }
+        let _process = OwnedHandle::from_raw_handle(process);
+        let mut code = 0;
+        if GetExitCodeProcess(process, &mut code) == 0 || code != 259 { return None; }
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) == 0 { return None; }
+        Some(((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string())
+    }
+}
 pub(crate) fn adopt_orphans() {}
 pub(crate) fn reap(_: Option<u32>) {}
 

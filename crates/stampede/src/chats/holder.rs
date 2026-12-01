@@ -70,7 +70,7 @@ enum Event {
 
 fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
     processes::adopt_orphans();
-    let mut agent_command = Command::new(&command[0]);
+    let mut agent_command = Command::new(crate::programs::resolve(&command[0], None));
     agent_command.args(&command[1..])
         .current_dir(cwd)
         .stdin(Stdio::piped())

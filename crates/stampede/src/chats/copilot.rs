@@ -92,7 +92,7 @@ struct Connection {
 impl Connection {
     async fn open(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<Self> {
         let executable = env.get("COPILOT_CLI_PATH").cloned().or_else(|| std::env::var("COPILOT_CLI_PATH").ok()).unwrap_or_else(|| "copilot".to_owned());
-        let mut child = Command::new(executable)
+        let mut child = Command::new(crate::programs::resolve(&executable, env.get("PATH").map(String::as_str)))
             .args(["--server", "--stdio"])
             .current_dir(cwd).envs(env)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())

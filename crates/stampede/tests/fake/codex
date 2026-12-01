@@ -3,7 +3,7 @@ import base64
 import hashlib
 import json
 import os
-import select
+from pipe_input import ready
 import sys
 import time
 import tomllib
@@ -115,7 +115,7 @@ def readline():
 def waiting():
     global buffered
     while True:
-        if select.select([stdin], [], [], 0)[0]:
+        if ready(stdin):
             buffered += stdin.read(65536)
         if not buffered:
             return False

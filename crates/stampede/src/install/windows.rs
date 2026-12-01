@@ -3,7 +3,7 @@ use super::*;
 fn unsupported() -> io::Error { crate::windows_unsupported("Service management") }
 pub(super) const OPENER: &str = "";
 pub(super) const TAILSCALE_URL: &str = "https://tailscale.com/download/windows";
-pub(super) fn available(_: &str) -> bool { false }
+pub(super) fn available(program: &str) -> bool { crate::programs::resolve(program, None).is_file() }
 pub(super) fn service_running(_: &str) -> bool { false }
 pub fn install(_: InstallArgs) -> io::Result<()> { Err(unsupported()) }
 pub fn uninstall(_: UninstallArgs) -> io::Result<()> { Err(unsupported()) }

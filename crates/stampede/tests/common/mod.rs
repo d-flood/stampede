@@ -134,9 +134,29 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
     let pid = std::process::id();
     let started = stampede::processes::started(pid).unwrap();
     let mut command = Command::new(program);
+    #[cfg(unix)]
+    let fake = {
+        command.env("SHELL", "/bin/bash");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake")
+    };
+    #[cfg(windows)]
+    let fake = {
+        command.env("USERPROFILE", root.join("home"))
+            .env("APPDATA", root.join("home/AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("home/AppData/Local"))
+            .env("PYTHONUTF8", "1");
+        let fake = root.join("fake-bin");
+        fs::create_dir_all(&fake).unwrap();
+        let launcher = Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join("examples/fake_agent.exe");
+        for name in ["claude", "codex", "copilot", "agy", "gh"] {
+            let target = fake.join(format!("{name}.exe"));
+            if !target.exists() { fs::copy(&launcher, target).unwrap(); }
+        }
+        fake
+    };
+    let path = env::join_paths(std::iter::once(fake).chain(env::split_paths(&env::var_os("PATH").unwrap()))).unwrap();
     command
-        .env("PATH", format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap()))
-        .env("SHELL", "/bin/bash")
+        .env("PATH", path)
         .env("HOME", root.join("home"))
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
@@ -169,10 +189,13 @@ impl Drop for Server {
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+        #[cfg(unix)]
         let _ = std::process::Command::new("python3")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/check_cleanup.py"))
             .arg(self.root.path())
             .status();
+        #[cfg(windows)]
+        reboot(self.root.path());
     }
 }
 
@@ -433,6 +456,31 @@ pub fn reboot(root: &Path) {
     }
 }
 
+#[cfg(windows)]
+pub fn reboot(root: &Path) {
+    for (pid, _) in processes(root) {
+        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+#[cfg(windows)]
+fn processes(root: &Path) -> Vec<(i32, String)> {
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'gh.exe', 'python.exe') -and $_.CommandLine -notmatch ' serve ' } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
+        .env("STAMPEDE_REBOOT_ROOT", root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let values = match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(Value::Array(values)) => values,
+        Ok(value) => vec![value],
+        Err(_) if output.stdout.is_empty() => Vec::new(),
+        Err(error) => panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)),
+    };
+    values.into_iter().filter_map(|value| Some((value["ProcessId"].as_i64()? as i32, value["CommandLine"].as_str()?.to_owned()))).collect()
+}
+
+#[cfg(unix)]
 fn processes(root: &Path) -> Vec<(i32, String)> {
     let canonical = fs::canonicalize(root).unwrap();
     let root = root.to_str().unwrap();
@@ -496,7 +544,7 @@ pub fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"])
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .status()
         .unwrap();

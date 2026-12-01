@@ -2,7 +2,7 @@
 import json
 import os
 import re
-import select
+from pipe_input import ready
 import signal
 import subprocess
 import sys
@@ -76,7 +76,7 @@ def readline():
 def waiting():
     global pending
     while True:
-        if not pending and select.select([0], [], [], 0)[0]:
+        if not pending and ready(0):
             pending += os.read(0, 65536)
         line, separator, rest = pending.partition(b'\n')
         if not separator:

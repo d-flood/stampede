@@ -796,7 +796,7 @@ fn writable_roots(data_dir: &Path, env: &BTreeMap<String, String>) -> Vec<String
 }
 
 fn codex(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
-    let mut command = Command::new("codex");
+    let mut command = Command::new(crate::programs::resolve("codex", env.get("PATH").map(String::as_str)));
     command.current_dir(cwd).envs(env).stdin(Stdio::null()).stderr(Stdio::null());
     command
 }

@@ -80,7 +80,7 @@ struct Connection {
 
 impl Connection {
     async fn open(cwd: &Path, env: &BTreeMap<String, String>, full_access: bool, readable: &[PathBuf]) -> io::Result<Self> {
-        let mut command = Command::new(executable(env));
+        let mut command = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str)));
         command.arg("acp");
         for directory in readable { command.arg("--add-dir").arg(directory); }
         if full_access { command.arg("--dangerously-skip-permissions"); }
@@ -184,7 +184,7 @@ fn current(options: &[Value], id: &str) -> Option<String> {
 
 /// Reads each quota group's 5h and weekly limits with agy's `/quota`, which makes no model call.
 pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
-    let output = Command::new(executable(env)).args(["-p", "/quota", "--output-format", "json"]).envs(env).current_dir(crate::home())
+    let output = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str))).args(["-p", "/quota", "--output-format", "json"]).envs(env).current_dir(crate::home())
         .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output().await?;
     if !output.status.success() {
         return Err(io::Error::other(format!("agy /quota exited with {}", output.status)));
@@ -204,7 +204,7 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
 
 pub async fn ask(env: &BTreeMap<String, String>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> io::Result<String> {
     let isolated = tempfile::tempdir()?;
-    let mut child = Command::new(executable(env))
+    let mut child = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str)))
         .args(["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", ASK_SETTINGS])
         .args(model.into_iter().flat_map(|model| ["--model", model]))
         .args(effort.into_iter().flat_map(|effort| ["--effort", effort]))

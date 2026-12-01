@@ -135,7 +135,7 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
     let answer = match rig.agent {
         Agent::ClaudeCode => claude::ask(cwd, &rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
         Agent::Codex => {
-            let mut command = Command::new("codex");
+            let mut command = Command::new(crate::programs::resolve("codex", rig.env.get("PATH").map(String::as_str)));
             command.args(["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"]);
             command.args(rig.model.iter().flat_map(|model| ["--model", model]));
             command.args(rig.effort.iter().flat_map(|effort| ["--config".to_owned(), format!("model_reasoning_effort=\"{effort}\"")]));
@@ -143,7 +143,7 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
             once(command, &rig.env, cwd, prompt).await
         }
         Agent::Copilot => {
-            let mut command = Command::new("copilot");
+            let mut command = Command::new(crate::programs::resolve("copilot", rig.env.get("PATH").map(String::as_str)));
             command.args(["--silent", "--no-custom-instructions", "--available-tools=none", "--disable-builtin-mcps", "--no-ask-user"]);
             command.args(rig.model.iter().flat_map(|model| ["--model", model]));
             command.args(rig.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
