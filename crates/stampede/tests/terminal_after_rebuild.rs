@@ -14,6 +14,11 @@ async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
     let replacement = root.path().join(shell_command("replacement", "replacement.exe"));
     fs::copy(env!("CARGO_BIN_EXE_stampede"), &executable).unwrap();
     fs::copy(&executable, &replacement).unwrap();
+    #[cfg(windows)]
+    for name in ["conpty.dll", "OpenConsole.exe"] {
+        let source = std::path::Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join(name);
+        fs::copy(source, root.path().join(name)).unwrap();
+    }
     let home = root.path().join("home");
     fs::create_dir(&home).unwrap();
     let config = root.path().join("config.toml");

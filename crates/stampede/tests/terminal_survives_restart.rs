@@ -103,3 +103,18 @@ pub(crate) fn marker(text: &str) -> Option<u32> {
 pub(crate) fn alive(pid: u32) -> bool {
     stampede::processes::started(pid).is_some()
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_terminal_uses_the_bundled_console_host() {
+    let server = Server::start("bundled-console-host").await;
+    let mut view = View::open(server.port, "device", None).await;
+    view.settle(shell_prompt).await;
+    let output = tokio::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$processes = @(Get-CimInstance Win32_Process); $holders = @($processes | Where-Object { $_.Name -eq 'stampede.exe' -and $_.CommandLine -match ' hold ' -and $_.CommandLine.Contains($env:STAMPEDE_TEST_TERMINAL) }); $processes | Where-Object { $_.Name -eq 'OpenConsole.exe' -and $_.ParentProcessId -in $holders.ProcessId } | Select-Object -ExpandProperty Name"])
+        .env("STAMPEDE_TEST_TERMINAL", &view.terminal_id)
+        .output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OpenConsole.exe");
+}

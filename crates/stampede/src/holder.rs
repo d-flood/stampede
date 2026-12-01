@@ -227,7 +227,35 @@ impl Conn {
 
 type Pty = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
 
+#[cfg(windows)]
+fn load_bundled_conpty() -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    let exe = std::env::current_exe()?;
+    let directory = exe.parent().ok_or_else(|| io::Error::other("program has no directory"))?;
+    let missing: Vec<_> = ["conpty.dll", "OpenConsole.exe"].into_iter()
+        .filter(|name| !directory.join(name).is_file()).collect();
+    if !missing.is_empty() {
+        return Err(io::Error::other(format!("missing bundled ConPTY files beside the program: {}", missing.join(", "))));
+    }
+    let path: Vec<u16> = directory.join("conpty.dll").as_os_str().encode_wide().chain([0]).collect();
+    // Keep the absolute-path module loaded so portable-pty's name-only load cannot fall back.
+    let library = unsafe { LoadLibraryW(path.as_ptr()) };
+    if library.is_null() {
+        return Err(io::Error::other(format!("cannot load bundled conpty.dll: {}", io::Error::last_os_error())));
+    }
+    for name in [c"CreatePseudoConsole", c"ResizePseudoConsole", c"ClosePseudoConsole"] {
+        if unsafe { GetProcAddress(library, name.as_ptr().cast()) }.is_none() {
+            return Err(io::Error::other(format!("bundled conpty.dll lacks {}", name.to_string_lossy())));
+        }
+    }
+    Ok(())
+}
+
 fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
+    #[cfg(windows)]
+    load_bundled_conpty()?;
     let pty = native_pty_system().openpty(pty_size(record.size))?;
     let mut command = CommandBuilder::new(&record.command[0]);
     command.args(&record.command[1..]);

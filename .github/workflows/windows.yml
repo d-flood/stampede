@@ -62,6 +62,7 @@ jobs:
           pnpm -C web install --frozen-lockfile
           pnpm -C web build
           cargo build --locked --bin stampede
+          python scripts/conpty.py target/debug
 
       - name: Run the program
         run: |
