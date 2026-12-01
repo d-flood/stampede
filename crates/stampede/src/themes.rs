@@ -66,7 +66,7 @@ impl Default for Theme {
 
 pub fn names() -> io::Result<Vec<String>> {
     let mut names: BTreeSet<_> = Stampede::iter().chain(Bundled::iter()).map(|name| name.into_owned()).collect();
-    let user = crate::home().join(".config/ghostty/themes");
+    let user = crate::dirs::user_themes();
     match fs::read_dir(user) {
         Ok(entries) => {
             for entry in entries {
@@ -88,7 +88,7 @@ fn lookup(name: &str) -> Result<Palette, Error> {
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(format!("invalid theme name {name:?}").into());
     }
-    let user = crate::home().join(".config/ghostty/themes").join(name);
+    let user = crate::dirs::user_themes().join(name);
     let text = match fs::read_to_string(&user) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

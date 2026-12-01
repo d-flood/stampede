@@ -2328,7 +2328,8 @@ mod tests {
         let script = root.path().join("codex");
         std::fs::write(&script, "#!/bin/sh\nsleep 10\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:{}", root.path().display(), std::env::var("PATH").unwrap_or_default());
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(root.path().to_owned()).chain(std::env::split_paths(&inherited))).unwrap().into_string().unwrap();
         let env = BTreeMap::from([("PATH".to_owned(), path)]);
 
         let chat = Chat {

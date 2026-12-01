@@ -147,7 +147,7 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
     remove_program(&installed.program)?;
     if args.purge {
         remove_dir(&installed.data_dir)?;
-        remove_dir(&crate::home().join(".config/stampede"))?;
+        remove_dir(&crate::dirs::config_dir())?;
     }
     Ok(())
 }
@@ -164,7 +164,7 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
     remove_program(&installed.program)?;
     if args.purge {
         remove_dir(&installed.data_dir)?;
-        remove_dir(&crate::home().join(".config/stampede"))?;
+        remove_dir(&crate::dirs::config_dir())?;
         fs::remove_file(log_path(&args.unit_name)).or_else(ignore_missing)?;
     }
     Ok(())
@@ -175,12 +175,12 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 }
 
 fn remove_program(program: &Path) -> io::Result<()> {
-    let directory = crate::home().join(".local/lib/stampede");
+    let directory = crate::dirs::program_dir();
     if !directory.is_dir() || directory.is_symlink() {
         return Ok(());
     }
     let directory = directory.canonicalize()?;
-    let link = crate::home().join(".local/bin/stampede");
+    let link = crate::dirs::program_link();
     if let Ok(target) = fs::read_link(&link) {
         let target = link.parent().unwrap().join(target);
         if target.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path())
@@ -370,7 +370,7 @@ fn unit(args: &InstallArgs, added_linger: bool) -> io::Result<String> {
         exec += &format!(" --config {}", argument(&std::path::absolute(config)?.to_string_lossy()));
     }
     let data_dir = std::path::absolute(args.data_dir.clone().unwrap_or_else(crate::data_dir))?;
-    let config = std::path::absolute(args.config.clone().unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")))?;
+    let config = std::path::absolute(args.config.clone().unwrap_or_else(crate::dirs::config_file))?;
     let path = quoted(&format!("PATH={}", env::var("PATH").unwrap_or_default()));
     Ok(format!(
         "[Unit]
@@ -438,7 +438,7 @@ pub fn installed(name: &str) -> io::Result<Installed> {
         program: PathBuf::from(&arguments[0]),
         data_dir: fields.get("DataDir").map(PathBuf::from).or_else(|| option("--data-dir")).unwrap_or_else(crate::data_dir),
         config: fields.get("Config").map(PathBuf::from).or_else(|| option("--config"))
-            .unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")),
+            .unwrap_or_else(crate::dirs::config_file),
         port: port("Port")?,
         https_port: port("HttpsPort")?,
         added_linger: field("AddedLinger")? == "yes",
@@ -460,12 +460,12 @@ pub(crate) fn launchd_label(name: &str) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn plist_path(name: &str) -> PathBuf {
-    crate::home().join("Library/LaunchAgents").join(format!("{}.plist", launchd_label(name)))
+    crate::dirs::launch_agents_dir().join(format!("{}.plist", launchd_label(name)))
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn log_path(name: &str) -> PathBuf {
-    crate::home().join("Library/Logs").join(format!("{name}.log"))
+    crate::dirs::logs_dir().join(format!("{name}.log"))
 }
 
 #[cfg(target_os = "macos")]
@@ -530,7 +530,7 @@ fn plist(args: &InstallArgs) -> io::Result<String> {
         arguments.push(std::path::absolute(config)?.to_string_lossy().into_owned());
     }
     let data_dir = std::path::absolute(args.data_dir.clone().unwrap_or_else(crate::data_dir))?;
-    let config = std::path::absolute(args.config.clone().unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")))?;
+    let config = std::path::absolute(args.config.clone().unwrap_or_else(crate::dirs::config_file))?;
     let path_env = env::var("PATH").unwrap_or_default();
     let label = launchd_label(&args.unit_name);
     let log = log_path(&args.unit_name);
@@ -616,7 +616,7 @@ fn parse_plist(path: &Path, text: &str) -> io::Result<Installed> {
         program: PathBuf::from(&arguments[0]),
         data_dir: fields.get("DataDir").map(PathBuf::from).or_else(|| option("--data-dir")).unwrap_or_else(crate::data_dir),
         config: fields.get("Config").map(PathBuf::from).or_else(|| option("--config"))
-            .unwrap_or_else(|| crate::home().join(".config/stampede/config.toml")),
+            .unwrap_or_else(crate::dirs::config_file),
         port: port("Port")?,
         https_port: port("HttpsPort")?,
         added_linger: false,
@@ -735,7 +735,7 @@ fn attempt(command: &[&str], remedy: &str) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 fn unit_path(name: &str) -> PathBuf {
-    crate::home().join(".config/systemd/user").join(format!("{name}.service"))
+    crate::dirs::systemd_user_dir().join(format!("{name}.service"))
 }
 
 fn user() -> io::Result<String> {

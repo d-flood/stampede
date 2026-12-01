@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     io::{BufRead, BufReader},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, UNIX_EPOCH},
@@ -590,7 +589,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
         let directories = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).collect();
-        unsafe { nix::libc::nice(10); }
+        lower_priority();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue) }
         let mut catalogue = match key.0 {
             Agent::Copilot => Catalogue::Copilot(copilot::Catalogue::open(&crate::home(), &rig.env).await?),
@@ -652,7 +651,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let mut catalogue = codex::Catalogue::open(&crate::home(), &rig.env).await?;
         // Keep the shared daemon at normal priority.
-        unsafe { nix::libc::nice(10); }
+        lower_priority();
         let result = async {
             let mut rows = Vec::new();
             for thread in catalogue.list().await? {
@@ -1022,7 +1021,14 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
     Ok(rows)
 }
 
+#[cfg(unix)]
+fn lower_priority() {
+    unsafe { nix::libc::nice(10); }
+}
+
+#[cfg(unix)]
 fn fingerprint(metadata: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
     format!("{}:{}:{}:{}:{}:{}", metadata.len(), metadata.mtime(), metadata.mtime_nsec(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
 }
 
@@ -1064,7 +1070,7 @@ fn cleanup_days(store: &str) -> i64 {
     let days = |path: &Path| -> Option<i64> {
         serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok()?["cleanupPeriodDays"].as_i64().filter(|days| *days > 0)
     };
-    let managed = Path::new("/etc/claude-code");
+    let managed = crate::dirs::claude_managed_settings();
     let mut paths: Vec<_> = fs::read_dir(managed.join("managed-settings.d")).into_iter().flatten().flatten()
         .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json") &&
             path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.'))).collect();
@@ -1180,7 +1186,7 @@ impl Sessions {
             let (send, receive) = oneshot::channel();
             std::thread::Builder::new().name("session-snapshot".to_owned()).spawn(move || {
                 // Lower only this dedicated worker, not Tokio's shared blocking pool.
-                unsafe { nix::libc::nice(10); }
+                lower_priority();
                 let result = (|| {
                     if crate::storage::Storage::new(&data).pressure(&data, minimum)?.is_some() { return Ok(None); }
                     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.clone())]);

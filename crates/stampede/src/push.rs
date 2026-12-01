@@ -2,7 +2,6 @@ use std::{
     collections::HashSet,
     fs, io,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -62,12 +61,7 @@ impl Push {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let key = ES256KeyPair::generate();
                 let tmp = path.with_extension("pem.tmp");
-                fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&tmp)?
+                crate::files::create_private_file(&tmp, false)?
                     .write_all(key.to_pem().map_err(io::Error::other)?.as_bytes())?;
                 fs::rename(tmp, &path)?;
                 key

@@ -12,6 +12,7 @@ mod cloud_logins;
 mod cloud_setup;
 mod config;
 mod device;
+mod dirs;
 mod epics;
 mod files;
 mod fonts;
@@ -93,17 +94,11 @@ pub struct ServeArgs {
     pub cloud: Option<cloud::Service>,
     #[arg(long, value_name = "DIR", default_value_os_t = data_dir())]
     pub data_dir: PathBuf,
-    #[arg(long, value_name = "FILE", default_value_os_t = home().join(".config/stampede/config.toml"))]
+    #[arg(long, value_name = "FILE", default_value_os_t = dirs::config_file())]
     pub config: PathBuf,
 }
 
-pub(crate) fn home() -> PathBuf {
-    std::env::home_dir().expect("HOME is not set")
-}
-
-fn data_dir() -> PathBuf {
-    home().join(".local/share/stampede")
-}
+pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
