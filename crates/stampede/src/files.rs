@@ -194,11 +194,18 @@ pub async fn create(
     let root = root(&state, &id)?;
     blocking(move || {
         let path = new_path(&root, &create.path)?;
-        if create.dir {
-            fs::create_dir(path).map_err(failure)?;
+        let result = if create.dir {
+            fs::create_dir(&path)
         } else {
-            fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(failure)?;
-        }
+            fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop)
+        };
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(&path).is_ok() {
+                failure(io::Error::from(io::ErrorKind::AlreadyExists))
+            } else {
+                failure(error)
+            }
+        })?;
         Ok(StatusCode::CREATED.into_response())
     })
     .await
