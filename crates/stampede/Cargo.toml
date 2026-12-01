@@ -21,7 +21,6 @@ ignore = "0.4.35"
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb" }
 lol_html = "3.0.3"
 mime_guess = "2.0.5"
-nix = { version = "0.32.0", features = ["process", "signal", "fs", "user"] }
 notify = "9.0.0"
 portable-pty = "0.9.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
@@ -43,6 +42,9 @@ web-push-native = "0.5.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 minisign-verify = "0.3.0"
 semver = "1.0.28"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32.0", features = ["process", "signal", "fs", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 inotify = { version = "0.11.5", default-features = false }

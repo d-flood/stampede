@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 case ${1:-} in
-    ""|all|rust|e2e|components|runner|perf|prune) ;;
-    *) echo "usage: ./check [all|rust|e2e|components|runner|perf|prune] [args…]" >&2; exit 2 ;;
+    ""|all|rust|e2e|components|runner|perf|prune|windows) ;;
+    *) echo "usage: ./check [all|rust|e2e|components|runner|perf|prune|windows] [args…]" >&2; exit 2 ;;
 esac
 
 mkdir -p target/check
@@ -80,6 +80,10 @@ case ${1:-} in
         components "${@:2}"
         ;;
     runner) runner ;;
+    windows)
+        # Use GNU because Zig supplies its Windows headers without an MSVC SDK.
+        cargo-zigbuild check -p stampede --target x86_64-pc-windows-gnu --all-targets
+        ;;
     perf) performance "${@:2}" ;;
     prune)
         run_logged "Build cache pruning" target/check/prune.log python3 scripts/build_environment.py
