@@ -76,7 +76,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = processes::spawn_grouped(&mut agent_command, processes::Group::Independent)?;
+    let (mut child, mut closing) = processes::spawn_agent(&mut agent_command)?;
     let agent = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
@@ -106,6 +106,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         }
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
+    let mut input = Some(input);
     thread::spawn(move || {
         for mut line in pending {
             line.push(b'\n');
@@ -118,7 +119,6 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
     let mut buffer = Vec::new();
-    let mut closing = DescendantShutdown::default();
     let mut exited = false;
     for event in received {
         match event {
@@ -134,7 +134,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
             Event::Tick => {
                 processes::reap(Some(agent));
                 if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
-                    closing.begin(DescendantKind::Agent, CLOSING);
+                    close(&mut closing, &mut input);
                 }
                 if closing.closing() && !closing.remaining() && exited
                 {
@@ -149,10 +149,10 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
             }
             Event::Received(Message::Input(line)) => {
                 buffer.push(protocol::encode(&Message::Input(line.clone())));
-                let _ = input.send(line);
+                if let Some(input) = &input { let _ = input.send(line); }
             }
             Event::Received(Message::Forget) => buffer.clear(),
-            Event::Received(Message::Hangup) => closing.begin(DescendantKind::Agent, CLOSING),
+            Event::Received(Message::Hangup) => close(&mut closing, &mut input),
             Event::Received(_) => {}
             Event::Closed(id) => {
                 conns.remove(&id);
@@ -160,6 +160,12 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         }
     }
     Ok(())
+}
+
+fn close(closing: &mut DescendantShutdown, input: &mut Option<Sender<Vec<u8>>>) {
+    closing.begin(DescendantKind::Agent, CLOSING);
+    // Windows has no signal to ask a process to exit, so closing its input asks Claude Code instead.
+    if cfg!(windows) { input.take(); }
 }
 
 fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
@@ -202,7 +208,6 @@ pub async fn spawn<'a>(
     env: impl IntoIterator<Item = (&'a str, &'a str)>,
     command: impl IntoIterator<Item = impl AsRef<OsStr>>,
 ) -> io::Result<()> {
-    if cfg!(windows) { return Err(io::Error::new(io::ErrorKind::Unsupported, "Chat holders are not supported on Windows yet")); }
     let status = tokio::process::Command::new(crate::processes::executable()?)
         .arg("hold-chat")
         .arg("--data-dir")

@@ -251,3 +251,5 @@ for entry in entries[start:]:
 
 while read({}) is not None:
     pass
+if Path('.fake-slow-exit').exists():
+    time.sleep(1)
