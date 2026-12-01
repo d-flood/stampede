@@ -21,12 +21,14 @@ def delegate(config, arguments):
         raise RuntimeError(f'delegation failed: {result}')
     if 'incorrect value' not in result['structuredContent']['report']:
         raise RuntimeError(f'review finding was not returned: {result}')
-    Path('reviewed.txt').write_text('corrected value\n')
+    Path('reviewed.txt').write_bytes(b'corrected value\n')
     return result
 
 
 def ask(config, arguments):
-    arguments = json.loads(json.dumps(arguments).replace('/tmp/stampede-chat', str(Path.cwd())))
+    arguments = json.loads(json.dumps(arguments).replace('/tmp/stampede-chat', json.dumps(str(Path.cwd()))[1:-1]))
     result = call(config, 'ask_questions', arguments, timeout=120)
-    Path('questions-result.json').write_text(json.dumps(result))
+    pending = Path('questions-result.tmp')
+    pending.write_text(json.dumps(result))
+    pending.replace('questions-result.json')
     return result

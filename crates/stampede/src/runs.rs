@@ -8,7 +8,6 @@ use std::{
 };
 
 use tokio::{
-    process::Command,
     sync::{
         broadcast::{self, error::RecvError},
         mpsc, watch,
@@ -84,7 +83,7 @@ impl Runs {
         let runs = Arc::new(Self {
             data_dir: data_dir.to_owned(),
             storage: crate::storage::Storage::new(data_dir),
-            worktrees: utf8(fs::canonicalize(data_dir)?.join("worktrees"))?,
+            worktrees: utf8(crate::paths::canonicalize(data_dir)?.join("worktrees"))?,
             epics,
             chats,
             terminals,
@@ -358,7 +357,7 @@ impl Runs {
                 .await
                 .map_err(|error| format!("Stampede could not check out the submodules of its worktree: {error}"))?;
             let place = format!("Reviewer {number}'s new worktree");
-            run_setup(&self.storage, epic.setup.as_deref().unwrap_or_default(), &worktree, &place).await?;
+            run_setup(&self.storage, &self.config, epic.setup.as_deref().unwrap_or_default(), &worktree, &place).await?;
             let home = self.home(slug, &project, &worktree, Role::Reviewer(number));
             match self.chats.create(&home, Path::new(&worktree), &rig, None, Some(Duty::Reviewer)).await {
                 Ok(chat) => Ok((home, chat)),
@@ -421,7 +420,10 @@ impl Runs {
         let over = |done: bool, chat: &Option<String>| if done { idle(chat) } else { review.ended };
         for reviewer in review.reviewers.iter().filter(|reviewer| over(reviewer.done(), &reviewer.chat)) {
             if let Some(chat) = &reviewer.chat {
+                #[cfg(unix)]
                 self.chats.end(chat);
+                #[cfg(windows)]
+                if self.chats.stop(chat).await.is_err() { self.chats.end(chat); }
             }
             if let (Some(worktree), Some(integration)) = (&reviewer.worktree, &epic.integration)
                 && worktree.exists()
@@ -823,7 +825,7 @@ impl Runs {
     }
 
     fn worktree(&self, slug: &str, name: &str) -> String {
-        format!("{}/{slug}/{name}", self.worktrees)
+        Path::new(&self.worktrees).join(slug).join(name).display().to_string()
     }
 
     /// Starts a Frontier Ticket by hand, outside any Run.
@@ -886,7 +888,7 @@ impl Runs {
                     discard(&integration, &worktree, &branch).await;
                     return Err(format!("Stampede could not check out the submodules of {slug}/{number}'s new worktree: {error}"));
                 }
-                if let Err(note) = run_setup(&self.storage, &setup, &worktree, "this Ticket's new worktree").await {
+                if let Err(note) = run_setup(&self.storage, &self.config, &setup, &worktree, "this Ticket's new worktree").await {
                     discard(&integration, &worktree, &branch).await;
                     return Err(self.setup_failed(slug, number, note));
                 }
@@ -952,7 +954,7 @@ impl Runs {
             discard(&project.path, &worktree, &branch).await;
             return Err(format!("Stampede could not check out the submodules of {slug}'s new Integration Worktree: {error}"));
         }
-        if let Err(note) = run_setup(&self.storage, setup, &worktree, "the Epic's new Integration Worktree").await {
+        if let Err(note) = run_setup(&self.storage, &self.config, setup, &worktree, "the Epic's new Integration Worktree").await {
             discard(&project.path, &worktree, &branch).await;
             return Err(self.setup_failed(slug, number, note));
         }
@@ -1052,7 +1054,7 @@ impl Runs {
 
     /// Records a Finding of the Reviewer whose worktree holds `cwd`.
     pub fn add_finding(&self, slug: &str, cwd: &Path, title: &str, body: &str) -> Result<String, String> {
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         let added = self.epics.record_from(slug, |epic| {
             let rig = reviewer_at(epic, &cwd)?.rig.clone();
             let finding = epic.findings.last().map_or(1, |last| last.number + 1);
@@ -1064,7 +1066,7 @@ impl Runs {
 
     /// Records that the Reviewer whose worktree holds `cwd` has reported, after which Stampede ends its Chat.
     pub fn reviewed(&self, slug: &str, cwd: &Path) -> Result<String, String> {
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         let reported = self.epics.record_from(slug, |epic| Ok(Event::ReviewerReported { reviewer: reviewer_at(epic, &cwd)?.number }))?;
         let Event::ReviewerReported { reviewer } = reported else { unreachable!("a report was recorded") };
         Ok(format!("Recorded that Reviewer {reviewer} of {slug} has reported. Stampede ends this Chat and discards its worktree next."))
@@ -1101,7 +1103,7 @@ impl Runs {
             return Err(format!("{slug}/{number} is {}, not in progress, so it takes no Verdict", ticket.status));
         }
         let worktree = ticket.worktree.clone().ok_or_else(|| format!("{slug}/{number} has no Ticket Worktree"))?;
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         if !cwd.starts_with(&worktree) {
             return Err(format!(
                 "a Verdict on {slug}/{number} is taken only from inside its Ticket Worktree, {}, and this ran in {}",
@@ -1229,6 +1231,10 @@ impl Runs {
         let name = worktree.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
         let (path, branch) = (worktree.to_string_lossy(), ticket_branch(slug, &name));
         let kept = |reason: String| Event::WorktreeKept { ticket: number, reason };
+        #[cfg(windows)]
+        if let Some(claim) = &ticket.claim {
+            let _ = self.chats.stop(&claim.chat).await;
+        }
         let event = match submodules::status(worktree).await {
             Err(_) if !worktree.exists() => {
                 git::run_alone(integration, &["worktree", "prune"]).await?;
@@ -1311,21 +1317,23 @@ fn ticket_branch(slug: &str, name: &str) -> String {
 }
 
 /// Runs the Setup Command in a fresh worktree, giving a Note with the end of its output when it fails.
-async fn run_setup(storage: &crate::storage::Storage, command: &str, worktree: &str, place: &str) -> Result<(), String> {
+async fn run_setup(storage: &crate::storage::Storage, config: &watch::Receiver<Arc<Config>>, command: &str, worktree: &str, place: &str) -> Result<(), String> {
     if command.trim().is_empty() {
         return Ok(());
     }
     let owner = format!("setup-{}", Uuid::new_v4());
     let storage = storage.prepare(&owner, Path::new(worktree), &BTreeMap::new()).await.map_err(|error| error.to_string())?;
-    let output = Command::new("sh")
-        .args(["-c", command])
-        .current_dir(worktree)
+    let mut setup = crate::terminals::shell_command(config.borrow().shell.as_deref(), command, false)
+        .map_err(|error| format!("The Setup Command `{command}` could not run in {place}: {error}"))?;
+    setup.current_dir(worktree)
         .envs(&storage.env)
-        .process_group(0)
         .kill_on_drop(true)
         .stdin(Stdio::null())
-        .output()
-        .await
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = async {
+        crate::processes::spawn_grouped_async(&mut setup, crate::processes::Group::Independent)?.wait_with_output().await
+    }.await
         .map_err(|error| format!("The Setup Command `{command}` could not run in {place}: {error}"))?;
     if output.status.success() {
         return Ok(());
@@ -1357,7 +1365,7 @@ fn reviewer_at<'a>(epic: &'a Epic, cwd: &Path) -> Result<&'a crate::epics::Revie
 /// The Epic's Integration Worktree, provided `cwd` lies inside it.
 fn integrated(epic: &Epic, cwd: &Path, what: &str) -> Result<PathBuf, String> {
     let integration = epic.integration.clone().ok_or_else(|| format!("{} has no Integration Worktree", epic.slug))?;
-    let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     if !cwd.starts_with(&integration) {
         return Err(format!("{what} only from inside {}'s Integration Worktree, {}, and this ran in {}", epic.slug, integration.display(), cwd.display()));
     }

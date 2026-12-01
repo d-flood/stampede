@@ -1,0 +1,2 @@
+storage::tests::tmpdir_is_a_short_alias_of_scratch_that_goes_with_it # Windows named pipes do not need short Unix socket paths.
+storage::tests::maintenance_ignores_symlinks_and_keeps_a_live_setups_storage # Uses Unix symlinks and live process environments (Unix-only).

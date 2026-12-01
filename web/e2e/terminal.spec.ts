@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { expectShown, newTab, openProject, screen, showProjects } from './shell.ts';
+import { hostCommand, expectShown, newTab, openProject, screen, showProjects } from './shell.ts';
 import { existsSync, writeFileSync } from 'node:fs';
 
 test('a hidden Terminal displays output received while another Tab was active', { tag: '@desktop' }, async ({ page }) => {
@@ -10,7 +10,7 @@ test('a hidden Terminal displays output received while another Tab was active', 
 		await expect(tabs).toHaveCount(index + 1);
 		await expect.poll(() => screen(page)).toMatch(/\S/);
 		if (index === 0) {
-			await page.keyboard.type('while test ! -f release-output; do sleep 0.02; done; seq 1 40; touch output-done');
+			await page.keyboard.type(hostCommand('while test ! -f release-output; do sleep 0.02; done; seq 1 40; touch output-done', 'while (!(Test-Path release-output)) { Start-Sleep -Milliseconds 20 }; 1..40; New-Item output-done'));
 			await page.keyboard.press('Enter');
 		}
 	}
@@ -34,7 +34,7 @@ test('a Terminal runs echo hi and a deep link reveals its Tab', async ({ page },
 	await newTab(page, 'Terminal');
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
 	if (project.name === 'pixel') await page.getByRole('tabpanel').locator('.terminal:visible').click();
-	await page.keyboard.type('echo hi');
+	await page.keyboard.type(hostCommand('echo hi'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^hi$/m);
 	await expect.poll(() => target).toBeDefined();

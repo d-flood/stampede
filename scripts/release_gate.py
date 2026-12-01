@@ -2,6 +2,7 @@
 import argparse
 import base64
 import configparser
+import csv
 from functools import partial
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +29,14 @@ LABEL = "io.github.d-flood.stampede"
 UNITS = Path.home() / ("Library/LaunchAgents" if OS == "macos" else ".config/systemd/user")
 PROGRAM = Path.home() / ".local/lib/stampede/stampede"
 LINK = Path.home() / ".local/bin/stampede"
+if OS == "windows":
+    DATA = Path(os.environ["LOCALAPPDATA"]) / "stampede"
+    CONFIG = Path(os.environ["APPDATA"]) / "stampede"
+    PROGRAM = DATA / "program"
+    LINK = DATA / "bin/stampede.cmd"
+    INSTALLER = "install.ps1"
+else:
+    INSTALLER = "install.sh"
 GATE_KEY = ROOT / "crates/stampede/keys/gate.key"
 
 
@@ -35,7 +44,32 @@ class Failure(Exception):
     pass
 
 
+def windows_shell(script):
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+
+
+def windows_environment():
+    return {key: value for key, value in os.environ.items() if key.lower() != "psmodulepath"}
+
+
+def powershell(script):
+    return subprocess.run(windows_shell(script), env=windows_environment(),
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def windows_task():
+    return powershell("""
+        $name = 'stampede-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        if ($task) { if ($task.Description) { $task.Description } else { $task.TaskName } }
+        exit 0
+    """)
+
+
 def installed_services():
+    if OS == "windows":
+        return ["Stampede Scheduled Task"] if windows_task() else []
     if OS == "macos":
         plists = [path for path in sorted(UNITS.glob("*.plist")) if path.is_file() and "<key>X-Stampede</key>" in path.read_text()]
         named = [f"{path.name} ({path})" for path in plists]
@@ -96,6 +130,11 @@ class Releases:
 
     def latest(self, version):
         link = self.directory / "latest/download"
+        if OS == "windows":
+            if link.exists():
+                shutil.rmtree(link)
+            shutil.copytree(self.directory / "download" / f"v{version}", link)
+            return
         staged = link.with_name("download.new")
         staged.symlink_to(self.directory / "download" / f"v{version}")
         staged.replace(link)
@@ -183,6 +222,10 @@ class Device:
 
 
 def alive(pid):
+    if OS == "windows":
+        output = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                capture_output=True, text=True, check=True).stdout
+        return any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(output.splitlines()))
     if OS == "macos":
         result = subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True)
         state = result.stdout.strip()
@@ -209,6 +252,9 @@ def reports(version, leg, seconds=60):
 
 
 def unit():
+    if OS == "windows":
+        meta = json.loads(base64.b64decode(windows_task().removeprefix("X-Stampede:")))
+        return int(meta["port"]), Path(meta["data_dir"])
     if OS == "macos":
         meta = plistlib.loads((UNITS / f"{LABEL}.plist").read_bytes())["X-Stampede"]
         return int(meta["Port"]), Path(meta["DataDir"])
@@ -218,6 +264,25 @@ def unit():
 
 
 def install(releases, leg):
+    if OS == "windows":
+        # Server 2025 shares Windows 11's build, but is not a workstation.
+        script = r"""
+            function Get-CimInstance($ClassName) {
+                $result = CimCmdlets\Get-CimInstance $ClassName
+                if ($ClassName -eq 'Win32_OperatingSystem') {
+                    [pscustomobject]@{ ProductType = 1; BuildNumber = $result.BuildNumber }
+                } else { $result }
+            }
+            $installer = (& curl.exe -fsS "$env:STAMPEDE_RELEASES_URL/latest/download/install.ps1") -join "`n"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            & ([scriptblock]::Create($installer)) --local-only
+            exit 0
+        """
+        result = run(*windows_shell(script),
+                     env=windows_environment() | {"STAMPEDE_RELEASES_URL": releases.url}, check=False)
+        if result.returncode:
+            raise Failure(f"leg {leg}: install.ps1 exited with {result.returncode}")
+        return
     script = subprocess.run(["curl", "-fsSL", f"{releases.url}/latest/download/install.sh"],
                             capture_output=True, check=True).stdout
     print(f"+ curl -fsSL {releases.url}/latest/download/install.sh | sh -s -- --local-only", flush=True)
@@ -231,8 +296,32 @@ def update(releases, *args, check=True):
     return run(LINK, "update", *args, env=os.environ | {"STAMPEDE_RELEASES_URL": releases.url}, check=check)
 
 
+def current_program():
+    if OS == "windows":
+        return PROGRAM / LINK.with_suffix(".current").read_text().strip() / "stampede.exe"
+    return PROGRAM
+
+
+def windows_uninstall():
+    run(LINK, "uninstall", "--purge")
+    deadline = time.monotonic() + 60
+    while installed_services() or any(path.exists() for path in (DATA, CONFIG)):
+        if time.monotonic() >= deadline:
+            raise Failure("Windows uninstall left the task or program/config/data directories")
+        time.sleep(0.5)
+    print("Windows task, program and data removed", flush=True)
+
+
 def install_and_update(releases, previous, candidate, scratch):
-    print(f"\nleg 1: install Stampede {previous or candidate} with install.sh", flush=True)
+    if OS == "windows":
+        print(f"\ninstall candidate Stampede {candidate} with {INSTALLER}", flush=True)
+        releases.latest(candidate)
+        install(releases, 1)
+        reports(candidate, 1)
+        if previous is None:
+            return
+        windows_uninstall()
+    print(f"\nleg 1: install Stampede {previous or candidate} with {INSTALLER}", flush=True)
     releases.latest(previous or candidate)
     install(releases, 1)
     reports(previous or candidate, 1)
@@ -247,7 +336,10 @@ def install_and_update(releases, previous, candidate, scratch):
     device = Device(port)
     terminal, channel = device.terminal()
     for _ in range(4):
-        device.type(channel, f"printf '%s\\n' $$ > '{pidfile}'; read -r _\r")
+        if OS == "windows":
+            device.type(channel, f"$PID | Set-Content -Encoding ascii -LiteralPath '{pidfile}'; Read-Host\r")
+        else:
+            device.type(channel, f"printf '%s\\n' $$ > '{pidfile}'; read -r _\r")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text().strip()):
             time.sleep(0.1)
@@ -258,17 +350,20 @@ def install_and_update(releases, previous, candidate, scratch):
     shell = int(pidfile.read_text())
     device.close()
 
-    original = PROGRAM.read_bytes()
+    original_program = current_program()
+    original = original_program.read_bytes()
     # A candidate that drops the Terminal's holder protocol refuses without consent, then ends the Terminal with it.
     ends = update(releases, check=False).returncode != 0
     if ends:
         reports(previous, 2)
-        if PROGRAM.read_bytes() != original or not alive(shell):
+        if current_program().read_bytes() != original or not alive(shell):
             raise Failure("leg 2: `stampede update` without --yes failed but changed the program or ended the Terminal")
         update(releases, "--yes")
     reports(candidate, 2)
-    if not PROGRAM.with_name("stampede.previous").exists():
+    if OS != "windows" and not PROGRAM.with_name("stampede.previous").exists():
         raise Failure(f"leg 2: {PROGRAM.with_name('stampede.previous')} is missing")
+    if OS == "windows" and not ends and not original_program.exists():
+        raise Failure("leg 2: the running holder's previous program folder is missing")
     if alive(shell) == ends:
         raise Failure(f"leg 2: the Terminal's shell {shell} {'outlived' if ends else 'ended with'} the Update")
     expected = "ended" if ends else "live"
@@ -278,7 +373,8 @@ def install_and_update(releases, previous, candidate, scratch):
         raise Failure(f"leg 2: the Host lists the Terminal as {listed and listed['state']}, not {expected}")
     device.control({"type": "terminal.close", "terminalId": terminal})
     device.close()
-    print(f"leg 2: Stampede {candidate} is running beside stampede.previous, and the Terminal is {expected}", flush=True)
+    previous_location = " beside stampede.previous" if OS != "windows" else ""
+    print(f"leg 2: Stampede {candidate} is running{previous_location}, and the Terminal is {expected}", flush=True)
 
 
 def gate_program():
@@ -338,7 +434,7 @@ def restores(releases, scratch):
 
 def gate(previous_files, candidate_files):
     archive_name = f"stampede-{architecture()}-{OS}.tar.gz"
-    for name in ("release.json", "install.sh", archive_name):
+    for name in ("release.json", INSTALLER, archive_name):
         if not (candidate_files / name).is_file():
             raise Failure(f"{candidate_files / name} is missing")
     if previous_files is not None:
@@ -346,7 +442,7 @@ def gate(previous_files, candidate_files):
             print(f"previous Release has no {archive_name}; skipping upgrade from previous Release", flush=True)
             previous_files = None
         else:
-            for name in ("release.json", "install.sh"):
+            for name in ("release.json", INSTALLER):
                 if not (previous_files / name).is_file():
                     raise Failure(f"{previous_files / name} is missing")
     with tempfile.TemporaryDirectory(prefix="stampede-gate-") as scratch:
@@ -366,9 +462,13 @@ def gate(previous_files, candidate_files):
             previous = published.add(previous_files) if previous_files else None
             candidate = published.add(candidate_files)
             install_and_update(published, previous, candidate, scratch)
-            restores(Releases(site / "gate", f"{address}/gate"), scratch)
+            if OS == "windows":
+                windows_uninstall()
+            else:
+                restores(Releases(site / "gate", f"{address}/gate"), scratch)
         finally:
             server.shutdown()
+            server.server_close()
     print("\nrelease_gate: every leg passed", flush=True)
 
 

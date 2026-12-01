@@ -2,7 +2,7 @@
 
 ## New machine
 
-Needs Linux with a systemd user session, a C compiler, `git`, `curl`, `xz`, and Python 3.9+ (`./setup` prints the install command if any are missing).
+The development and rebuild workflow still needs Linux with a systemd user session, a C compiler, `git`, `curl`, `xz`, and Python 3.9+ (`./setup` prints the install command if any are missing).
 
 ```sh
 git clone https://github.com/d-flood/stampede.git
@@ -21,6 +21,8 @@ On macOS, `./setup` and `./rebuild` are not yet supported (they require Linux `s
 Or build a release binary with `./serve` (or `pnpm -C web install --frozen-lockfile && pnpm -C web build && cargo build --release`).
 
 A source-built Host never self-updates; update it from a checkout with `git pull && ./rebuild` on Linux (or rebuild from your checkout on macOS).
+
+Develop Windows code on Linux too; the setup and rebuild scripts do not run natively on Windows.
 
 ## Rebuilding
 
@@ -73,7 +75,7 @@ Deployment checks: `./check runner`. Browser and agent recovery checks: `./check
 ./check prune
 ```
 
-`./check` runs frontend type checks, Vitest unit/component tests, functional Rust tests, deployment tests, and desktop browser tests. `./check perf` runs Rust stress/memory checks and browser timing and memory budgets, serially, on an otherwise idle machine. `./check all` runs both suites and adds the phone browser tests. Rust performance cases are marked ignored in the functional suite; they remain part of the complete check.
+`./check` runs frontend type checks, Vitest unit/component tests, functional Rust tests, deployment tests, desktop browser tests, and type-checks the Windows target (`./check windows` runs that check alone). The reusable Windows workflow runs the native Rust tests and desktop browser suite on pushes to `ci/windows/**` branches and as part of Checks on `main`. `./check perf` runs Rust stress/memory checks and browser timing and memory budgets, serially, on an otherwise idle machine. `./check all` runs both suites and adds the phone browser tests. Rust performance cases are marked ignored in the functional suite; they remain part of the complete check.
 
 `./check components` runs browser component tests without a Rust build or a production frontend build. It uses Vitest Browser Mode to mount production Svelte components with their styles and fonts, alongside ordinary Node unit tests. These tests also run with the default check. Filter by filename or use `--project unit`, `--project desktop-components`, or `--project pixel-components`. Keep rendering, formatting, and isolated interaction cases here; reserve Playwright E2E for Host/provider wiring, persistence, and navigation. Browser suites request reduced motion and assert settled behaviour rather than animation timing or frame counts.
 

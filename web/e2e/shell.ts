@@ -1,4 +1,5 @@
-import { expect } from './fixtures.ts';
+import { expect, windowsHost } from './fixtures.ts';
+import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
 /** Whether the page shows the phone layout, which a phone resized to tablet width doesn't. */
@@ -29,7 +30,7 @@ export async function showProjects(page: Page) {
 export async function openProject(page: Page, name: string) {
 	await page.goto('/');
 	await (await showProjects(page)).getByRole('button', { name: 'Open Project' }).click();
-	await page.getByRole('option', { name: new RegExp(`/${name}$`) }).click();
+	await page.getByRole('option', { name: new RegExp(`[/\\\\]${name}$`) }).click();
 	await expect(page.getByRole('dialog')).toBeHidden();
 	if (await phone(page)) await expect(page.getByRole('navigation', { name: 'Projects' })).toBeHidden();
 }
@@ -88,7 +89,7 @@ export async function chooseTab(page: Page, name: string | RegExp) {
 	await page.getByRole('tab', { name }).click();
 }
 
-export async function openSettings(page: Page, section: 'General' | 'Appearance' | 'Agents' | 'Rigs' | 'Clips' | 'Cloud Hosts') {
+export async function openSettings(page: Page, section: 'General' | 'Projects' | 'Appearance' | 'Agents' | 'Rigs' | 'Clips' | 'Cloud Hosts') {
 	await showProjects(page);
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -119,7 +120,7 @@ export async function closeProject(page: Page, name: string) {
 			if (!project) { clearTimeout(timer); socket.close(); resolve(); }
 			else if (!closing) { closing = true; socket.send(JSON.stringify({ type: 'project.close', projectId: project.id })); }
 		};
-	}), `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
+	}), join(process.env.STAMPEDE_E2E_ROOT!, 'projects', name));
 }
 
 /** Asserts whether a Tab is the one shown. */
@@ -156,4 +157,8 @@ export async function expectSelected(tab: Locator) {
 export async function closePinned(tab: Locator) {
 	await tab.click({ button: 'right' });
 	await tab.page().getByRole('menuitem', { name: 'Close', exact: true }).click();
+}
+
+export function hostCommand(unix: string, windows = unix) {
+	return windowsHost ? windows : unix;
 }

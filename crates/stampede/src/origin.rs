@@ -8,7 +8,6 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    process::Command,
     sync::{broadcast::{self, error::RecvError}, watch},
     time::{Instant, sleep_until, timeout},
 };
@@ -151,11 +150,12 @@ pub fn spawn(
                 source |= Path::new(SOURCE).starts_with(&project.path);
             }
             if release::released() {
-                let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
-                origin.update = newer.clone().map(|newer| {
+                origin.update = None;
+                if let Some(newer) = newer.clone() {
+                    let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
                     let ends_terminals = release::ends_terminals(newer.holders, terminal, chat);
-                    Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) })
-                });
+                    origin.update = Some(Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) }));
+                }
             } else if source {
                 origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);
             }
@@ -175,7 +175,7 @@ pub fn spawn(
 async fn check(previous: Option<release::Available>) -> Option<release::Available> {
     match release::latest().await {
         Ok(manifest) => {
-            let (terminal, chat) = (crate::holder::SPOKEN.oldest(), crate::chats::holder::SPOKEN.oldest());
+            let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
             release::available(manifest?, &release::version(), terminal, chat)
         }
         Err(error) => {
@@ -203,7 +203,7 @@ async fn fetch(list: &[Project], git: &Git) {
         if git::run(&dir, &["config", "--get", "remote.origin.url"]).await.is_err() {
             continue;
         }
-        let mut command = Command::new("git");
+        let mut command = crate::git::async_command();
         command.envs(crate::cloud_logins::github_environment());
         command
             .arg("-C")
@@ -267,10 +267,9 @@ async fn counts(dir: &Path, left: &str, right: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = crate::git::command()
             .args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-c", "commit.gpgsign=false", "-C"])
             .arg(dir)
             .args(args)

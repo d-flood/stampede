@@ -3,7 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     ops::Deref,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -56,7 +55,8 @@ fn lease(path: &Path) -> io::Result<Lease> {
 fn path_with_stampede(configured: Option<&String>) -> Option<String> {
     let binary = crate::program_path();
     let inherited = configured.cloned().or_else(|| std::env::var("PATH").ok())?;
-    Some(format!("{}:{inherited}", binary.parent()?.display()))
+    std::env::join_paths(std::iter::once(binary.parent()?.to_owned()).chain(std::env::split_paths(&inherited)))
+        .ok().map(|paths| paths.to_string_lossy().into_owned())
 }
 
 impl Storage {
@@ -77,15 +77,15 @@ impl Storage {
         let cache = self.root.join("cache").join(key);
         fs::create_dir_all(&scratch)?;
         fs::create_dir_all(&cache)?;
-        let scratch = fs::canonicalize(scratch)?;
-        let cache = fs::canonicalize(cache)?;
+        let scratch = crate::paths::canonicalize(scratch)?;
+        let cache = crate::paths::canonicalize(cache)?;
         let scratch_lease = lease(&scratch)?;
         scratch_lease.lock_shared()?;
         let cache_lease = lease(&cache)?;
         cache_lease.lock_shared()?;
         fs::write(scratch.join(".cache"), cache.as_os_str().as_encoded_bytes())?;
         fs::write(cache.join(".used"), b"")?;
-        let temp = crate::unix::alias(&scratch).unwrap_or_else(|error| {
+        let temp = crate::ipc::short_temp_dir(&scratch).unwrap_or_else(|error| {
             eprintln!("cannot alias temporary storage for {owner}: {error}");
             scratch.clone()
         });
@@ -129,7 +129,7 @@ impl Storage {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {},
                 result => result?,
             }
-            let _ = fs::remove_file(crate::unix::alias_path(path));
+            let _ = crate::ipc::remove_temp_alias(path);
         }
         Ok(())
     }
@@ -175,8 +175,7 @@ impl Storage {
         let required = min_free_gib.saturating_mul(GIB);
         if required == 0 { return Ok(None) }
         for path in [&self.data, project] {
-            let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
-            let available = u64::from(filesystem.blocks_available()).saturating_mul(u64::from(filesystem.fragment_size()));
+            let available = free_space(path)?;
             if available >= required { continue }
             let mut consumers = Vec::new();
             for candidate in [self.root.join("scratch"), self.root.join("cache"), self.data.join("worktrees"), project.join("target")] {
@@ -234,7 +233,7 @@ fn active_storage() -> HashSet<PathBuf> {
 
 /// The directories in `path`, canonical like the paths sessions record and hand to processes.
 fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::canonicalize(path).and_then(fs::read_dir) {
+    let entries = match crate::paths::canonicalize(path).and_then(fs::read_dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
@@ -249,13 +248,31 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     }).collect()
 }
 
+#[cfg(unix)]
+fn free_space(path: &Path) -> io::Result<u64> {
+    let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
+    Ok(u64::from(filesystem.blocks_available()).saturating_mul(u64::from(filesystem.fragment_size())))
+}
+
+#[cfg(unix)]
+fn disk_usage(_: &Path, metadata: &fs::Metadata) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(metadata.blocks().saturating_mul(512))
+}
+
+#[cfg(windows)]
+#[path = "storage/windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{free_space, disk_usage};
+
 fn size(path: &Path) -> io::Result<u64> {
     let metadata = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         metadata => metadata?,
     };
     if metadata.is_symlink() { return Ok(0) }
-    let mut bytes = metadata.blocks().saturating_mul(512);
+    let mut bytes = disk_usage(path, &metadata)?;
     if metadata.is_dir() {
         let entries = match fs::read_dir(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -312,6 +329,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn maintenance_ignores_symlinks_and_keeps_a_live_setups_storage() {
         let root = tempfile::tempdir().unwrap();
         let storage = Storage::new(root.path());
@@ -332,7 +350,7 @@ mod tests {
         let overrides = BTreeMap::from([("CARGO_TARGET_DIR".to_owned(), "/custom/target".to_owned())]);
         let session = storage.prepare("setup", root.path(), &overrides).await.unwrap();
         assert_eq!(session.env["CARGO_TARGET_DIR"], "/custom/target");
-        assert_eq!(fs::canonicalize(&session.env["TMPDIR"]).unwrap(), session.scratch);
+        assert_eq!(crate::paths::canonicalize(&session.env["TMPDIR"]).unwrap(), session.scratch);
     }
 
     #[tokio::test]
@@ -341,13 +359,13 @@ mod tests {
         let storage = Storage::new(root.path());
         let project = root.path().join("project");
         fs::create_dir(&project).unwrap();
-        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+        assert!(crate::git::command().args(["init", "-q"]).current_dir(&project).status().unwrap().success());
         let session = storage.prepare("setup", &project, &BTreeMap::new()).await.unwrap();
         assert!(!session.env.contains_key("CARGO_TARGET_DIR"));
         assert!(!project.join("target").exists());
         fs::write(project.join("Cargo.toml"), "").unwrap();
         let session = storage.prepare("setup-2", &project, &BTreeMap::new()).await.unwrap();
-        assert_eq!(fs::canonicalize(&session.env["CARGO_TARGET_DIR"]).unwrap(), fs::canonicalize(project.join("target")).unwrap());
+        assert_eq!(crate::paths::canonicalize(&session.env["CARGO_TARGET_DIR"]).unwrap(), crate::paths::canonicalize(project.join("target")).unwrap());
     }
 
     #[tokio::test]
@@ -355,8 +373,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let overrides = BTreeMap::from([("PATH".to_owned(), "/rig/bin".to_owned())]);
         let session = Storage::new(root.path()).prepare("setup", root.path(), &overrides).await.unwrap();
-        let directory = std::env::current_exe().unwrap().parent().unwrap().display().to_string();
-        assert_eq!(session.env["PATH"], format!("{directory}:/rig/bin"));
+        let binary = std::env::current_exe().unwrap();
+        assert_eq!(std::env::split_paths(&session.env["PATH"]).collect::<Vec<_>>(), [binary.parent().unwrap().to_owned(), PathBuf::from("/rig/bin")]);
     }
 
     #[tokio::test]
@@ -366,7 +384,7 @@ mod tests {
         let session = storage.prepare("setup", root.path(), &BTreeMap::new()).await.unwrap();
         let temp = PathBuf::from(&session.env["TMPDIR"]);
         assert!(temp.as_os_str().len() <= 40, "{}", temp.display());
-        assert_eq!(fs::canonicalize(&temp).unwrap(), session.scratch);
+        assert_eq!(crate::paths::canonicalize(&temp).unwrap(), session.scratch);
         assert_eq!(session.env["CLAUDE_CODE_TMPDIR"], session.scratch.to_string_lossy());
         drop(session);
         assert!(fs::symlink_metadata(&temp).is_err());
@@ -380,7 +398,7 @@ mod tests {
         fs::write(root.path().join("storage/cache/test/cache"), vec![0; 8192]).unwrap();
         let message = storage.pressure(root.path(), u64::MAX).unwrap().unwrap();
         assert!(message.contains("Largest consumers:"));
-        assert!(message.contains("storage/cache"));
+        assert!(message.contains(&root.path().join("storage").join("cache").to_string_lossy().into_owned()));
         assert_eq!(storage.pressure(root.path(), 0).unwrap(), None);
     }
 }

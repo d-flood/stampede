@@ -94,6 +94,8 @@ pub enum Item {
         output: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        powershell: bool,
     },
     Shell {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -264,7 +266,7 @@ fn seconds(milliseconds: u64) -> u64 {
 }
 
 fn relative(cwd: &Path, path: &str) -> String {
-    Path::new(path).strip_prefix(cwd).map_or_else(|_| path.to_owned(), |path| path.display().to_string())
+    Path::new(path).strip_prefix(cwd).ok().and_then(crate::paths::wire).unwrap_or_else(|| path.to_owned())
 }
 
 fn unified(old: &str, new: &str) -> String {
@@ -523,6 +525,8 @@ pub enum RequestKind {
         session_prefixes: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         allow_rules: Option<bool>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        powershell: bool,
     },
     Question { id: String, questions: Vec<Question> },
     Plan { id: String, plan: String },
@@ -697,7 +701,7 @@ pub trait Driver: Send + Sync {
     fn run(&self, builtin: Builtin);
     fn close(&self);
     fn delegated(&self, item: Item);
-    fn shell(&self, command: &str);
+    fn shell(&self, command: &str, setting: Option<Vec<String>>);
     /// Answers with the Agent's own id for the user message at `index`, before which a fork ends.
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>);
 }
@@ -1076,7 +1080,7 @@ impl Driver for Inert {
     fn run(&self, _: Builtin) {}
     fn close(&self) {}
     fn delegated(&self, _: Item) {}
-    fn shell(&self, _: &str) {}
+    fn shell(&self, _: &str, _: Option<Vec<String>>) {}
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
 }
 
@@ -1149,7 +1153,7 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
-    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's daemon carry a turn
+    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's Unix daemon carry a turn
     /// across one, while Copilot's and Antigravity's processes end with the server, as do delegated Chats, which
     /// restoration closes.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
@@ -1157,7 +1161,7 @@ impl Chats {
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
         let delegating = |id: &str| chats.iter().any(|child| child.parent.as_deref() == Some(id) && active(child));
         let interrupted = |chat: &&Chat| {
-            chat.parent.is_none() && (matches!(chat.agent, Agent::Copilot | Agent::Antigravity) && active(chat) || delegating(&chat.id))
+            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
         chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
@@ -1592,9 +1596,7 @@ impl Chats {
             let env = &storage.env;
             let reattached = match chat.agent {
                 Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env, self.cloud.is_some()).await {
-                    Err(error)
-                        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) =>
-                    {
+                    Err(error) if crate::ipc::gone(&error) => {
                         self.resume(&chat, env).await
                     }
                     reattached => reattached.map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
@@ -1883,7 +1885,7 @@ impl Chats {
                         self.save(&entry, chat);
                         if advance {
                             transcript.reported = Status::Working;
-                            entry.driver().send(&templates::TICKETS.opening(&self.data_dir), &[]);
+                            entry.driver().send(&templates::TICKETS.setup_opening(&self.data_dir, self.config.borrow().shell.as_deref()), &[]);
                             continue;
                         }
                         chat = entry.chat.lock().unwrap();
@@ -2264,7 +2266,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) { entry.driver().shell(command.trim()); }
+        if let Some(entry) = self.get(id) { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.
@@ -2712,6 +2714,10 @@ fn write_record(data_dir: &Path, chat: &Chat) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec(chat)?)?;
     fs::rename(tmp, path)
+}
+
+fn agent_words(command: &str) -> Vec<Vec<String>> {
+    if cfg!(windows) { vec![vec![command.to_owned()]] } else { words(command) }
 }
 
 fn words(command: &str) -> Vec<Vec<String>> {

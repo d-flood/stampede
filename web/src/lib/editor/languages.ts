@@ -81,7 +81,7 @@ const lookup = new Map(
 const codeLanguages = Object.entries(languages).map(([name, { extensions, load }]) => LanguageDescription.of({ name, alias: extensions, load }));
 
 export function languageOf(path: string): string | undefined {
-	const name = path.slice(path.lastIndexOf('/') + 1);
+	const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
 	return lookup.get(name) ?? lookup.get(name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? '');
 }
 

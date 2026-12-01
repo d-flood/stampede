@@ -13,10 +13,11 @@ use tokio::sync::{broadcast, watch};
 use crate::projects::List;
 
 #[cfg_attr(target_os = "linux", path = "watcher/linux.rs")]
-#[cfg_attr(target_os = "macos", path = "watcher/macos.rs")]
+#[cfg_attr(any(target_os = "macos", windows), path = "watcher/notify.rs")]
 mod platform;
 
-use platform::{Event, Tree, start};
+use platform::{Event, start};
+use platform::Tree;
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -143,7 +144,7 @@ impl Ignores {
 fn git_dirs(root: &Path) -> Vec<PathBuf> {
     let Some(dir) = git_dir(root) else { return Vec::new() };
     let common = fs::read_to_string(dir.join("commondir")).ok().map(|path| dir.join(path.trim()));
-    std::iter::once(dir).chain(common).filter_map(|dir| fs::canonicalize(dir).ok()).collect()
+    std::iter::once(dir).chain(common).filter_map(|dir| crate::paths::canonicalize(dir).ok()).collect()
 }
 
 fn git_dir(root: &Path) -> Option<PathBuf> {
@@ -157,5 +158,5 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
 }
 
 fn relative(root: &Path, path: &Path) -> Option<String> {
-    Some(path.strip_prefix(root).ok()?.to_str()?.to_owned())
+    crate::paths::wire(path.strip_prefix(root).ok()?)
 }

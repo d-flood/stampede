@@ -9,16 +9,18 @@ use std::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, Command},
+    process::{ChildStdin, Command},
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
 
+use crate::processes::AgentChild as Child;
+
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Image, Item,
     Notice, Phase, Request, RequestKind, NativeSession, Settings, Status, Tokens, ToolCall, ToolKind, delegation, html, questions,
-    relative, shell, terminal_tools, unified, words,
+    relative, shell, terminal_tools, unified, agent_words,
 };
 use crate::{
     config::{Agent, AgentSettings},
@@ -45,7 +47,7 @@ enum Action {
     Run(Builtin),
     Delegated(Item),
     Close,
-    Shell(String),
+    Shell(String, Option<Vec<String>>),
 }
 
 enum Pending {
@@ -67,7 +69,7 @@ impl Driver for Antigravity {
     fn run(&self, builtin: Builtin) { let _ = self.requests.send(Action::Run(builtin)); }
     fn delegated(&self, item: Item) { let _ = self.requests.send(Action::Delegated(item)); }
     fn close(&self) { let _ = self.requests.send(Action::Close); }
-    fn shell(&self, command: &str) { let _ = self.requests.send(Action::Shell(command.to_owned())); }
+    fn shell(&self, command: &str, setting: Option<Vec<String>>) { let _ = self.requests.send(Action::Shell(command.to_owned(), setting)); }
     fn checkpoint(&self, _index: usize, reply: oneshot::Sender<Option<String>>) { let _ = reply.send(None); }
 }
 
@@ -80,13 +82,14 @@ struct Connection {
 
 impl Connection {
     async fn open(cwd: &Path, env: &BTreeMap<String, String>, full_access: bool, readable: &[PathBuf]) -> io::Result<Self> {
-        let mut command = Command::new(executable(env));
+        let mut command = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str)));
         command.arg("acp");
         for directory in readable { command.arg("--add-dir").arg(directory); }
         if full_access { command.arg("--dangerously-skip-permissions"); }
-        let mut child = command.current_dir(cwd).envs(env)
+        command.current_dir(cwd).envs(env)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn()
+            .kill_on_drop(true);
+        let mut child = crate::processes::spawn_agent_async(&mut command)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => io::Error::new(error.kind(), "Google Antigravity's CLI, `agy`, isn't installed. Install it from antigravity.google, then run `agy` in a Terminal and sign in with Google."),
                 _ => io::Error::new(error.kind(), format!("Cannot start Google Antigravity: {error}")),
@@ -184,7 +187,7 @@ fn current(options: &[Value], id: &str) -> Option<String> {
 
 /// Reads each quota group's 5h and weekly limits with agy's `/quota`, which makes no model call.
 pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
-    let output = Command::new(executable(env)).args(["-p", "/quota", "--output-format", "json"]).envs(env).current_dir(crate::home())
+    let output = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str))).args(["-p", "/quota", "--output-format", "json"]).envs(env).current_dir(crate::home())
         .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output().await?;
     if !output.status.success() {
         return Err(io::Error::other(format!("agy /quota exited with {}", output.status)));
@@ -204,7 +207,7 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
 
 pub async fn ask(env: &BTreeMap<String, String>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> io::Result<String> {
     let isolated = tempfile::tempdir()?;
-    let mut child = Command::new(executable(env))
+    let mut child = Command::new(crate::programs::resolve(&executable(env), env.get("PATH").map(String::as_str)))
         .args(["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", ASK_SETTINGS])
         .args(model.into_iter().flat_map(|model| ["--model", model]))
         .args(effort.into_iter().flat_map(|effort| ["--effort", effort]))
@@ -498,7 +501,7 @@ impl Live {
     async fn early(&mut self, action: Option<Action>, pending: &mut Vec<Pending>) -> bool {
         match action {
             Some(Action::Close) | None => return false,
-            Some(Action::Shell(command)) => self.transcript.run_shell(command, &self.progress, &self.env),
+            Some(Action::Shell(command, setting)) => self.transcript.run_shell(command, setting.as_deref(), &self.progress, &self.env),
             Some(Action::Delegated(item)) => self.transcript.delegated(item),
             Some(Action::Send(text, images)) => self.queue_send(pending, text, images),
             Some(Action::Retry) => if let Some((text, images)) = self.transcript.last_input.clone() {
@@ -629,7 +632,7 @@ impl Live {
             Action::Answer(id, answer) => self.answer(&id, answer).await,
             Action::Run(builtin) => self.run(builtin).await,
             Action::Delegated(item) => { self.transcript.delegated(item); Ok(()) }
-            Action::Shell(command) => { self.transcript.run_shell(command, &self.progress, &self.env); Ok(()) }
+            Action::Shell(command, setting) => { self.transcript.run_shell(command, setting.as_deref(), &self.progress, &self.env); Ok(()) }
             Action::Close => Ok(()),
         }
     }
@@ -790,7 +793,7 @@ impl Live {
         let input = &call["rawInput"];
         let kind = match call["kind"].as_str() {
             Some("execute") => RequestKind::Command {
-                id: id.clone(), words: words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false),
+                id: id.clone(), words: agent_words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
             },
             _ if let Some(change) = diff(&call) => RequestKind::Edit {
                 id: id.clone(), path: relative(&self.transcript.cwd, change["path"].as_str().unwrap_or_default()),
@@ -1152,7 +1155,7 @@ impl Transcript {
         if call["kind"] == "execute" {
             let status = match status { Some("completed") => CommandStatus::Ok, Some("failed") => CommandStatus::Failed, _ => CommandStatus::Running };
             let started_at = started_at.filter(|_| status == CommandStatus::Running);
-            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at };
+            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at, powershell: cfg!(windows) };
         }
         if status == Some("completed") && let Some(change) = diff(call) && let Some(path) = change["path"].as_str() {
             let new = change["newText"].as_str().unwrap_or_default();
@@ -1197,10 +1200,10 @@ impl Transcript {
         }
     }
 
-    fn run_shell(&mut self, command: String, progress: &UnboundedSender<shell::Progress>, env: &BTreeMap<String, String>) {
+    fn run_shell(&mut self, command: String, setting: Option<&[String]>, progress: &UnboundedSender<shell::Progress>, env: &BTreeMap<String, String>) {
         let item = Item::Shell { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), pending: false, started_at: Some(super::now()) };
         let index = self.push(item.clone());
-        match shell::spawn(index, &command, &self.cwd, env, progress.clone()) {
+        match shell::spawn(index, &command, setting, &self.cwd, env, progress.clone()) {
             Ok(stop) => { self.running.insert(index, Running { item, stdout: shell::Capture::default(), stderr: shell::Capture::default(), stop: Some(stop) }); }
             Err(error) => {
                 self.items[index] = Item::Shell { elided: false, command, status: CommandStatus::Failed, output: error.to_string(), pending: false, started_at: None };
@@ -1390,6 +1393,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn new_chat_opens_without_waiting_for_agy_startup() {
         use std::os::unix::fs::PermissionsExt;
 

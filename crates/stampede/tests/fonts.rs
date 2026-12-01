@@ -31,7 +31,7 @@ async fn settled(client: &reqwest::Client, base: &str, role: &str, expected: &Va
     }).await.unwrap();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn minimal_ttf(family: &str) -> Vec<u8> {
     let mut head = vec![0u8; 54];
     head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
@@ -80,7 +80,9 @@ async fn installed_fonts_are_listed_served_and_saved_without_rewriting_other_set
     let server = Server::with_config("fonts-", ORIGINAL).await;
     #[cfg(target_os = "macos")]
     let (data, installed, file) = (minimal_ttf(FAMILY), server.root.path().join("home/Library/Fonts"), "Symbols.ttf");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let (data, installed, file) = (minimal_ttf(FAMILY), server.root.path().join("home/AppData/Local/Microsoft/Windows/Fonts"), "Symbols.ttf");
+    #[cfg(target_os = "linux")]
     let (data, installed, file) = (
         fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/static/fonts/SymbolsNerdFontMono-Regular.woff2")).unwrap(),
         server.root.path().join("home/.local/share/fonts"),

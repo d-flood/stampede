@@ -236,6 +236,7 @@ async fn claude_finished_shells_stay_finished_after_a_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn resumed_shells_are_checked_against_live_processes() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/codex/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -631,7 +632,7 @@ async fn a_forked_skill_is_an_explorable_subagent_live_and_after_restart() {
     assert!(!view.items.iter().any(|item| item["kind"] == "tools"), "{:?}", view.items);
     let index = view.items.iter().position(|item| item["kind"] == "subagent").unwrap();
     control(&mut socket, json!({ "type": "chat.expand", "chatId": chat_id, "index": index })).await;
-    view.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none()).await;
+    view.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none() && view.items[index]["items"][0].is_object()).await;
     assert_eq!(view.items[index]["items"][0]["command"], "echo one");
     fs::remove_file(directory.path().join("forked")).unwrap();
     view.follow(&mut socket, &chat_id, |view| view.statuses.last().is_some_and(|status| status == "done")).await;
@@ -652,7 +653,7 @@ async fn a_forked_skill_is_an_explorable_subagent_live_and_after_restart() {
     let (mut socket, mut restored) = reattach(&server, &chat_id, before.len()).await;
     assert_eq!(restored.items.len(), before.len());
     control(&mut socket, json!({ "type": "chat.expand", "chatId": chat_id, "index": index })).await;
-    restored.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none()).await;
+    restored.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none() && view.items[index]["items"][0].is_object()).await;
     finished(&restored.items[index]);
     assert_eq!(restored.items[index]["startedAt"], 1793887202000u64);
     assert_eq!(restored.items[index]["totals"]["durationMs"], 10000);
@@ -705,7 +706,7 @@ async fn subagents(agent: &str) {
     assert_eq!(child["status"], "done");
     assert!(child["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert!(child["startedAt"].is_u64());
-    let home = server.root.path().join("home").display().to_string();
+    let home = stampede::paths::canonicalize(server.root.path()).unwrap().join("home").display().to_string();
     let finished = |child: &Value, restored: bool| {
         assert_eq!(child["origin"], "harness");
         assert_eq!(child["outcome"], "completed");
@@ -819,11 +820,10 @@ async fn launch_with_gates(agent: &str, fixture: &str, gates: Option<&std::path:
 name = "rig"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let mut environment = vec![("PATH", path.into())];
+    let mut environment = Vec::new();
     if let Some(gates) = gates {
         environment.push(("STAMPEDE_FAKE_GATES", gates.as_os_str().to_owned()));
     }

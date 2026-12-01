@@ -1,10 +1,23 @@
 use crate::common;
 
-use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+use std::{fs, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use common::{Server, control, next_control};
 use serde_json::json;
 use tokio_tungstenite::connect_async;
+
+fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>, dir: bool) -> bool {
+    #[cfg(unix)]
+    let result = { let _ = dir; std::os::unix::fs::symlink(target, link) };
+    #[cfg(windows)]
+    let result = if dir { std::os::windows::fs::symlink_dir(target, link) } else { std::os::windows::fs::symlink_file(target, link) };
+    #[cfg(windows)]
+    if result.as_ref().is_err_and(|error| error.raw_os_error() == Some(1314)) { return false; }
+    result.unwrap();
+    true
+}
 
 #[tokio::test]
 async fn copying_preserves_contents_without_overwriting_or_following_symlinks() {
@@ -16,12 +29,15 @@ async fn copying_preserves_contents_without_overwriting_or_following_symlinks() 
     fs::create_dir(&outside).unwrap();
     fs::write(root.join("folder/nested/binary.dat"), [0, 255, 128]).unwrap();
     fs::write(root.join("run.sh"), "echo copied").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(root.join(".hidden"), "hidden").unwrap();
     fs::write(outside.join("keep.txt"), "keep").unwrap();
-    symlink(&outside, root.join("folder/external")).unwrap();
-    symlink("missing", root.join("folder/dangling")).unwrap();
-    symlink(&outside, root.join("external")).unwrap();
+    let links = symlink(&outside, root.join("folder/external"), true);
+    if links {
+        assert!(symlink("missing", root.join("folder/dangling"), false));
+        assert!(symlink(&outside, root.join("external"), true));
+    }
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "copy-files" })).await;
     next_control(&mut socket, "hello").await;
@@ -49,12 +65,15 @@ async fn copying_preserves_contents_without_overwriting_or_following_symlinks() 
     }
     for path in ["run.sh", "run copy.sh", "run copy 2.sh", "destination/run.sh", "destination/run copy.sh"] {
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "echo copied");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777, 0o755);
     }
     for path in ["folder copy", "destination/folder"] {
         assert_eq!(fs::read(root.join(path).join("nested/binary.dat")).unwrap(), [0, 255, 128]);
-        assert_eq!(fs::read_link(root.join(path).join("external")).unwrap(), outside);
-        assert_eq!(fs::read_link(root.join(path).join("dangling")).unwrap().to_str(), Some("missing"));
+        if links {
+            assert_eq!(fs::read_link(root.join(path).join("external")).unwrap(), outside);
+            assert_eq!(fs::read_link(root.join(path).join("dangling")).unwrap().to_str(), Some("missing"));
+        }
     }
     for (path, destination, status) in [
         ("", "", 400),
@@ -68,6 +87,7 @@ async fn copying_preserves_contents_without_overwriting_or_following_symlinks() 
         ("run.sh", "missing", 404),
         ("run.sh", "run.sh", 400),
     ] {
+        if !links && (path.starts_with("external/") || destination == "external") { continue; }
         let response = client.post(&api)
             .header("content-type", "application/json")
             .body(json!({ "path": path, "destination": destination }).to_string())
@@ -92,7 +112,7 @@ async fn image_previews_return_bytes_with_image_types_and_stay_within_the_projec
     fs::write(root.join("drawing.svg"), svg).unwrap();
     fs::write(root.join("page.html"), "<script>alert(1)</script>").unwrap();
     fs::write(server.root.path().join("outside.png"), bytes).unwrap();
-    symlink(server.root.path().join("outside.png"), root.join("external.png")).unwrap();
+    let links = symlink(server.root.path().join("outside.png"), root.join("external.png"), false);
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "image-files" })).await;
     next_control(&mut socket, "hello").await;
@@ -124,6 +144,7 @@ async fn image_previews_return_bytes_with_image_types_and_stay_within_the_projec
         ("../outside.png", 403),
         ("external.png", 403),
     ] {
+        if !links && path == "external.png" { continue; }
         let mut url = reqwest::Url::parse(&format!("{api}/image")).unwrap();
         url.query_pairs_mut().append_pair("path", path);
         let response = client.get(url).send().await.unwrap();
@@ -142,8 +163,8 @@ async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&outside).unwrap();
     fs::write(root.join("keep.txt"), "keep").unwrap();
-    symlink(&outside, root.join("external")).unwrap();
-    symlink(outside.join("missing.txt"), root.join("dangling")).unwrap();
+    let links = symlink(&outside, root.join("external"), true);
+    if links { assert!(symlink(outside.join("missing.txt"), root.join("dangling"), false)); }
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "create-files" })).await;
     next_control(&mut socket, "hello").await;
@@ -171,6 +192,7 @@ async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
         ("external/escaped", true, 403),
         ("docs/../escaped.txt", false, 403),
     ] {
+        if !links && (path == "dangling" || path.starts_with("external/")) { continue; }
         let response = client.post(&api)
             .header("content-type", "application/json")
             .body(json!({ "path": path, "dir": dir }).to_string())
@@ -195,10 +217,12 @@ async fn deletion_removes_entries_without_following_symlinks_or_leaving_the_proj
     fs::write(root.join("file.txt"), "file").unwrap();
     fs::write(root.join("folder/nested/child.txt"), "child").unwrap();
     fs::write(outside.join("keep.txt"), "keep").unwrap();
-    symlink(&outside, root.join("link")).unwrap();
-    symlink(outside.join("missing.txt"), root.join("dangling")).unwrap();
-    symlink(&outside, root.join("folder/external")).unwrap();
-    symlink(&root, root.join("self")).unwrap();
+    let links = symlink(&outside, root.join("link"), true);
+    if links {
+        assert!(symlink(outside.join("missing.txt"), root.join("dangling"), false));
+        assert!(symlink(&outside, root.join("folder/external"), true));
+        assert!(symlink(&root, root.join("self"), true));
+    }
 
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "files" })).await;
@@ -220,6 +244,7 @@ async fn deletion_removes_entries_without_following_symlinks_or_leaving_the_proj
         ("link/../file.txt", 403),
         ("missing.txt", 404),
     ] {
+        if !links && path.starts_with("link/") { continue; }
         let mut url = reqwest::Url::parse(&api).unwrap();
         url.query_pairs_mut().append_pair("path", path);
         let response = client.delete(url).send().await.unwrap();
@@ -227,6 +252,7 @@ async fn deletion_removes_entries_without_following_symlinks_or_leaving_the_proj
     }
 
     for path in ["file.txt", "folder", "link", "dangling", "self"] {
+        if !links && matches!(path, "link" | "dangling" | "self") { continue; }
         let mut url = reqwest::Url::parse(&api).unwrap();
         url.query_pairs_mut().append_pair("path", path);
         let response = client.delete(url).send().await.unwrap();
@@ -248,7 +274,7 @@ async fn renaming_stays_in_place_without_overwriting_or_following_symlinks() {
     fs::write(root.join("keep.txt"), "keep").unwrap();
     fs::write(root.join("folder/nested/child.txt"), "child").unwrap();
     fs::write(outside.join("keep.txt"), "keep").unwrap();
-    symlink(&outside, root.join("external")).unwrap();
+    let links = symlink(&outside, root.join("external"), true);
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "rename-files" })).await;
     next_control(&mut socket, "hello").await;
@@ -263,6 +289,7 @@ async fn renaming_stays_in_place_without_overwriting_or_following_symlinks() {
         ("folder", ".hidden", ".hidden"),
         ("external", "linked", "linked"),
     ] {
+        if !links && (path == "external" || path.starts_with("linked/")) { continue; }
         let response = client.post(&api)
             .header("content-type", "application/json")
             .body(json!({ "path": path, "name": name }).to_string())
@@ -273,7 +300,7 @@ async fn renaming_stays_in_place_without_overwriting_or_following_symlinks() {
     }
     assert_eq!(fs::read_to_string(root.join("renamed.txt")).unwrap(), "notes");
     assert_eq!(fs::read_to_string(root.join(".hidden/inner/child.txt")).unwrap(), "child");
-    assert_eq!(fs::read_link(root.join("linked")).unwrap(), outside);
+    if links { assert_eq!(fs::read_link(root.join("linked")).unwrap(), outside); }
     for (path, name, status) in [
         ("renamed.txt", "keep.txt", 409),
         ("renamed.txt", ".hidden", 409),
@@ -287,6 +314,7 @@ async fn renaming_stays_in_place_without_overwriting_or_following_symlinks() {
         ("linked/keep.txt", "escaped.txt", 403),
         ("missing.txt", "found.txt", 404),
     ] {
+        if !links && (path == "external" || path.starts_with("linked/")) { continue; }
         let response = client.post(&api)
             .header("content-type", "application/json")
             .body(json!({ "path": path, "name": name }).to_string())

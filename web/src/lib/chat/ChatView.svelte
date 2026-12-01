@@ -29,7 +29,10 @@
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
-	import { fileLink, relative } from '#lib/links.ts';
+	import { setChatHost } from '#lib/chat/host-context.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { projectRelative, splitPath } from '#lib/paths.ts';
+	import { fileLink } from '#lib/links.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
@@ -47,6 +50,7 @@
 		cloud: 'Its Cloud Host was destroyed',
 		missing: "Its Agent no longer has this Session's history"
 	};
+	setChatHost(() => chat.projectId);
 	const host = $derived(hostOf(chat.projectId));
 	const subagents = $derived(flatten(items));
 	const canvases = $derived([...new Set([...written(items), ...saved])]);
@@ -285,8 +289,8 @@
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
-			const file = anchor && fileLink(anchor.getAttribute('href')!);
-			return file && { anchor, path: root && relative(file.path, root), cursor: file.cursor, canvas: canvases.find((canvas) => file.path.endsWith(`/canvases/${canvas}`)) };
+			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(chat.projectId));
+			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(chat.projectId)), cursor: file.cursor, canvas: canvases.find((canvas) => splitPath(file.path, projectHost(chat.projectId)).join('/').endsWith(`/canvases/${canvas}`)) };
 		};
 		const hide = () => {
 			clearTimeout(timer);

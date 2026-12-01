@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -45,7 +45,7 @@ async fn moves(agent: &str, fixture: &str) {
     let commit = output(&repo, &["rev-parse", "--short", "HEAD"]);
 
     let chat = moved(&mut socket, source_id, "feat/moved").await;
-    let worktree = fs::canonicalize(server.root.path()).unwrap().join(format!("data/worktrees/_branches/{project}/feat-moved"));
+    let worktree = stampede::paths::canonicalize(server.root.path()).unwrap().join("data").join("worktrees").join("_branches").join(&project).join("feat-moved");
     assert_ne!(chat["id"], source["id"]);
     assert_ne!(chat["projectId"], project);
     assert_eq!((&chat["cwd"], &chat["rig"], &chat["agent"]), (&json!(worktree), &source["rig"], &source["agent"]));
@@ -62,9 +62,16 @@ async fn moves(agent: &str, fixture: &str) {
     assert_eq!(output(&repo, &["status", "--porcelain"]), "");
     assert_eq!(output(&worktree, &["status", "--porcelain"]), "A  staged.txt\n M tracked.txt\n?? untracked.txt");
     assert_eq!(output(&repo, &["stash", "list"]), "");
-    let running = running_in(&worktree).await;
+    let running = if cfg!(windows) {
+        common::leftovers(&stampede::paths::canonicalize(server.root.path()).unwrap())
+    } else {
+        running_in(&worktree).await
+    };
     match agent {
-        "claude-code" => assert!(running.iter().any(|cmdline| cmdline.contains(&format!(" --resume {}", session.as_str().unwrap()))), "{running:?}"),
+        "claude-code" => {
+            let session = session.as_str().unwrap();
+            assert!(running.iter().any(|cmdline| cmdline.contains(&format!(" --resume {session}")) || cmdline.contains(&format!(" --resume \"{session}\""))), "{running:?}");
+        }
         "codex" => {
             let resumed = received(&server, "home/.codex/fake-daemon/received.jsonl", "thread/resume");
             assert_eq!((&resumed["params"]["threadId"], &resumed["params"]["cwd"]), (&session, &json!(worktree)));
@@ -81,7 +88,7 @@ async fn a_clean_checkout_moves_without_touching_older_stashes() {
     git(&repo, &["stash", "push", "-q", "-m", "older"]);
 
     let chat = moved(&mut socket, source["id"].as_str().unwrap(), "clean").await;
-    let worktree = fs::canonicalize(server.root.path()).unwrap().join(format!("data/worktrees/_branches/{project}/clean"));
+    let worktree = stampede::paths::canonicalize(server.root.path()).unwrap().join("data").join("worktrees").join("_branches").join(&project).join("clean");
     assert_eq!(chat["cwd"], json!(worktree));
     assert!(!chat["draft"].as_str().unwrap().contains("uncommitted"));
     assert_eq!(output(&worktree, &["status", "--porcelain"]), "");
@@ -94,7 +101,7 @@ async fn a_refused_move_leaves_the_chat_and_its_changes_in_place() {
     let (server, mut socket, repo, project, source) = launch("claude-code", "simple-turn").await;
     let source_id = source["id"].as_str().unwrap();
     fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
-    let taken = fs::canonicalize(server.root.path()).unwrap().join(format!("data/worktrees/_branches/{project}/taken"));
+    let taken = stampede::paths::canonicalize(server.root.path()).unwrap().join("data").join("worktrees").join("_branches").join(&project).join("taken");
     fs::create_dir_all(&taken).unwrap();
 
     let refused = [
@@ -114,9 +121,8 @@ async fn a_refused_move_leaves_the_chat_and_its_changes_in_place() {
 
 async fn launch(agent: &str, fixture: &str) -> (Server, Socket, PathBuf, String, Value) {
     let config = format!("[[rig]]\nname = 'rig'\nagent = '{agent}'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-move", &config, vec![("PATH", path.into())]).await;
-    let repo = init(&fs::canonicalize(server.root.path()).unwrap(), "repo");
+    let server = Server::with_config("chat-move", &config).await;
+    let repo = init(&stampede::paths::canonicalize(server.root.path()).unwrap(), "repo");
     git(&repo, &["config", "user.name", "stampede"]);
     git(&repo, &["config", "user.email", "test@stampede.invalid"]);
     fs::write(repo.join("tracked.txt"), "original\n").unwrap();
@@ -155,7 +161,7 @@ fn record(server: &Server, chat_id: &str) -> Value {
 }
 
 fn output(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+    let output = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
 }
@@ -167,12 +173,12 @@ fn received(server: &Server, log: &str, method: &str) -> Value {
 }
 
 async fn running_in(dir: &Path) -> Vec<String> {
-    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = stampede::paths::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let running: Vec<String> = stampede::processes::pids().into_iter().filter_map(|pid| {
             let cwd = stampede::processes::cwd(pid)?;
-            let cwd = fs::canonicalize(&cwd).unwrap_or(cwd);
+            let cwd = stampede::paths::canonicalize(&cwd).unwrap_or(cwd);
             (cwd == dir).then_some(())?;
             stampede::processes::command(pid)
         }).collect();

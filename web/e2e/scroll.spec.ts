@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
-import { newTab, openProject, screen } from './shell.ts';
+import { hostCommand, newTab, openProject, screen } from './shell.ts';
 
 // A smooth phone slide that lands just as the next one starts can snap back to the screen it left.
 test.use({ reducedMotion: 'reduce' });
@@ -24,14 +25,14 @@ async function run(page: Page, command: string) {
 // A fresh shell can drop input typed while its prompt is still starting up.
 async function scrollback(page: Page) {
 	await expect(async () => {
-		await run(page, 'seq 1 300');
+		await run(page, hostCommand('seq 1 300', '1..300'));
 		await expect.poll(() => screen(page), { timeout: 2_000 }).toMatch(/^300$/m);
 	}).toPass();
 }
 
 // Asks for SGR mouse reports the way Claude Code's fullscreen TUI does, then echoes what arrives.
 async function mouseApp(page: Page) {
-	await run(page, String.raw`printf '\e[?1049h\e[?1000h\e[?1006h'; stty -icanon -echo; command cat -v`);
+	await run(page, hostCommand(String.raw`printf '\e[?1049h\e[?1000h\e[?1006h'; stty -icanon -echo; command cat -v`, `python '${fileURLToPath(new URL('./mouse-app.py', import.meta.url)).replaceAll("'", "''")}'`));
 	await expect.poll(() => page.evaluate(() => window.terminal?.hasMouseTracking())).toBe(true);
 }
 

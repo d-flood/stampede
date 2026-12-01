@@ -22,6 +22,7 @@ struct Settings {
     roots: Vec<PathBuf>,
     leader: String,
     scrollback: usize,
+    shell: Option<Vec<String>>,
     #[serde(deserialize_with = "theme")]
     theme: Theme,
     font: Fonts,
@@ -55,6 +56,7 @@ impl Default for Settings {
             roots: vec!["~".into()],
             leader: "ctrl+;".to_owned(),
             scrollback: 10_000,
+            shell: None,
             theme: Theme::default(),
             font: Fonts::default(),
             ui_font: None,
@@ -327,6 +329,7 @@ pub struct Config {
     pub roots: Vec<PathBuf>,
     pub leader: String,
     pub scrollback: usize,
+    pub shell: Option<Vec<String>>,
     pub theme: Theme,
     pub font: Font,
     pub ui_font: Option<String>,
@@ -355,6 +358,7 @@ impl Default for Config {
             roots: Settings::default().roots.into_iter().map(expand).collect(),
             leader: Settings::default().leader,
             scrollback: Settings::default().scrollback,
+            shell: None,
             theme: Theme::default(),
             font: Font::default(),
             ui_font: None,
@@ -433,6 +437,7 @@ impl Config {
             roots,
             leader,
             scrollback,
+            shell,
             theme,
             font: Fonts { mono },
             ui_font,
@@ -453,6 +458,9 @@ impl Config {
             addresses,
             tailnet_users,
         } = toml::from_str(text)?;
+        if shell.as_ref().is_some_and(|args| args.first().is_none_or(|program| program.trim().is_empty())) {
+            return Err(toml::de::Error::custom("shell must name a program"));
+        }
         let mut unique = Vec::new();
         for root in roots.into_iter().map(expand) {
             if !unique.contains(&root) {
@@ -464,6 +472,7 @@ impl Config {
             roots: unique,
             leader,
             scrollback,
+            shell,
             theme,
             font: Font { family: mono.family, faces: mono.files },
             ui_font: family(ui_font),
@@ -602,7 +611,7 @@ pub fn write_project_locations(path: &Path, locations: &[String]) -> Result<Vec<
     for location in locations {
         let root = expand(Path::new(location).components().collect());
         if !saved.contains(&root) && !root.is_absolute() {
-            return Err(format!("{location} is not a full path. Start it with / or ~.").into());
+            return Err(format!("{location} is not a full path. Use an absolute path or ~.").into());
         }
         if !saved.contains(&root) && !root.is_dir() {
             return Err(format!("{location} is not a folder on this Host.").into());
@@ -986,16 +995,16 @@ fn family(name: Option<String>) -> Option<String> {
 
 pub fn expand(path: PathBuf) -> PathBuf {
     match path.strip_prefix("~") {
-        Ok(rest) => crate::home().join(rest),
-        Err(_) => path,
+        Ok(rest) => crate::paths::native(crate::home().join(rest)),
+        Err(_) => crate::paths::native(path),
     }
 }
 
 pub fn abbreviate(path: &Path) -> PathBuf {
     match path.strip_prefix(crate::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
-        Ok(rest) => Path::new("~").join(rest),
-        Err(_) => path.to_owned(),
+        Ok(rest) => crate::paths::native(Path::new("~").join(rest)),
+        Err(_) => crate::paths::native(path.to_owned()),
     }
 }
 
@@ -1103,14 +1112,17 @@ mod tests {
         let path = dir.path().join("config.toml");
         let [gone, code, absent] = ["gone", "code", "absent"].map(|name| dir.path().join(name).display().to_string());
         fs::create_dir(&code).unwrap();
-        fs::write(&path, format!("# Mine\nroots = [{gone:?}, \"{gone}/\"]\n[editor]\nkeymap = 'vim'\n")).unwrap();
+        let with_separator = format!("{gone}/");
+        fs::write(&path, format!("# Mine\nroots = [{gone:?}, {with_separator:?}]\n[editor]\nkeymap = 'vim'\n")).unwrap();
         assert_eq!(Config::load(&path).unwrap().roots, [PathBuf::from(&gone)]);
         let refusal = write_project_locations(&path, &[gone.clone(), absent.clone()]).unwrap_err();
         assert_eq!(refusal.to_string(), format!("{absent} is not a folder on this Host."));
         let saved = write_project_locations(&path, &[gone.clone(), format!("{code}/"), code.clone()]).unwrap();
         let [gone, code] = [gone, code].map(|path| abbreviate(Path::new(&path)).display().to_string());
         assert_eq!(saved, [ProjectLocation { path: gone.clone(), found: false }, ProjectLocation { path: code.clone(), found: true }]);
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Mine\nroots = [{gone:?}, {code:?}]\n[editor]\nkeymap = 'vim'\n"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Mine\nroots = [") && text.ends_with("]\n[editor]\nkeymap = 'vim'\n"));
+        assert_eq!(Config::parse(&text).unwrap().roots, [gone, code].map(|path| expand(path.into())));
     }
 
     #[test]

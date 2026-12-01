@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{
     collections::HashMap,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -44,10 +44,10 @@ struct Loop {
 
 impl Loop {
     async fn new(prefix: &str) -> Self {
-        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), vec![("PATH", path.into())]).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+
+        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), Vec::new()).await;
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
             git(&repo, &["config", key, value]);
@@ -118,7 +118,7 @@ impl Loop {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     async fn start(&mut self, ticket: u32, rig: &str) {

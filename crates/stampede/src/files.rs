@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     fs, io,
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -14,20 +13,13 @@ use axum::{
 };
 use futures_util::StreamExt;
 use ignore::WalkBuilder;
-#[cfg(target_os = "linux")]
-use nix::{fcntl::{OFlag, openat}, sys::stat::Mode};
-use nix::{
-    errno::Errno,
-    fcntl::{AT_FDCWD, AtFlags},
-    unistd::linkat,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
-use crate::{AppState, config};
+use crate::{AppState, config, paths};
 
 pub type Failure = (StatusCode, String);
 
@@ -170,7 +162,7 @@ pub async fn write(
                 if root.join(&save.path).is_symlink() {
                     return Err((StatusCode::FORBIDDEN, "Cannot recreate a dangling symlink".to_owned()));
                 }
-                let relative = Path::new(&save.path);
+                let relative = paths::from_wire(&save.path);
                 let parent = relative.parent().unwrap_or(Path::new(""));
                 resolve(&root, &parent.to_string_lossy())?.join(relative.file_name().ok_or_else(|| {
                     (StatusCode::BAD_REQUEST, "No file name".to_owned())
@@ -202,11 +194,18 @@ pub async fn create(
     let root = root(&state, &id)?;
     blocking(move || {
         let path = new_path(&root, &create.path)?;
-        if create.dir {
-            fs::create_dir(path).map_err(failure)?;
+        let result = if create.dir {
+            fs::create_dir(&path)
         } else {
-            fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(failure)?;
-        }
+            fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop)
+        };
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(&path).is_ok() {
+                failure(io::Error::from(io::ErrorKind::AlreadyExists))
+            } else {
+                failure(error)
+            }
+        })?;
         Ok(StatusCode::CREATED.into_response())
     })
     .await
@@ -223,34 +222,15 @@ pub async fn upload(
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected application/octet-stream".to_owned()));
     }
     let root = root(&state, &id)?;
-    let (path, dir, file, temporary) = tokio::task::spawn_blocking(move || {
+    let (path, file, staged) = tokio::task::spawn_blocking(move || {
         let path = new_path(&root, &query.path)?;
         match fs::symlink_metadata(&path) {
             Ok(_) => return Err((StatusCode::CONFLICT, "A file or directory with that name already exists.".to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
             Err(error) => return Err(failure(error)),
         }
-        let parent = path.parent().unwrap();
-        let dir = fs::File::open(parent).map_err(failure)?;
-        // Stages an unnamed file so the watcher, tree, and Git never see a partial upload.
-        #[cfg(target_os = "linux")]
-        let unnamed = openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666));
-        #[cfg(not(target_os = "linux"))]
-        let unnamed: nix::Result<std::os::fd::OwnedFd> = Err(Errno::EOPNOTSUPP);
-        let (file, temporary) = match unnamed {
-            Ok(fd) => (fs::File::from(fd), None),
-            Err(Errno::EOPNOTSUPP | Errno::EISDIR) => {
-                let (file, temporary) = tempfile::Builder::new()
-                    .prefix(".stampede-upload-")
-                    .permissions(fs::Permissions::from_mode(0o666))
-                    .tempfile_in(parent)
-                    .map_err(failure)?
-                    .into_parts();
-                (file, Some(temporary))
-            }
-            Err(error) => return Err(failure(error.into())),
-        };
-        Ok((path, dir, file, temporary))
+        let (file, staged) = stage_upload(path.parent().unwrap()).map_err(failure)?;
+        Ok((path, file, staged))
     }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
     let mut file = tokio::fs::File::from_std(file);
     let mut stream = body.into_data_stream();
@@ -261,13 +241,59 @@ pub async fn upload(
     file.flush().await.map_err(failure)?;
     let file = file.into_std().await;
     blocking(move || {
-        match temporary {
-            None => linkat(AT_FDCWD, format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(), &dir, path.file_name().unwrap(), AtFlags::AT_SYMLINK_FOLLOW)
-                .map_err(|error| failure(error.into()))?,
-            Some(temporary) => temporary.persist_noclobber(path).map_err(|error| failure(error.error))?,
-        }
+        publish_upload(staged, file, &path).map_err(failure)?;
         Ok(StatusCode::CREATED.into_response())
     }).await
+}
+
+enum StagedUpload {
+    #[cfg(target_os = "linux")]
+    Unnamed(fs::File),
+    Named(tempfile::TempPath),
+}
+
+#[cfg(target_os = "linux")]
+fn stage_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    use nix::{errno::Errno, fcntl::{OFlag, openat}, sys::stat::Mode};
+    let dir = fs::File::open(parent)?;
+    // Stage an unnamed file so the watcher, tree, and Git never see a partial upload.
+    match openat(&dir, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o666)) {
+        Ok(fd) => Ok((fs::File::from(fd), StagedUpload::Unnamed(dir))),
+        Err(Errno::EOPNOTSUPP | Errno::EISDIR) => stage_named_upload(parent),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stage_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    let _dir = fs::File::open(parent)?;
+    stage_named_upload(parent)
+}
+
+#[cfg(unix)]
+fn stage_named_upload(parent: &Path) -> io::Result<(fs::File, StagedUpload)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, temporary) = tempfile::Builder::new()
+        .prefix(".stampede-upload-")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(parent)?
+        .into_parts();
+    Ok((file, StagedUpload::Named(temporary)))
+}
+
+#[cfg(unix)]
+fn publish_upload(staged: StagedUpload, file: fs::File, path: &Path) -> io::Result<()> {
+    let result = match staged {
+        #[cfg(target_os = "linux")]
+        StagedUpload::Unnamed(dir) => {
+            use nix::{fcntl::{AT_FDCWD, AtFlags}, unistd::linkat};
+            use std::os::fd::AsRawFd;
+            linkat(AT_FDCWD, format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(), &dir, path.file_name().unwrap(), AtFlags::AT_SYMLINK_FOLLOW).map_err(io::Error::from)
+        }
+        StagedUpload::Named(temporary) => temporary.persist_noclobber(path).map_err(|error| error.error),
+    };
+    drop(file);
+    result
 }
 
 pub async fn download(
@@ -302,7 +328,7 @@ pub async fn delete(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&query.path);
+        let relative = paths::from_wire(&query.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
             return Err((StatusCode::FORBIDDEN, "Path is outside the Project".to_owned()));
         }
@@ -311,11 +337,7 @@ pub async fn delete(
         })?;
         let parent = relative.parent().unwrap_or(Path::new(""));
         let path = resolve(&root, &parent.to_string_lossy())?.join(name);
-        if fs::symlink_metadata(&path).map_err(failure)?.is_dir() {
-            fs::remove_dir_all(path).map_err(failure)?;
-        } else {
-            fs::remove_file(path).map_err(failure)?;
-        }
+        remove_entry(&path).map_err(failure)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
@@ -328,7 +350,7 @@ pub async fn copy(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&copy.path);
+        let relative = paths::from_wire(&copy.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
         }
@@ -337,7 +359,10 @@ pub async fn copy(
         let source = resolve(&root, &parent.to_string_lossy())?.join(name);
         let metadata = fs::symlink_metadata(&source).map_err(failure)?;
         let destination = resolve(&root, &copy.destination)?;
-        if metadata.is_dir() && destination.starts_with(&source) {
+        if !destination.is_dir() {
+            return Err((StatusCode::BAD_REQUEST, "Copy destination must be a directory".to_owned()));
+        }
+        if metadata.is_dir() && destination.starts_with(paths::canonicalize(&source).map_err(failure)?) {
             return Err((StatusCode::BAD_REQUEST, "Cannot copy a directory into itself".to_owned()));
         }
         let name = name.to_string_lossy();
@@ -356,11 +381,7 @@ pub async fn copy(
                 _ => format!("{stem} copy {number}{extension}"),
             };
             match copy_entry(&source, &destination.join(&name)) {
-                Ok(()) => return Ok((StatusCode::CREATED, Json(json!({ "path": if copy.destination.is_empty() {
-                    name
-                } else {
-                    format!("{}/{name}", copy.destination)
-                } }))).into_response()),
+                Ok(()) => return Ok((StatusCode::CREATED, Json(json!({ "path": paths::wire(&paths::from_wire(&copy.destination).join(&name)) }))).into_response()),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(failure(error)),
             }
@@ -377,18 +398,18 @@ pub async fn rename(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&rename.path);
+        let relative = paths::from_wire(&rename.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
         }
         let name = relative.file_name().ok_or_else(|| (StatusCode::BAD_REQUEST, "No name".to_owned()))?;
-        if matches!(rename.name.as_str(), "" | "." | "..") || rename.name.contains('/') {
+        if !matches!(Path::new(&rename.name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]) || rename.name.contains('/') || (cfg!(windows) && rename.name.contains('\\')) {
             return Err((StatusCode::BAD_REQUEST, "Invalid name".to_owned()));
         }
         let parent = relative.parent().unwrap_or(Path::new(""));
         let dir = resolve(&root, &parent.to_string_lossy())?;
         rename_new(&dir.join(name), &dir.join(&rename.name)).map_err(failure)?;
-        Ok(Json(json!({ "path": parent.join(&rename.name) })).into_response())
+        Ok(Json(json!({ "path": paths::wire(&parent.join(&rename.name)) })).into_response())
     })
     .await
 }
@@ -396,7 +417,8 @@ pub async fn rename(
 /// Renames `from` to `to`, failing rather than replacing an existing `to`.
 #[cfg(target_os = "linux")]
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    Ok(nix::fcntl::renameat2(AT_FDCWD, from, AT_FDCWD, to, nix::fcntl::RenameFlags::RENAME_NOREPLACE)?)
+    use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+    Ok(renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE)?)
 }
 
 #[cfg(target_os = "macos")]
@@ -409,10 +431,44 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(unix)]
+fn copy_symlink(source: &Path, destination: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(source)?, destination)
+}
+
+#[cfg(unix)]
+pub(crate) fn create_private_file(path: &Path, exclusive: bool) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).mode(0o600);
+    if exclusive { options.create_new(true); } else { options.create(true).truncate(true); }
+    options.open(path)
+}
+
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{stage_upload, publish_upload, rename_new, copy_symlink};
+#[cfg(windows)]
+pub(crate) use windows::create_private_file;
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if metadata.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    if metadata.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+}
+
 fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_symlink() {
-        return std::os::unix::fs::symlink(fs::read_link(source)?, destination);
+        return copy_symlink(source, destination);
     }
     if metadata.is_dir() {
         fs::create_dir(destination)?;
@@ -434,6 +490,7 @@ fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let mut source = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
     let result = io::copy(&mut source, &mut output).and_then(|_| output.set_permissions(metadata.permissions()));
+    drop(output);
     if result.is_err() {
         let _ = fs::remove_file(destination);
     }
@@ -493,10 +550,11 @@ async fn blocking(
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     let outside = || (StatusCode::FORBIDDEN, format!("{rel} is outside the Project"));
     let relative = |component| matches!(component, Component::Normal(_) | Component::CurDir);
-    if !Path::new(rel).components().all(relative) {
+    let rel_path = paths::from_wire(rel);
+    if !rel_path.components().all(relative) {
         return Err(outside());
     }
-    let path = root.join(rel).canonicalize().map_err(failure)?;
+    let path = paths::canonicalize(root.join(rel_path)).map_err(failure)?;
     if !path.starts_with(root) {
         return Err(outside());
     }
@@ -504,7 +562,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
 }
 
 fn new_path(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
-    let relative = Path::new(rel);
+    let relative = paths::from_wire(rel);
     if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
         return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
     }
@@ -530,7 +588,7 @@ fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> 
             continue;
         }
         let Ok(name) = entry.file_name().into_string() else { continue };
-        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let path = paths::wire(&paths::from_wire(rel).join(&name)).unwrap();
         entries.push(Entry { dir: entry.path().is_dir(), name, path, ignored });
     }
     entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
@@ -544,7 +602,7 @@ fn walk(root: &Path) -> Vec<String> {
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()))
-        .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_str()?.to_owned()))
+        .filter_map(|entry| paths::wire(entry.path().strip_prefix(root).ok()?))
         .collect();
     paths.sort_unstable();
     paths

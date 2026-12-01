@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import type { ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { Locator, WebSocketRoute } from '@playwright/test';
@@ -411,7 +412,7 @@ test('/create-epic sends two turns while showing one user command', async ({ pag
 	await panel.getByRole('button', { name: 'Send' }).click();
 
 	await expect(panel.locator('.user')).toHaveText('/create-epic go');
-	const data = `${root}/data`;
+	const data = join(root!, 'data');
 	const sent = () =>
 		readFileSync(`${root}/claude/fake-received.jsonl`, 'utf8')
 			.split('\n')
@@ -488,7 +489,7 @@ test('a file link in a Chat previews on hover and opens the file at its line', a
 	await newTab(page, 'Fake Claude');
 	await expectSelected(await pinned(page.getByRole('tab', { name: /^Fake Claude/ })));
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	await panel.getByRole('textbox', { name: 'Composer' }).fill(`See [row 240](${root}/src/rows.txt:240)`);
+	await panel.getByRole('textbox', { name: 'Composer' }).fill(`See [row 240](${join(root, 'src', 'rows.txt').replaceAll('\\', '/')}:240)`);
 	await panel.getByRole('button', { name: 'Send' }).click();
 	const link = panel.getByRole('region', { name: 'User message 1' }).getByRole('link', { name: 'row 240' });
 	await expect(link.locator('svg')).toBeVisible();
@@ -629,13 +630,13 @@ test('Rigs launch Chats from New Tab, the Palette, and shortcuts on every device
 test('past sessions of both Agents are listed newest first, searchable, and open as a Dormant Chat', async ({ page }, { project }) => {
 	const name = `sessions-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT;
-	const path = `${root}/projects/${name}`;
+	const path = join(root!, 'projects', name);
 	mkdirSync(path, { recursive: true });
 	const sessions = `${root}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 	mkdirSync(sessions, { recursive: true });
 	const session = '9afa077a-3173-4e49-9197-7ed54344b24e';
 	const fixture = new URL(`../../crates/stampede/tests/fixtures/chats/claude-code/sessions/${session}.jsonl`, import.meta.url);
-	writeFileSync(`${sessions}/${session}.jsonl`, readFileSync(fileURLToPath(fixture), 'utf8').replaceAll('/tmp/stampede-chat', path));
+	writeFileSync(`${sessions}/${session}.jsonl`, readFileSync(fileURLToPath(fixture), 'utf8').replaceAll('/tmp/stampede-chat', JSON.stringify(path).slice(1, -1)));
 	appendFileSync(`${sessions}/${session}.jsonl`, `\n${JSON.stringify({ type: 'custom-title', customTitle: 'Palette study' })}\n`);
 	utimesSync(`${sessions}/${session}.jsonl`, new Date(), new Date());
 	await openProject(page, name);
@@ -712,7 +713,7 @@ async function finishElsewhere(name: string) {
 	socket.send(JSON.stringify({ type: 'hello', deviceId: crypto.randomUUID() }));
 	socket.send(JSON.stringify({ type: 'projects.list' }));
 	const { projects } = await next('projects.changed');
-	const projectId = projects.find((project) => project.path.endsWith(`/${name}`))!.id;
+	const projectId = projects.find((project) => project.path.split(/[/\\]/).at(-1) === name)!.id;
 	socket.send(JSON.stringify({ type: 'chat.create', projectId, rig: 'Fake Claude' }));
 	const { chat } = await next('chat.created');
 	socket.send(JSON.stringify({ type: 'chat.send', chatId: chat.id, text: 'Greet the reader' }));
@@ -751,6 +752,7 @@ test('a Chat pins todos and counts its completed subagent in the Tray', async ({
 	await expect(subagents.getByRole('button')).toHaveAccessibleName('Subagents: 1 done');
 	const chatId = (await tab.getAttribute('data-tab')) ?? (await tab.getAttribute('data-current-tab'))!;
 	await newTab(page, 'Terminal');
+	await expectShown(page, chatId, false);
 	await expect(picker).toHaveCount(0);
 	await showTab(page, chatId);
 	await expect(picker).toHaveCount(0);

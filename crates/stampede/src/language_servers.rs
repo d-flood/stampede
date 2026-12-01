@@ -284,6 +284,7 @@ impl LanguageServers {
         pins: &BTreeMap<String, String>,
         root: &Path,
     ) -> Result<(Child, Option<Value>), String> {
+        if cfg!(windows) { return Err("Language servers are not available on this Host".to_owned()); }
         let install = |name| detached(Arc::clone(self).install(name, pins.get(name).cloned()));
         let mut options = None;
         let (program, args): (_, Vec<OsString>) = match language {
@@ -419,7 +420,7 @@ impl LanguageServers {
                 let output = Command::new(node.join("bin/node"))
                     .arg(node.join("lib/node_modules/npm/bin/npm-cli.js"))
                     .args(["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier"])
-                    .args(["--userconfig", "/dev/null", "--cache"])
+                    .args(["--userconfig", crate::dirs::null_device(), "--cache"])
                     .arg(self.cache.as_ref().map_or_else(|| scratch.clone(), |cache| cache.join("npm")))
                     .current_dir(&tmp)
                     .env_remove("PATH")
@@ -435,7 +436,7 @@ impl LanguageServers {
             let output = Command::new(node.join("bin/node"))
                 .arg(node.join("lib/node_modules/npm/bin/npm-cli.js"))
                 .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier"])
-                .args(["--userconfig", "/dev/null", "--cache"])
+                .args(["--userconfig", crate::dirs::null_device(), "--cache"])
                 .arg(self.cache.as_ref().map_or_else(|| scratch.clone(), |cache| cache.join("npm")))
                 .current_dir(&tmp)
                 .env_remove("PATH")

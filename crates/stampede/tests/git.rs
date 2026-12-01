@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{fs, path::Path, process::Command, time::Duration};
 
-use common::{Server, control, next_control};
+use common::{Server, control, git, next_control};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -85,21 +85,21 @@ async fn changes_are_staged_unstaged_discarded_committed_and_undone() {
     git(&repo, &["commit", "-qm", "Initial commit"]);
     fs::write(repo.join("kept.txt"), "edited\n").unwrap();
     fs::create_dir(repo.join("dir")).unwrap();
-    fs::write(repo.join("dir/new*.txt"), "new\n").unwrap();
-    fs::write(repo.join("dir/newer.txt"), "newer\n").unwrap();
+    fs::write(repo.join("dir/new[er].txt"), "new\n").unwrap();
+    fs::write(repo.join("dir/newe.txt"), "newer\n").unwrap();
     let id = open(server.port, &repo).await;
     let url = format!("/api/projects/{id}/git");
     let status = || get(server.port, &url);
 
-    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/stage"), json!({ "paths": ["dir/new*.txt"] })).await, (204, String::new()));
+    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/stage"), json!({ "paths": ["dir/new[er].txt"] })).await, (204, String::new()));
     let staged = status().await;
-    assert_eq!(staged["staged"], json!([{ "path": "dir/new*.txt", "kind": "added" }]));
-    assert_eq!(staged["unstaged"], json!([{ "path": "dir/newer.txt", "kind": "untracked" }, { "path": "kept.txt", "kind": "modified" }]));
+    assert_eq!(staged["staged"], json!([{ "path": "dir/new[er].txt", "kind": "added" }]));
+    assert_eq!(staged["unstaged"], json!([{ "path": "dir/newe.txt", "kind": "untracked" }, { "path": "kept.txt", "kind": "modified" }]));
 
-    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/discard"), json!({ "paths": ["kept.txt", "dir/newer.txt"] })).await.0, 204);
+    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/discard"), json!({ "paths": ["kept.txt", "dir/newe.txt"] })).await.0, 204);
     assert_eq!(fs::read_to_string(repo.join("kept.txt")).unwrap(), "kept\n");
-    assert!(!repo.join("dir/newer.txt").exists());
-    assert!(repo.join("dir/new*.txt").exists());
+    assert!(!repo.join("dir/newe.txt").exists());
+    assert!(repo.join("dir/new[er].txt").exists());
 
     let commit = format!("/api/projects/{id}/git/commit");
     assert_eq!(post(server.port, &commit, json!({ "message": "  " })).await.0, 400);
@@ -110,10 +110,10 @@ async fn changes_are_staged_unstaged_discarded_committed_and_undone() {
 
     assert_eq!(post(server.port, &format!("/api/projects/{id}/git/undo"), json!(null)).await, (200, json!("Add new\n\nWith a body").to_string()));
     assert_eq!(log_message(&repo, "HEAD"), "Initial commit");
-    assert_eq!(status().await["staged"], json!([{ "path": "dir/new*.txt", "kind": "added" }]));
+    assert_eq!(status().await["staged"], json!([{ "path": "dir/new[er].txt", "kind": "added" }]));
 
-    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/unstage"), json!({ "paths": ["dir/new*.txt"] })).await.0, 204);
-    assert_eq!(status().await["unstaged"], json!([{ "path": "dir/new*.txt", "kind": "untracked" }]));
+    assert_eq!(post(server.port, &format!("/api/projects/{id}/git/unstage"), json!({ "paths": ["dir/new[er].txt"] })).await.0, 204);
+    assert_eq!(status().await["unstaged"], json!([{ "path": "dir/new[er].txt", "kind": "untracked" }]));
     assert_eq!(post(server.port, &format!("/api/projects/{id}/git/discard"), json!({ "paths": ["../outside"] })).await.0, 403);
 }
 
@@ -124,6 +124,7 @@ async fn a_failing_hook_reports_what_it_printed() {
     fs::write(repo.join("file.txt"), "file\n").unwrap();
     git(&repo, &["add", "."]);
     fs::write(repo.join(".git/hooks/pre-commit"), "#!/bin/sh\necho 'lint: trailing whitespace in file.txt'\nexit 1\n").unwrap();
+    #[cfg(unix)]
     Command::new("chmod").arg("+x").arg(repo.join(".git/hooks/pre-commit")).status().unwrap();
     let id = open(server.port, &repo).await;
     let (status, body) = post(server.port, &format!("/api/projects/{id}/git/commit"), json!({ "message": "Add file" })).await;
@@ -547,7 +548,7 @@ name = "Antigravity"
 agent = "antigravity"
 model = "gemini-4-hydrogen"
 effort = "low"
-env = {{ STAMPEDE_FAKE_RECEIVED = "{}" }}
+env = {{ STAMPEDE_FAKE_RECEIVED = {} }}
 
 [[rig]]
 name = "Coder"
@@ -557,10 +558,9 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "simple-turn" }}
 [[rig]]
 name = "Writer"
 agent = "claude-code"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_RECEIVED = "{}" }}
-"#, agy_log.display(), fixture.display(), log.display());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), std::env::var("PATH").unwrap());
-    let server = Server::with_env("git-draft", &config, vec![("PATH", path.into())]).await;
+env = {{ STAMPEDE_FAKE_FIXTURE = {}, STAMPEDE_FAKE_RECEIVED = {} }}
+"#, json!(agy_log), json!(fixture), json!(log));
+    let server = Server::with_config("git-draft", &config).await;
     let repo = repository(&server, "draft");
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "Earlier subject"]);
     fs::write(repo.join("feature.txt"), "a distinctive line\n").unwrap();
@@ -775,18 +775,6 @@ async fn send(request: reqwest::RequestBuilder, body: Value) -> (u16, String) {
     let request = if body.is_null() { request } else { request.header("Content-Type", "application/json").body(body.to_string()) };
     let response = request.send().await.unwrap();
     (response.status().as_u16(), response.text().await.unwrap())
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"])
-        .arg(repo)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
 }
 
 async fn open(port: u16, dir: &Path) -> String {

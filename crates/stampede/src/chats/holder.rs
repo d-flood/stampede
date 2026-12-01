@@ -4,26 +4,17 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    os::unix::{
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Sender},
     thread,
-    time::Instant,
 };
 
 use futures_util::StreamExt;
-use nix::{
-    sys::signal::Signal,
-    unistd::{ForkResult, Pid, fork, setsid},
-};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 use super::{CLOSING, protocol::{self, Hello, Message}};
+use crate::{ipc::{self, BlockingListener, BlockingStream, OwnedReadHalf, OwnedWriteHalf}, processes::{self, DescendantKind, DescendantShutdown}};
 
 pub type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
@@ -49,46 +40,44 @@ struct Socket(PathBuf);
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = ipc::remove(&self.0);
     }
 }
 
 pub fn hold_chat(args: HoldChatArgs) -> Result<(), Box<dyn Error>> {
+    processes::detach(processes::Detach::Background, args, prepare, |(listener, _socket, args)| {
+        let _leases = crate::storage::inherited_leases()?;
+        run(listener, &args.cwd, &args.command, &args.data_dir.join("chats").join(format!("{}.json", args.id)))?;
+        Ok(0)
+    }).map(drop)
+}
+
+fn prepare(args: HoldChatArgs) -> Result<(BlockingListener, Socket, HoldChatArgs), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("chats"))?;
     let path = socket_path(&args.data_dir, &args.id);
-    let address = crate::unix::path(&path)?;
-    let listener = UnixListener::bind(&address)?;
-    let _socket = Socket(path);
-    // SAFETY: no other threads exist yet.
-    if let ForkResult::Parent { .. } = unsafe { fork() }? {
-        // The detached child owns the socket now, so skip its Drop.
-        std::process::exit(0);
-    }
-    setsid()?;
-    let _leases = crate::storage::inherited_leases()?;
-    run(listener, &args.cwd, &args.command, &args.data_dir.join("chats").join(format!("{}.json", args.id)))
+    let listener = BlockingListener::bind(&path)?;
+    Ok((listener, Socket(path), args))
 }
 
 enum Event {
     Line(Vec<u8>),
     Exited,
-    Connected(UnixStream),
+    Connected(BlockingStream),
     Received(Message),
     Closed(u64),
     Tick,
 }
 
-fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
-    crate::holder::adopt_orphans();
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
+fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
+    processes::adopt_orphans();
+    let mut agent_command = Command::new(crate::programs::resolve(&command[0], None));
+    agent_command.args(&command[1..])
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    let agent = Pid::from_raw(child.id() as i32);
+        .stderr(Stdio::null());
+    let (mut child, mut closing) = processes::spawn_agent(&mut agent_command)?;
+    let agent = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
 
@@ -117,6 +106,7 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
         }
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
+    let mut input = Some(input);
     thread::spawn(move || {
         for mut line in pending {
             line.push(b'\n');
@@ -129,12 +119,7 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
     let mut buffer = Vec::new();
-    let mut deadline = None;
     let mut exited = false;
-    let close = |deadline: &mut Option<Instant>| {
-        crate::holder::signal_descendants(Some(Signal::SIGTERM));
-        deadline.get_or_insert(Instant::now() + CLOSING);
-    };
     for event in received {
         match event {
             Event::Line(line) => {
@@ -144,16 +129,14 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
                 }
                 buffer.push(frame);
             }
-            Event::Exited if deadline.is_none() || !crate::holder::signal_descendants(None) => break,
+            Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
             Event::Tick => {
-                crate::holder::reap(Some(agent));
-                if deadline.is_none() && (!record.exists() || !crate::holder::test_owner_alive()) {
-                    close(&mut deadline);
+                processes::reap(Some(agent));
+                if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
+                    close(&mut closing, &mut input);
                 }
-                if let Some(deadline) = deadline
-                    && !crate::holder::signal_descendants((Instant::now() >= deadline).then_some(Signal::SIGKILL))
-                    && exited
+                if closing.closing() && !closing.remaining() && exited
                 {
                     break;
                 }
@@ -166,10 +149,10 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
             }
             Event::Received(Message::Input(line)) => {
                 buffer.push(protocol::encode(&Message::Input(line.clone())));
-                let _ = input.send(line);
+                if let Some(input) = &input { let _ = input.send(line); }
             }
             Event::Received(Message::Forget) => buffer.clear(),
-            Event::Received(Message::Hangup) => close(&mut deadline),
+            Event::Received(Message::Hangup) => close(&mut closing, &mut input),
             Event::Received(_) => {}
             Event::Closed(id) => {
                 conns.remove(&id);
@@ -179,7 +162,13 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
     Ok(())
 }
 
-fn accept(id: u64, stream: UnixStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
+fn close(closing: &mut DescendantShutdown, input: &mut Option<Sender<Vec<u8>>>) {
+    closing.begin(DescendantKind::Agent, CLOSING);
+    // Windows has no signal to ask a process to exit, so closing its input asks Claude Code instead.
+    if cfg!(windows) { input.take(); }
+}
+
+fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
@@ -243,8 +232,7 @@ pub async fn spawn<'a>(
 
 /// Connects to a Chat holder, returning how many buffered frames it replays before streaming live.
 pub async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHalf, usize)> {
-    let address = crate::unix::path(&socket_path(data_dir, id))?;
-    let socket = tokio::net::UnixStream::connect(&address).await?;
+    let socket = ipc::connect(&socket_path(data_dir, id)).await?;
     let (reader, writer) = socket.into_split();
     let codec = LengthDelimitedCodec::builder().max_frame_length(crate::protocol::MAX_FRAME).new_codec();
     let mut frames = FramedRead::new(reader, codec);

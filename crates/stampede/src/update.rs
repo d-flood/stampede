@@ -1,34 +1,22 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     env,
     ffi::OsString,
     fmt::Display,
     fs,
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use nix::{
-    fcntl::{Flock, FlockArg},
-    sys::{
-        signal::{Signal, kill},
-        wait::{WaitStatus, waitpid},
-    },
-    unistd::{ForkResult, Pid, fork, setsid},
-};
 use serde_json::Value;
-use tokio::{
-    process::Command,
-    time::{Instant, sleep, timeout},
-};
+use tokio::time::{Instant, sleep};
 
 use crate::{
     chats,
     holder,
     install::{self, Installed},
+    processes::{self, Holder, holders},
     protocol,
     release::{self, Progress, State},
 };
@@ -36,7 +24,6 @@ use crate::{
 const ARCH: &str = std::env::consts::ARCH;
 const OS: &str = std::env::consts::OS;
 const READY: Duration = Duration::from_secs(30);
-const SERVICE_TIMEOUT: Duration = Duration::from_secs(45);
 const ENDING: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
@@ -54,26 +41,20 @@ pub struct UpdateArgs {
 /// Updates the installed service to the newest Release from a session of its own, so that neither the restart nor
 /// ending the Terminal it was typed in ends the Update. Returns the exit code.
 pub fn update(args: UpdateArgs) -> i32 {
-    // SAFETY: no other threads exist yet.
-    match unsafe { fork() } {
+    match processes::detach(processes::Detach::Wait, args, Ok::<_, io::Error>, |args| {
+        let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string());
+        Ok(match runtime.and_then(|runtime| runtime.block_on(run(args))) {
+            Ok(()) => 0,
+            Err(error) => {
+                complain(error);
+                1
+            }
+        })
+    }) {
+        Ok(code) => code,
         Err(error) => {
             complain(error);
             1
-        }
-        Ok(ForkResult::Parent { child }) => match waitpid(child, None) {
-            Ok(WaitStatus::Exited(_, code)) => code,
-            _ => 1,
-        },
-        Ok(ForkResult::Child) => {
-            let _ = setsid();
-            let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string());
-            match runtime.and_then(|runtime| runtime.block_on(run(args))) {
-                Ok(()) => 0,
-                Err(error) => {
-                    complain(error);
-                    1
-                }
-            }
         }
     }
 }
@@ -139,17 +120,18 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
         return Err(unaccepted(&recorder, args.to.is_some()));
     }
     recorder.set(State::Swapping, None);
-    let mut previous = installed.program.clone().into_os_string();
-    previous.push(".previous");
-    let previous = PathBuf::from(previous);
-    if let Err(error) = swap(&installed.program, &previous, &program) {
+    let replacement = install::swap(&installed, &available.version, &program).map_err(|error| {
         let failure = format!("cannot replace {}: {error}", installed.program.display());
         recorder.set(State::Refused, Some(&failure));
-        return Err(failure);
-    }
+        failure
+    })?;
     recorder.set(State::Restarting, None);
     let before: HashSet<Holder> = self::holders(&installed.data_dir).into_iter().collect();
-    match restart(&unit, &installed, &available.version, ends_terminals).await {
+    let restarted = async {
+        install::restart_update(&unit, &installed, &replacement, ends_terminals.then_some(|| end(&installed.data_dir, &self::holders(&installed.data_dir)))).await?;
+        answers(installed.port, &available.version).await
+    }.await;
+    match restarted {
         Ok(()) => {
             let _ = fs::remove_file(&recorder.path);
             say(format_args!("Stampede {} is running.", available.version));
@@ -157,7 +139,7 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
         }
         Err(failure) => {
             complain(format_args!("{failure}; restoring Stampede {running}"));
-            let restored = restore(&unit, &installed, &previous, &before, &running, &recorder, &failure).await;
+            let restored = restore(&unit, &installed, &replacement, &before, &running, &recorder, &failure).await;
             restored.map_err(|error| format!("{failure}, and restoring Stampede {running} failed: {error}"))?;
             Err(format!("{failure}; Stampede {running} is restored"))
         }
@@ -191,13 +173,14 @@ impl Recorder {
     }
 }
 
-fn lock(program: &Path) -> Result<Flock<fs::File>, String> {
-    let path = program.with_file_name("rebuild.lock");
-    let file = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| "another update or ./rebuild is running".to_owned())
+fn lock(program: &Path) -> Result<fs::File, String> {
+    let path = install::update_lock(program);
+    let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    file.try_lock().map_err(|_| "another update or ./rebuild is running".to_owned())?;
+    Ok(file)
 }
 
-async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, String> {
+async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<install::UpdateFiles, String> {
     recorder.set(State::Downloading, None);
     let sha256 = sha256.ok_or_else(|| format!("release.json lists no archive for {ARCH} {OS}"))?;
     let (root, client) = (release::root()?, release::downloader()?);
@@ -206,60 +189,9 @@ async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, 
     let archive = release::fetch(&client, &root, &path).await?;
     let signature = release::fetch(&client, &root, &format!("{path}.minisig")).await?;
     recorder.set(State::Verifying, None);
-    release::program_in(&name, &archive, &signature, sha256)
+    install::update_files(&name, &archive, &signature, sha256)
 }
 
-fn swap(program: &Path, previous: &Path, new: &[u8]) -> io::Result<()> {
-    let staged = |path: &Path| {
-        let mut staged = path.as_os_str().to_owned();
-        staged.push(".new");
-        PathBuf::from(staged)
-    };
-    let (kept, replacement) = (staged(previous), staged(program));
-    let swapped = (|| {
-        fs::copy(program, &kept)?;
-        fs::rename(&kept, previous)?;
-        fs::write(&replacement, new)?;
-        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o755))?;
-        fs::rename(&replacement, program)
-    })();
-    if swapped.is_err() {
-        let _ = fs::remove_file(kept);
-        let _ = fs::remove_file(replacement);
-    }
-    swapped
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
-    if ends_terminals {
-        systemctl(&["stop", unit]).await?;
-        end(&installed.data_dir, &holders(&installed.data_dir));
-    }
-    systemctl(&["reset-failed", unit]).await?;
-    systemctl(&["restart", unit]).await?;
-    answers(installed.port, version).await
-}
-
-#[cfg(target_os = "macos")]
-async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
-    let service = install::launchd_service(unit);
-    let domain = install::launchd_domain();
-    let plist = install::plist_path(unit);
-    let plist = plist.to_string_lossy();
-    if ends_terminals {
-        bootout(&service).await;
-        end(&installed.data_dir, &holders(&installed.data_dir));
-        bootstrap(&domain, &plist).await?;
-    } else if launchctl_ok(&["print", &service]).await {
-        launchctl(&["kickstart", "-k", &service]).await?;
-    } else {
-        bootstrap(&domain, &plist).await?;
-    }
-    answers(installed.port, version).await
-}
-
-#[cfg(not(target_os = "macos"))]
 async fn restore(
     unit: &str,
     installed: &Installed,
@@ -269,97 +201,13 @@ async fn restore(
     recorder: &Recorder,
     failure: &str,
 ) -> Result<(), String> {
-    let _ = systemctl(&["stop", unit]).await;
+    install::stop_for_restore(unit).await;
     let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
     end(&installed.data_dir, &started);
-    fs::rename(previous, &installed.program).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
+    install::restore_program(unit, installed, previous).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
     recorder.set(State::Restored, Some(failure));
-    systemctl(&["reset-failed", unit]).await?;
-    systemctl(&["start", unit]).await?;
+    install::start_restored(unit).await?;
     answers(installed.port, running).await
-}
-
-#[cfg(target_os = "macos")]
-async fn restore(
-    unit: &str,
-    installed: &Installed,
-    previous: &Path,
-    before: &HashSet<Holder>,
-    running: &str,
-    recorder: &Recorder,
-    failure: &str,
-) -> Result<(), String> {
-    let service = install::launchd_service(unit);
-    let domain = install::launchd_domain();
-    let plist = install::plist_path(unit);
-    let plist = plist.to_string_lossy();
-    bootout(&service).await;
-    let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
-    end(&installed.data_dir, &started);
-    fs::rename(previous, &installed.program).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
-    recorder.set(State::Restored, Some(failure));
-    bootstrap(&domain, &plist).await?;
-    answers(installed.port, running).await
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn systemctl(args: &[&str]) -> Result<(), String> {
-    let command = || format!("systemctl --user {}", args.join(" "));
-    let mut systemctl = Command::new("systemctl");
-    systemctl.arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match timeout(SERVICE_TIMEOUT, systemctl.status()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
-        Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
-        Err(_) => Err(format!("`{}` timed out", command())),
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn launchctl(args: &[&str]) -> Result<(), String> {
-    let command = || format!("launchctl {}", args.join(" "));
-    let mut cmd = Command::new("launchctl");
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match timeout(SERVICE_TIMEOUT, cmd.status()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
-        Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
-        Err(_) => Err(format!("`{}` timed out", command())),
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn launchctl_ok(args: &[&str]) -> bool {
-    let mut cmd = Command::new("launchctl");
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    matches!(timeout(SERVICE_TIMEOUT, cmd.status()).await, Ok(Ok(status)) if status.success())
-}
-
-#[cfg(target_os = "macos")]
-async fn bootout(service: &str) {
-    if !launchctl_ok(&["print", service]).await {
-        return;
-    }
-    let _ = launchctl_ok(&["bootout", service]).await;
-    let deadline = Instant::now() + ENDING;
-    while launchctl_ok(&["print", service]).await && Instant::now() < deadline {
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn bootstrap(domain: &str, plist: &str) -> Result<(), String> {
-    let mut last = None;
-    for attempt in 0..5 {
-        if attempt > 0 {
-            sleep(Duration::from_millis(100)).await;
-        }
-        match launchctl(&["bootstrap", domain, plist]).await {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(last.unwrap())
 }
 
 /// Waits for the service on `port` to report `version`.
@@ -379,35 +227,6 @@ async fn answers(port: u16, version: &str) -> Result<(), String> {
         }
         sleep(Duration::from_millis(250)).await;
     }
-}
-
-/// A Terminal or Chat holder serving the data dir.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Holder {
-    pid: i32,
-    started: String,
-    chat: bool,
-    id: String,
-}
-
-fn holders(data_dir: &Path) -> Vec<Holder> {
-    let data_dir = data_dir.as_os_str().as_bytes();
-    let found = crate::processes::pids().into_iter().filter_map(|pid| {
-        let cmdline = crate::processes::arguments(pid)?;
-        let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
-        let chat = match *args.get(1)? {
-            b"hold" => false,
-            b"hold-chat" => true,
-            _ => return None,
-        };
-        let value = |flag: &[u8]| args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1]);
-        if value(b"--data-dir") != Some(data_dir) {
-            return None;
-        }
-        let id = String::from_utf8(value(b"--id")?.to_vec()).ok()?;
-        Some(Holder { pid: pid as i32, started: crate::processes::started(pid)?, chat, id })
-    });
-    found.collect()
 }
 
 /// The oldest Terminal and Chat holder protocols spoken among `holders`.
@@ -431,8 +250,8 @@ fn spoken(data_dir: &Path, holders: &[Holder]) -> (Option<u16>, Option<u16>) {
     (oldest(false), oldest(true))
 }
 
-fn connect(socket: &Path) -> Option<UnixStream> {
-    let stream = UnixStream::connect(crate::unix::path(socket).ok()?).ok()?;
+fn connect(socket: &Path) -> Option<crate::ipc::BlockingStream> {
+    let stream = crate::ipc::connect_blocking(socket).ok()?;
     stream.set_read_timeout(Some(ENDING)).ok()?;
     Some(stream)
 }
@@ -442,15 +261,7 @@ fn connect(socket: &Path) -> Option<UnixStream> {
 fn end(data_dir: &Path, holders: &[Holder]) {
     let snapshots: Vec<(&Holder, Vec<u8>)> =
         holders.iter().filter(|holder| !holder.chat).filter_map(|holder| Some((holder, snapshot(data_dir, &holder.id)?))).collect();
-    let pids: Vec<i32> = holders.iter().filter(|holder| crate::processes::started(holder.pid as u32).as_ref() == Some(&holder.started)).map(|holder| holder.pid).collect();
-    // Spares this updater, which descends from the holder of a Terminal it was typed in.
-    for pid in descendants(&pids).into_iter().filter(|pid| *pid as u32 != std::process::id()) {
-        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-    }
-    let deadline = std::time::Instant::now() + ENDING;
-    while pids.iter().any(|pid| crate::processes::started(*pid as u32).is_some()) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    processes::end_holders(holders, ENDING);
     for (holder, snapshot) in snapshots {
         let path = holder::scrollback_path(data_dir, &holder.id);
         let staged = path.with_extension("scrollback.tmp");
@@ -458,10 +269,10 @@ fn end(data_dir: &Path, holders: &[Holder]) {
     }
     for holder in holders {
         if holder.chat {
-            let _ = fs::remove_file(chats::holder::socket_path(data_dir, &holder.id));
+            let _ = crate::ipc::remove(&chats::holder::socket_path(data_dir, &holder.id));
             let _ = dormant(&data_dir.join("chats").join(format!("{}.json", holder.id)));
         } else {
-            let _ = fs::remove_file(holder::socket_path(data_dir, &holder.id));
+            let _ = crate::ipc::remove(&holder::socket_path(data_dir, &holder.id));
         }
     }
 }
@@ -484,21 +295,6 @@ fn dormant(record: &Path) -> io::Result<()> {
     staged.push(".tmp");
     fs::write(&staged, serde_json::to_vec(&chat)?)?;
     fs::rename(&staged, record)
-}
-
-/// `pids` and every live process descended from them.
-fn descendants(pids: &[i32]) -> Vec<i32> {
-    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for (pid, parent) in crate::processes::parents() {
-        children.entry(parent as i32).or_default().push(pid as i32);
-    }
-    let mut found = pids.to_vec();
-    let mut index = 0;
-    while let Some(&parent) = found.get(index) {
-        found.extend(children.get(&parent).into_iter().flatten());
-        index += 1;
-    }
-    found
 }
 
 fn say(text: impl Display) {

@@ -1,13 +1,17 @@
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, process::Command};
+#[cfg(unix)]
+use std::{os::unix::fs::PermissionsExt, path::Path};
 
 use tempfile::TempDir;
 
+#[cfg(unix)]
 fn fake(bin: &Path, name: &str, status: u8) {
     let path = bin.join(name);
     fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> \"${{0%/*}}/calls\"\nexit {status}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn install_survives_refused_linger_and_tailscale() {
     let home = TempDir::new().unwrap();
@@ -67,6 +71,7 @@ fn install_survives_refused_linger_and_tailscale() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn uninstall_preserves_data_unless_purged() {
     let home = TempDir::new().unwrap();
@@ -143,4 +148,64 @@ fn uninstall_preserves_data_unless_purged() {
     stampede(&["uninstall", "--purge"]);
     assert!(!legacy.exists());
     assert_eq!(fs::read_to_string(default.join("session")).unwrap(), "data");
+}
+
+#[cfg(windows)]
+#[test]
+fn install_registers_a_login_task_and_uninstall_removes_it() {
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for program in ["schtasks", "tailscale"] {
+        super::common::fake_program(&bin, program);
+    }
+    let data = root.path().join("data & work");
+    let config = root.path().join("custom & config.toml");
+    fs::create_dir(&data).unwrap();
+    fs::write(&config, "").unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let stampede = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_stampede"))
+            .args(args)
+            .env("USERPROFILE", root.path())
+            .env("APPDATA", root.path().join("appdata"))
+            .env("LOCALAPPDATA", root.path().join("local"))
+            .env("STAMPEDE_FAKE_TASK_ROOT", root.path())
+            .env("STAMPEDE_FAKE_TAILSCALE_ROOT", root.path())
+            .env("PATH", &path)
+            .output().unwrap();
+        assert!(output.status.success() || (args == ["status"] && output.status.code() == Some(3)), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 4580)).unwrap();
+    let output = stampede(&["install", "--data-dir", data.to_str().unwrap(), "--config", config.to_str().unwrap()]);
+    assert!(output.contains("Using port ") && !output.contains("Local: http://127.0.0.1:4580"), "{output}");
+    assert!(output.contains("Using HTTPS port 8444 instead of 8443"), "{output}");
+    assert!(output.contains("Tailnet: https://host.example.ts.net:8444"), "{output}");
+    let xml = fs::read_to_string(root.path().join("task.xml")).unwrap();
+    for setting in ["<LogonTrigger>", "<LogonType>InteractiveToken</LogonType>", "<RunLevel>LeastPrivilege</RunLevel>",
+        "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"] {
+        assert!(xml.contains(setting), "{setting} missing: {xml}");
+    }
+    assert!(!xml.contains("PATH="), "{xml}");
+    let marker = xml.split_once("X-Stampede:").unwrap().1.split_once("</Description>").unwrap().0;
+    use base64ct::{Base64, Encoding};
+    let metadata: serde_json::Value = serde_json::from_slice(&Base64::decode_vec(marker).unwrap()).unwrap();
+    assert_eq!(metadata["data_dir"], data.to_str().unwrap());
+    assert_eq!(metadata["config"], config.to_str().unwrap());
+    assert_eq!(metadata["https_port"], 8444);
+    assert_eq!(metadata["program"], env!("CARGO_BIN_EXE_stampede"));
+    let local = format!("Local: http://127.0.0.1:{}", metadata["port"]);
+    assert!(output.contains(&local), "{output}");
+    // Read the installed settings rather than the installer process's arguments.
+    assert!(stampede(&["status"]).contains(&local));
+    stampede(&["stop"]);
+    stampede(&["start"]);
+    stampede(&["uninstall"]);
+    assert!(!root.path().join("task.xml").exists());
+    assert!(!root.path().join("serve.json").exists());
+    assert!(data.exists());
+    assert!(config.exists());
+    drop(occupied);
 }

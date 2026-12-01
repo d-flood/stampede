@@ -15,11 +15,12 @@ use serde::{
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::unix::OwnedWriteHalf,
     process,
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
 };
 use uuid::Uuid;
+
+use crate::ipc::{self, OwnedWriteHalf};
 
 use super::{
     AgentCommand, Answer, Builtin, Cache, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Item, Notice, Outcome, Phase, Setting,
@@ -100,7 +101,7 @@ enum Command {
     Run(Builtin),
     Close,
     Delegated(Item),
-    Shell(String),
+    Shell(String, Option<Vec<String>>),
     Checkpoint(usize, oneshot::Sender<Option<String>>),
 }
 
@@ -133,8 +134,8 @@ impl Driver for Claude {
         let _ = self.commands.send(Command::Close);
     }
 
-    fn shell(&self, command: &str) {
-        let _ = self.commands.send(Command::Shell(command.to_owned()));
+    fn shell(&self, command: &str, setting: Option<Vec<String>>) {
+        let _ = self.commands.send(Command::Shell(command.to_owned(), setting));
     }
 
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) {
@@ -143,7 +144,7 @@ impl Driver for Claude {
 }
 
 pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &AgentSettings) -> io::Result<(Vec<Value>, AgentSettings)> {
-    let mut child = process::Command::new("claude")
+    let mut child = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS).args(settings.claude_flags()).envs(env).envs(SDK_ENV).current_dir(cwd)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .kill_on_drop(true).spawn()?;
@@ -209,7 +210,7 @@ pub async fn resume(
     env: &BTreeMap<String, String>,
     cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
-    let _ = fs::remove_file(holder::socket_path(data_dir, &chat.id));
+    let _ = ipc::remove(&holder::socket_path(data_dir, &chat.id));
     let session = chat.agent_session.as_deref();
     let (frames, writer, mut transcript, received) =
         launch(data_dir, &chat.id, &chat.cwd, env, &chat.settings.chosen, session, chat.resume_at.as_deref(), chat.forking, None, cloud).await?;
@@ -358,7 +359,7 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                             break;
                         }
                     }
-                    Some(Command::Shell(command)) => transcript.run_shell(command, &progress),
+                    Some(Command::Shell(command, setting)) => transcript.run_shell(command, setting.as_deref(), &progress),
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
                     Some(Command::Retry) => {
@@ -403,11 +404,17 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                             Answer::Responses { .. } | Answer::Redirect { .. } => continue,
                             Answer::Allow => json!({ "behavior": "allow" }),
                             Answer::Rules(rules) => {
-                                let parts = words(original["input"]["command"].as_str().unwrap_or_default());
+                                let command = original["input"]["command"].as_str().unwrap_or_default();
+                                let powershell = original["tool_name"] == "PowerShell";
+                                let parts = if powershell { vec![vec![command.to_owned()]] } else { words(command) };
                                 let updates = rules.iter().zip(parts).map(|(rule, part)| {
-                                    let command = shlex::try_join(rule.prefix.iter().map(String::as_str)).unwrap_or_default();
-                                    let content = if rule.prefix == part { command } else { format!("{command}:*") };
-                                    json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": content }],
+                                    let (tool, content) = if powershell {
+                                        ("PowerShell", command.to_owned())
+                                    } else {
+                                        let command = shlex::try_join(rule.prefix.iter().map(String::as_str)).unwrap_or_default();
+                                        ("Bash", if rule.prefix == part { command } else { format!("{command}:*") })
+                                    };
+                                    json!({ "type": "addRules", "rules": [{ "toolName": tool, "ruleContent": content }],
                                         "behavior": "allow", "destination": if rule.scope == Scope::Chat { "session" } else { "localSettings" } })
                                 }).collect::<Vec<_>>();
                                 json!({ "behavior": "allow", "updatedPermissions": updates })
@@ -515,7 +522,7 @@ async fn rewind(
     }).await.map_err(io::Error::other)??;
     writer.write_all(&protocol::encode(&Message::Hangup)).await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async { while frames.next().await.is_some() {} }).await.map_err(io::Error::other)?;
-    let _ = fs::remove_file(holder::socket_path(&location.data_dir, &location.id));
+    let _ = ipc::remove(&holder::socket_path(&location.data_dir, &location.id));
     let events = transcript.events.clone();
     let _ = events.send(Event::QuestionsTruncated(index));
     let _ = events.send(Event::Truncate(0));
@@ -542,7 +549,7 @@ pub async fn parent(env: &BTreeMap<String, String>, session: &str, message: &str
 
 /// Asks a fresh `claude` for the plan's windows with the `get_usage` control request, which makes no model call.
 pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
-    let mut claude = process::Command::new("claude")
+    let mut claude = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS)
         .envs(env)
         .envs(SDK_ENV)
@@ -584,7 +591,7 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
 
 /// Asks one question over the Chat protocol with no tools, MCP servers, settings, hooks or CLAUDE.md files.
 pub async fn ask(cwd: &Path, env: &BTreeMap<String, String>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> io::Result<String> {
-    let mut claude = process::Command::new("claude")
+    let mut claude = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS)
         .args(["--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", ""])
         .args(model.into_iter().flat_map(|model| ["--model", model]))
@@ -1009,7 +1016,16 @@ fn request(id: &str, request: &Value) -> RequestKind {
                 .filter_map(|rule| rule["ruleContent"].as_str())
                 .flat_map(|rule| words(rule.trim_end_matches(":*"))).collect::<Vec<_>>();
             let suggestion = parts.iter().map(|part| rules.iter().find(|rule| part.starts_with(rule)).unwrap_or(part).clone()).collect();
-            RequestKind::Command { id, words: parts, suggestion, session_prefixes: true, allow_rules: None }
+            RequestKind::Command { id, words: parts, suggestion, session_prefixes: true, allow_rules: None, powershell: false }
+        }
+        // Without a PowerShell parser, only a rule for the exact command is known not to allow more than was shown, and a
+        // `*` in a rule is a wildcard that cannot be escaped.
+        Some("PowerShell") => {
+            let command = text("command");
+            let exact = !command.contains('*') && request["permission_suggestions"].as_array().into_iter().flatten()
+                .flat_map(|suggestion| suggestion["rules"].as_array().into_iter().flatten())
+                .any(|rule| rule["toolName"] == "PowerShell" && rule["ruleContent"] == command.as_str());
+            RequestKind::Command { id, words: vec![vec![command]], suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(exact), powershell: true }
         }
         Some("AskUserQuestion") => RequestKind::Question {
             id, questions: serde_json::from_value(input["questions"].clone()).unwrap_or_default(),
@@ -1094,7 +1110,7 @@ struct Transcript {
     said: Vec<(usize, String)>,
     tools: Option<(usize, Vec<ToolCall>)>,
     activity: super::Activity,
-    commands: HashMap<String, (usize, String, String, u64)>,
+    commands: HashMap<String, (usize, String, String, u64, bool)>,
     snippets: HashMap<String, Item>,
     media: HashSet<String>,
     delegating: HashSet<String>,
@@ -1795,7 +1811,7 @@ impl Transcript {
             (CommandStatus::Ok, tagged(output, "local-command-stdout").unwrap_or_default())
         };
         if text.is_empty() || uuid.as_str().is_some_and(|uuid| !self.outputs.insert(uuid.to_owned())) { return; }
-        self.push(Item::Command { elided: true, command, status, output: String::new(), started_at: None });
+        self.push(Item::Command { elided: true, command, status, output: String::new(), started_at: None, powershell: false });
     }
 
     /// Compacting repeats the output of earlier commands under their original uuids.
@@ -1999,12 +2015,12 @@ impl Transcript {
         }
     }
 
-    fn run_shell(&mut self, command: String, progress: &UnboundedSender<shell::Progress>) {
+    fn run_shell(&mut self, command: String, setting: Option<&[String]>, progress: &UnboundedSender<shell::Progress>) {
         let started_at = super::now();
         let item = Item::Shell { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), pending: false, started_at: Some(started_at) };
         let index = self.push(item.clone());
         let env = self.location.as_ref().map(|location| location.env.clone()).unwrap_or_default();
-        match shell::spawn(index, &command, &self.cwd, &env, progress.clone()) {
+        match shell::spawn(index, &command, setting, &self.cwd, &env, progress.clone()) {
             Ok(stop) => {
                 self.running.insert(index, Running { item, stdout: shell::Capture::default(), stderr: shell::Capture::default(), stop: Some(stop) });
             }
@@ -2046,9 +2062,9 @@ impl Transcript {
     }
 
     fn stop_commands(&mut self) {
-        for (id, (index, command, output, _)) in self.commands.drain() {
+        for (id, (index, command, output, _, powershell)) in self.commands.drain() {
             self.activity.finish(&id, &self.events);
-            let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status: CommandStatus::Failed, output, started_at: None }));
+            let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status: CommandStatus::Failed, output, started_at: None, powershell }));
         }
         for (subagent, transcript) in self.subagents.values_mut() {
             transcript.stop_commands();
@@ -2352,9 +2368,9 @@ impl Transcript {
                 reported(subagent, report, totals);
                 let _ = self.events.send(Event::Item(subagent.index, subagent.item()));
             }
-            if let Some((index, command, output, _)) = tool.as_ref().and_then(|tool| self.commands.remove(tool)) {
+            if let Some((index, command, output, _, powershell)) = tool.as_ref().and_then(|tool| self.commands.remove(tool)) {
                 let status = if status == Some("completed") { CommandStatus::Ok } else { CommandStatus::Failed };
-                let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status, output, started_at: None }));
+                let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status, output, started_at: None, powershell }));
             }
         }
     }
@@ -2465,7 +2481,7 @@ impl Transcript {
         let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
         if !self.replaying && name != super::questions::CLAUDE_TOOL {
             let label = match name {
-                "Bash" => format!("Running {}", text("command")),
+                "Bash" | "PowerShell" => format!("Running {}", text("command")),
                 "Read" => format!("Reading {}", self.relative(&text("file_path"))),
                 "Grep" | "Glob" => format!("Searching {}", text("pattern")),
                 "WebFetch" => format!("Fetching {}", text("url")),
@@ -2488,12 +2504,13 @@ impl Transcript {
                     self.call(ToolKind::Mcp, name, input.to_string());
                 }
             }
-            "Bash" => {
+            "Bash" | "PowerShell" => {
                 let command = text("command");
+                let powershell = name == "PowerShell";
                 let started_at = timestamp.as_str().and_then(super::epoch_ms).unwrap_or_else(super::now);
-                let running = Item::Command { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at) };
+                let running = Item::Command { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell };
                 let index = self.push(running);
-                self.commands.insert(id.to_owned(), (index, command, String::new(), started_at));
+                self.commands.insert(id.to_owned(), (index, command, String::new(), started_at, powershell));
             }
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
                 self.edits.insert(id.to_owned(), name == "Write");
@@ -2653,7 +2670,7 @@ impl Transcript {
                 }
                 let _ = self.events.send(Event::Item(subagent.index, subagent.item()));
             }
-            let Some((index, command, _, started_at)) = self.commands.remove(id) else {
+            let Some((index, command, _, started_at, powershell)) = self.commands.remove(id) else {
                 continue;
             };
             let output = match &block["content"] {
@@ -2668,12 +2685,12 @@ impl Transcript {
                 CommandStatus::Failed
             } else if let Some(task) = task {
                 self.tasks.insert(task.to_owned(), id.to_owned());
-                self.commands.insert(id.to_owned(), (index, command.clone(), output.clone(), started_at));
+                self.commands.insert(id.to_owned(), (index, command.clone(), output.clone(), started_at, powershell));
                 CommandStatus::Running
             } else {
                 CommandStatus::Ok
             };
-            let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then_some(started_at) }));
+            let _ = self.events.send(Event::Item(index, Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then_some(started_at), powershell }));
         }
         if interrupted(content) {
             self.push(Item::interrupted());
@@ -2828,6 +2845,25 @@ fn prompt(content: &str) -> Option<String> {
         Some(args) if !args.is_empty() => format!("{name} {args}"),
         _ => name.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn a_powershell_command_offers_no_rule_broader_than_itself() {
+        let command = "Get-ChildItem -Recurse | Where-Object Length -gt 1mb; Remove-Item build -Recurse";
+        let wildcard = "Get-ChildItem *.log | Remove-Item; git status";
+        for (command, rule, allowed) in [(command, "Get-ChildItem:*", false), (command, "Get-ChildItem -Recurse", false), (command, command, true), (wildcard, wildcard, false)] {
+            let asked = json!({
+                "tool_name": "PowerShell", "input": { "command": command },
+                "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "PowerShell", "ruleContent": rule }], "behavior": "allow", "destination": "localSettings" }],
+            });
+            let RequestKind::Command { words, suggestion, allow_rules, powershell, .. } = request("id", &asked) else { panic!("{asked}") };
+            assert_eq!((words, suggestion, allow_rules, powershell), (vec![vec![command.to_owned()]], Vec::new(), Some(allowed), true), "{command} {rule}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3387,9 +3423,11 @@ mod subagent_tests {
     #[tokio::test]
     async fn shell_output_waits_for_the_next_prompt_and_returns_from_history() {
         let (events, mut received) = mpsc::unbounded_channel();
-        let mut transcript = Transcript::new(events, Path::new("/"));
+        let cwd = tempfile::tempdir().unwrap();
+        let mut transcript = Transcript::new(events, cwd.path());
         let (progress, mut progressed) = mpsc::unbounded_channel();
-        transcript.run_shell("printf out; printf '<err>' >&2; exit 3".to_owned(), &progress);
+        let script = if cfg!(windows) { "[Console]::Write('out'); [Console]::Error.Write('<err>'); exit 3" } else { "printf out; printf '<err>' >&2; exit 3" };
+        transcript.run_shell(script.to_owned(), None, &progress);
         while !transcript.running.is_empty() {
             transcript.shell_progress(progressed.recv().await.unwrap());
         }
@@ -3416,7 +3454,7 @@ mod subagent_tests {
             if let Event::Item(index, item) = event { items.insert(index, item); }
         }
         assert_eq!(items.len(), 3);
-        assert!(matches!(&items[&0], Item::Shell { command, status: CommandStatus::Failed, output, .. } if command.starts_with("printf out") && output.ends_with("<err>")));
+        assert!(matches!(&items[&0], Item::Shell { command, status: CommandStatus::Failed, output, .. } if command == script && output.ends_with("<err>")));
         assert!(matches!(&items[&1], Item::User { text, .. } if text == "Why?"));
         assert!(matches!(&items[&2], Item::Shell { command, status: CommandStatus::Ok, output, .. } if command == "ls" && output == "a > b"));
     }

@@ -11,6 +11,7 @@ export class Sync {
 	#view: () => EditorView | undefined;
 	#device?: Device;
 	#hash = '';
+	#lineSeparator = '\n';
 	#saved = Text.empty;
 	#saving = false;
 	#stale = false;
@@ -26,8 +27,9 @@ export class Sync {
 		if (update.docChanged) this.#file().dirty = !update.state.doc.eq(this.#saved);
 	});
 
-	start(hash: string, doc: Text) {
-		this.#hash = hash;
+	start(disk: Disk, doc: Text) {
+		this.#hash = disk.hash;
+		this.#lineSeparator = disk.content.match(/\r\n?|\n/)?.[0] === '\r\n' ? '\r\n' : '\n';
 		this.#saved = doc;
 	}
 
@@ -56,7 +58,7 @@ export class Sync {
 		this.#saving = true;
 		this.#generation++;
 		try {
-			const result = await file.save(doc.toString(), this.#hash);
+			const result = await file.save(doc.sliceString(0, doc.length, this.#lineSeparator), this.#hash);
 			if (result.conflict) {
 				if (!result.conflict.binary) this.conflict = result.conflict;
 				return;
@@ -113,14 +115,13 @@ export class Sync {
 		const view = this.#view();
 		if (!view) return;
 		const doc = view.state.doc.toString();
-		const next = disk.content;
+		const next = view.state.toText(disk.content).toString();
 		let from = 0;
 		while (from < doc.length && from < next.length && doc[from] === next[from]) from++;
 		let end = 0;
 		while (end < doc.length - from && end < next.length - from && doc.at(-1 - end) === next.at(-1 - end)) end++;
 		view.dispatch({ changes: { from, to: doc.length - end, insert: next.slice(from, next.length - end) } });
-		this.#saved = view.state.doc;
-		this.#hash = disk.hash;
+		this.start(disk, view.state.doc);
 		this.conflict = undefined;
 		this.#file().dirty = false;
 	}

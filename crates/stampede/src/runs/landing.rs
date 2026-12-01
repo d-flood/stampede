@@ -3,7 +3,6 @@ use std::{
     process::Stdio,
 };
 
-use tokio::process::Command;
 
 use super::{Runs, epic_branch, submodules};
 use crate::{
@@ -153,7 +152,7 @@ impl Landing {
     /// Refuses a merge that would conflict, found by merging the trees alone, without touching any checkout.
     async fn mergeable(&self) -> Result<(), String> {
         let (base, branch) = (&self.base, &self.branch);
-        let output = Command::new("git")
+        let output = crate::git::async_command()
             .arg("-C")
             .arg(&self.checkout)
             .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch])
@@ -193,7 +192,7 @@ async fn checkout(common_dir: &Path) -> Result<PathBuf, String> {
     let list = git::run_alone(common_dir, &["worktree", "list", "--porcelain"]).await.map_err(|error| format!("git could not list the worktrees of {shown}: {error}"))?;
     let mut lines = list.lines();
     match (lines.next().and_then(|line| line.strip_prefix("worktree ")), lines.next()) {
-        (Some(path), next) if next != Some("bare") => Ok(PathBuf::from(path)),
+        (Some(path), next) if next != Some("bare") => Ok(crate::paths::native(PathBuf::from(path))),
         _ => Err(format!("{shown} has no checkout of its own to land into")),
     }
 }

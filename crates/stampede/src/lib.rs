@@ -12,6 +12,7 @@ mod cloud_logins;
 mod cloud_setup;
 mod config;
 mod device;
+mod dirs;
 mod epics;
 mod files;
 mod fonts;
@@ -19,14 +20,17 @@ mod git;
 mod github;
 mod holder;
 mod install;
+pub mod ipc;
 mod keep_awake;
 mod language_servers;
 mod layouts;
 mod media;
 mod memory;
 mod origin;
+pub mod paths;
 mod pr_reviews;
 pub mod processes;
+mod programs;
 mod projects;
 mod project_icons;
 mod protocol;
@@ -40,7 +44,6 @@ mod templates;
 mod terminals;
 mod themes;
 mod usage;
-mod unix;
 mod update;
 mod watcher;
 
@@ -87,23 +90,20 @@ struct Spa;
 
 #[derive(clap::Args)]
 pub struct ServeArgs {
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    pub login_task: bool,
     #[arg(long, default_value_t = 4580)]
     pub port: u16,
     #[arg(long, value_enum)]
     pub cloud: Option<cloud::Service>,
     #[arg(long, value_name = "DIR", default_value_os_t = data_dir())]
     pub data_dir: PathBuf,
-    #[arg(long, value_name = "FILE", default_value_os_t = home().join(".config/stampede/config.toml"))]
+    #[arg(long, value_name = "FILE", default_value_os_t = dirs::config_file())]
     pub config: PathBuf,
 }
 
-pub(crate) fn home() -> PathBuf {
-    std::env::home_dir().expect("HOME is not set")
-}
-
-fn data_dir() -> PathBuf {
-    home().join(".local/share/stampede")
-}
+pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
@@ -266,6 +266,10 @@ pub fn program_path() -> &'static FsPath {
 }
 
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if args.login_task { install::prepare_login_task()?; }
+    #[cfg(windows)]
+    if args.cloud.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Cloud Hosts are not available on this Host")); }
     program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
@@ -291,14 +295,14 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let usage = Arc::new(Usage::default());
     let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone()));
     let rigs = config.borrow().rigs.clone();
-    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some()));
+    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;
     cloud_setup.interrupted(&terminals)?;
     let sessions = chats::sessions::Sessions::new(&args.data_dir, projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     if let Some(cloud::Service::Sprite) = args.cloud {
-        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed());
+        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed())?;
     }
     chats::listen_delegations(delegations, Arc::clone(&chats), Arc::clone(&terminals), config.clone());
     memory::trim_periodically();

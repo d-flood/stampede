@@ -12,7 +12,7 @@ import tempfile
 from release_build import ROOT, architecture, operating_system
 
 
-PLATFORMS = ("x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos")
+PLATFORMS = ("x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows")
 
 
 def assemble(directory):
@@ -29,19 +29,21 @@ def assemble(directory):
     native = directory / f"stampede-{architecture()}-{operating_system()}.tar.gz"
     if not native.exists():
         raise RuntimeError(f"{native.name} is required to read the Release's version")
+    program = "stampede.exe" if operating_system() == "windows" else "stampede"
     with tempfile.TemporaryDirectory() as scratch:
         with tarfile.open(native) as tar:
-            tar.extract("stampede", scratch, filter="data")
-        info = json.loads(subprocess.run([Path(scratch) / "stampede", "release-info"], check=True, capture_output=True, text=True).stdout)
+            tar.extract(program, scratch, filter="data")
+        info = json.loads(subprocess.run([Path(scratch) / program, "release-info"], check=True, capture_output=True, text=True).stdout)
     entries = json.loads(subprocess.run([ROOT / "release", "--entries"], check=True, capture_output=True, text=True).stdout)
     manifest = dict(version=info["version"], holders=info["holders"], entries=entries, artifacts=artifacts)
     (directory / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    shutil.copy(ROOT / "install.sh", directory / "install.sh")
+    for script in ("install.sh", "install.ps1"):
+        shutil.copy(ROOT / script, directory / script)
     print(directory / "release.json")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Write release.json beside built Release archives and copy install.sh in. Reads no signing key.")
+    parser = argparse.ArgumentParser(description="Write release.json beside built Release archives and copy the installers in. Reads no signing key.")
     parser.add_argument("directory", type=Path, help="directory holding one or both archives")
     assemble(parser.parse_args().directory.resolve())
 

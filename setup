@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 
 RUST_MINIMUM=1.96
 ZIG_SERIES=0.17
+ZIGBUILD_VERSION=0.24.1
 NODE_MINIMUM=22.17
 NODE_SERIES=24
 PNPM_MINIMUM=9
@@ -103,6 +104,10 @@ fi
 
 if ! at_least "$(version_of pnpm --version)" $PNPM_MINIMUM; then
     npm install --global --prefix "$HOME/.local" pnpm
+fi
+rustup target add x86_64-pc-windows-gnu
+if [[ $(version_of cargo-zigbuild --version) != $ZIGBUILD_VERSION ]]; then
+    cargo install --locked "cargo-zigbuild@$ZIGBUILD_VERSION"
 fi
 [[ -z $toolchain_only ]] || exit 0
 

@@ -6,31 +6,35 @@ import json
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tomllib
 
+from conpty import fetch
 from build_environment import build_environment, target_directory
 
 
 ROOT = Path(__file__).resolve().parents[1]
 GLIBC = (2, 28)
 MACOS = (13, 0)
-ARCHITECTURES = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
-OPERATING_SYSTEMS = {"Linux": "linux", "Darwin": "macos"}
+ARCHITECTURES = {"x86_64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64", "AMD64": "x86_64"}
+OPERATING_SYSTEMS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
 
 
 def operating_system():
     system = platform.system()
     if system not in OPERATING_SYSTEMS:
-        raise RuntimeError(f"Releases build on Linux or macOS, not {system}")
+        raise RuntimeError(f"Releases build on Linux, macOS or Windows, not {system}")
     return OPERATING_SYSTEMS[system]
 
 
 def architecture():
     machine = platform.machine()
-    operating_system()
+    os_name = operating_system()
+    if os_name == "windows" and machine not in ("AMD64", "x86_64"):
+        raise RuntimeError(f"Windows Releases require x64, not {machine}")
     if machine not in ARCHITECTURES:
         raise RuntimeError(f"Releases build on x86_64 or aarch64, not {platform.system()} {machine}")
     return ARCHITECTURES[machine]
@@ -85,14 +89,15 @@ def version_failures(program):
 
 def check(program):
     os_name = operating_system()
-    platform_failures = glibc_failures(program) if os_name == "linux" else macos_failures(program)
+    platform_failures = {"linux": glibc_failures, "macos": macos_failures}.get(os_name)
+    platform_failures = platform_failures(program) if platform_failures else []
     failures = [*platform_failures, *gate_failures(program), *version_failures(program)]
     for failure in failures:
         print(f"{program}: {failure}", file=sys.stderr)
     if failures:
         raise RuntimeError(f"{program} is not fit to publish")
-    requirement = f"glibc <= {GLIBC[0]}.{GLIBC[1]}" if os_name == "linux" else f"macOS <= {MACOS[0]}.{MACOS[1]}"
-    print(f"{program}: {requirement}, no test key, version matches")
+    requirement = {"linux": f"glibc <= {GLIBC[0]}.{GLIBC[1]}, ", "macos": f"macOS <= {MACOS[0]}.{MACOS[1]}, "}.get(os_name, "")
+    print(f"{program}: {requirement}no test key, version matches")
 
 
 def build(out):
@@ -105,16 +110,18 @@ def build(out):
         environment |= {
             "STAMPEDE_RELEASE": "1",
             "STAMPEDE_COMMIT": commit,
-            "ZIG": str(ROOT / "scripts/release_zig"),
         }
-        run("pnpm", "-C", "web", "install", "--frozen-lockfile", cwd=ROOT, env=environment)
-        run("pnpm", "-C", "web", "build", cwd=ROOT, env=environment)
+        if os_name != "windows":
+            environment["ZIG"] = str(ROOT / "scripts/release_zig")
+        pnpm = shutil.which("pnpm") if os_name == "windows" else "pnpm"
+        run(pnpm, "-C", "web", "install", "--frozen-lockfile", cwd=ROOT, env=environment)
+        run(pnpm, "-C", "web", "build", cwd=ROOT, env=environment)
         if os_name == "linux":
             target = f"{arch}-unknown-linux-gnu"
             environment["STAMPEDE_ZIG_TARGET"] = f"{arch}-linux-gnu.{GLIBC[0]}.{GLIBC[1]}"
             run("cargo", "zigbuild", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
                 "--target", f"{target}.{GLIBC[0]}.{GLIBC[1]}", cwd=ROOT, env=environment)
-        else:
+        elif os_name == "macos":
             target = f"{arch}-apple-darwin"
             deployment = f"{MACOS[0]}.{MACOS[1]}"
             environment |= {
@@ -123,7 +130,13 @@ def build(out):
             }
             run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
                 "--target", target, cwd=ROOT, env=environment)
-    program = directory / target / "release/stampede"
+        else:
+            target = "x86_64-pc-windows-msvc"
+            run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
+                "--target", target, cwd=ROOT, env=environment)
+    program = directory / target / "release" / ("stampede.exe" if os_name == "windows" else "stampede")
+    if os_name == "windows":
+        fetch(program.parent)
     check(program)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -135,14 +148,18 @@ def build(out):
         return info
 
     with tarfile.open(archive, "w:gz") as tar:
-        tar.add(program, arcname="stampede", filter=anonymous)
+        tar.add(program, arcname=program.name, filter=anonymous)
+        if os_name == "windows":
+            for name in ("conpty.dll", "OpenConsole.exe"):
+                tar.add(program.parent / name, arcname=name, filter=anonymous)
+            tar.add(ROOT / "licenses/ConPTY.txt", arcname="ConPTY-LICENSE.txt", filter=anonymous)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n")
     print(archive)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build this computer's Release archive for Linux (glibc 2.28+) or macOS (13+). Reads no signing key.")
+    parser = argparse.ArgumentParser(description="Build this computer's Release archive for Linux (glibc 2.28+) macOS (13+) or Windows (x64). Reads no signing key.")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("out", nargs="?", type=Path, help="directory to write the archive and its .sha256 into")
     action.add_argument("--check", type=Path, metavar="PROGRAM", help="only check an existing program")

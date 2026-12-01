@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures.ts';
 import { readFileSync } from 'node:fs';
-import { newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
+import { hostCommand, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
 
 test('theme selection updates the UI, editor, and running Terminal and survives reload', { tag: '@desktop' }, async ({ page }) => {
 	let terminalId: string | undefined;
@@ -17,7 +17,7 @@ test('theme selection updates the UI, editor, and running Terminal and survives 
 	await expect.poll(() => input.evaluate((element) => window.terminal?.textarea === element)).toBe(true);
 	await input.focus();
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
-	await page.keyboard.type('echo theme-before');
+	await page.keyboard.type(hostCommand('echo theme-before'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^theme-before$/m);
 	await openSettings(page, 'Appearance');
@@ -65,7 +65,7 @@ test('theme selection updates the UI, editor, and running Terminal and survives 
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.theme?.background)).toBe('#282a36');
 	await expect.poll(() => screen(page)).toMatch(/^theme-before$/m);
 	await input.focus();
-	await page.keyboard.type('echo theme-after');
+	await page.keyboard.type(hostCommand('echo theme-after'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^theme-after$/m);
 	expect(readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8')).toContain('theme = "light:Dracula,dark:Shale"');

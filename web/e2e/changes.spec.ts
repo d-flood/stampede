@@ -256,6 +256,7 @@ test('Settings chooses the Rig and keeps the instructions for drafting commit me
 	await instructions.fill('Twelve words or fewer.\nNo body.');
 	await instructions.blur();
 	await expect.poll(config).toContain('commit_instructions = ');
+	await expect.poll(async () => (await page.request.get('/api/commit-instructions')).json()).toBe('Twelve words or fewer.\nNo body.');
 	await page.reload();
 	await openSettings(page, 'Agents');
 	await expect(select).toHaveValue('Fake Codex');
@@ -567,6 +568,7 @@ test('Git lists uncommitted work above History in one scroll', async ({ page }) 
 	await expect(message).toBeInViewport();
 	await expect(history).toBeInViewport();
 	await expect(history).toContainText('Jump');
+	await expect(commits.getByText('Initial commit')).toBeAttached();
 	await expect(commits.getByText('Initial commit')).not.toBeInViewport();
 
 	await history.click();

@@ -1,6 +1,6 @@
 use crate::common::{Server, close_chat, control, next, next_control};
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::{sleep, timeout}};
@@ -40,6 +40,7 @@ async fn creates_epic(agent: &str) {
     assert!(sent[1].contains(&server.root.path().join("data").display().to_string()));
     assert!(!sent[1].contains("Use the existing conversation."));
     assert_ne!(sent[1], "After the Epic.");
+    if cfg!(windows) { assert!(sent[1].contains("runs through PowerShell 7") || sent[1].contains("runs through Windows PowerShell 5.1"), "{}", sent[1]); }
     fs::remove_file(server.root.path().join("home/handoff")).unwrap();
     done(&mut socket, &chat).await;
     assert_eq!(prompts(&server, agent).last().unwrap(), "After the Epic.");
@@ -165,9 +166,9 @@ async fn launch(agent: &str, failure: Option<&str>) -> (tempfile::TempDir, Serve
 name = "agent"
 agent = "{agent}"
 env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_RECEIVED = "received.jsonl" }}
-"#, fixture.display());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-create-epic", &config, vec![("PATH", path.into())]).await;
+"#, fixture.to_string_lossy().replace('\\', "/"));
+
+    let server = Server::with_env("chat-create-epic", &config, Vec::new()).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
     next_control(&mut socket, "hello").await;

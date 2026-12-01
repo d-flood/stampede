@@ -72,6 +72,17 @@ pub mod tools {
 }
 
 impl Template {
+    pub fn setup_opening(&self, data_dir: &Path, setting: Option<&[String]>) -> String {
+        let opening = self.opening(data_dir);
+        #[cfg(windows)]
+        return setup_shell(opening, &crate::terminals::shell_name(&crate::terminals::command_shell(setting)));
+        #[cfg(unix)]
+        {
+            let _ = setting;
+            opening
+        }
+    }
+
     pub fn opening(&self, data_dir: &Path) -> String {
         let text = self.text.trim_end();
         match data_dir_sentence(data_dir).filter(|_| text.contains("`stampede ")) {
@@ -79,6 +90,21 @@ impl Template {
             None => text.to_owned(),
         }
     }
+}
+
+#[cfg(windows)]
+fn setup_shell(opening: String, shell: &str) -> String {
+    let (name, steps) = match shell {
+        "pwsh" => ("PowerShell 7", "Chain steps with `&&` and stop on the first error."),
+        "powershell" => ("Windows PowerShell 5.1", "It has no `&&`; separate steps with `;` and explicitly stop on the first error (including nonzero native command exits)."),
+        "cmd" => ("cmd", "Chain steps with `&&` and stop on the first error."),
+        "bash" => ("Bash", "Chain steps with `&&` and stop on the first error."),
+        "sh" => ("sh", "Chain steps with `&&` and stop on the first error."),
+        _ => ("the unsupported shell setting", "Report that the shell setting must name pwsh, powershell, cmd, bash or sh."),
+    };
+    opening.replace("runs through a shell", &format!("runs through {name}"))
+        .replace("Name every step, chained with `&&`, such as `pnpm install && ./scripts/seed-fixtures`.", &format!("Name every step in that shell's syntax. {steps}"))
+        .replace("Clone the repository into a new temporary directory outside it and run the command there:\n\n   ```sh\n   git clone --no-hardlinks <repository> <clone> && cd <clone> && <command>\n   ```", "Clone the repository into a new temporary directory outside it with `git clone --no-hardlinks <repository> <clone>`. Change into the clone and run the command in the Setup Command's shell without loading a profile.")
 }
 
 /// The CLI only finds a server on a non-default data directory when told it.
@@ -106,7 +132,15 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
         return Some(("continued", typed.map_or_else(|| "/continued".to_owned(), |typed| format!("/continued {typed}"))));
     }
     TEMPLATES.iter().chain([&TICKETS, &TICKET, &RESOLVER, &REVIEWER, &REMEDIATOR, &HANDOFF]).find_map(|template| {
-        let typed = text.strip_prefix(&template.opening(data_dir))?;
+        let opening = template.opening(data_dir);
+        let typed = text.strip_prefix(&opening);
+        #[cfg(windows)]
+        let typed = typed.or_else(|| {
+            (template.name == TICKETS.name).then(|| {
+                ["pwsh", "powershell", "cmd", "bash", "sh", ""].iter().find_map(|shell| text.strip_prefix(&setup_shell(opening.clone(), shell)))
+            }).flatten()
+        });
+        let typed = typed?;
         Some(match typed {
             "" => (template.name, format!("/{}", template.name)),
             typed => (template.name, format!("/{} {}", template.name, typed.strip_prefix("\n\n")?)),
@@ -118,7 +152,7 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
 fn continuation(text: &str) -> Option<Option<&str>> {
     let (before, after) = CONTINUED.split_once("{path}")?;
     let (path, typed) = text.strip_prefix(before)?.split_once(after)?;
-    if !path.starts_with('/') || path.contains('\n') { return None; }
+    if !Path::new(path).is_absolute() || path.contains('\n') { return None; }
     match typed {
         "" => Some(None),
         typed => Some(Some(typed.strip_prefix("\n\n")?)),

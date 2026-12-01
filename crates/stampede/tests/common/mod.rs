@@ -14,6 +14,7 @@ use std::{
 use axum::{Router, body::Bytes, extract, http::StatusCode, routing::post};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use futures_util::{SinkExt, StreamExt};
+#[cfg(unix)]
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -33,6 +34,18 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 use web_push_native::{Auth, decrypt, p256::SecretKey};
+
+pub fn shell_command<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
+
+pub fn shell_prompt(text: &str) -> bool {
+    if cfg!(windows) {
+        text.contains("PS ") && text.trim_end().ends_with('>')
+    } else {
+        text.contains('$')
+    }
+}
 
 pub fn state(terminal: &Terminal) -> String {
     let modes = [
@@ -119,6 +132,7 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .arg(root.join("data"))
         .arg("--config")
         .arg(root.join("config.toml"))
+        .env("STAMPEDE_TEST_PORT", port.to_string())
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .kill_on_drop(true)
@@ -133,9 +147,29 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
     let pid = std::process::id();
     let started = stampede::processes::started(pid).unwrap();
     let mut command = Command::new(program);
+    #[cfg(unix)]
+    let fake = {
+        command.env("SHELL", "/bin/bash");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake")
+    };
+    #[cfg(windows)]
+    let fake = {
+        command.env("USERPROFILE", root.join("home"))
+            .env("APPDATA", root.join("home/AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("home/AppData/Local"))
+            .env("PYTHONUTF8", "1");
+        let fake = root.join("fake-bin");
+        fs::create_dir_all(&fake).unwrap();
+        let launcher = Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join("examples/fake_agent.exe");
+        for name in ["claude", "codex", "copilot", "agy", "gh"] {
+            let target = fake.join(format!("{name}.exe"));
+            if !target.exists() { fs::copy(&launcher, target).unwrap(); }
+        }
+        fake
+    };
+    let path = env::join_paths(std::iter::once(fake).chain(env::split_paths(&env::var_os("PATH").unwrap()))).unwrap();
     command
-        .env("PATH", format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap()))
-        .env("SHELL", "/bin/bash")
+        .env("PATH", path)
         .env("HOME", root.join("home"))
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
@@ -168,10 +202,13 @@ impl Drop for Server {
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+        #[cfg(unix)]
         let _ = std::process::Command::new("python3")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/check_cleanup.py"))
             .arg(self.root.path())
             .status();
+        #[cfg(windows)]
+        reboot(self.root.path());
     }
 }
 
@@ -204,13 +241,13 @@ impl View {
                 let opened = next_control(&mut socket, "project.opened").await;
                 let create = json!({ "type": "terminal.create", "projectId": opened["projectId"] });
                 control(&mut socket, create).await;
-                let created = next_control(&mut socket, "terminal.created").await;
+                let created = timeout(Duration::from_secs(45), next_control(&mut socket, "terminal.created")).await.expect("Terminal creation stalled");
                 created["terminal"].clone()
             }
         };
         let attach = json!({ "type": "terminal.attach", "terminalId": listed["id"] });
         control(&mut socket, attach).await;
-        let attached = next_control(&mut socket, "terminal.attached").await;
+        let attached = timeout(Duration::from_secs(45), next_control(&mut socket, "terminal.attached")).await.expect("Terminal attachment stalled");
         let mut terminal = Terminal::new(
             attached["cols"].as_u64().unwrap() as u16,
             attached["rows"].as_u64().unwrap() as u16,
@@ -398,13 +435,33 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     assert!(!root.join(format!("data/chats/{chat_id}.json")).exists());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        #[cfg(unix)]
         let running = leftovers(root);
+        #[cfg(windows)]
+        let running = chat_leftovers(root, chat_id);
         if running.is_empty() {
             break;
         }
         assert!(Instant::now() < deadline, "left running: {running:?}");
         sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[cfg(windows)]
+fn chat_leftovers(root: &Path, chat_id: &str) -> Vec<String> {
+    let pids = stampede::processes::pids();
+    let mut running = Vec::new();
+    // Session catalogues and Usage probes have no Chat scratch directory.
+    if let Ok(entries) = fs::read_dir(root.join("agent-pids").join(chat_id)) {
+        for entry in entries {
+            let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+            for pid in text.lines().filter_map(|line| line.parse::<u32>().ok()) {
+                if pids.contains(&pid) { running.push(format!("agent PID {pid}")); }
+            }
+        }
+    }
+    running.extend(leftovers(root).into_iter().filter(|command| command.contains(chat_id)));
+    running
 }
 
 /// Every process but the server that names the test's root in its command line or runs inside it.
@@ -422,6 +479,7 @@ pub fn without_storage(params: &Value) -> Value {
     params
 }
 
+#[cfg(unix)]
 pub fn reboot(root: &Path) {
     let mut found = processes(root);
     // Kill holders before their children so a dying agent cannot let its holder exit cleanly and remove its socket.
@@ -431,6 +489,35 @@ pub fn reboot(root: &Path) {
     }
 }
 
+#[cfg(windows)]
+pub fn reboot(root: &Path) {
+    let mut found = processes(root);
+    found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
+    for (pid, cmdline) in found {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/PID", &pid.to_string(), "/F"]);
+        if !cmdline.contains(" hold ") { command.arg("/T"); }
+        let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+#[cfg(windows)]
+fn processes(root: &Path) -> Vec<(i32, String)> {
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'gh.exe', 'python.exe') -and $_.CommandLine -notmatch ' serve ' } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
+        .env("STAMPEDE_REBOOT_ROOT", root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let values = match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(Value::Array(values)) => values,
+        Ok(value) => vec![value],
+        Err(_) if output.stdout.iter().all(u8::is_ascii_whitespace) => Vec::new(),
+        Err(error) => panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)),
+    };
+    values.into_iter().filter_map(|value| Some((value["ProcessId"].as_i64()? as i32, value["CommandLine"].as_str()?.to_owned()))).collect()
+}
+
+#[cfg(unix)]
 fn processes(root: &Path) -> Vec<(i32, String)> {
     let canonical = fs::canonicalize(root).unwrap();
     let root = root.to_str().unwrap();
@@ -490,22 +577,29 @@ impl Cli {
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"])
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let mut command = std::process::Command::new("git");
+    command.args(["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "-C"]).arg(dir);
+    if args.first() == Some(&"clone") {
+        command.args(["clone", "--config", "core.autocrlf=false"]).args(&args[1..]);
+    } else {
+        command.args(args);
+    }
+    let status = command
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?}");
+    if args.first() == Some(&"init") && !args.contains(&"--bare") {
+        git(dir, &["config", "core.autocrlf", "false"]);
+    }
 }
 
 pub fn init(root: &Path, name: &str) -> PathBuf {
     let repo = root.join(name);
     fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
-    fs::canonicalize(repo).unwrap()
+    git(&repo, &["init", "-q", "-b", "master"]);
+    stampede::paths::canonicalize(repo).unwrap()
 }
 
 pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedReceiver<(String, Value)> {
@@ -547,4 +641,10 @@ pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedRec
 
 pub async fn pushed(pushes: &mut mpsc::UnboundedReceiver<(String, Value)>) -> (String, Value) {
     timeout(Duration::from_secs(10), pushes.recv()).await.expect("no push arrived").unwrap()
+}
+
+#[cfg(windows)]
+pub fn fake_program(bin: &Path, name: &str) {
+    let launcher = Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join("examples/fake_agent.exe");
+    fs::copy(launcher, bin.join(format!("{name}.exe"))).unwrap();
 }

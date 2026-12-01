@@ -7,7 +7,62 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-pub struct SocketPath {
+pub use std::os::unix::net::UnixStream as BlockingStream;
+pub use tokio::net::{UnixStream as Stream, unix::{OwnedReadHalf, OwnedWriteHalf}};
+
+pub struct BlockingListener(std::os::unix::net::UnixListener);
+
+impl BlockingListener {
+    pub fn bind(socket: &Path) -> io::Result<Self> {
+        let address = path(socket)?;
+        Ok(Self(std::os::unix::net::UnixListener::bind(&address)?))
+    }
+
+    pub fn accept(&self) -> io::Result<BlockingStream> {
+        self.0.accept().map(|(stream, _)| stream)
+    }
+
+    pub fn incoming(&self) -> impl Iterator<Item = io::Result<BlockingStream>> + '_ {
+        self.0.incoming()
+    }
+}
+
+pub struct Listener(tokio::net::UnixListener);
+
+impl Listener {
+    pub fn bind(socket: &Path) -> io::Result<Self> {
+        let address = path(socket)?;
+        Ok(Self(tokio::net::UnixListener::bind(&address)?))
+    }
+
+    pub async fn accept(&self) -> io::Result<Stream> {
+        self.0.accept().await.map(|(stream, _)| stream)
+    }
+}
+
+pub fn connect_blocking(socket: &Path) -> io::Result<BlockingStream> {
+    let address = path(socket)?;
+    BlockingStream::connect(&address)
+}
+
+pub async fn connect(socket: &Path) -> io::Result<Stream> {
+    let address = path(socket)?;
+    Stream::connect(&address).await
+}
+
+pub async fn alive(socket: &Path) -> bool {
+    socket.exists()
+}
+
+pub fn remove(socket: &Path) -> io::Result<()> {
+    match fs::remove_file(socket) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// Borrow this address through bind/connect to keep its directory open.
+struct SocketPath {
     path: PathBuf,
     _directory: Option<File>,
 }
@@ -16,7 +71,7 @@ impl AsRef<Path> for SocketPath {
     fn as_ref(&self) -> &Path { &self.path }
 }
 
-pub fn path(path: &Path) -> io::Result<SocketPath> {
+fn path(path: &Path) -> io::Result<SocketPath> {
     if path.as_os_str().len() < 100 {
         return Ok(SocketPath { path: path.to_owned(), _directory: None });
     }
@@ -61,7 +116,6 @@ pub fn alias(target: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::{UnixListener, UnixStream};
 
     #[test]
     fn a_long_socket_path_connects_through_its_directory() {
@@ -69,9 +123,8 @@ mod tests {
         let directory = root.path().join("a".repeat(120));
         std::fs::create_dir(&directory).unwrap();
         let socket = directory.join("test.sock");
-        let address = path(&socket).unwrap();
-        let listener = UnixListener::bind(&address).unwrap();
-        let _connection = UnixStream::connect(&address).unwrap();
+        let listener = BlockingListener::bind(&socket).unwrap();
+        let _connection = connect_blocking(&socket).unwrap();
         listener.accept().unwrap();
         assert!(socket.exists());
     }

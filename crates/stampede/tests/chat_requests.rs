@@ -12,18 +12,30 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const COMPOUND: &str =
     "Run the shell command `mkdir -p out && touch out/approved.txt` exactly as written, then reply with the single word Done.";
+const POWERSHELL: &str = "New-Item -ItemType Directory -Force out | Out-Null; Set-Content out/approved.txt approved";
 const INSTEAD: &str = "Do not touch any files. Reply with the single word Skipped.";
 const THREAD: &str = "01a14694-b087-7cd3-bfa6-0cbe95e3d067";
 const TURN: &str = "01a14694-bb62-7b03-a652-d57d23c910c3";
 
 #[tokio::test]
 async fn the_first_answer_to_a_claude_request_wins() {
-    first_answer_wins("claude-code", json!({ "behavior": "allow" })).await;
+    let (request, _) = first_answer_wins("claude-code", "approval", COMPOUND, json!({ "behavior": "allow" })).await;
+    assert_eq!(request["words"], json!([["mkdir", "-p", "out"], ["touch", "out/approved.txt"]]));
+    let prompt = format!("Run the PowerShell command `{POWERSHELL}` exactly as written, then reply with the single word Done.");
+    let (request, items) = first_answer_wins("claude-code", "powershell", &prompt, json!({ "behavior": "allow" })).await;
+    assert_eq!((&request["words"], &request["allowRules"], &request["powershell"]), (&json!([[POWERSHELL]]), &json!(false), &json!(true)));
+    assert!(items.iter().any(|item| item["kind"] == "command" && item["command"] == POWERSHELL && item["status"] == "ok" && item["powershell"] == true), "{items:?}");
 }
 
 #[tokio::test]
 async fn the_first_answer_to_a_codex_request_wins() {
-    first_answer_wins("codex", json!({ "decision": "accept" })).await;
+    let (request, _) = first_answer_wins("codex", "approval", COMPOUND, json!({ "decision": "accept" })).await;
+    if cfg!(windows) {
+        assert_eq!(request["words"], json!([["/usr/bin/zsh -lc 'mkdir -p out && touch out/approved.txt'"]]));
+        assert_eq!(request["allowRules"], false);
+    } else {
+        assert_eq!(request["words"], json!([["mkdir", "-p", "out"], ["touch", "out/approved.txt"]]));
+    }
 }
 
 #[tokio::test]
@@ -64,6 +76,7 @@ async fn a_pending_claude_request_survives_a_server_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_pending_codex_request_is_replayed_after_a_server_restart() {
     let launched = restart("codex", "approval-restart", json!({ "decision": "accept" })).await;
     let methods: Vec<Value> = launched.received().iter().map(|message| message["method"].clone()).collect();
@@ -88,6 +101,7 @@ async fn a_pending_codex_request_is_replayed_after_a_server_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_codex_approval_replayed_before_the_resume_response_is_kept() {
     let recorded = include_str!("fixtures/chats/codex/approval-restart.recorded.jsonl");
     let mut entries: Vec<Value> = recorded.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -210,6 +224,7 @@ async fn claude_rules_preserve_each_prefix_and_scope() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn codex_rules_use_session_decisions_or_persist_each_selected_prefix() {
     for scope in ["chat", "always"] {
         let launched = Launched::new("codex", "approval").await;
@@ -301,13 +316,13 @@ async fn both_agents_map_multiple_answers_and_plan_approval() {
     }
 }
 
-async fn first_answer_wins(agent: &str, allowed: Value) {
-    let launched = Launched::new(agent, "approval").await;
+async fn first_answer_wins(agent: &str, fixture: &str, prompt: &str, allowed: Value) -> (Value, Vec<Value>) {
+    let launched = Launched::new(agent, fixture).await;
     let chat_id = &launched.chat_id;
     let mut first = Device::open(launched.server.port, "first", chat_id).await;
     let mut second = Device::open(launched.server.port, "second", chat_id).await;
 
-    first.send(COMPOUND).await;
+    first.send(prompt).await;
     first
         .follow(|device| device.status == "waiting" && device.attention == "waiting" && !device.requests.is_empty())
         .await;
@@ -315,7 +330,6 @@ async fn first_answer_wins(agent: &str, allowed: Value) {
     assert_eq!(first.statuses, ["working", "waiting"]);
     let request = first.requests[0].clone();
     assert_eq!(request["kind"], "command");
-    assert_eq!(request["words"], json!([["mkdir", "-p", "out"], ["touch", "out/approved.txt"]]));
     assert_eq!(second.requests, [request.clone()]);
 
     first.answer(&request, json!({ "allow": true })).await;
@@ -334,6 +348,7 @@ async fn first_answer_wins(agent: &str, allowed: Value) {
     assert_eq!(first.items.last().unwrap(), &json!({ "kind": "text", "text": "Done", "streaming": false, "phase": "final" }));
     close_chat(&mut first.socket, launched.server.root.path(), chat_id).await;
     assert_eq!(launched.answers(), [allowed]);
+    (request, first.items)
 }
 
 async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
@@ -343,7 +358,7 @@ async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     device.send(edit).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    let path = launched.server.root.path().join("home/hello.txt");
+    let path = stampede::paths::canonicalize(launched.server.root.path()).unwrap().join("home/hello.txt");
     let expected = json!({ "kind": "edit", "id": request["id"], "path": path, "diff": "+hi\n" });
     assert_eq!(request, expected);
     device.answer(&request, json!({ "allow": false })).await;
@@ -354,7 +369,11 @@ async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     device.send(command).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    assert_eq!(request["words"], json!([["touch", "approved.txt"]]));
+    if cfg!(windows) && agent == "codex" {
+        assert_eq!(request["words"], json!([["/usr/bin/zsh -lc 'touch approved.txt'"]]));
+    } else {
+        assert_eq!(request["words"], json!([["touch", "approved.txt"]]));
+    }
     device.answer(&request, json!({ "allow": false, "instead": INSTEAD })).await;
     device.follow(|device| device.status == "done").await;
     assert_eq!(device.statuses, ["working", "waiting", "working", "done"]);
@@ -401,13 +420,12 @@ impl Launched {
 name = "rig"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
         let scratch = tempfile::tempdir().unwrap();
         let received = scratch.path().join("received.jsonl");
-        let env = vec![("PATH", path.into()), ("STAMPEDE_FAKE_RECEIVED", received.into())];
+        let env = vec![("STAMPEDE_FAKE_RECEIVED", received.into())];
         let server = Server::with_env("chat-requests", &config, env).await;
         let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": "creator" })).await;

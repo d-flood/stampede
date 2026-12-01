@@ -1,31 +1,26 @@
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { basename, separator, splitPath, type HostInfo } from '#lib/paths.ts';
 import type { Chat, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
 
 export type Cloud = Pick<NonNullable<Project['cloud']>, 'setup' | 'state' | 'inSync'>;
 
 export type Tile = { id: string; mark: string; status?: Status | 'background' | 'stopping'; needs?: number; cloud?: Cloud };
 
-function segments(path: string): string[] {
-	return path.split('/').filter(Boolean);
-}
-
-function basename(path: string): string {
-	return segments(path).at(-1) ?? '/';
-}
-
 export function labels(projects: Project[]): Map<string, string> {
 	const own = projects.filter((project) => !project.worktree);
 	return new Map(
 		projects.map(({ id, path, worktree }) => {
+			const host = projectHost(id);
 			if (worktree && 'branch' in worktree) return [id, worktree.branch];
-			if (worktree && 'commit' in worktree) return [id, basename(path)];
+			if (worktree && 'commit' in worktree) return [id, basename(path, host)];
 			if (worktree) {
 				if (worktree.role === 'integration') return [id, `Integration ${worktree.epic}`];
 				if ('reviewer' in worktree.role) return [id, `Reviewer ${worktree.role.reviewer} ${worktree.epic}`];
 				return [id, `${worktree.epic}/${worktree.role.ticket}`];
 			}
-			const name = basename(path);
-			const collides = own.some((other) => other.id !== id && basename(other.path) === name);
-			return [id, collides ? segments(path).slice(-2).join('/') : name];
+			const name = basename(path, host);
+			const collides = own.some((other) => other.id !== id && basename(other.path, projectHost(other.id)) === name);
+			return [id, collides ? splitPath(path, host).filter(Boolean).slice(-2).join(separator(host)) : name];
 		})
 	);
 }
@@ -35,8 +30,8 @@ export function hue(path: string): number {
 	return ([...path].reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % 6) + 1;
 }
 
-export function monogram(path: string, length = 2): string {
-	const name = basename(path);
+export function monogram(path: string, host: HostInfo, length = 2): string {
+	const name = basename(path, host);
 	const words = name.split(/[-_.\s]+/).filter(Boolean);
 	const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
 	return (letters[0].toUpperCase() + letters.slice(1).toLowerCase()).slice(0, length);
@@ -56,7 +51,7 @@ export function worktrees(projects: Project[], epics: Record<string, Epic[]>, ch
 		// Waiting shows through the attention count, so it yields to the activity marks.
 		const active = (['working', 'background', 'waiting'] as const).find((status) => statuses.includes(status));
 		if (!('epic' in worktree)) {
-			const mark = monogram('branch' in worktree ? worktree.branch : path);
+			const mark = monogram('branch' in worktree ? worktree.branch : path, 'branch' in worktree ? { os: 'linux', home: '' } : projectHost(id));
 			tiles.set(worktree.parent, [...(tiles.get(worktree.parent) ?? []), { id, mark, status: active, needs: needs.get(id), ...(cloud && { cloud: { setup: cloud.setup, state: cloud.state, inSync: cloud.inSync } }) }]);
 			continue;
 		}

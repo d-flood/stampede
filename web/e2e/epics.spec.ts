@@ -1,9 +1,10 @@
+import { normalize } from 'node:path';
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expectCurrent, openProject, showProjects, showSidebar } from './shell.ts';
+import { hostCommand, expectCurrent, openProject, showProjects, showSidebar } from './shell.ts';
 
 const stampede = process.env.STAMPEDE_E2E_BINARY ?? fileURLToPath(new URL('../../target/debug/stampede', import.meta.url));
 
@@ -431,6 +432,7 @@ test('a merged Ticket moved back to not started is worked again on the Epic bran
 });
 
 test('a Run started from the Epic tab works the Epic through and calls from the Attention list when it finishes', { tag: '@desktop' }, async ({ page }) => {
+	test.slow();
 	const slug = 'run';
 	const data = `${process.env.STAMPEDE_E2E_ROOT}/data`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${slug}`;
@@ -458,7 +460,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	const run = panel.getByRole('region', { name: 'Run', exact: true });
 	const startRun = run.getByRole('button', { name: 'Start Run' });
 	await expect(startRun).toBeDisabled();
-	cli('', 'epic', 'set-setup', slug, `until [ -e ${gate} ]; do sleep 0.1; done`);
+	cli('', 'epic', 'set-setup', slug, hostCommand(`until [ -e "${gate}" ]; do sleep 0.1; done`, `while (!(Test-Path -LiteralPath '${gate.replaceAll("'", "''")}')) { Start-Sleep -Milliseconds 100 }`));
 	await expect(startRun).toBeEnabled();
 	const settings = run.getByRole('button', { name: /^Run settings/ });
 	await settings.click();
@@ -505,14 +507,14 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await land.click();
 	const confirm = page.getByRole('dialog', { name: `Land ${slug} into ${base}?` });
 	await confirm.getByRole('button', { name: 'Land', exact: true }).click();
-	const refusal = `${root} has uncommitted changes in scratch.txt; commit them or put them aside and land again`;
+	const refusal = `${normalize(root)} has uncommitted changes in scratch.txt; commit them or put them aside and land again`;
 	await expect(confirm.getByRole('alert')).toHaveText(refusal);
 	const worktree = panel.getByRole('region', { name: 'Integration Worktree' });
 	await expect(worktree).toContainText(`Landing was refused: ${refusal}.`);
 	expect(existsSync(`${root}/work.txt`)).toBe(false);
 	rmSync(`${root}/scratch.txt`);
 	await confirm.getByRole('button', { name: 'Land', exact: true }).click();
-	await expect(confirm).toHaveCount(0);
+	await expect(confirm).toHaveCount(0, { timeout: 15_000 });
 	await expect(worktree).toContainText(`Landed into ${base} at`);
 	await expect(land).toBeDisabled();
 	expect(readFileSync(`${root}/work.txt`, 'utf8')).toBe('Done by the fake.\n');

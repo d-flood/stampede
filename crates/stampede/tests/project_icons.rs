@@ -94,3 +94,37 @@ async fn discovery_uses_the_full_url_redirects_base_and_icon_links_before_domain
     }
     site.abort();
 }
+
+
+#[cfg(windows)]
+#[tokio::test]
+async fn opening_a_project_with_different_casing_keeps_one_identity() {
+    let server = Server::start("project-case-").await;
+    let root = server.root.path().join("MixedCase");
+    fs::create_dir(&root).unwrap();
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "project.open", "path": root })).await;
+    let first = next_control(&mut socket, "project.opened").await;
+    let changed = next_control(&mut socket, "projects.changed").await;
+    let path = changed["projects"][0]["path"].as_str().unwrap();
+    assert!(path.ends_with(r"\MixedCase"));
+    assert!(!path.starts_with(r"\\?\"));
+    let other = root.to_str().unwrap().to_lowercase();
+    control(&mut socket, json!({ "type": "project.open", "path": other })).await;
+    assert_eq!(next_control(&mut socket, "project.opened").await["projectId"], first["projectId"]);
+    control(&mut socket, json!({ "type": "projects.list" })).await;
+    assert_eq!(next_control(&mut socket, "projects.changed").await["projects"], changed["projects"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn opening_a_network_project_points_to_a_wsl2_host() {
+    let server = Server::start("network-project-").await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    for path in [r"\\wsl.localhost\Ubuntu\home", r"\\wsl$\Ubuntu\home", r"\\server\share\project"] {
+        control(&mut socket, json!({ "type": "project.open", "path": path })).await;
+        let error = next_control(&mut socket, "project.error").await;
+        let message = error["error"].as_str().unwrap();
+        assert!(message.contains("local drive") && message.contains("WSL2 Host"), "{message}");
+    }
+}

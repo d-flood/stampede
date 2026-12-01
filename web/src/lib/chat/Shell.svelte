@@ -1,9 +1,12 @@
 <script lang="ts">
 	import Code from '#lib/chat/Code.svelte';
 	import Elapsed from '#lib/chat/Elapsed.svelte';
+	import { chatHost } from '#lib/chat/host-context.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 
 	let { item, onexpand }: { item: Extract<Item, { kind: 'shell' }>; onexpand?(): void } = $props();
+
+	const host = chatHost();
 
 	const outcomes = { running: 'running…', ok: '✓', failed: '✗ failed' };
 
@@ -12,7 +15,7 @@
 
 <details class="shell {item.status}" open={!item.elided} ontoggle={(event) => event.currentTarget.open && item.elided && onexpand?.()}>
 	<summary>
-		<span class="command">! <Code code={item.command} path="command.sh" /></span>
+		<span class="command">! <Code code={item.command} path={host().os === 'windows' ? 'command.ps1' : 'command.sh'} /></span>
 		<span class="outcome">
 			{#if item.pending}<span class="pending" title="Sent with your next message">next message ·</span>{/if}
 			{#if item.status === 'running' && item.startedAt}<Elapsed startedAt={item.startedAt} />{/if}

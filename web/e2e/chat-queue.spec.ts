@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
 import { closeProject, newTab, openProject, pinned } from './shell.ts';
@@ -12,7 +13,7 @@ test('canceling a queued message returns text and images alongside the current d
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const queued = panel.getByRole('list', { name: 'Queued' }).getByRole('listitem');
 	const attach = panel.getByLabel('Attach images', { exact: true });
-	const image = new URL('../static/icons/icon-192.png', import.meta.url).pathname;
+	const image = fileURLToPath(new URL('../static/icons/icon-192.png', import.meta.url));
 	const text = 'Return this queued message to the composer '.repeat(4).trim();
 	await composer.fill('Count from 1 to 30, one number per line. Use no tools.');
 	await panel.getByRole('button', { name: 'Send', exact: true }).click();

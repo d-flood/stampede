@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{Server, apply, chat_turn, close_chat, control, next, next_control};
 use serde_json::{Value, json};
@@ -97,8 +97,8 @@ async fn copilot_tracks_costs_for_each_chat_and_keeps_closed_chats() {
 #[tokio::test]
 async fn copilot_reads_closed_session_costs_without_opening_a_chat_or_counting_snapshots_twice() {
     let config = "[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nenv = { STAMPEDE_FAKE_FIXTURE = 'historical-cost' }\n";
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("copilot-history", config, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("copilot-history", config, Vec::new()).await;
     let mut watcher = device(server.port).await;
     let report = timeout(Duration::from_secs(10), async {
         loop {
@@ -117,8 +117,8 @@ async fn copilot_reads_closed_session_costs_without_opening_a_chat_or_counting_s
 async fn copilot_polls_billing_period_consumption_without_a_model_call() {
     for fixture in ["simple-turn", "usage-zero", "usage-requests", "usage-unavailable", "usage-missing"] {
         let config = format!("[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env("copilot-usage", &config, vec![("PATH", path.into())]).await;
+
+        let server = Server::with_env("copilot-usage", &config, Vec::new()).await;
         let mut socket = device(server.port).await;
         let reading = billing_usage(&mut socket).await;
         assert_eq!(reading["window"], "monthly");
@@ -158,8 +158,8 @@ async fn copilot_updates_billing_consumption_and_retains_it_for_new_devices() {
 
 async fn launch(fixture: &str, mode: &str) -> (Server, Socket, Value) {
     let config = format!("[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nmode = '{mode}'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("copilot", &config, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("copilot", &config, Vec::new()).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -218,9 +218,9 @@ async fn copilot_streams_using_existing_cli_auth_and_closes_its_process() {
     let create = received.iter().find(|message| message["method"] == "session.create" && message["params"]["events"]["streaming"] == true).unwrap();
     assert_eq!(create["params"]["events"]["streaming"], true);
     assert_eq!(create["params"]["permissions"]["request"], true);
-    assert_eq!(create["params"]["workingDirectory"], server.root.path().join("home").display().to_string());
+    assert_eq!(create["params"]["workingDirectory"], stampede::paths::canonicalize(server.root.path().join("home")).unwrap().display().to_string());
     assert!(create["params"]["mcp"]["servers"].is_object());
-    assert!(create["params"]["systemMessage"]["content"].as_str().unwrap().contains(&format!("canvases/{id}")));
+    assert!(create["params"]["systemMessage"]["content"].as_str().unwrap().contains(&format!("canvases/{id}")) || create["params"]["systemMessage"]["content"].as_str().unwrap().contains(&format!("canvases\\{id}")));
     assert_eq!(create["params"]["tools"]["excludedTools"], json!(["ask_user"]));
     assert!(received.iter().any(|message| message["method"] == "session.detach"));
 }
@@ -233,7 +233,7 @@ async fn copilot_permissions_wait_for_allow_or_deny() {
         let request = next_control(&mut socket, "chat.request").await["request"].clone();
         assert_eq!(request["kind"], "command");
         assert_eq!(request["allowRules"], false);
-        assert_eq!(request["words"], json!([["git", "status"]]));
+        assert_eq!(request["words"], if cfg!(windows) { json!([["git status"]]) } else { json!([["git", "status"]]) });
         control(&mut socket, json!({ "type": "chat.answer", "chatId": chat["id"], "requestId": request["id"], "answer": { "allow": allow } })).await;
         done(&mut socket).await;
         let transcript = items(&mut socket, &chat).await;
@@ -257,7 +257,9 @@ async fn copilot_full_access_applies_the_selected_permission_policy() {
 async fn copilot_maps_commands_edits_and_context_usage() {
     let (server, mut socket, chat) = launch("tools", "default").await;
     let (_, transcript) = chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
-    assert_eq!(transcript[1], json!({ "kind": "command", "command": "git status", "status": "ok", "output": "clean" }));
+    let mut expected = json!({ "kind": "command", "command": "git status", "status": "ok", "output": "clean" });
+    if cfg!(windows) { expected["powershell"] = json!(true); }
+    assert_eq!(transcript[1], expected);
     assert_eq!(transcript[2]["kind"], "edit");
     assert_eq!(transcript[2]["path"], "file.txt");
     assert_eq!(transcript[2]["added"], 1);
@@ -401,7 +403,7 @@ async fn copilot_lists_models_and_saved_sessions() {
     assert_eq!(saved["key"]["sessionId"], "saved-copilot-session");
     assert_eq!(saved["title"], "A saved Copilot conversation");
     assert_eq!(saved["updatedAt"], 1792411200000_u64);
-    assert_eq!(saved["key"]["store"], json!(server.root.path().join("home/.copilot")));
+    assert_eq!(saved["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home")).unwrap().join(".copilot")));
     control(&mut socket, json!({ "type": "sessions.search", "searchId": "copilot-reply", "projectId": chat["projectId"], "query": "narwhal" })).await;
     let found = timeout(Duration::from_secs(15), async {
         loop {

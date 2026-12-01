@@ -1,0 +1,48 @@
+import os
+import pathlib
+import sys
+import subprocess
+import xml.etree.ElementTree as ET
+
+args = sys.argv[1:]
+root = pathlib.Path(os.environ["STAMPEDE_FAKE_TASK_ROOT"])
+task = root / "task.xml"
+running = root / "running"
+verb = args[0].lower()
+launch = os.environ.get("STAMPEDE_FAKE_TASK_RUN")
+if launch and verb != "/query":
+    with (root / "bin" / "calls").open("a", newline="\n") as calls:
+        calls.write(verb + "\n")
+if verb == "/create":
+    task.write_bytes(pathlib.Path(args[args.index("/XML") + 1]).read_bytes())
+elif not task.exists():
+    sys.exit(1)
+elif verb == "/query":
+    if "/XML" in args:
+        sys.stdout.buffer.write(task.read_bytes())
+    else:
+        print('"Task","N/A","Running"' if running.exists() else '"Task","N/A","Ready"')
+elif verb == "/run":
+    if launch:
+        xml = ET.parse(task)
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        program = xml.find(".//t:Command", ns).text
+        arguments = xml.find(".//t:Arguments", ns).text
+        env = os.environ | {"STAMPEDE_GATE_VERSION": pathlib.Path(program).parent.name}
+        with (root / "server.log").open("ab") as log:
+            try:
+                child = subprocess.Popen(f'"{program}" {arguments}', env=env, stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=log, creationflags=subprocess.DETACHED_PROCESS)
+                running.write_text(str(child.pid))
+            except OSError:
+                pass
+    else:
+        running.touch()
+elif verb == "/end":
+    if launch and running.exists():
+        subprocess.run(["taskkill", "/PID", running.read_text(), "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    running.unlink(missing_ok=True)
+elif verb == "/delete":
+    task.unlink()
+else:
+    sys.exit(1)

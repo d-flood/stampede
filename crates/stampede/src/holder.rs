@@ -5,7 +5,6 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
-    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -23,16 +22,12 @@ use libghostty_vt::{
     screen::Screen,
     snapshot::Decoder,
 };
-#[cfg(target_os = "linux")]
-use nix::sys::{prctl, wait::{Id, WaitPidFlag, waitid, waitpid}};
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::{ForkResult, Pid, fork, setsid},
-};
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, MasterPty, PtySize, native_pty_system};
+#[cfg(unix)]
+use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{self, Hello, Message, Size, Title};
+use crate::{ipc::{self, BlockingListener, BlockingStream}, processes::{self, DescendantKind, DescendantShutdown}, protocol::{self, Hello, Message, Size, Title}};
 
 const MAX_CONTINUATION: usize = 1 << 20;
 const FOREGROUND_POLL: Duration = Duration::from_millis(100);
@@ -83,7 +78,7 @@ pub struct Record {
 
 pub static SPOKEN: Spoken = Spoken::new();
 
-/// The protocol each holder this server reached said it speaks, kept while its socket exists.
+/// The protocol each holder this server reached said it speaks, kept while it can still be reached.
 pub struct Spoken(Mutex<BTreeMap<PathBuf, u16>>);
 
 impl Spoken {
@@ -95,10 +90,17 @@ impl Spoken {
         self.0.lock().unwrap().insert(socket, protocol);
     }
 
-    pub fn oldest(&self) -> Option<u16> {
-        let mut spoken = self.0.lock().unwrap();
-        spoken.retain(|socket, _| socket.exists());
-        spoken.values().min().copied()
+    pub async fn oldest(&self) -> Option<u16> {
+        let spoken = self.0.lock().unwrap().clone();
+        let mut oldest = None;
+        for (socket, protocol) in spoken {
+            if ipc::alive(&socket).await {
+                oldest = Some(oldest.map_or(protocol, |current: u16| current.min(protocol)));
+            } else {
+                self.0.lock().unwrap().remove(&socket);
+            }
+        }
+        oldest
     }
 }
 
@@ -120,40 +122,7 @@ pub fn test_owner_alive() -> bool {
     pid.parse().ok().and_then(crate::processes::started).is_some_and(|actual| actual == started)
 }
 
-/// Makes processes orphaned beneath this holder its children rather than init's, so closing still reaches them.
-pub fn adopt_orphans() {
-    #[cfg(target_os = "linux")]
-    let _ = prctl::set_child_subreaper(true);
-}
-
-/// Reaps adopted orphans that have exited, leaving `child` to its own waiter.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-pub fn reap(child: Option<Pid>) {
-    #[cfg(target_os = "linux")]
-    while let Ok(status) = waitid(Id::All, WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT) {
-        let Some(pid) = status.pid().filter(|pid| Some(*pid) != child) else { break };
-        let _ = waitpid(pid, Some(WaitPidFlag::WNOHANG));
-    }
-}
-
-/// Sends `signal` to every live process descended from this one, returning whether any remain.
-pub fn signal_descendants(signal: Option<Signal>) -> bool {
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (pid, parent) in crate::processes::parents() {
-        children.entry(parent).or_default().push(pid);
-    }
-    let mut parents = vec![std::process::id()];
-    let mut found = false;
-    while let Some(parent) = parents.pop() {
-        for &pid in children.get(&parent).into_iter().flatten() {
-            let _ = kill(Pid::from_raw(pid as i32), signal);
-            parents.push(pid);
-            found = true;
-        }
-    }
-    found
-}
-
+#[cfg(unix)]
 fn running(shell: Option<u32>) -> Vec<String> {
     let Some(shell) = shell else { return Vec::new() };
     crate::processes::children(shell).into_iter().filter_map(|child| {
@@ -185,22 +154,42 @@ impl Files {
 
 impl Drop for Files {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.socket);
+        let _ = ipc::remove(&self.socket);
         let _ = fs::remove_file(&self.record);
         let _ = fs::remove_file(&self.scrollback);
     }
 }
 
 pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    let prepare = prepare;
+    #[cfg(windows)]
+    let prepare = |args| {
+        let (listener, files, record, scrollback) = prepare(args)?;
+        let pty = open_pty(&record)?;
+        Ok::<_, Box<dyn Error>>((listener, files, record, scrollback, pty))
+    };
+    processes::detach(processes::Detach::Background, args, prepare, |prepared| {
+        #[cfg(unix)]
+        let (listener, files, mut record, scrollback) = prepared;
+        #[cfg(unix)]
+        let pty = open_pty(&record)?;
+        #[cfg(windows)]
+        let (listener, files, mut record, scrollback, pty) = prepared;
+        run(listener, &files, &mut record, scrollback, pty)?;
+        Ok(0)
+    }).map(drop)
+}
+
+fn prepare(args: HoldArgs) -> Result<(BlockingListener, Files, Record, usize), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("terminals"))?;
-    let address = crate::unix::path(&socket_path(&args.data_dir, &args.id))?;
-    let listener = UnixListener::bind(&address)?;
+    let listener = BlockingListener::bind(&socket_path(&args.data_dir, &args.id))?;
     let files = Files {
         socket: socket_path(&args.data_dir, &args.id),
         record: record_path(&args.data_dir, &args.id),
         scrollback: scrollback_path(&args.data_dir, &args.id),
     };
-    let mut record = Record {
+    let record = Record {
         cwd: match args.cwd {
             Some(cwd) => cwd,
             None => std::env::current_dir()?,
@@ -214,19 +203,13 @@ pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
         closing: false,
     };
     files.write_record(&record)?;
-    // SAFETY: no other threads exist yet.
-    if let ForkResult::Parent { .. } = unsafe { fork() }? {
-        // The detached child owns `files` now, so skip their Drop.
-        std::process::exit(0);
-    }
-    setsid()?;
-    run(listener, &files, &mut record, args.scrollback)
+    Ok((listener, files, record, args.scrollback))
 }
 
 enum Event {
     Output(Vec<u8>),
     Exited,
-    Connected(UnixStream),
+    Connected(BlockingStream),
     Received(u64, Message),
     Closed(u64),
     Tick,
@@ -246,26 +229,84 @@ impl Conn {
     }
 }
 
+struct Pty {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    #[cfg(windows)]
+    job: processes::Job,
+}
+
+#[cfg(windows)]
+fn load_bundled_conpty() -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    let exe = std::env::current_exe()?;
+    let directory = exe.parent().ok_or_else(|| io::Error::other("program has no directory"))?;
+    let missing: Vec<_> = ["conpty.dll", "OpenConsole.exe"].into_iter()
+        .filter(|name| !directory.join(name).is_file()).collect();
+    if !missing.is_empty() {
+        return Err(io::Error::other(format!("missing bundled ConPTY files beside the program: {}", missing.join(", "))));
+    }
+    let path: Vec<u16> = directory.join("conpty.dll").as_os_str().encode_wide().chain([0]).collect();
+    // Keep the absolute-path module loaded so portable-pty's name-only load cannot fall back.
+    let library = unsafe { LoadLibraryW(path.as_ptr()) };
+    if library.is_null() {
+        return Err(io::Error::other(format!("cannot load bundled conpty.dll: {}", io::Error::last_os_error())));
+    }
+    for name in [c"CreatePseudoConsole", c"ResizePseudoConsole", c"ClosePseudoConsole"] {
+        if unsafe { GetProcAddress(library, name.as_ptr().cast()) }.is_none() {
+            return Err(io::Error::other(format!("bundled conpty.dll lacks {}", name.to_string_lossy())));
+        }
+    }
+    Ok(())
+}
+
+fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
+    #[cfg(windows)]
+    load_bundled_conpty()?;
+    let pty = native_pty_system().openpty(pty_size(record.size))?;
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = CommandBuilder::new(&record.command[0]);
+        command.args(&record.command[1..]);
+        command
+    };
+    #[cfg(windows)]
+    let (job, mut command) = processes::Job::terminal(&record.command)?;
+    let cwd = record.cwd.as_path();
+    #[cfg(windows)]
+    let cwd = cwd.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| path.as_bytes().get(1) == Some(&b':')).map(Path::new).unwrap_or(cwd);
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    processes::adopt_orphans();
+    let child = pty.slave.spawn_command(command)?;
+    drop(pty.slave);
+    Ok(Pty {
+        master: pty.master, child,
+        #[cfg(windows)]
+        job,
+    })
+}
+
 fn run(
-    listener: UnixListener,
+    listener: BlockingListener,
     files: &Files,
     record: &mut Record,
     scrollback: usize,
+    Pty {
+        master, mut child,
+        #[cfg(windows)]
+        job,
+    }: Pty,
 ) -> Result<(), Box<dyn Error>> {
-    let pty = native_pty_system().openpty(pty_size(record.size))?;
-    let mut command = CommandBuilder::new(&record.command[0]);
-    command.args(&record.command[1..]);
-    command.cwd(&record.cwd);
-    command.env("TERM", "xterm-256color");
-    command.env("COLORTERM", "truecolor");
-    adopt_orphans();
-    let mut child = pty.slave.spawn_command(command)?;
     let pid = child.process_id();
-    drop(pty.slave);
 
     // A bounded queue stops the reader, so the PTY holds back output the terminal cannot take in yet.
     let (events, received) = mpsc::sync_channel(QUEUED_EVENTS);
-    let mut reader = pty.master.try_clone_reader()?;
+    let mut reader = master.try_clone_reader()?;
     let tx = events.clone();
     thread::spawn(move || {
         let mut buf = vec![0; 1 << 16];
@@ -295,7 +336,7 @@ fn run(
         }
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
-    let mut writer = pty.master.take_writer()?;
+    let mut writer = master.take_writer()?;
     thread::spawn(move || {
         for bytes in pending {
             if writer.write_all(&bytes).is_err() {
@@ -304,6 +345,18 @@ fn run(
         }
     });
 
+    // ConPTY may wait for a cursor report during resize; keep consuming output.
+    #[cfg(windows)]
+    let (resizes, sizes) = mpsc::channel::<Option<Size>>();
+    #[cfg(windows)]
+    thread::spawn(move || {
+        for size in sizes {
+            let Some(size) = size else { break };
+            let _ = master.resize(pty_size(size));
+        }
+    });
+    #[cfg(windows)]
+    let mut queries = CursorQueries::default();
     let titled = Cell::new(false);
     let mut terminal = Terminal::new(record.size.cols, record.size.rows)?;
     terminal
@@ -334,17 +387,36 @@ fn run(
     let mut next_id = 0;
     let mut changed = false;
     let mut saved = Instant::now();
-    let mut deadline = None;
+    #[cfg(unix)]
+    let mut closing = DescendantShutdown::default();
+    #[cfg(windows)]
+    let mut closing = DescendantShutdown::with_job(job);
     let mut exited = false;
     let mut printed: Option<Instant> = None;
     for event in received {
         match event {
             Event::Output(bytes) => {
+                #[cfg(windows)]
+                let bytes = queries.write(&mut terminal, bytes);
+                #[cfg(unix)]
                 terminal.vt_write(&bytes);
                 changed = true;
                 if titled.replace(false) {
                     let title = std::str::from_utf8(terminal.title().unwrap_or_default()).unwrap_or_default();
-                    titles.set(title, pty.master.process_group_leader());
+                    #[cfg(unix)]
+                    let leader = processes::foreground(&*master);
+                    #[cfg(windows)]
+                    let leader = titles.windows_foreground(pid);
+                    #[cfg(unix)]
+                    titles.set(title, leader);
+                    #[cfg(windows)]
+                    if leader != titles.root && leader.is_some() {
+                        titles.set(title, leader);
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(cwd) = terminal.pwd().ok().and_then(processes::terminal_cwd) {
+                    titles.current.cwd = cwd;
                 }
                 let frame = protocol::encode(&Message::Output(bytes));
                 conns.retain(|_, conn| !conn.attached || conn.send(frame.clone()));
@@ -354,7 +426,7 @@ fn run(
                     conns.retain(|_, conn| conn.attached || conn.send(frame.clone()));
                 }
             }
-            Event::Exited if deadline.is_none() || !signal_descendants(None) => break,
+            Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
             Event::Connected(stream) => {
                 next_id += 1;
@@ -380,7 +452,11 @@ fn run(
                 let _ = input.send(bytes);
             }
             Event::Received(_, Message::Resize(size)) => {
-                if resize(&mut terminal, &*pty.master, size).is_ok() {
+                #[cfg(unix)]
+                let resized = resize(&mut terminal, &*master, size).is_ok();
+                #[cfg(windows)]
+                let resized = terminal.resize(size.cols, size.rows, 0, 0).is_ok() && resizes.send(Some(size)).is_ok();
+                if resized {
                     record.size = size;
                     changed = true;
                     let _ = files.write_record(record);
@@ -391,9 +467,11 @@ fn run(
                 changed = true;
             }
             Event::Received(_, Message::Hangup) => {
-                signal_descendants(Some(Signal::SIGHUP));
-                if deadline.is_none() {
-                    deadline = Some(Instant::now() + CLOSING);
+                let started = closing.closing();
+                closing.begin(DescendantKind::Terminal, CLOSING);
+                if !started {
+                    #[cfg(windows)]
+                    let _ = resizes.send(None);
                     record.closing = true;
                     let _ = files.write_record(record);
                 }
@@ -403,14 +481,15 @@ fn run(
                 conns.remove(&id);
             }
             Event::Tick => {
-                reap(pid.map(|pid| Pid::from_raw(pid as i32)));
-                if deadline.is_none() && (!files.record.exists() || !test_owner_alive()) {
-                    signal_descendants(Some(Signal::SIGHUP));
-                    deadline = Some(Instant::now() + CLOSING);
+                processes::reap(pid);
+                #[cfg(windows)]
+                if !test_owner_alive() { break; }
+                if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
+                    closing.begin(DescendantKind::Terminal, CLOSING);
+                    #[cfg(windows)]
+                    let _ = resizes.send(None);
                 }
-                if let Some(deadline) = deadline
-                    && !signal_descendants((Instant::now() >= deadline).then_some(Signal::SIGKILL))
-                    && exited
+                if closing.closing() && !closing.remaining() && exited
                 {
                     break;
                 }
@@ -421,10 +500,14 @@ fn run(
                         let _ = files.write_scrollback(&bytes);
                     }
                 }
-                if let Some(leader) = pty.master.process_group_leader() {
+                #[cfg(unix)]
+                if let Some(leader) = processes::foreground(&*master) {
                     titles.foreground(leader);
                 }
-                titles.current.running = running(pid);
+                #[cfg(unix)]
+                { titles.current.running = running(pid); }
+                #[cfg(windows)]
+                titles.windows_foreground(pid);
             }
         }
         if titles.current != reported {
@@ -447,6 +530,17 @@ struct Titles {
 }
 
 impl Titles {
+    #[cfg(windows)]
+    fn windows_foreground(&mut self, launcher: Option<u32>) -> Option<i32> {
+        let (root, foreground, running) = launcher.map(processes::terminal_status).unwrap_or_default();
+        self.root = root;
+        if let Some(foreground) = foreground {
+            self.foreground(foreground);
+        }
+        self.current.running = running;
+        foreground
+    }
+
     fn foreground(&mut self, leader: i32) {
         if self.foreground == Some(leader) {
             return;
@@ -478,13 +572,55 @@ fn pty_size(size: Size) -> PtySize {
     }
 }
 
+#[cfg(unix)]
 fn resize(terminal: &mut Terminal, pty: &dyn MasterPty, size: Size) -> Result<(), Box<dyn Error>> {
     terminal.resize(size.cols, size.rows, 0, 0)?;
     pty.resize(pty_size(size))?;
     Ok(())
 }
 
-fn connect(id: u64, stream: UnixStream, events: SyncSender<Event>) -> io::Result<Conn> {
+#[cfg(windows)]
+#[derive(Default)]
+struct CursorQueries {
+    pending: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl CursorQueries {
+    fn write(&mut self, terminal: &mut Terminal, bytes: Vec<u8>) -> Vec<u8> {
+        const QUERIES: [&[u8]; 2] = [b"\x1b[6n", b"\x1b[?6n"];
+        let mut bytes = if self.pending.is_empty() {
+            bytes
+        } else {
+            self.pending.extend(bytes);
+            std::mem::take(&mut self.pending)
+        };
+        // Keep split queries out of both the forwarded stream and snapshot continuation.
+        let trailing = (1..=bytes.len().min(4)).rev().find(|&n| {
+            QUERIES.iter().any(|query| n < query.len() && query.starts_with(&bytes[bytes.len() - n..]))
+        }).unwrap_or(0);
+        if trailing != 0 {
+            self.pending = bytes.split_off(bytes.len() - trailing);
+        }
+        terminal.vt_write(&bytes);
+        if !QUERIES.iter().any(|query| bytes.windows(query.len()).any(|window| window == *query)) {
+            return bytes;
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            if let Some(query) = QUERIES.iter().find(|query| rest.starts_with(query)) {
+                rest = &rest[query.len()..];
+            } else {
+                out.push(rest[0]);
+                rest = &rest[1..];
+            }
+        }
+        out
+    }
+}
+
+fn connect(id: u64, stream: BlockingStream, events: SyncSender<Event>) -> io::Result<Conn> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();

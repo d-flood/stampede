@@ -2,12 +2,12 @@
 	import CodeBlock from '#lib/chat/CodeBlock.svelte';
 	import { formatCommand } from '#lib/chat/format-command.ts';
 
-	let { code }: { code: string } = $props();
-	const formatted = $derived(formatCommand(code));
+	let { code, powershell = false }: { code: string; powershell?: boolean } = $props();
+	const formatted = $derived(powershell ? code : formatCommand(code));
 </script>
 
 <div class="command-code">
-	<CodeBlock {code} {formatted} path="command.sh" />
+	<CodeBlock {code} {formatted} path={powershell ? 'command.ps1' : 'command.sh'} />
 </div>
 
 <style>

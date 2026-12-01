@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     io::{BufRead, BufReader},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, UNIX_EPOCH},
@@ -14,6 +13,11 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use super::{Chat, Chats, Item, Landing, Lifecycle, Status, antigravity, claude, codex, copilot};
 use crate::{config::{Agent, Config, Rig}, epics::Epics, projects::{Project, Projects}};
+
+#[cfg_attr(unix, path = "sessions/unix.rs")]
+#[cfg_attr(windows, path = "sessions/windows.rs")]
+mod platform;
+use platform::fingerprint;
 
 const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
@@ -258,6 +262,10 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
     Ok((index, archive))
 }
 
+fn profile_variable() -> &'static str {
+    if cfg!(windows) { "USERPROFILE" } else { "HOME" }
+}
+
 fn store_variable(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
@@ -275,7 +283,7 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
         store_variable(agent).and_then(|variable| env.get(variable).map(PathBuf::from)
             .or_else(|| std::env::var_os(variable).map(PathBuf::from)))
             .unwrap_or_else(|| {
-                let home = env.get("HOME").map(PathBuf::from).unwrap_or_else(crate::home);
+                let home = env.get(profile_variable()).map(PathBuf::from).unwrap_or_else(crate::home);
                 home.join(match agent {
                     Agent::Codex => ".codex",
                     Agent::Copilot => ".copilot",
@@ -291,9 +299,9 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
 
 fn canonical(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
-        if let Ok(resolved) = fs::canonicalize(ancestor) {
+        if let Ok(resolved) = crate::paths::canonicalize(ancestor) {
             let rest = path.strip_prefix(ancestor).unwrap();
-            return if rest.as_os_str().is_empty() { resolved } else { resolved.join(rest) };
+            return if rest.as_os_str().is_empty() { resolved } else { crate::paths::native(resolved.join(rest)) };
         }
     }
     path.to_owned()
@@ -305,13 +313,15 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
     if let Some(variable) = store_variable(agent) {
         env.insert(variable.to_owned(), path.to_owned());
     } else if let Some(home) = Path::new(path).parent().and_then(Path::parent).filter(|home| home.join(".gemini/antigravity-cli") == Path::new(path)) {
-        env.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
+        env.insert(profile_variable().to_owned(), home.to_string_lossy().into_owned());
     }
 }
 
 impl Sessions {
     pub async fn new(data: &Path, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
         let dir = data.join("sessions");
+        #[cfg(windows)]
+        let dir = canonical(&dir);
         let (writer, jobs) = mpsc::channel::<Job>();
         let (ready, opened) = oneshot::channel();
         let path = dir.clone();
@@ -590,7 +600,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
         let directories = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).collect();
-        unsafe { nix::libc::nice(10); }
+        crate::processes::lower_priority();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue) }
         let mut catalogue = match key.0 {
             Agent::Copilot => Catalogue::Copilot(copilot::Catalogue::open(&crate::home(), &rig.env).await?),
@@ -652,7 +662,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let mut catalogue = codex::Catalogue::open(&crate::home(), &rig.env).await?;
         // Keep the shared daemon at normal priority.
-        unsafe { nix::libc::nice(10); }
+        crate::processes::lower_priority();
         let result = async {
             let mut rows = Vec::new();
             for thread in catalogue.list().await? {
@@ -921,11 +931,11 @@ fn size(dir: &Path, file: &str) -> u64 {
 }
 
 fn remember(archive: &Connection, project: &Project) -> io::Result<()> {
-    let common_dir = std::process::Command::new("git").current_dir(&project.path)
+    let common_dir = crate::git::command().current_dir(&project.path)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|path| fs::canonicalize(path.trim_end_matches('\n')).ok())
+        .and_then(|path| crate::paths::canonicalize(path.trim_end_matches('\n')).ok())
         .map(|path| path.to_string_lossy().into_owned());
     archive.execute("INSERT INTO projects(id, path, parent, common_dir) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path, parent=excluded.parent, common_dir=coalesce(excluded.common_dir, projects.common_dir)",
         params![project.id, project.path, project.worktree.as_ref().map(|worktree| &worktree.parent), common_dir]).map_err(io::Error::other)?;
@@ -982,7 +992,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             if id.starts_with("agent-") || target.is_some_and(|target| id != target) { continue; }
             let metadata = fs::metadata(&path)?;
             if !metadata.is_file() { continue; }
-            let revision = fingerprint(&metadata);
+            let revision = fingerprint(&path, &metadata);
             if let Some(old) = previous.get(id).filter(|row| row.revision == revision) {
                 if let Some(project) = attribute(&old.directory, known, data, epics) {
                     rows.push(Row { project, ..old.clone() });
@@ -1009,7 +1019,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             let Some(project) = attribute(&directory, known, data, epics) else { continue };
             let Some(title) = claude::catalogue_title(&path)? else { continue };
             let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
-            if fingerprint(&fs::metadata(&path)?) != revision {
+            if fingerprint(&path, &fs::metadata(&path)?) != revision {
                 if let Some(old) = previous.get(id) && let Some(project) = attribute(&old.directory, known, data, epics) {
                     rows.push(Row { project, ..old.clone() });
                 }
@@ -1020,10 +1030,6 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
         }
     }
     Ok(rows)
-}
-
-fn fingerprint(metadata: &fs::Metadata) -> String {
-    format!("{}:{}:{}:{}:{}:{}", metadata.len(), metadata.mtime(), metadata.mtime_nsec(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
 }
 
 fn replace(index: &mut Connection, archive: &mut Connection, key: &Store, rows: Vec<Row>, target: Option<&str>) -> io::Result<bool> {
@@ -1064,7 +1070,7 @@ fn cleanup_days(store: &str) -> i64 {
     let days = |path: &Path| -> Option<i64> {
         serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok()?["cleanupPeriodDays"].as_i64().filter(|days| *days > 0)
     };
-    let managed = Path::new("/etc/claude-code");
+    let managed = crate::dirs::claude_managed_settings();
     let mut paths: Vec<_> = fs::read_dir(managed.join("managed-settings.d")).into_iter().flatten().flatten()
         .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json") &&
             path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.'))).collect();
@@ -1111,13 +1117,13 @@ fn coverage(dir: &Path, stale: BTreeSet<Agent>) -> io::Result<Coverage> {
 fn save_snapshot(index: &mut Connection, id: i64, revision: &str, path: Option<&Path>, items: &[super::Item]) -> io::Result<bool> {
     let transaction = index.transaction().map_err(io::Error::other)?;
     let current: Option<String> = transaction.query_row("SELECT revision FROM sessions WHERE id=?", [id], |row| row.get(0)).optional().map_err(io::Error::other)?;
-    if current.as_deref() != Some(revision) || path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&metadata) != revision)) { return Ok(false); }
+    if current.as_deref() != Some(revision) || path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&path, &metadata) != revision)) { return Ok(false); }
     let encoded = serde_json::to_vec(items).map_err(io::Error::other)?;
     transaction.execute("INSERT INTO snapshots(session, version, items) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET version=excluded.version, items=excluded.items", params![id, SNAPSHOT_VERSION, encoded]).map_err(io::Error::other)?;
     transaction.execute("DELETE FROM messages WHERE session=?", [id]).map_err(io::Error::other)?;
     insert_messages(&transaction, id, items)?;
     transaction.execute("UPDATE sessions SET snapshot_revision=? WHERE id=?", params![revision, id]).map_err(io::Error::other)?;
-    if path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&metadata) != revision)) { return Ok(false); }
+    if path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&path, &metadata) != revision)) { return Ok(false); }
     transaction.commit().map_err(io::Error::other)?;
     Ok(true)
 }
@@ -1180,14 +1186,14 @@ impl Sessions {
             let (send, receive) = oneshot::channel();
             std::thread::Builder::new().name("session-snapshot".to_owned()).spawn(move || {
                 // Lower only this dedicated worker, not Tokio's shared blocking pool.
-                unsafe { nix::libc::nice(10); }
+                crate::processes::lower_priority();
                 let result = (|| {
                     if crate::storage::Storage::new(&data).pressure(&data, minimum)?.is_some() { return Ok(None); }
                     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.clone())]);
                     let path = claude::session_file(&env, &session).ok_or_else(|| io::Error::other("Session disappeared"))?;
-                    if fingerprint(&fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed before snapshot")); }
+                    if fingerprint(&path, &fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed before snapshot")); }
                     let items = claude::snapshot(&store, &session, Path::new(&cwd), &data)?;
-                    if fingerprint(&fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed during snapshot")); }
+                    if fingerprint(&path, &fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed during snapshot")); }
                     Ok::<_, io::Error>(Some((path, items)))
                 })();
                 let _ = send.send(result);

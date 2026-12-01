@@ -50,7 +50,7 @@ test('terminal and drawer tabs close directly on desktop and tablet', async ({ p
 	if (project.name === 'pixel') await page.setViewportSize({ width: 1024, height: 768 });
 	await page.goto('/');
 	await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'Open Project' }).click();
-	await page.getByRole('option', { name: /\/beta$/ }).click();
+	await page.getByRole('option', { name: /[/\\]beta$/ }).click();
 	await expect(page.getByRole('dialog')).toBeHidden();
 	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true });
 	for (let i = 0; i < 2; i++) {

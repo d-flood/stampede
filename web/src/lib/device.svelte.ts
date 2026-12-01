@@ -1,3 +1,5 @@
+import { rememberHost } from '#lib/host-info.svelte.ts';
+import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
 import type { State } from '#lib/editor/lsp.svelte.ts';
 import type { Trunk, Update } from '#lib/git.ts';
@@ -55,12 +57,12 @@ export type Item =
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true }
-	| { kind: 'command'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; elided?: true }
+	| { kind: 'command'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; elided?: true; powershell?: true }
 	| { kind: 'shell'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; pending?: true; elided?: true }
 	| { kind: 'notice'; notice: 'compacted' | 'error' | 'limit' | 'interrupted' | 'rewound' | 'tickets' | 'speed'; text: string };
 
 export type Request = (
-	| { kind: 'command'; id: string; words: string[][]; suggestion: string[][]; sessionPrefixes: boolean; allowRules?: boolean }
+	| { kind: 'command'; id: string; words: string[][]; suggestion: string[][]; sessionPrefixes: boolean; allowRules?: boolean; powershell?: true }
 	| { kind: 'question'; id: string; questions: Question[] }
 	| { kind: 'plan'; id: string; plan: string }
 	| { kind: 'edit'; id: string; path: string; diff: string }
@@ -239,7 +241,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
@@ -478,6 +480,7 @@ export function establish(host?: string): Device {
 			const message = incoming(JSON.parse(data), host);
 			if (!message) return;
 			if (message.type === 'hello') {
+				if (message.host) rememberHost(host, message.host);
 				connection = 'connected';
 				delay = FIRST_RETRY;
 			}

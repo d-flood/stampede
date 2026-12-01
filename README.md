@@ -6,6 +6,7 @@ A self-hosted IDE for directing AI coding agents, served from your development m
 
 - Linux on `x86_64` or `aarch64` with `glibc` 2.28 or later (roughly distributions from 2019 on), a systemd user session, `curl`, `tar`, and `sha256sum`
 - macOS 13 or later on Apple Silicon (`arm64`) or Intel (`x86_64`) (`curl`, `tar`, and `shasum` are included with macOS)
+- Windows 11 24H2 or later on x64 with Git for Windows (native, experimental)
 - Optional Toolkit programs: Agent CLIs such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), `gh` for GitHub pull requests, and [Tailscale](https://tailscale.com) to reach the Host from other Devices
 
 A Host must be a single-user computer: Stampede does not ask for a sign-in, and everyone with an account on the Host can reach it.
@@ -16,9 +17,17 @@ A Host must be a single-user computer: Stampede does not ask for a sign-in, and 
 curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install.sh | sh
 ```
 
-The installer checks your platform and user session (`glibc` and `systemd` on Linux, macOS 13+ and `launchd` on macOS), downloads the newest Release for your OS and architecture over HTTPS, verifies its SHA-256 checksum, installs Stampede to `~/.local/lib/stampede/stampede` with a link at `~/.local/bin/stampede`, and registers and starts the `stampede` user service (`systemd` on Linux, `launchd` LaunchAgent on macOS) at `http://127.0.0.1:4580` (configuring Tailscale Serve if Tailscale is available). It finishes by printing the addresses to open and any missing or logged-out parts of the Toolkit.
+On Linux and macOS the installer checks your platform and user session (`glibc` and `systemd` on Linux, macOS 13+ and `launchd` on macOS), downloads the newest Release for your OS and architecture over HTTPS, verifies its SHA-256 checksum, installs Stampede to `~/.local/lib/stampede/stampede` with a link at `~/.local/bin/stampede`, and registers and starts the `stampede` user service (`systemd` on Linux, `launchd` LaunchAgent on macOS) at `http://127.0.0.1:4580` (configuring Tailscale Serve if Tailscale is available). It finishes by printing the addresses to open and any missing or logged-out parts of the Toolkit.
 
 The installer never runs `sudo`. If enabling linger (Linux) or Tailscale operator access requires elevated privileges, it prints the `sudo` commands so you can choose to run them yourself.
+
+On Windows, run in PowerShell without administrator rights (when Windows Releases are published):
+
+```powershell
+irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | iex
+```
+
+See [docs/windows.md](docs/windows.md) for the Windows Host's installation, file locations and login task.
 
 ## Updating
 
@@ -76,8 +85,8 @@ stampede uninstall --purge
 
 - Linux on `x86_64` and `aarch64` is supported.
 - macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported; see [docs/macos.md](docs/macos.md).
-- Windows is supported experimentally through WSL2; see [docs/wsl2.md](docs/wsl2.md).
-- Native Windows is not planned yet.
+- Windows 11 24H2 and later on x64 is supported natively, experimentally; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Cloud Hosts, Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
+- For Linux Projects on a Windows computer, use a WSL2 Host; see [docs/wsl2.md](docs/wsl2.md).
 
 ## Privacy
 

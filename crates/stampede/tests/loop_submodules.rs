@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{
     collections::HashMap,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -28,7 +28,7 @@ env = { STAMPEDE_FAKE_FIXTURE = "FIXTURES/claude-code/resolver.synthetic.jsonl" 
 "#;
 
 /// Lets the server's git clone submodules from paths on disk, as the fixture's are.
-const GITCONFIG: &str = "[protocol \"file\"]\n\tallow = always\n[user]\n\tname = stampede\n\temail = test@stampede.invalid\n[commit]\n\tgpgsign = false\n";
+const GITCONFIG: &str = "[core]\n\tautocrlf = false\n[protocol \"file\"]\n\tallow = always\n[user]\n\tname = stampede\n\temail = test@stampede.invalid\n[commit]\n\tgpgsign = false\n";
 
 /// A test server with an Epic `work` of two Tickets, in a checkout of `origin.git` whose submodule `sub` is cloned
 /// from `sub.git`, both bare repositories that nothing should push to.
@@ -46,10 +46,10 @@ struct Fixture {
 impl Fixture {
     /// `checked_out` says whether David's checkout has the submodule checked out.
     async fn new(prefix: &str, checked_out: bool, setup: &str) -> Self {
-        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), vec![("PATH", path.into())]).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+
+        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), Vec::new()).await;
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         fs::write(root.join("home/.gitconfig"), GITCONFIG).unwrap();
         let (sub, superproject) = (root.join("sub-src"), root.join("super-src"));
         for dir in [&sub, &superproject] {
@@ -92,7 +92,7 @@ impl Fixture {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     /// Commits a change inside a worktree's submodule, as a Ticket's Agent would, and gives the new commit.
@@ -166,10 +166,10 @@ impl Fixture {
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "protocol.file.allow=always", "-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid"])
-        .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-C"])
+        .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-C"])
         .arg(dir)
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();

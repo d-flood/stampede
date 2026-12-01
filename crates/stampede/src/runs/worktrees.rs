@@ -31,7 +31,7 @@ impl Runs {
         let (branch, existing, track) = branch_spec(checkout, branch, from).await?;
         self.cloud_hosts.guard_branch(&self.projects, checkout, branch).await?;
         let parent = project.worktree.as_ref().map_or(&project.id, |worktree| &worktree.parent);
-        let path = format!("{}/_branches/{parent}/{}", self.worktrees, branch.replace('/', "-"));
+        let path = Path::new(&self.worktrees).join("_branches").join(parent).join(branch_folder(branch)).display().to_string();
         if Path::new(&path).exists() {
             return Err(format!("{path} already exists"));
         }
@@ -57,7 +57,7 @@ impl Runs {
         let project = self.repository_root(project_id).await?;
         let checkout = Path::new(&project.path);
         let parent = project.worktree.as_ref().map_or(&project.id, |worktree| &worktree.parent);
-        let base = format!("{}/_branches/{parent}/{name}", self.worktrees);
+        let base = Path::new(&self.worktrees).join("_branches").join(parent).join(name).display().to_string();
         let path = (1..).map(|count| if count == 1 { base.clone() } else { format!("{base}-{count}") }).find(|path| !Path::new(path).exists()).unwrap();
         git::run_alone(checkout, &["worktree", "add", "-q", "--detach", &path, commit]).await?;
         if let Err(error) = submodules::init(Path::new(&path), checkout).await {
@@ -267,6 +267,24 @@ async fn carry(from: &Path, to: &Path) -> Result<bool, String> {
         return Err(error);
     }
     Ok(true)
+}
+
+fn branch_folder(branch: &str) -> String {
+    let name = branch.replace('/', "-");
+    #[cfg(windows)]
+    {
+        let name = name.replace(['<', '>', '"', '|', ':', '\\', '?', '*'], "-");
+        let name = name.trim_end_matches(['.', ' ']);
+        let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|number| matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")))
+        {
+            return format!("_{name}");
+        }
+        name.to_owned()
+    }
+    #[cfg(unix)]
+    name
 }
 
 pub(crate) async fn branch_spec<'a>(checkout: &Path, branch: Option<&'a str>, from: &'a str) -> Result<(&'a str, bool, &'static str), String> {

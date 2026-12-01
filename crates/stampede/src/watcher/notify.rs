@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
     sync::mpsc,
     thread,
@@ -38,7 +38,7 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
 
 pub struct Tree {
     root: PathBuf,
-    /// `root` with its symlinks resolved, as FSEvents reports paths.
+    /// `root` with its symlinks resolved, as notify reports paths.
     real: PathBuf,
     git: Vec<PathBuf>,
     opened: HashSet<PathBuf>,
@@ -48,7 +48,7 @@ pub struct Tree {
 impl Tree {
     fn new(root: PathBuf) -> Self {
         let mut tree = Self {
-            real: fs::canonicalize(&root).unwrap_or_else(|_| root.clone()),
+            real: crate::paths::canonicalize(&root).unwrap_or_else(|_| root.clone()),
             git: git_dirs(&root),
             opened: HashSet::new(),
             ignores: Ignores::new(&root),
@@ -113,7 +113,7 @@ impl Tree {
         files
     }
 
-    /// Whether `path` or a directory holding it is ignored, since FSEvents reports inside ignored directories too.
+    /// Whether `path` or a directory holding it is ignored, since notify reports inside ignored directories too.
     fn ignored(&self, path: &Path, dir: bool) -> bool {
         path.ancestors()
             .take_while(|ancestor| *ancestor != self.root)

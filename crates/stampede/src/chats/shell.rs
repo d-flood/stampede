@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, io, path::Path, process::Stdio, time::Duration};
 
-use nix::{sys::signal::{Signal, killpg}, unistd::Pid};
+use crate::processes;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
     sync::{mpsc::UnboundedSender, oneshot},
     time::timeout,
 };
@@ -18,14 +17,14 @@ pub enum Progress {
 }
 
 /// Runs a user's `!` command; dropping or firing the returned sender stops its whole process group.
-pub fn spawn(index: usize, command: &str, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    let mut child = Command::new(shell)
-        .arg("-lc").arg(command).current_dir(cwd).envs(env)
+pub fn spawn(index: usize, command: &str, setting: Option<&[String]>, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
+    let mut command_builder = crate::terminals::shell_command(setting, command, true)?;
+    command_builder.current_dir(cwd).envs(env)
         .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .process_group(0).kill_on_drop(true).spawn()?;
-    let group = child.id().map(|pid| Pid::from_raw(pid as i32));
+        .kill_on_drop(true);
+    let mut child = processes::spawn_grouped_async(&mut command_builder, processes::Group::Independent)?;
+    let group = child.id();
     let readers = [
         tokio::spawn(read(child.stdout.take(), index, false, progress.clone())),
         tokio::spawn(read(child.stderr.take(), index, true, progress.clone())),
@@ -35,10 +34,7 @@ pub fn spawn(index: usize, command: &str, cwd: &Path, env: &BTreeMap<String, Str
         let code = tokio::select! {
             status = child.wait() => status.ok().and_then(|status| status.code()),
             _ = stopped => {
-                for signal in [Signal::SIGTERM, Signal::SIGKILL] {
-                    if let Some(group) = group { let _ = killpg(group, signal); }
-                    if timeout(Duration::from_secs(2), child.wait()).await.is_ok() { break; }
-                }
+                processes::end_group(&mut child, group, Duration::from_secs(2)).await;
                 None
             }
         };

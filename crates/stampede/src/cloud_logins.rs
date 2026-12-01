@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, io::{self, Write}, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, sync::OnceLock, time::Duration};
+use std::{collections::BTreeMap, fs, io::{self, Write}, path::{Path, PathBuf}, sync::OnceLock, time::Duration};
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ impl Logins {
     pub fn save(&self, data: &Path) -> io::Result<()> {
         let temporary = data.join(format!(".cloud-logins-{}", Uuid::new_v4()));
         let result = (|| {
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+            let mut file = files::create_private_file(&temporary, true)?;
             file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
             fs::rename(&temporary, path(data))
         })();
@@ -60,7 +60,7 @@ impl Logins {
             .env("GH_TOKEN", token).kill_on_drop(true).output()).await;
         if !matches!(output, Ok(Ok(output)) if output.status.success()) { return false; }
         for prefix in ["git@github.com:", "ssh://git@github.com/"] {
-            let output = timeout(Duration::from_secs(10), Command::new("git")
+            let output = timeout(Duration::from_secs(10), crate::git::async_command()
                 .args(["config", "--global", "--fixed-value", "--replace-all", "url.https://github.com/.insteadOf", prefix, prefix])
                 .kill_on_drop(true).output()).await;
             if !matches!(output, Ok(Ok(output)) if output.status.success()) { return false; }

@@ -1,8 +1,12 @@
-use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{env, fs, path::PathBuf, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{Value, json};
 use stampede::cloud::{self, Availability};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, process::Command, time::{sleep, timeout}};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, process::Command, time::{sleep, timeout}};
+#[cfg(unix)]
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::common::{Server, git, init};
 
@@ -98,6 +102,7 @@ async fn cli_seam() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
     use crate::common::{View, chat_turn, control, next_control};
     use tokio_tungstenite::connect_async;
@@ -730,6 +735,7 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_cloud_host_of_another_architecture_gets_the_verified_release_for_it() {
     use crate::common::{control, next_control};
     use axum::{Router, http::{StatusCode, Uri}};

@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -8,7 +8,7 @@ use std::{
 
 use crate::config::{Font, face};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const LOADABLE: [&str; 4] = ["ttf", "otf", "woff", "woff2"];
 
 type Families = BTreeMap<String, BTreeSet<PathBuf>>;
@@ -36,27 +36,11 @@ fn modified(directory: &Path) -> Option<SystemTime> {
     fs::metadata(directory).and_then(|metadata| metadata.modified()).ok()
 }
 
-fn roots() -> Vec<PathBuf> {
-    let home = crate::home();
-    let data = env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
-    if cfg!(target_os = "macos") {
-        vec![
-            home.join("Library/Fonts"),
-            PathBuf::from("/Library/Fonts"),
-            PathBuf::from("/System/Library/Fonts"),
-            data.join("fonts"),
-            home.join(".fonts"),
-        ]
-    } else {
-        vec![data.join("fonts"), home.join(".fonts"), PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")]
-    }
-}
-
 /// The usual font roots and every directory below them, each directory between them and a listed font, and
 /// each font's own directory, so that installing or removing a font anywhere below them changes one of their
 /// modification times.
 fn directories(families: &Families) -> BTreeSet<PathBuf> {
-    let roots = roots();
+    let roots = crate::dirs::font_roots();
     let mut directories = BTreeSet::new();
     for root in &roots {
         walk(root, &mut directories);
@@ -79,7 +63,7 @@ fn walk(directory: &Path, directories: &mut BTreeSet<PathBuf>) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn list() -> io::Result<Families> {
     let output = match std::process::Command::new("fc-list").args(["--format", "%{family[0]}\t%{file}\n"]).output() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -97,16 +81,16 @@ fn list() -> io::Result<Families> {
     Ok(families)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn list() -> io::Result<Families> {
     let mut families = Families::new();
-    for root in roots() {
+    for root in crate::dirs::font_roots() {
         scan(&root, &mut families);
     }
     Ok(families)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn scan(directory: &Path, families: &mut Families) {
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -121,7 +105,7 @@ fn scan(directory: &Path, families: &mut Families) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn family_name(path: &Path) -> Option<String> {
     let data = fs::read(path).ok()?;
     let face = ttf_parser::Face::parse(&data, 0).ok()?;

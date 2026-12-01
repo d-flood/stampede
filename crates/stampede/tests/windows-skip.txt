@@ -1,0 +1,10 @@
+cloud:: # Windows Home Hosts do not support Cloud Hosts.
+language_servers:: # Windows Hosts do not support language servers.
+chat_codex_restart:: # Codex Chats do not survive Stampede restarts (Ticket 17; compiled only on Unix).
+chat_requests::a_pending_codex_request_is_replayed_after_a_server_restart # Codex restart survival (Ticket 17; Unix-only).
+chat_requests::a_codex_approval_replayed_before_the_resume_response_is_kept # Codex restart survival (Ticket 17; Unix-only).
+chat_requests::codex_rules_use_session_decisions_or_persist_each_selected_prefix # Windows Codex has no prefix rules (Ticket 17; Unix-only).
+chat_meters::a_codex_chat_keeps_its_meters_through_restarts # Codex restart survival (Ticket 17; Unix-only).
+chat_transcript::resumed_shells_are_checked_against_live_processes # Codex live shell survival (Ticket 17; Unix-only).
+install::install_survives_refused_linger_and_tailscale # Unix service-specific test; Windows has a Scheduled Task test.
+install::uninstall_preserves_data_unless_purged # Unix service-specific test; Windows has a Scheduled Task test.

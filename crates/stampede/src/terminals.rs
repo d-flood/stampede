@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -10,10 +10,6 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
     process::Command,
     sync::{broadcast, mpsc, watch},
     time::Instant,
@@ -23,15 +19,74 @@ use uuid::Uuid;
 
 use crate::{
     holder::{self, Owner, Record},
+    ipc::{self, OwnedReadHalf, OwnedWriteHalf},
     projects::Project,
     protocol::{self, Message, Size, Title},
 };
+
+pub(crate) fn default_shell() -> [std::ffi::OsString; 2] {
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let shell = std::env::split_paths(&path).map(|directory| directory.join("pwsh.exe"))
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| std::path::absolute(candidate).ok())
+            .unwrap_or_else(|| crate::programs::resolve("powershell.exe", None));
+        [shell.into_os_string(), "-NoLogo".into()]
+    }
+    #[cfg(unix)]
+    {
+        [std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()), "-l".into()]
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn command_shell(setting: Option<&[String]>) -> std::ffi::OsString {
+    setting.and_then(|args| args.first()).map(Into::into).unwrap_or_else(|| default_shell()[0].clone())
+}
+
+#[cfg(windows)]
+pub(crate) fn shell_name(program: &std::ffi::OsStr) -> String {
+    Path::new(program).file_stem().unwrap_or(program).to_string_lossy().to_ascii_lowercase()
+}
+
+pub(crate) fn shell_command(setting: Option<&[String]>, command: &str, profile: bool) -> io::Result<Command> {
+    #[cfg(windows)]
+    {
+        let program = command_shell(setting);
+        let mut builder = Command::new(&program);
+        match shell_name(&program).as_str() {
+            "pwsh" | "powershell" => {
+                builder.args(["-NoLogo", "-NonInteractive"]);
+                if !profile { builder.arg("-NoProfile"); }
+                builder.args(["-Command", command]);
+            }
+            "cmd" => {
+                if !profile { builder.arg("/D"); }
+                builder.args(["/S", "/C"]);
+                builder.raw_arg(format!(r#""{command}""#));
+            }
+            "bash" | "sh" => { builder.args([if profile { "-lc" } else { "-c" }, command]); }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Unsupported shell setting: {}", program.to_string_lossy()))),
+        }
+        Ok(builder)
+    }
+    #[cfg(unix)]
+    {
+        let _ = setting;
+        let program = if profile { std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned()) } else { "sh".to_owned() };
+        let mut builder = Command::new(program);
+        builder.args([if profile { "-lc" } else { "-c" }, command]);
+        Ok(builder)
+    }
+}
 
 type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
 pub struct Terminals {
     data_dir: PathBuf,
     cloud: bool,
+    config: watch::Receiver<Arc<crate::config::Config>>,
     terminals: Mutex<Vec<(String, Slot)>>,
     changed: broadcast::Sender<Owner>,
     titles: broadcast::Sender<(String, String)>,
@@ -116,10 +171,11 @@ impl Output {
 }
 
 impl Terminals {
-    pub fn new(data_dir: PathBuf, cloud: bool) -> Self {
+    pub fn new(data_dir: PathBuf, cloud: bool, config: watch::Receiver<Arc<crate::config::Config>>) -> Self {
         Self {
             data_dir,
             cloud,
+            config,
             terminals: Mutex::default(),
             changed: broadcast::Sender::new(64),
             titles: broadcast::Sender::new(64),
@@ -147,12 +203,7 @@ impl Terminals {
         for record in records {
             match self.open(record.clone()).await {
                 Ok(_) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) =>
-                {
+                Err(error) if ipc::gone(&error) => {
                     self.end(record)?;
                 }
                 Err(error) => eprintln!("cannot reattach terminal {}: {error}", record.id),
@@ -231,7 +282,6 @@ impl Terminals {
         staged: Option<Staged>,
     ) -> io::Result<Terminal> {
         let id = format!("{:016x}", Uuid::new_v4().as_u64_pair().1);
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
         let mut command = Command::new(crate::processes::executable()?);
         for key in ["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"] {
             command.env_remove(key);
@@ -241,13 +291,19 @@ impl Terminals {
         command.arg("--scrollback").arg(scrollback.to_string());
         command.arg("--cwd").arg(cwd);
         if let Owner::Project(id) = owner { command.arg("--project").arg(id); }
-        command.arg("--").arg(&shell).arg("-l");
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await?;
+        let shell = self.config.borrow().shell.as_ref().map(|args| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>()).unwrap_or_else(|| default_shell().to_vec());
+        command.arg("--").args(shell);
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        #[cfg(unix)]
+        let status = command.stderr(Stdio::null()).status().await?;
+        #[cfg(windows)]
+        let status = {
+            let output = command.stderr(Stdio::piped()).output().await?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!("holder {}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
+            }
+            output.status
+        };
         if !status.success() {
             return Err(io::Error::other(format!("holder {status}")));
         }
@@ -294,8 +350,8 @@ impl Terminals {
                     frame = frames.next() => {
                         let Some(Ok(frame)) = frame else { break };
                         match protocol::decode(&frame) {
-                            Ok(Some(Message::TitleChanged(mut title))) => {
-                                let running = std::mem::take(&mut title.running);
+                            Ok(Some(Message::TitleChanged(title))) => {
+                                let running = title.running.clone();
                                 if let Some(label) = entry.retitle(title) {
                                     let _ = terminals.titles.send((id.clone(), label));
                                 }
@@ -418,9 +474,9 @@ impl Terminals {
     pub fn dismiss(&self, id: &str) {
         let Some((terminal, _)) = self.ended(id) else { return };
         self.terminals.lock().unwrap().retain(|(other, _)| other != id);
-        for path in [holder::record_path, holder::socket_path, holder::scrollback_path] {
-            let _ = fs::remove_file(path(&self.data_dir, id));
-        }
+        let _ = fs::remove_file(holder::record_path(&self.data_dir, id));
+        let _ = ipc::remove(&holder::socket_path(&self.data_dir, id));
+        let _ = fs::remove_file(holder::scrollback_path(&self.data_dir, id));
         let _ = fs::remove_file(self.staged_path(id));
         let _ = self.changed.send(terminal.owner);
     }
@@ -544,11 +600,9 @@ fn label(shell: &str, title: &Title) -> String {
     if let Some(title) = &title.title {
         return title.clone();
     }
-    match title.cwd.strip_prefix(crate::home()) {
-        Ok(rest) if rest.as_os_str().is_empty() => format!("{shell} — ~"),
-        Ok(rest) => format!("{shell} — ~/{}", rest.display()),
-        Err(_) => format!("{shell} — {}", title.cwd.display()),
-    }
+    #[cfg(windows)]
+    let shell = title.running.last().map_or(shell, String::as_str);
+    format!("{shell} — {}", crate::config::abbreviate(&title.cwd).display())
 }
 
 fn read_record(path: &Path) -> io::Result<Record> {
@@ -556,8 +610,7 @@ fn read_record(path: &Path) -> io::Result<Record> {
 }
 
 async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHalf, Option<Title>)> {
-    let address = crate::unix::path(&holder::socket_path(data_dir, id))?;
-    let socket = UnixStream::connect(&address).await?;
+    let socket = ipc::connect(&holder::socket_path(data_dir, id)).await?;
     let (reader, writer) = socket.into_split();
     let codec = LengthDelimitedCodec::builder().max_frame_length(protocol::MAX_FRAME).new_codec();
     let mut frames = FramedRead::new(reader, codec);

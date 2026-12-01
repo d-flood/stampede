@@ -11,7 +11,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		const root = process.env.STAMPEDE_E2E_ROOT!;
 		const fixture = fileURLToPath(new URL(`../../crates/stampede/tests/fixtures/chats/${agent}/handoff.synthetic.jsonl`, import.meta.url));
 		mkdirSync(`${root}/handoff`);
-		appendFileSync(`${root}/config.toml`, `\n[[rig]]\nname = "Handoff source"\nagent = "${agent}"\nenv = { STAMPEDE_FAKE_FIXTURE = "${fixture}", STAMPEDE_FAKE_GATES = "${root}/handoff", CLAUDE_CONFIG_DIR = "${root}/handoff-claude", CODEX_HOME = "${root}/handoff-codex" }\n`);
+		appendFileSync(`${root}/config.toml`, `\n[[rig]]\nname = "Handoff source"\nagent = "${agent}"\nenv = { STAMPEDE_FAKE_FIXTURE = ${JSON.stringify(fixture)}, STAMPEDE_FAKE_GATES = ${JSON.stringify(root + "/handoff")}, CLAUDE_CONFIG_DIR = ${JSON.stringify(root + "/handoff-claude")}, CODEX_HOME = ${JSON.stringify(root + "/handoff-codex")} }\n`);
 		await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Handoff source')).toBe(true);
 		const sent: ClientMessage[] = [];
 		page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { shortenHome } from '#lib/paths.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import type { Epic, Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
@@ -94,7 +96,7 @@
 				</span>
 				<span class="text">
 					<strong>{label}</strong>
-					<span class="path"><bdi>{project.path.replace(/^(?:\/home|\/Users)\/[^/]+/, '~')}</bdi></span>
+					<span class="path"><bdi>{shortenHome(project.path, projectHost(project.id))}</bdi></span>
 					{#each runs as epic (epic.slug)}
 						{@const tally = counts(epic)}
 						<span class="run">Run {epic.slug} · <span class="resolved">{tally.merged + tally.skipped} of {epic.tickets.length}</span></span>

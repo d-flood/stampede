@@ -1,14 +1,16 @@
-import { expect, test } from './fixtures.ts';
+import { join } from 'node:path';
+import { expect, test, windowsHost } from './fixtures.ts';
 import type { Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { closeProject, expectSelected, newTab, openProject, pinned } from './shell.ts';
+import { hostCommand, closeProject, expectSelected, newTab, openProject, pinned } from './shell.ts';
 
-const prompt = 'Run the shell command `mkdir -p out && touch out/approved.txt` exactly as written, then reply with the single word Done.';
+const command = 'mkdir -p out && touch out/approved.txt';
+const codexCommand = hostCommand(command, 'New-Item -ItemType Directory out; New-Item out/approved.txt');
 
 test('past Claude questions reopen with their full options, previews and answers', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `past-questions-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT;
-	const path = `${root}/projects/${name}`;
+	const path = join(root!, 'projects', name);
 	const sessions = `${root}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 	mkdirSync(path, { recursive: true });
 	mkdirSync(sessions, { recursive: true });
@@ -50,7 +52,7 @@ async function launch(page: Page, rig: string, name: string) {
 	await expectSelected(tab);
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	await composer.fill(prompt);
+	await composer.fill(`Run the shell command \`${rig === 'Codex Approval' ? codexCommand : command}\` exactly as written, then reply with the single word Done.`);
 	await panel.getByRole('button', { name: 'Send' }).click();
 	return { tab, panel, composer, card: panel.getByRole('region', { name: 'Approval' }) };
 }
@@ -59,8 +61,13 @@ for (const agent of ['Claude', 'Codex']) {
 	test(`tapping Allow on a ${agent} approval card resolves it`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
 		const { tab, panel, composer, card } = await launch(page, `${agent} Approval`, `requests-${agent}-${project.name}`);
 		await expect(card.getByRole('heading', { name: `${agent} wants to run a command` })).toBeVisible();
-		await expect(card.locator('pre')).toHaveText('mkdir -p out\ntouch out/approved.txt');
-		await expect(card.getByRole('button', { name: 'Always allow' })).toBeEnabled();
+		if (agent === 'Codex' && windowsHost) {
+			await expect(card.locator('pre')).toHaveText(codexCommand);
+			await expect(card.getByRole('button', { name: 'Always allow' })).toHaveCount(0);
+		} else {
+			await expect(card.locator('pre')).toHaveText('mkdir -p out\ntouch out/approved.txt');
+			await expect(card.getByRole('button', { name: 'Always allow' })).toBeEnabled();
+		}
 		await expect(tab.getByTitle('waiting')).toBeVisible();
 		await expect(composer).toHaveAttribute('placeholder', `Or tell ${agent} what to do instead…`);
 
@@ -87,7 +94,7 @@ test('sending from the Composer while a card is up denies the request instead', 
 });
 
 for (const agent of ['Claude', 'Codex']) {
-	test(`${agent} approval rules show shortened prefixes and scope`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`${agent} approval rules show shortened prefixes and scope`, { tag: agent === 'Codex' ? ['@desktop', '@unix'] : [] }, async ({ page }, { project }) => {
 		const { card, panel } = await launch(page, `${agent} Approval`, `rules-${agent}-${project.name}`);
 		await card.getByRole('button', { name: 'Always allow' }).click();
 		await expect(card.getByLabel('Rule scope')).toHaveValue('chat');

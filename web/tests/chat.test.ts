@@ -10,9 +10,14 @@ test('token labels keep the thousand and million boundaries readable', () => {
 });
 
 test('command summaries shorten private home paths and preserve command arguments', () => {
-	expect(brief('cat /home/alice/project/notes.txt')).toBe('cat ~/project/notes.txt');
-	expect(brief('cat /Users/alice/project/notes.txt')).toBe('cat ~/project/notes.txt');
-	expect(brief('printf "hello world"')).toBe('printf "hello world"');
+	expect(brief('cat /home/alice/project/notes.txt', { os: 'linux', home: '/home/alice' })).toBe('cat ~/project/notes.txt');
+	expect(brief('cat /Users/alice/project/notes.txt', { os: 'macos', home: '/Users/alice' })).toBe('cat ~/project/notes.txt');
+	expect(brief('printf "hello world"', { os: 'linux', home: '/home/alice' })).toBe('printf "hello world"');
+	expect(brief('git commit -m "fix a/b/c and d/e/f/g"', { os: 'linux', home: '/home/alice' })).toBe('git commit -m "fix a/b/c and d/e/f/g"');
+	expect(brief('sh -c "cat /home/alice/project/notes.txt"', { os: 'linux', home: '/home/alice' })).toBe('sh -c "cat ~/project/notes.txt"');
+	const windows = { os: 'windows', home: 'C:\\Users\\alice' } as const;
+	expect(brief('curl https://api.github.com/repos/foo/bar/issues/123', windows)).toBe('curl https://…/issues/123');
+	expect(brief('type "C:\\Users\\Al Ice\\My Docs\\a.txt"', { ...windows, home: 'C:\\Users\\Al Ice' })).toBe('type "~\\My Docs\\a.txt"');
 });
 
 test('running-shell sources retain nested ownership and stable item paths', () => {

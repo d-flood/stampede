@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import type { Project } from '#lib/device.svelte.ts';
 	import { hue, monogram } from '#lib/projects.ts';
 
@@ -11,7 +12,7 @@
 	{#if image}
 		<img class="squircle" src="/api/project-icons/{project.icon}" alt="" onerror={() => (failed = project.icon)} />
 	{:else}
-		{monogram(project.path, 1)}
+		{monogram(project.path, projectHost(project.id), 1)}
 	{/if}
 </span>
 

@@ -2,7 +2,7 @@
 import json
 import os
 import re
-import select
+from pipe_input import ready
 import signal
 import subprocess
 import sys
@@ -27,9 +27,10 @@ FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures/chats/claude-code'
 
 def fixture():
     name = os.environ.get('STAMPEDE_FAKE_FIXTURE') or fail('STAMPEDE_FAKE_FIXTURE is not set')
-    if '/' in name:
+    if '/' in name or os.sep in name:
         return Path(name)
-    return FIXTURES / f'{name}.recorded.jsonl'
+    recorded = FIXTURES / f'{name}.recorded.jsonl'
+    return recorded if recorded.exists() else FIXTURES / f'{name}.synthetic.jsonl'
 
 
 def config():
@@ -58,6 +59,19 @@ def kind(message):
     return message.get('type'), request.get('subtype'), request.get('cancel_queued'), message.get('priority')
 
 
+def append_line(path, line):
+    if os.name == 'nt':
+        import msvcrt
+        with open(str(path) + '.lock', 'ab') as lock:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            with open(path, 'ab') as log:
+                log.write(line + b'\n')
+    else:
+        with open(path, 'ab') as log:
+            log.write(line + b'\n')
+
+
 def readline():
     global pending
     while b'\n' not in pending:
@@ -66,17 +80,13 @@ def readline():
             return None
         pending += chunk
     line, _, pending = pending.partition(b'\n')
-    received = os.environ.get('STAMPEDE_FAKE_RECEIVED')
-    if received:
-        with open(received, 'ab') as log:
-            log.write(line + b'\n')
     return line
 
 
 def waiting():
     global pending
     while True:
-        if not pending and select.select([0], [], [], 0)[0]:
+        if not pending and ready(0):
             pending += os.read(0, 65536)
         line, separator, rest = pending.partition(b'\n')
         if not separator:
@@ -91,8 +101,7 @@ def waiting():
 
 def log(received):
     config().mkdir(parents=True, exist_ok=True)
-    with open(config() / 'fake-received.jsonl', 'a') as file:
-        file.write(received.decode() + "\n")
+    append_line(config() / 'fake-received.jsonl', received)
 
 
 def read(expected):
@@ -105,6 +114,8 @@ def read(expected):
             usage['response']['request_id'] = message['request_id']
             print(json.dumps(usage, ensure_ascii=False), flush=True)
             continue
+        if capture := os.environ.get('STAMPEDE_FAKE_RECEIVED'):
+            append_line(capture, received)
         log(received)
         if kind(message) != kind(expected) and kind(message) in answers():
             answer(message)
@@ -114,7 +125,7 @@ def read(expected):
 
 
 def remap(message):
-    text = json.dumps(message, ensure_ascii=False).replace(RECORDED_CWD, os.getcwd())
+    text = json.dumps(message, ensure_ascii=False).replace(RECORDED_CWD, json.dumps(os.getcwd(), ensure_ascii=False)[1:-1])
     for recorded, sent in uuids.items():
         text = text.replace(recorded, sent)
     return text
@@ -145,7 +156,12 @@ def gate(name):
     if not gates:
         return
     path = Path(gates) / name
-    path.touch()
+    if os.name == 'nt':
+        marker = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+        marker.touch()
+        marker.replace(path)
+    else:
+        path.touch()
     while path.exists():
         time.sleep(0.02)
 
@@ -229,7 +245,7 @@ for entry in entries[start:]:
             fail(f'{expected} is missing from {args}')
     elif 'file' in entry:
         path = Path.cwd() / entry['file']['path']
-        path.write_text(entry['file']['text'])
+        path.write_bytes(entry['file']['text'].encode())
     elif 'session' in entry:
         record(entry['session'])
     elif 'epic' in entry:
@@ -251,3 +267,5 @@ for entry in entries[start:]:
 
 while read({}) is not None:
     pass
+if Path('.fake-slow-exit').exists():
+    time.sleep(1)

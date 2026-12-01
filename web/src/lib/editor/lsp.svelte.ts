@@ -1,3 +1,5 @@
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { fileUri, fromFileUri, join, relative } from '#lib/paths.ts';
 import type { ClientMessage, Device, ServerMessage } from '#lib/device.svelte.ts';
 import type { Session } from '#lib/editor/lsp-editor.ts';
 import { hostOf } from '#lib/host.ts';
@@ -7,10 +9,6 @@ import type { EditorView } from '@codemirror/view';
 export type State = 'off' | 'starting' | 'on' | 'error';
 
 export type Attached = { view: EditorView; compartment: Compartment; path: string; languageId: string; editor: boolean; shown: boolean };
-
-export function uri(path: string) {
-	return `file://${path.split('/').map(encodeURIComponent).join('/')}`;
-}
 
 export class LanguageServers {
 	switches = $state<Record<string, boolean>>({});
@@ -61,7 +59,8 @@ export class LanguageServers {
 			case 'fs.changed': {
 				const root = this.#root(message.projectId);
 				if (!root) break;
-				const changes = message.paths.map((path) => ({ uri: uri(`${root}/${path}`), type: 2 }));
+				const info = projectHost(message.projectId);
+				const changes = message.paths.map((path) => ({ uri: fileUri(join(info, root, path), info), type: 2 }));
 				for (const session of this.sessions.values()) {
 					if (session.projectId === message.projectId) session.changed(changes);
 				}
@@ -84,9 +83,11 @@ export class LanguageServers {
 
 	display(session: Session, target: string): Promise<EditorView | null> {
 		const root = this.#root(session.projectId);
-		const path = decodeURIComponent(new URL(target).pathname);
-		if (!root || !path.startsWith(`${root}/`)) return Promise.resolve(null);
-		this.#open(session.projectId, path.slice(root.length + 1));
+		const host = projectHost(session.projectId);
+		const below = root && relative(root, fromFileUri(decodeURIComponent(target), host), host);
+		if (!root || !below) return Promise.resolve(null);
+		const path = join(host, root, below);
+		this.#open(session.projectId, below);
 		const open = [...session.views].find((entry) => entry.editor && entry.path === path);
 		if (open) return Promise.resolve(open.view);
 		this.#waiting.get(path)?.(null);

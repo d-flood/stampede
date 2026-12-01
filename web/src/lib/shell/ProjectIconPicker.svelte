@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+	import { basename } from '#lib/paths.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { projectUrl } from '#lib/host.ts';
 	import type { Project } from '#lib/device.svelte.ts';
 	import { image, list, type Entry } from '#lib/files.svelte.ts';
@@ -136,7 +138,7 @@
 	{#if browsing}
 		<section aria-label="Project images">
 			<div class="directory">
-				<strong>{path || project.path.split('/').at(-1)}</strong>
+				<strong>{path || basename(project.path, projectHost(project.id))}</strong>
 				{#if path}<Button disabled={busy} onclick={() => browse(path.split('/').slice(0, -1).join('/'))}>Up</Button>{/if}
 			</div>
 			<div class="files">
@@ -164,7 +166,7 @@
 		<div class="preview"><img src={selected.src} alt="Selected project icon" /><span>Preview</span></div>
 	{/if}
 	<div class="actions">
-		<Button disabled={busy} onclick={() => save(true)}>Use initial ({monogram(project.path, 1)})</Button>
+		<Button disabled={busy} onclick={() => save(true)}>Use initial ({monogram(project.path, projectHost(project.id), 1)})</Button>
 		<Button disabled={busy} onclick={onclose}>Cancel</Button>
 		<Button variant="primary" disabled={busy || !selected} onclick={() => save()}>Save</Button>
 	</div>
