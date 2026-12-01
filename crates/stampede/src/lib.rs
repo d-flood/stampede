@@ -29,6 +29,7 @@ mod memory;
 mod origin;
 mod pr_reviews;
 pub mod processes;
+mod programs;
 mod projects;
 mod project_icons;
 mod protocol;

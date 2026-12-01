@@ -121,7 +121,7 @@ def prompt(request):
     stop = 'end_turn'
     usage = None
     for line in (FIXTURES / f'{fixture}.synthetic.jsonl').read_text().splitlines():
-        step = json.loads(line.replace('{cwd}', session['cwd']))
+        step = json.loads(line.replace('{cwd}', json.dumps(session['cwd'], ensure_ascii=False)[1:-1]))
         if step.get('when', chosen) != chosen:
             continue
         if 'update' in step:

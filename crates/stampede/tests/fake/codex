@@ -3,7 +3,7 @@ import base64
 import hashlib
 import json
 import os
-import select
+from pipe_input import ready
 import sys
 import time
 import tomllib
@@ -35,7 +35,7 @@ histories = {}
 
 
 def recorded(name, suffix):
-    if '/' in name:
+    if '/' in name or os.sep in name:
         return Path(name)
     return FIXTURES / f'{name}.{suffix}'
 
@@ -115,7 +115,7 @@ def readline():
 def waiting():
     global buffered
     while True:
-        if select.select([stdin], [], [], 0)[0]:
+        if ready(stdin):
             buffered += stdin.read(65536)
         if not buffered:
             return False
@@ -262,7 +262,7 @@ def list_threads(message):
         while hold.exists():
             time.sleep(0.02)
     name = os.environ.get('STAMPEDE_FAKE_THREADS')
-    listed = json.loads(recorded(name, 'recorded.json').read_text().replace(HERE, os.getcwd())) if name else []
+    listed = json.loads(recorded(name, 'recorded.json').read_text().replace(HERE, json.dumps(os.getcwd(), ensure_ascii=False)[1:-1])) if name else []
     cwds = [params['cwd']] if isinstance(params.get('cwd'), str) else params.get('cwd')
     kinds = params.get('sourceKinds') or INTERACTIVE
     for line in (FIXTURES / 'resume.recorded.jsonl').read_text().splitlines():
@@ -291,7 +291,7 @@ def history(message):
 
 
 def send(message):
-    payload = json.dumps(message, ensure_ascii=False).replace(HERE, os.getcwd()).encode()
+    payload = json.dumps(message, ensure_ascii=False).replace(HERE, json.dumps(os.getcwd(), ensure_ascii=False)[1:-1]).encode()
     length = len(payload)
     if length < 126:
         header = bytes([0x81, length])

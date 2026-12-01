@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn a_blocked_socket_names_the_sandbox_and_a_missing_server_names_the_data_dir() {
         let path = Path::new("/data/cli.sock");
-        assert!(unreachable(path, io::Error::from_raw_os_error(1)).contains("command sandbox"));
+        assert!(unreachable(path, io::Error::from(io::ErrorKind::PermissionDenied)).contains("command sandbox"));
         assert!(unreachable(path, io::ErrorKind::ConnectionRefused.into()).contains("--data-dir"));
     }
 }

@@ -144,7 +144,7 @@ impl Driver for Claude {
 }
 
 pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &AgentSettings) -> io::Result<(Vec<Value>, AgentSettings)> {
-    let mut child = process::Command::new("claude")
+    let mut child = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS).args(settings.claude_flags()).envs(env).envs(SDK_ENV).current_dir(cwd)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .kill_on_drop(true).spawn()?;
@@ -543,7 +543,7 @@ pub async fn parent(env: &BTreeMap<String, String>, session: &str, message: &str
 
 /// Asks a fresh `claude` for the plan's windows with the `get_usage` control request, which makes no model call.
 pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
-    let mut claude = process::Command::new("claude")
+    let mut claude = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS)
         .envs(env)
         .envs(SDK_ENV)
@@ -585,7 +585,7 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
 
 /// Asks one question over the Chat protocol with no tools, MCP servers, settings, hooks or CLAUDE.md files.
 pub async fn ask(cwd: &Path, env: &BTreeMap<String, String>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> io::Result<String> {
-    let mut claude = process::Command::new("claude")
+    let mut claude = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))
         .args(ARGS)
         .args(["--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", ""])
         .args(model.into_iter().flat_map(|model| ["--model", model]))
