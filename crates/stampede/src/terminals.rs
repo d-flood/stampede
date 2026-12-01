@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -23,6 +23,19 @@ use crate::{
     projects::Project,
     protocol::{self, Message, Size, Title},
 };
+
+pub(crate) fn default_shell() -> [std::ffi::OsString; 2] {
+    #[cfg(windows)]
+    {
+        let pwsh = crate::programs::resolve("pwsh.exe", None);
+        let shell = if pwsh.is_file() { pwsh } else { crate::programs::resolve("powershell.exe", None) };
+        [shell.into_os_string(), "-NoLogo".into()]
+    }
+    #[cfg(unix)]
+    {
+        [std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()), "-l".into()]
+    }
+}
 
 type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
@@ -222,9 +235,7 @@ impl Terminals {
         device: &str,
         staged: Option<Staged>,
     ) -> io::Result<Terminal> {
-        if cfg!(windows) { return Err(io::Error::new(io::ErrorKind::Unsupported, "Terminals are not supported on Windows yet")); }
         let id = format!("{:016x}", Uuid::new_v4().as_u64_pair().1);
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
         let mut command = Command::new(crate::processes::executable()?);
         for key in ["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"] {
             command.env_remove(key);
@@ -234,13 +245,18 @@ impl Terminals {
         command.arg("--scrollback").arg(scrollback.to_string());
         command.arg("--cwd").arg(cwd);
         if let Owner::Project(id) = owner { command.arg("--project").arg(id); }
-        command.arg("--").arg(&shell).arg("-l");
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await?;
+        command.arg("--").args(default_shell());
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        #[cfg(unix)]
+        let status = command.stderr(Stdio::null()).status().await?;
+        #[cfg(windows)]
+        let status = {
+            let output = command.stderr(Stdio::piped()).output().await?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!("holder {}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
+            }
+            output.status
+        };
         if !status.success() {
             return Err(io::Error::other(format!("holder {status}")));
         }

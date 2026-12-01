@@ -35,6 +35,18 @@ use tokio::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 use web_push_native::{Auth, decrypt, p256::SecretKey};
 
+pub fn shell_command<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
+}
+
+pub fn shell_prompt(text: &str) -> bool {
+    if cfg!(windows) {
+        text.contains("PS ") && text.trim_end().ends_with('>')
+    } else {
+        text.contains('$')
+    }
+}
+
 pub fn state(terminal: &Terminal) -> String {
     let modes = [
         Mode::DECCKM,

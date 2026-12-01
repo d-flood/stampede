@@ -4,3 +4,7 @@ host_name::
 data_compatibility::
 themes::
 project_icons::
+terminal_survives_restart::
+terminal_reconnect::
+terminal_after_rebuild::
+chat_terminals::

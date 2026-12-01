@@ -9,7 +9,7 @@ pub(crate) use unix::*;
 #[path = "processes/windows.rs"]
 mod platform;
 #[cfg(windows)]
-pub(crate) use platform::{Detach, detach, Group, spawn_grouped, spawn_grouped_async, end_group, DescendantKind, DescendantShutdown, foreground, lower_priority, Holder, holders, end_holders};
+pub(crate) use platform::{Detach, detach, Group, spawn_grouped, spawn_grouped_async, end_group, DescendantKind, DescendantShutdown, lower_priority, Holder, holders, end_holders};
 
 #[cfg(target_os = "linux")]
 #[path = "processes/linux.rs"]
