@@ -1,4 +1,4 @@
-use std::{collections::HashMap, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -33,8 +33,13 @@ use crate::{
     device::{PING_EVERY, SILENT_FOR},
 };
 
-#[path = "browser/unix.rs"]
+#[cfg_attr(unix, path = "browser/unix.rs")]
+#[cfg_attr(windows, path = "browser/windows.rs")]
 mod platform;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFd;
 
 type Failure = (StatusCode, String);
 

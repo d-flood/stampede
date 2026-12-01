@@ -39,6 +39,10 @@ struct Organization {
     name: String,
 }
 
+pub(crate) fn available_on_host() -> Result<(), String> {
+    if cfg!(windows) { Err("Cloud Hosts are not available on this Host".to_owned()) } else { Ok(()) }
+}
+
 fn cli() -> Command {
     let mut command = Command::new("sprite");
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -55,6 +59,7 @@ pub(crate) fn checked(output: Output) -> Result<Output, String> {
 }
 
 async fn listing() -> Result<Listing, Availability> {
+    available_on_host().map_err(Availability::SignedOut)?;
     let output = cli().args(["list", "--json"]).output().await.map_err(|error| {
         if error.kind() == ErrorKind::NotFound { Availability::Missing } else { Availability::SignedOut(error.to_string()) }
     })?;
@@ -70,6 +75,7 @@ pub async fn availability() -> Availability {
 }
 
 pub(crate) async fn status(State(state): State<crate::AppState>) -> Json<Value> {
+    if cfg!(windows) { return Json(json!({ "cli": "unavailable", "message": "Cloud Hosts are not available on this Host" })); }
     let mut status = match availability().await {
         Availability::Missing => json!({ "cli": "missing" }),
         Availability::SignedOut(_) => json!({ "cli": "signed-out" }),
@@ -92,14 +98,17 @@ async fn run(command: &mut Command) -> Result<(), String> {
 }
 
 pub async fn create(name: &str) -> Result<(), String> {
+    available_on_host()?;
     run(cli().args(["create", "--skip-console", name])).await
 }
 
 pub async fn destroy(name: &str) -> Result<(), String> {
+    available_on_host()?;
     run(cli().args(["destroy", "--force", name])).await
 }
 
 pub async fn exec(name: &str, command: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Output, String> {
+    available_on_host()?;
     let mut process = cli();
     process.args(["exec", "-s", name, "--no-port-forward", "--stdin"]);
     if !env.is_empty() {
@@ -118,6 +127,7 @@ pub async fn exec(name: &str, command: &[&str], env: &[(&str, &str)], stdin: Opt
 }
 
 pub async fn push(name: &str, local: &Path, remote: &Path) -> Result<(), String> {
+    available_on_host()?;
     run(cli().args(["file", "push", "-p", "-s", name]).arg(local).arg(remote)).await
 }
 
@@ -133,6 +143,7 @@ impl Forward {
 }
 
 pub async fn forward(name: &str, remote_port: u16) -> Result<Forward, String> {
+    available_on_host()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
     drop(listener);

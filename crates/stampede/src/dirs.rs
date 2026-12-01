@@ -28,7 +28,6 @@ pub fn program_link() -> PathBuf {
     home().join(".local/bin/stampede")
 }
 
-#[cfg(unix)]
 pub fn user_themes() -> PathBuf {
     home().join(".config/ghostty/themes")
 }
@@ -63,6 +62,32 @@ pub fn claude_managed_settings() -> PathBuf {
 pub fn null_device() -> &'static str {
     "/dev/null"
 }
+
+#[cfg(windows)]
+pub fn config_dir() -> PathBuf {
+    env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Roaming")).join("stampede")
+}
+
+#[cfg(windows)]
+pub fn data_dir() -> PathBuf {
+    env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local")).join("stampede")
+}
+
+#[cfg(windows)]
+pub fn program_dir() -> PathBuf {
+    data_dir().join("program")
+}
+
+#[cfg(windows)]
+pub fn font_roots() -> Vec<PathBuf> { Vec::new() }
+
+#[cfg(windows)]
+pub fn claude_managed_settings() -> PathBuf {
+    env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files")).join("ClaudeCode")
+}
+
+#[cfg(windows)]
+pub fn null_device() -> &'static str { "NUL" }
 
 #[cfg(target_os = "linux")]
 pub fn systemd_user_dir() -> PathBuf {

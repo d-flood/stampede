@@ -3,6 +3,8 @@ use crate::{
     terminal_survives_restart::{alive, marker},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::HashMap,
     env,
@@ -10,7 +12,6 @@ use std::{
     fs,
     io::Cursor,
     net::TcpListener as PortListener,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Output, Stdio},
     sync::{Arc, Mutex},
@@ -196,6 +197,7 @@ esac
 "#;
 
 /// A Stampede service installed under a temporary home, run by a fake service manager.
+#[cfg(unix)]
 struct Host {
     root: TempDir,
     port: u16,
@@ -203,6 +205,7 @@ struct Host {
     releases: OsString,
 }
 
+#[cfg(unix)]
 impl Host {
     async fn install(releases: OsString) -> Self {
         let parent = env::var_os("STAMPEDE_E2E_ROOT").map_or_else(env::temp_dir, PathBuf::from);
@@ -321,6 +324,7 @@ impl Host {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = std::process::Command::new("python3")
@@ -419,6 +423,7 @@ async fn shell(port: u16) -> (View, u32) {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     let host = Host::install(release(1, &newer(), None).await).await;
     let (before, pid) = shell(host.port).await;
@@ -434,6 +439,7 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
     let host = Host::install(release(1, &newer(), None).await).await;
     // Waits until the server watches update.json.
@@ -458,6 +464,7 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone() {
     let host = Host::install(release(1, &newer(), Some(b"some other archive")).await).await;
     let original = fs::read(&host.program).unwrap();
@@ -473,6 +480,7 @@ async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone()
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
     let host = Host::install(release(1, "#!/bin/sh\nexit 1\n", None).await).await;
     let original = fs::read(&host.program).unwrap();
@@ -493,6 +501,7 @@ async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
     let host = Host::install(release(8, &newer(), None).await).await;
     let (mut before, pid) = shell(host.port).await;

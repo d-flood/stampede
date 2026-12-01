@@ -16,6 +16,11 @@ type Families = BTreeMap<String, BTreeSet<PathBuf>>;
 /// The installed families, with the modification time of each directory that holds them when they were listed.
 static INSTALLED: Mutex<Option<(Vec<(PathBuf, Option<SystemTime>)>, Arc<Families>)>> = Mutex::new(None);
 
+#[cfg(windows)]
+fn list() -> io::Result<Families> {
+    Err(crate::windows_unsupported("Font listing"))
+}
+
 fn installed() -> io::Result<Arc<Families>> {
     let mut installed = INSTALLED.lock().unwrap();
     if let Some((directories, families)) = &*installed

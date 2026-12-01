@@ -476,6 +476,7 @@ async fn started_port(id: &str) -> Result<u16, String> {
 }
 
 pub async fn create(state: AppState, project_id: String, creation: Creation, service: Service) -> Result<Response, files::Failure> {
+    cloud::available_on_host().map_err(|error| (StatusCode::NOT_IMPLEMENTED, error))?;
     let refuse = |error: String| (StatusCode::BAD_REQUEST, error);
     let project = state.runs.repository_root(&project_id).await.map_err(refuse)?;
     let tip = git::run(FsPath::new(&project.path), &["rev-parse", "--verify", &format!("{}^{{commit}}", creation.from)]).await.map_err(refuse)?;
@@ -658,6 +659,7 @@ async fn open_project(port: u16, path: &str) -> Result<String, String> {
 }
 
 pub async fn proxy(State(state): State<AppState>, request: Request) -> Result<Response, (StatusCode, String)> {
+    cloud::available_on_host().map_err(|error| (StatusCode::NOT_IMPLEMENTED, error))?;
     let bad_gateway = |error: String| (StatusCode::BAD_GATEWAY, error);
     let path = request.uri().path_and_query().map_or("/", |path| path.as_str());
     let (id, rest) = path.strip_prefix("/cloud/").and_then(|path| path.split_once('/')).ok_or((StatusCode::NOT_FOUND, String::new()))?;
@@ -713,6 +715,7 @@ pub async fn proxy(State(state): State<AppState>, request: Request) -> Result<Re
 }
 
 pub async fn retry(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, files::Failure> {
+    cloud::available_on_host().map_err(|error| (StatusCode::NOT_IMPLEMENTED, error))?;
     if !state.cloud_hosts.contains(&id) {
         return Err((StatusCode::NOT_FOUND, "Unknown Cloud Host".to_owned()));
     }
@@ -758,6 +761,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>, fil
 }
 
 pub async fn destroy(State(state): State<AppState>, Path(id): Path<String>, Query(query): Query<crate::Deletion>) -> Result<Response, files::Failure> {
+    cloud::available_on_host().map_err(|error| (StatusCode::NOT_IMPLEMENTED, error))?;
     let hosts = &state.cloud_hosts;
     let _creating = hosts.creating.lock().await;
     if hosts.contains(&id) {

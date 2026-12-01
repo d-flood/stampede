@@ -40,6 +40,11 @@ components() {
     run_logged "Vitest tests" target/check/component-tests.log pnpm -C web exec vitest run "$@"
 }
 
+windows() {
+    # Use GNU because Zig supplies its Windows headers without an MSVC SDK.
+    cargo-zigbuild check -p stampede --target x86_64-pc-windows-gnu --all-targets
+}
+
 functional() {
     python3 scripts/check_web.py
     run_logged "Frontend types" target/check/web-types.log pnpm -C web check
@@ -47,6 +52,9 @@ functional() {
     run_logged "Rust test compilation" target/check/rust-compile.log cargo test --workspace --no-run --quiet
     run_logged "Rust tests" target/check/rust-tests.log cargo test --workspace --quiet
     runner
+    if [[ $(uname -s) == Linux ]]; then
+        run_logged "Windows type-check" target/check/windows.log windows
+    fi
     run_logged "Rust build" target/check/rust-build.log cargo build --quiet
     STAMPEDE_CHECK_PERF=0 run_logged "Browser tests" target/check/e2e-tests.log pnpm -C web exec playwright test "$@"
 }
@@ -80,10 +88,7 @@ case ${1:-} in
         components "${@:2}"
         ;;
     runner) runner ;;
-    windows)
-        # Use GNU because Zig supplies its Windows headers without an MSVC SDK.
-        cargo-zigbuild check -p stampede --target x86_64-pc-windows-gnu --all-targets
-        ;;
+    windows) windows ;;
     perf) performance "${@:2}" ;;
     prune)
         run_logged "Build cache pruning" target/check/prune.log python3 scripts/build_environment.py

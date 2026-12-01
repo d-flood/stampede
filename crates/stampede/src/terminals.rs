@@ -222,6 +222,7 @@ impl Terminals {
         device: &str,
         staged: Option<Staged>,
     ) -> io::Result<Terminal> {
+        if cfg!(windows) { return Err(io::Error::new(io::ErrorKind::Unsupported, "Terminals are not supported on Windows yet")); }
         let id = format!("{:016x}", Uuid::new_v4().as_u64_pair().1);
         let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
         let mut command = Command::new(crate::processes::executable()?);

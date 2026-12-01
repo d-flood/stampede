@@ -14,6 +14,7 @@ use std::{
 use axum::{Router, body::Bytes, extract, http::StatusCode, routing::post};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use futures_util::{SinkExt, StreamExt};
+#[cfg(unix)]
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -422,6 +423,7 @@ pub fn without_storage(params: &Value) -> Value {
     params
 }
 
+#[cfg(unix)]
 pub fn reboot(root: &Path) {
     let mut found = processes(root);
     // Kill holders before their children so a dying agent cannot let its holder exit cleanly and remove its socket.

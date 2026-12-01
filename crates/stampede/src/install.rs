@@ -63,6 +63,14 @@ mod platform;
 #[path = "install/launchd.rs"]
 mod platform;
 
+#[cfg(windows)]
+#[path = "install/windows.rs"]
+mod platform;
+#[cfg(windows)]
+use platform::available;
+#[cfg(windows)]
+pub(crate) use platform::{restore_program, swap};
+
 #[cfg(all(target_os = "linux", test))]
 mod launchd;
 

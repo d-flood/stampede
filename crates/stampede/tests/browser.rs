@@ -1,6 +1,8 @@
 use crate::common;
 
-use std::{os::unix::fs::PermissionsExt, time::Duration};
+use std::time::Duration;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use axum::{
     Router,
@@ -368,6 +370,7 @@ async fn previews_reject_nonlocal_targets_and_keep_ports_separate() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn tailscale_preview_uses_a_temporary_foreground_endpoint() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("tailscale");

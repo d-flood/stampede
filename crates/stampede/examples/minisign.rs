@@ -1,11 +1,16 @@
 //! Dev-only stand-in for `minisign`: `-G -s KEY` writes a password-less key and prints only its public key.
 
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, process::ExitCode};
+use std::process::ExitCode;
+#[cfg(unix)]
+use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt};
 
+#[cfg(unix)]
 use minisign::{KeyPair, SecretKeyBox};
 
+#[cfg(unix)]
 const USAGE: &str = "usage: minisign -G -s KEY | minisign -S -s KEY -m FILE…";
 
+#[cfg(unix)]
 fn main() -> ExitCode {
     match run(&env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -16,6 +21,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(unix)]
 fn run(args: &[String]) -> Result<(), String> {
     let flag = |name: &str| args.iter().position(|arg| arg == name);
     let key = flag("-s").and_then(|index| args.get(index + 1)).ok_or(USAGE)?;
@@ -49,4 +55,10 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.to_owned());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn main() -> ExitCode {
+    eprintln!("The development signing tool is not supported on Windows yet");
+    ExitCode::FAILURE
 }

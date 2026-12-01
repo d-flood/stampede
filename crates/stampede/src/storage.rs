@@ -136,6 +136,7 @@ impl Storage {
 
     pub fn maintain(&self, settings: &config::Storage) -> io::Result<()> {
         if !self.root.exists() { return Ok(()) }
+        if cfg!(windows) { return Err(io::Error::new(io::ErrorKind::Unsupported, "Storage maintenance is not supported on Windows yet")); }
         let maintenance = lease(&self.root)?;
         if maintenance.try_lock().is_err() { return Ok(()) }
         let mut active = active_storage();
@@ -255,9 +256,19 @@ fn free_space(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn disk_usage(metadata: &fs::Metadata) -> u64 {
+fn disk_usage(metadata: &fs::Metadata) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    metadata.blocks().saturating_mul(512)
+    Ok(metadata.blocks().saturating_mul(512))
+}
+
+#[cfg(windows)]
+fn free_space(_: &Path) -> io::Result<u64> {
+    Err(crate::windows_unsupported("Free space"))
+}
+
+#[cfg(windows)]
+fn disk_usage(_: &fs::Metadata) -> io::Result<u64> {
+    Err(crate::windows_unsupported("Disk usage"))
 }
 
 fn size(path: &Path) -> io::Result<u64> {
@@ -266,7 +277,7 @@ fn size(path: &Path) -> io::Result<u64> {
         metadata => metadata?,
     };
     if metadata.is_symlink() { return Ok(0) }
-    let mut bytes = disk_usage(&metadata);
+    let mut bytes = disk_usage(&metadata)?;
     if metadata.is_dir() {
         let entries = match fs::read_dir(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -323,6 +334,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn maintenance_ignores_symlinks_and_keeps_a_live_setups_storage() {
         let root = tempfile::tempdir().unwrap();
         let storage = Storage::new(root.path());

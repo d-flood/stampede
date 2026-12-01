@@ -284,6 +284,7 @@ impl LanguageServers {
         pins: &BTreeMap<String, String>,
         root: &Path,
     ) -> Result<(Child, Option<Value>), String> {
+        if cfg!(windows) { return Err("Language servers are not available on this Host".to_owned()); }
         let install = |name| detached(Arc::clone(self).install(name, pins.get(name).cloned()));
         let mut options = None;
         let (program, args): (_, Vec<OsString>) = match language {

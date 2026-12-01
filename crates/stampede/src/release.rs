@@ -343,6 +343,9 @@ fn mark_executable(path: &Path) -> std::io::Result<()> {
 }
 
 /// Deletes programs cached under `cache` for any Release but this one.
+#[cfg(windows)]
+fn mark_executable(_: &Path) -> std::io::Result<()> { Ok(()) }
+
 pub fn prune(cache: &Path) {
     let Ok(entries) = fs::read_dir(cache) else { return };
     for entry in entries.flatten() {
