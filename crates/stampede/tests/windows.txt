@@ -10,3 +10,7 @@ terminal_survives_restart::
 terminal_reconnect::
 terminal_after_rebuild::
 chat_terminals::
+watcher::
+git::
+pr_reviews::
+fonts::

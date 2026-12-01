@@ -256,20 +256,16 @@ fn free_space(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn disk_usage(metadata: &fs::Metadata) -> io::Result<u64> {
+fn disk_usage(_: &Path, metadata: &fs::Metadata) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
     Ok(metadata.blocks().saturating_mul(512))
 }
 
 #[cfg(windows)]
-fn free_space(_: &Path) -> io::Result<u64> {
-    Err(crate::windows_unsupported("Free space"))
-}
-
+#[path = "storage/windows.rs"]
+mod windows;
 #[cfg(windows)]
-fn disk_usage(_: &fs::Metadata) -> io::Result<u64> {
-    Err(crate::windows_unsupported("Disk usage"))
-}
+use windows::{free_space, disk_usage};
 
 fn size(path: &Path) -> io::Result<u64> {
     let metadata = match fs::symlink_metadata(path) {
@@ -277,7 +273,7 @@ fn size(path: &Path) -> io::Result<u64> {
         metadata => metadata?,
     };
     if metadata.is_symlink() { return Ok(0) }
-    let mut bytes = disk_usage(&metadata)?;
+    let mut bytes = disk_usage(path, &metadata)?;
     if metadata.is_dir() {
         let entries = match fs::read_dir(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -364,7 +360,7 @@ mod tests {
         let storage = Storage::new(root.path());
         let project = root.path().join("project");
         fs::create_dir(&project).unwrap();
-        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+        assert!(crate::git::command().args(["init", "-q"]).current_dir(&project).status().unwrap().success());
         let session = storage.prepare("setup", &project, &BTreeMap::new()).await.unwrap();
         assert!(!session.env.contains_key("CARGO_TARGET_DIR"));
         assert!(!project.join("target").exists());
@@ -403,7 +399,7 @@ mod tests {
         fs::write(root.path().join("storage/cache/test/cache"), vec![0; 8192]).unwrap();
         let message = storage.pressure(root.path(), u64::MAX).unwrap().unwrap();
         assert!(message.contains("Largest consumers:"));
-        assert!(message.contains("storage/cache"));
+        assert!(message.contains(&root.path().join("storage").join("cache").to_string_lossy().into_owned()));
         assert_eq!(storage.pressure(root.path(), 0).unwrap(), None);
     }
 }

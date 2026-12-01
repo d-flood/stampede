@@ -79,7 +79,12 @@ pub fn program_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
-pub fn font_roots() -> Vec<PathBuf> { Vec::new() }
+pub fn font_roots() -> Vec<PathBuf> {
+    vec![
+        env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts"),
+        env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local")).join("Microsoft/Windows/Fonts"),
+    ]
+}
 
 #[cfg(windows)]
 pub fn claude_managed_settings() -> PathBuf {

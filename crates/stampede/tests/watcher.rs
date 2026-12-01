@@ -1,8 +1,8 @@
 use crate::common;
 
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
-use common::{Server, control, next_control, watching};
+use common::{Server, control, git, next_control, watching};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -34,10 +34,6 @@ async fn until(socket: &mut Socket, path: &str) -> Vec<String> {
     .await;
     assert!(arrived.is_ok(), "{path} was never reported, only {reported:?}");
     reported
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    assert!(Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success());
 }
 
 #[tokio::test]

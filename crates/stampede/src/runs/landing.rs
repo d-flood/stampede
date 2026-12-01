@@ -3,7 +3,6 @@ use std::{
     process::Stdio,
 };
 
-use tokio::process::Command;
 
 use super::{Runs, epic_branch, submodules};
 use crate::{
@@ -153,7 +152,7 @@ impl Landing {
     /// Refuses a merge that would conflict, found by merging the trees alone, without touching any checkout.
     async fn mergeable(&self) -> Result<(), String> {
         let (base, branch) = (&self.base, &self.branch);
-        let output = Command::new("git")
+        let output = crate::git::async_command()
             .arg("-C")
             .arg(&self.checkout)
             .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch])

@@ -925,7 +925,7 @@ fn size(dir: &Path, file: &str) -> u64 {
 }
 
 fn remember(archive: &Connection, project: &Project) -> io::Result<()> {
-    let common_dir = std::process::Command::new("git").current_dir(&project.path)
+    let common_dir = crate::git::command().current_dir(&project.path)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -986,7 +986,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             if id.starts_with("agent-") || target.is_some_and(|target| id != target) { continue; }
             let metadata = fs::metadata(&path)?;
             if !metadata.is_file() { continue; }
-            let revision = fingerprint(&metadata);
+            let revision = fingerprint(&path, &metadata);
             if let Some(old) = previous.get(id).filter(|row| row.revision == revision) {
                 if let Some(project) = attribute(&old.directory, known, data, epics) {
                     rows.push(Row { project, ..old.clone() });
@@ -1013,7 +1013,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             let Some(project) = attribute(&directory, known, data, epics) else { continue };
             let Some(title) = claude::catalogue_title(&path)? else { continue };
             let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
-            if fingerprint(&fs::metadata(&path)?) != revision {
+            if fingerprint(&path, &fs::metadata(&path)?) != revision {
                 if let Some(old) = previous.get(id) && let Some(project) = attribute(&old.directory, known, data, epics) {
                     rows.push(Row { project, ..old.clone() });
                 }
@@ -1111,13 +1111,13 @@ fn coverage(dir: &Path, stale: BTreeSet<Agent>) -> io::Result<Coverage> {
 fn save_snapshot(index: &mut Connection, id: i64, revision: &str, path: Option<&Path>, items: &[super::Item]) -> io::Result<bool> {
     let transaction = index.transaction().map_err(io::Error::other)?;
     let current: Option<String> = transaction.query_row("SELECT revision FROM sessions WHERE id=?", [id], |row| row.get(0)).optional().map_err(io::Error::other)?;
-    if current.as_deref() != Some(revision) || path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&metadata) != revision)) { return Ok(false); }
+    if current.as_deref() != Some(revision) || path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&path, &metadata) != revision)) { return Ok(false); }
     let encoded = serde_json::to_vec(items).map_err(io::Error::other)?;
     transaction.execute("INSERT INTO snapshots(session, version, items) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET version=excluded.version, items=excluded.items", params![id, SNAPSHOT_VERSION, encoded]).map_err(io::Error::other)?;
     transaction.execute("DELETE FROM messages WHERE session=?", [id]).map_err(io::Error::other)?;
     insert_messages(&transaction, id, items)?;
     transaction.execute("UPDATE sessions SET snapshot_revision=? WHERE id=?", params![revision, id]).map_err(io::Error::other)?;
-    if path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&metadata) != revision)) { return Ok(false); }
+    if path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&path, &metadata) != revision)) { return Ok(false); }
     transaction.commit().map_err(io::Error::other)?;
     Ok(true)
 }
@@ -1185,9 +1185,9 @@ impl Sessions {
                     if crate::storage::Storage::new(&data).pressure(&data, minimum)?.is_some() { return Ok(None); }
                     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.clone())]);
                     let path = claude::session_file(&env, &session).ok_or_else(|| io::Error::other("Session disappeared"))?;
-                    if fingerprint(&fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed before snapshot")); }
+                    if fingerprint(&path, &fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed before snapshot")); }
                     let items = claude::snapshot(&store, &session, Path::new(&cwd), &data)?;
-                    if fingerprint(&fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed during snapshot")); }
+                    if fingerprint(&path, &fs::metadata(&path)?) != expected { return Err(io::Error::other("Session changed during snapshot")); }
                     Ok::<_, io::Error>(Some((path, items)))
                 })();
                 let _ = send.send(result);
