@@ -537,11 +537,7 @@ fn label(shell: &str, title: &Title) -> String {
     if let Some(title) = &title.title {
         return title.clone();
     }
-    match title.cwd.strip_prefix(crate::home()) {
-        Ok(rest) if rest.as_os_str().is_empty() => format!("{shell} — ~"),
-        Ok(rest) => format!("{shell} — ~/{}", rest.display()),
-        Err(_) => format!("{shell} — {}", title.cwd.display()),
-    }
+    format!("{shell} — {}", crate::config::abbreviate(&title.cwd).display())
 }
 
 fn read_record(path: &Path) -> io::Result<Record> {

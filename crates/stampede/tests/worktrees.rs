@@ -12,7 +12,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[tokio::test]
 async fn an_adhoc_worktree_branches_from_any_ref_beside_its_project_until_deleted() {
     let server = Server::start("worktrees").await;
-    let root = fs::canonicalize(server.root.path()).unwrap();
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
     let repo = init(&root, "repo");
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
     let base = rev_parse(&repo, "HEAD");
@@ -29,7 +29,7 @@ async fn an_adhoc_worktree_branches_from_any_ref_beside_its_project_until_delete
     let id = created["projectId"].as_str().unwrap().to_owned();
     let projects = changed(&mut socket, |projects| projects.len() == 2).await;
     let nested = projects.iter().find(|project| project["id"] == id).unwrap();
-    let path = root.join(format!("data/worktrees/_branches/{project_id}/feat-x"));
+    let path = root.join("data").join("worktrees").join("_branches").join(&project_id).join("feat-x");
     assert_eq!((&nested["path"], &nested["worktree"]), (&json!(path), &json!({ "parent": project_id, "branch": "feat/x" })));
     assert_eq!(rev_parse(&path, "HEAD"), base);
     assert!(!Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "-q", "--verify", "feat/x@{upstream}"]).output().unwrap().status.success());
@@ -65,7 +65,7 @@ async fn an_adhoc_worktree_branches_from_any_ref_beside_its_project_until_delete
 #[tokio::test]
 async fn a_worktree_checks_out_an_existing_branch_and_leaves_it_when_deleted() {
     let server = Server::start("worktrees-existing").await;
-    let root = fs::canonicalize(server.root.path()).unwrap();
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
     let repo = init(&root, "repo");
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
     let base = rev_parse(&repo, "HEAD");
@@ -80,7 +80,7 @@ async fn a_worktree_checks_out_an_existing_branch_and_leaves_it_when_deleted() {
     let id = created["projectId"].as_str().unwrap().to_owned();
     let projects = changed(&mut socket, |projects| projects.len() == 2).await;
     let nested = projects.iter().find(|project| project["id"] == id).unwrap();
-    let path = root.join(format!("data/worktrees/_branches/{project_id}/feat-y"));
+    let path = root.join("data").join("worktrees").join("_branches").join(&project_id).join("feat-y");
     assert_eq!((&nested["path"], &nested["worktree"]), (&json!(path), &json!({ "parent": project_id, "branch": "feat/y", "existing": true })));
     assert_eq!(http.get(&format!("/api/projects/{id}/git")).await["branch"], "feat/y");
 

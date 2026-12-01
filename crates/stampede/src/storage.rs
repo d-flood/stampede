@@ -77,8 +77,8 @@ impl Storage {
         let cache = self.root.join("cache").join(key);
         fs::create_dir_all(&scratch)?;
         fs::create_dir_all(&cache)?;
-        let scratch = fs::canonicalize(scratch)?;
-        let cache = fs::canonicalize(cache)?;
+        let scratch = crate::paths::canonicalize(scratch)?;
+        let cache = crate::paths::canonicalize(cache)?;
         let scratch_lease = lease(&scratch)?;
         scratch_lease.lock_shared()?;
         let cache_lease = lease(&cache)?;
@@ -234,7 +234,7 @@ fn active_storage() -> HashSet<PathBuf> {
 
 /// The directories in `path`, canonical like the paths sessions record and hand to processes.
 fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::canonicalize(path).and_then(fs::read_dir) {
+    let entries = match crate::paths::canonicalize(path).and_then(fs::read_dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
@@ -355,7 +355,7 @@ mod tests {
         let overrides = BTreeMap::from([("CARGO_TARGET_DIR".to_owned(), "/custom/target".to_owned())]);
         let session = storage.prepare("setup", root.path(), &overrides).await.unwrap();
         assert_eq!(session.env["CARGO_TARGET_DIR"], "/custom/target");
-        assert_eq!(fs::canonicalize(&session.env["TMPDIR"]).unwrap(), session.scratch);
+        assert_eq!(crate::paths::canonicalize(&session.env["TMPDIR"]).unwrap(), session.scratch);
     }
 
     #[tokio::test]
@@ -370,7 +370,7 @@ mod tests {
         assert!(!project.join("target").exists());
         fs::write(project.join("Cargo.toml"), "").unwrap();
         let session = storage.prepare("setup-2", &project, &BTreeMap::new()).await.unwrap();
-        assert_eq!(fs::canonicalize(&session.env["CARGO_TARGET_DIR"]).unwrap(), fs::canonicalize(project.join("target")).unwrap());
+        assert_eq!(crate::paths::canonicalize(&session.env["CARGO_TARGET_DIR"]).unwrap(), crate::paths::canonicalize(project.join("target")).unwrap());
     }
 
     #[tokio::test]
@@ -389,7 +389,7 @@ mod tests {
         let session = storage.prepare("setup", root.path(), &BTreeMap::new()).await.unwrap();
         let temp = PathBuf::from(&session.env["TMPDIR"]);
         assert!(temp.as_os_str().len() <= 40, "{}", temp.display());
-        assert_eq!(fs::canonicalize(&temp).unwrap(), session.scratch);
+        assert_eq!(crate::paths::canonicalize(&temp).unwrap(), session.scratch);
         assert_eq!(session.env["CLAUDE_CODE_TMPDIR"], session.scratch.to_string_lossy());
         drop(session);
         assert!(fs::symlink_metadata(&temp).is_err());

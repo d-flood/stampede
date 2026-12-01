@@ -1,11 +1,14 @@
 use crate::common;
 
-use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use common::{Server, control, next_control};
 use serde_json::json;
 use tokio_tungstenite::connect_async;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn copying_preserves_contents_without_overwriting_or_following_symlinks() {
     let server = Server::start("copy-files-").await;
@@ -92,6 +95,7 @@ async fn image_previews_return_bytes_with_image_types_and_stay_within_the_projec
     fs::write(root.join("drawing.svg"), svg).unwrap();
     fs::write(root.join("page.html"), "<script>alert(1)</script>").unwrap();
     fs::write(server.root.path().join("outside.png"), bytes).unwrap();
+    #[cfg(unix)]
     symlink(server.root.path().join("outside.png"), root.join("external.png")).unwrap();
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "image-files" })).await;
@@ -122,6 +126,7 @@ async fn image_previews_return_bytes_with_image_types_and_stay_within_the_projec
         ("page.html", 415),
         ("missing.png", 404),
         ("../outside.png", 403),
+        #[cfg(unix)]
         ("external.png", 403),
     ] {
         let mut url = reqwest::Url::parse(&format!("{api}/image")).unwrap();
@@ -142,7 +147,9 @@ async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&outside).unwrap();
     fs::write(root.join("keep.txt"), "keep").unwrap();
+    #[cfg(unix)]
     symlink(&outside, root.join("external")).unwrap();
+    #[cfg(unix)]
     symlink(outside.join("missing.txt"), root.join("dangling")).unwrap();
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "create-files" })).await;
@@ -161,13 +168,17 @@ async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
         ("keep.txt", true, 409),
         ("docs", false, 409),
         ("docs", true, 409),
+        #[cfg(unix)]
         ("dangling", false, 409),
+        #[cfg(unix)]
         ("dangling", true, 409),
         ("", false, 400),
         (".", true, 403),
         ("../escaped.txt", false, 403),
         ("/escaped", true, 403),
+        #[cfg(unix)]
         ("external/escaped.txt", false, 403),
+        #[cfg(unix)]
         ("external/escaped", true, 403),
         ("docs/../escaped.txt", false, 403),
     ] {
@@ -185,6 +196,7 @@ async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
     assert!(!server.root.path().join("escaped.txt").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn deletion_removes_entries_without_following_symlinks_or_leaving_the_project() {
     let server = Server::start("files-").await;
@@ -237,6 +249,7 @@ async fn deletion_removes_entries_without_following_symlinks_or_leaving_the_proj
     assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn renaming_stays_in_place_without_overwriting_or_following_symlinks() {
     let server = Server::start("rename-files-").await;

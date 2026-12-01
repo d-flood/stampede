@@ -84,7 +84,7 @@ impl Runs {
         let runs = Arc::new(Self {
             data_dir: data_dir.to_owned(),
             storage: crate::storage::Storage::new(data_dir),
-            worktrees: utf8(fs::canonicalize(data_dir)?.join("worktrees"))?,
+            worktrees: utf8(crate::paths::canonicalize(data_dir)?.join("worktrees"))?,
             epics,
             chats,
             terminals,
@@ -823,7 +823,7 @@ impl Runs {
     }
 
     fn worktree(&self, slug: &str, name: &str) -> String {
-        format!("{}/{slug}/{name}", self.worktrees)
+        Path::new(&self.worktrees).join(slug).join(name).display().to_string()
     }
 
     /// Starts a Frontier Ticket by hand, outside any Run.
@@ -1052,7 +1052,7 @@ impl Runs {
 
     /// Records a Finding of the Reviewer whose worktree holds `cwd`.
     pub fn add_finding(&self, slug: &str, cwd: &Path, title: &str, body: &str) -> Result<String, String> {
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         let added = self.epics.record_from(slug, |epic| {
             let rig = reviewer_at(epic, &cwd)?.rig.clone();
             let finding = epic.findings.last().map_or(1, |last| last.number + 1);
@@ -1064,7 +1064,7 @@ impl Runs {
 
     /// Records that the Reviewer whose worktree holds `cwd` has reported, after which Stampede ends its Chat.
     pub fn reviewed(&self, slug: &str, cwd: &Path) -> Result<String, String> {
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         let reported = self.epics.record_from(slug, |epic| Ok(Event::ReviewerReported { reviewer: reviewer_at(epic, &cwd)?.number }))?;
         let Event::ReviewerReported { reviewer } = reported else { unreachable!("a report was recorded") };
         Ok(format!("Recorded that Reviewer {reviewer} of {slug} has reported. Stampede ends this Chat and discards its worktree next."))
@@ -1101,7 +1101,7 @@ impl Runs {
             return Err(format!("{slug}/{number} is {}, not in progress, so it takes no Verdict", ticket.status));
         }
         let worktree = ticket.worktree.clone().ok_or_else(|| format!("{slug}/{number} has no Ticket Worktree"))?;
-        let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         if !cwd.starts_with(&worktree) {
             return Err(format!(
                 "a Verdict on {slug}/{number} is taken only from inside its Ticket Worktree, {}, and this ran in {}",
@@ -1359,7 +1359,7 @@ fn reviewer_at<'a>(epic: &'a Epic, cwd: &Path) -> Result<&'a crate::epics::Revie
 /// The Epic's Integration Worktree, provided `cwd` lies inside it.
 fn integrated(epic: &Epic, cwd: &Path, what: &str) -> Result<PathBuf, String> {
     let integration = epic.integration.clone().ok_or_else(|| format!("{} has no Integration Worktree", epic.slug))?;
-    let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let cwd = crate::paths::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     if !cwd.starts_with(&integration) {
         return Err(format!("{what} only from inside {}'s Integration Worktree, {}, and this ran in {}", epic.slug, integration.display(), cwd.display()));
     }

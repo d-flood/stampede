@@ -602,7 +602,7 @@ pub fn write_project_locations(path: &Path, locations: &[String]) -> Result<Vec<
     for location in locations {
         let root = expand(Path::new(location).components().collect());
         if !saved.contains(&root) && !root.is_absolute() {
-            return Err(format!("{location} is not a full path. Start it with / or ~.").into());
+            return Err(format!("{location} is not a full path. Use an absolute path or ~.").into());
         }
         if !saved.contains(&root) && !root.is_dir() {
             return Err(format!("{location} is not a folder on this Host.").into());
@@ -986,16 +986,16 @@ fn family(name: Option<String>) -> Option<String> {
 
 pub fn expand(path: PathBuf) -> PathBuf {
     match path.strip_prefix("~") {
-        Ok(rest) => crate::home().join(rest),
-        Err(_) => path,
+        Ok(rest) => crate::paths::native(crate::home().join(rest)),
+        Err(_) => crate::paths::native(path),
     }
 }
 
 pub fn abbreviate(path: &Path) -> PathBuf {
     match path.strip_prefix(crate::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
-        Ok(rest) => Path::new("~").join(rest),
-        Err(_) => path.to_owned(),
+        Ok(rest) => crate::paths::native(Path::new("~").join(rest)),
+        Err(_) => crate::paths::native(path.to_owned()),
     }
 }
 
@@ -1103,7 +1103,8 @@ mod tests {
         let path = dir.path().join("config.toml");
         let [gone, code, absent] = ["gone", "code", "absent"].map(|name| dir.path().join(name).display().to_string());
         fs::create_dir(&code).unwrap();
-        fs::write(&path, format!("# Mine\nroots = [{gone:?}, \"{gone}/\"]\n[editor]\nkeymap = 'vim'\n")).unwrap();
+        let with_separator = format!("{gone}/");
+        fs::write(&path, format!("# Mine\nroots = [{gone:?}, {with_separator:?}]\n[editor]\nkeymap = 'vim'\n")).unwrap();
         assert_eq!(Config::load(&path).unwrap().roots, [PathBuf::from(&gone)]);
         let refusal = write_project_locations(&path, &[gone.clone(), absent.clone()]).unwrap_err();
         assert_eq!(refusal.to_string(), format!("{absent} is not a folder on this Host."));

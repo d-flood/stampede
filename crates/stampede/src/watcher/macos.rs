@@ -48,7 +48,7 @@ pub struct Tree {
 impl Tree {
     fn new(root: PathBuf) -> Self {
         let mut tree = Self {
-            real: fs::canonicalize(&root).unwrap_or_else(|_| root.clone()),
+            real: crate::paths::canonicalize(&root).unwrap_or_else(|_| root.clone()),
             git: git_dirs(&root),
             opened: HashSet::new(),
             ignores: Ignores::new(&root),

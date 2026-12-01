@@ -1,6 +1,4 @@
-canvas::tests::edits_to_canvas_files_become_canvas_items # 9
 chats::claude::subagent_tests::shell_output_waits_for_the_next_prompt_and_returns_from_history # 18
-config::tests::project_locations_refuse_only_added_folders_that_are_missing # 9
 storage::tests::idle_caches_expire_by_age_and_size_but_leased_caches_survive # 10
 storage::tests::low_space_reports_consumers_and_zero_disables_the_gate # 10
 storage::tests::scratch_survives_while_its_chat_record_exists_and_expires_afterward # 16

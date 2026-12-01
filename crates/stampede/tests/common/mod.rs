@@ -557,7 +557,7 @@ pub fn init(root: &Path, name: &str) -> PathBuf {
     let repo = root.join(name);
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
-    fs::canonicalize(repo).unwrap()
+    stampede::paths::canonicalize(repo).unwrap()
 }
 
 pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedReceiver<(String, Value)> {

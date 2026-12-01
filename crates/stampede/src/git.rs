@@ -421,7 +421,7 @@ fn sha(text: &str) -> Option<&str> {
 pub async fn common_dir(dir: &Path) -> Option<PathBuf> {
     let output = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
     let common = PathBuf::from(String::from_utf8(output).ok()?.trim_end_matches('\n'));
-    tokio::fs::canonicalize(common).await.ok()
+    tokio::task::spawn_blocking(move || crate::paths::canonicalize(common)).await.ok()?.ok()
 }
 
 /// The toplevel, the git directory, and the config file, which linked worktrees share with their main repository.
@@ -429,8 +429,9 @@ async fn locate(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let args = ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"];
     let output = String::from_utf8(git(dir, &args).await?).ok()?;
     let mut lines = output.trim_end_matches('\n').split('\n');
-    let (toplevel, git_dir, common_dir) = (PathBuf::from(lines.next()?), lines.next()?, lines.next()?);
-    dir.starts_with(&toplevel).then(|| (toplevel, PathBuf::from(git_dir), Path::new(common_dir).join("config")))
+    let (toplevel, git_dir, common_dir) = (lines.next()?, lines.next()?, lines.next()?);
+    let toplevel = crate::paths::native(PathBuf::from(toplevel));
+    dir.starts_with(&toplevel).then(|| (toplevel, crate::paths::native(PathBuf::from(git_dir)), crate::paths::native(PathBuf::from(common_dir)).join("config")))
 }
 
 /// Runs git in `dir`, giving its trimmed output, or what it printed when it failed.
@@ -475,7 +476,7 @@ async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 fn parse(output: &[u8], prefix: &Path) -> Status {
-    let relative = |path: &str| Some(Path::new(path).strip_prefix(prefix).ok()?.to_str()?.to_owned());
+    let relative = |path: &str| crate::paths::wire(crate::paths::from_wire(path).strip_prefix(prefix).ok()?);
     let mut status = Status { is_repo: true, is_root: prefix.as_os_str().is_empty(), ..Status::default() };
     let (mut head, mut oid) = (None, None);
     let mut changes = BTreeMap::new();

@@ -27,6 +27,7 @@ mod layouts;
 mod media;
 mod memory;
 mod origin;
+pub mod paths;
 mod pr_reviews;
 pub mod processes;
 mod programs;
