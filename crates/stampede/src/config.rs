@@ -22,6 +22,7 @@ struct Settings {
     roots: Vec<PathBuf>,
     leader: String,
     scrollback: usize,
+    shell: Option<Vec<String>>,
     #[serde(deserialize_with = "theme")]
     theme: Theme,
     font: Fonts,
@@ -55,6 +56,7 @@ impl Default for Settings {
             roots: vec!["~".into()],
             leader: "ctrl+;".to_owned(),
             scrollback: 10_000,
+            shell: None,
             theme: Theme::default(),
             font: Fonts::default(),
             ui_font: None,
@@ -327,6 +329,7 @@ pub struct Config {
     pub roots: Vec<PathBuf>,
     pub leader: String,
     pub scrollback: usize,
+    pub shell: Option<Vec<String>>,
     pub theme: Theme,
     pub font: Font,
     pub ui_font: Option<String>,
@@ -355,6 +358,7 @@ impl Default for Config {
             roots: Settings::default().roots.into_iter().map(expand).collect(),
             leader: Settings::default().leader,
             scrollback: Settings::default().scrollback,
+            shell: None,
             theme: Theme::default(),
             font: Font::default(),
             ui_font: None,
@@ -433,6 +437,7 @@ impl Config {
             roots,
             leader,
             scrollback,
+            shell,
             theme,
             font: Fonts { mono },
             ui_font,
@@ -453,6 +458,9 @@ impl Config {
             addresses,
             tailnet_users,
         } = toml::from_str(text)?;
+        if shell.as_ref().is_some_and(|args| args.first().is_none_or(|program| program.trim().is_empty())) {
+            return Err(toml::de::Error::custom("shell must name a program"));
+        }
         let mut unique = Vec::new();
         for root in roots.into_iter().map(expand) {
             if !unique.contains(&root) {
@@ -464,6 +472,7 @@ impl Config {
             roots: unique,
             leader,
             scrollback,
+            shell,
             theme,
             font: Font { family: mono.family, faces: mono.files },
             ui_font: family(ui_font),

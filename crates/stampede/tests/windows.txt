@@ -17,3 +17,6 @@ fonts::
 install::
 addresses::
 browser::
+terminal_close::
+terminal_title::
+terminal_unmanaged::

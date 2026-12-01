@@ -473,9 +473,11 @@ pub fn reboot(root: &Path) {
 pub fn reboot(root: &Path) {
     let mut found = processes(root);
     found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
-    for (pid, _) in found {
-        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    for (pid, cmdline) in found {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/PID", &pid.to_string(), "/F"]);
+        if !cmdline.contains(" hold ") { command.arg("/T"); }
+        let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 

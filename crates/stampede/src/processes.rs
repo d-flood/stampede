@@ -9,7 +9,7 @@ pub(crate) use unix::*;
 #[path = "processes/windows.rs"]
 mod platform;
 #[cfg(windows)]
-pub(crate) use platform::{Detach, detach, Group, spawn_grouped, spawn_grouped_async, end_group, DescendantKind, DescendantShutdown, lower_priority, Holder, holders, end_holders};
+pub(crate) use platform::{Job, terminal_status, terminal_cwd, Detach, detach, Group, spawn_grouped, spawn_grouped_async, end_group, DescendantKind, DescendantShutdown, lower_priority, Holder, holders, end_holders};
 
 #[cfg(target_os = "linux")]
 #[path = "processes/linux.rs"]
@@ -19,7 +19,13 @@ mod platform;
 #[path = "processes/macos.rs"]
 mod platform;
 
-/// `pid`'s command line, its arguments joined by spaces.
+/// The command line on Unix, or program name on Windows.
 pub fn command(pid: u32) -> Option<String> {
-    Some(String::from_utf8_lossy(&platform::arguments(pid)?).replace('\0', " "))
+    #[cfg(unix)]
+    { Some(String::from_utf8_lossy(&platform::arguments(pid)?).replace('\0', " ")) }
+    #[cfg(windows)]
+    { platform::command(pid) }
 }
+
+#[cfg(windows)]
+pub use platform::terminal_shell;
