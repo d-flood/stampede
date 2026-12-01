@@ -79,6 +79,9 @@ pub fn program_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
+pub fn program_link() -> PathBuf { data_dir().join("bin/stampede.cmd") }
+
+#[cfg(windows)]
 pub fn font_roots() -> Vec<PathBuf> {
     vec![
         env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts"),

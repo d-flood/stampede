@@ -118,7 +118,7 @@ pub(crate) fn detach<A, T, E: From<io::Error> + Display>(
     let directory = tempfile::tempdir()?;
     let ready = directory.path().join("ready");
     unsafe { std::env::set_var(READY, &ready); }
-    let child = spawn_detached();
+    let child = spawn_detached(matches!(mode, Detach::Wait));
     unsafe { std::env::remove_var(READY); }
     let child = child?;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -145,7 +145,20 @@ pub(crate) fn detach<A, T, E: From<io::Error> + Display>(
     }
 }
 
-fn spawn_detached() -> io::Result<OwnedHandle> {
+fn spawn_detached(wait: bool) -> io::Result<OwnedHandle> {
+    if wait {
+        use std::{os::windows::io::IntoRawHandle, process::Stdio};
+        let mut command = Command::new(executable()?);
+        command.args(std::env::args_os().skip(1)).stdin(Stdio::null())
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        let child = match command.spawn() {
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).spawn()?
+            }
+            result => result?,
+        };
+        return Ok(unsafe { OwnedHandle::from_raw_handle(child.into_raw_handle()) });
+    }
     let exe: Vec<u16> = executable()?.as_os_str().encode_wide().chain([0]).collect();
     let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut process = PROCESS_INFORMATION::default();
@@ -196,7 +209,8 @@ impl Job {
             if handle.is_null() { return Err(io::Error::last_os_error()); }
             let job = Self(OwnedHandle::from_raw_handle(handle));
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | if name.is_some() { JOB_OBJECT_LIMIT_BREAKAWAY_OK } else { 0 };
             if SetInformationJobObject(handle, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of_val(&limits) as u32) == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -360,8 +374,37 @@ impl DescendantShutdown {
 pub(crate) fn lower_priority() {}
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Holder {
+    pid: u32,
+    started: String,
     pub(crate) chat: bool,
     pub(crate) id: String,
 }
-pub(crate) fn holders(_: &Path) -> Vec<Holder> { Vec::new() }
-pub(crate) fn end_holders(_: &[Holder], _: Duration) {}
+
+pub(crate) fn holders(data_dir: &Path) -> Vec<Holder> {
+    [false, true].into_iter().flat_map(|chat| {
+        let folder = data_dir.join(if chat { "chats" } else { "terminals" });
+        fs::read_dir(folder).into_iter().flatten().flatten().filter_map(move |entry| {
+            let path = entry.path();
+            if path.extension()?.to_str()? != "json" { return None; }
+            let id = path.file_stem()?.to_str()?.to_owned();
+            let pid = crate::ipc::server_pid(&path.with_extension("sock")).ok()?;
+            Some(Holder { pid, started: started(pid)?, chat, id })
+        })
+    }).collect()
+}
+
+pub(crate) fn end_holders(holders: &[Holder], grace: Duration) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, PROCESS_SYNCHRONIZE};
+    let processes: Vec<_> = holders.iter().filter_map(|holder| unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, holder.pid);
+        if handle.is_null() { return None; }
+        let handle = OwnedHandle::from_raw_handle(handle);
+        if started(holder.pid).as_ref() != Some(&holder.started) { return None; }
+        TerminateProcess(handle.as_raw_handle(), 1);
+        Some(handle)
+    }).collect();
+    let deadline = Instant::now() + grace;
+    for process in processes {
+        unsafe { WaitForSingleObject(process.as_raw_handle(), deadline.saturating_duration_since(Instant::now()).as_millis() as u32); }
+    }
+}

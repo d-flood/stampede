@@ -133,7 +133,7 @@ fn read_progress(data_dir: &Path) -> Option<Progress> {
 
 /// Whether `stampede update` or `./rebuild` holds the lock beside the program.
 fn updating() -> bool {
-    let Ok(file) = fs::File::open(crate::program_path().with_file_name("rebuild.lock")) else { return false };
+    let Ok(file) = fs::File::open(crate::install::update_lock(crate::program_path())) else { return false };
     file.try_lock_shared().is_err()
 }
 
@@ -305,6 +305,11 @@ pub fn archive_name(arch: &str, os: &str) -> String {
 
 /// The program in the archive `name`, once a trusted key made `signature` over it and it has the digest `sha256`.
 pub fn program_in(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<Vec<u8>, String> {
+    verify_archive(name, archive, signature, sha256)?;
+    unpacked(archive).map_err(|error| format!("cannot unpack {name}: {error}"))
+}
+
+pub(crate) fn verify_archive(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<(), String> {
     if !verified(archive, &String::from_utf8_lossy(signature)) {
         return Err(format!("{name} is not signed by a trusted key"));
     }
@@ -312,7 +317,7 @@ pub fn program_in(name: &str, archive: &[u8], signature: &[u8], sha256: &str) ->
     if !digest.eq_ignore_ascii_case(sha256) {
         return Err(format!("{name} does not match release.json"));
     }
-    unpacked(archive).map_err(|error| format!("cannot unpack {name}: {error}"))
+    Ok(())
 }
 
 fn unpacked(archive: &[u8]) -> std::io::Result<Vec<u8>> {

@@ -5,6 +5,8 @@ use crate::{
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+use std::{path::Path, os::windows::fs::OpenOptionsExt};
 use std::{
     collections::HashMap,
     env,
@@ -30,7 +32,10 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const GATE: &str = include_str!("../keys/gate.key");
 const GATE_RECOVERY: &str = include_str!("../keys/gate-recovery.key");
+#[cfg(unix)]
 const UNIT: &str = "stampede-update";
+#[cfg(windows)]
+const UNIT: &str = "stampede";
 const RUNNING: &str = "0.1.0";
 const ARCH: &str = std::env::consts::ARCH;
 const OS: &str = std::env::consts::OS;
@@ -74,15 +79,31 @@ async fn serving(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> (OsStrin
 }
 
 /// A releases root whose newest Release, 0.3.1, is an archive holding `program`, signed over `signed` when given.
-async fn release(terminal: u16, program: &str, signed: Option<&[u8]>) -> OsString {
-    let mut header = tar::Header::new_gnu();
-    header.set_size(program.len() as u64);
-    header.set_mode(0o755);
-    header.set_cksum();
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
-    builder.append_data(&mut header, "stampede", program.as_bytes()).unwrap();
+async fn release(terminal: u16, program: &[u8], signed: Option<&[u8]>) -> OsString {
+    release_with_digest(terminal, program, signed, true).await
+}
+
+async fn release_with_digest(terminal: u16, program: &[u8], signed: Option<&[u8]>, matching_digest: bool) -> OsString {
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut append = |name: &str, bytes: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append_data(&mut header, name, bytes).unwrap();
+    };
+    #[cfg(unix)]
+    append("stampede", program);
+    #[cfg(windows)]
+    {
+        append("stampede.exe", program);
+        for file in ["conpty.dll", "OpenConsole.exe"] {
+            append(file, &fs::read(Path::new(env!("CARGO_BIN_EXE_stampede")).with_file_name(file)).unwrap());
+        }
+        append("ConPTY-LICENSE.txt", b"test licence");
+    }
     let archive = builder.into_inner().unwrap().finish().unwrap();
-    let manifest = described(terminal, &archive);
+    let manifest = described(terminal, if matching_digest { &archive } else { b"some other archive" });
     let files = [
         ("latest/download/release.json.minisig".to_owned(), sign(GATE, &manifest)),
         ("latest/download/release.json".to_owned(), manifest),
@@ -93,12 +114,16 @@ async fn release(terminal: u16, program: &str, signed: Option<&[u8]>) -> OsStrin
 }
 
 /// A Release 0.3.1 that runs this build.
-fn newer() -> String {
-    format!("#!/bin/sh\nSTAMPEDE_GATE_VERSION=0.3.1 exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_stampede"))
+#[cfg(unix)]
+fn newer() -> Vec<u8> {
+    format!("#!/bin/sh\nSTAMPEDE_GATE_VERSION=0.3.1 exec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_stampede")).into_bytes()
 }
 
+#[cfg(windows)]
+fn newer() -> Vec<u8> { fs::read(env!("CARGO_BIN_EXE_stampede")).unwrap() }
+
 /// Starts or stops the unit it names with its ExecStart, as systemd would with KillMode=process.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "${0%/*}/calls"
 unit="$HOME/.config/systemd/user/$3.service"
@@ -197,7 +222,6 @@ esac
 "#;
 
 /// A Stampede service installed under a temporary home, run by a fake service manager.
-#[cfg(unix)]
 struct Host {
     root: TempDir,
     port: u16,
@@ -205,20 +229,26 @@ struct Host {
     releases: OsString,
 }
 
-#[cfg(unix)]
 impl Host {
     async fn install(releases: OsString) -> Self {
         let parent = env::var_os("STAMPEDE_E2E_ROOT").map_or_else(env::temp_dir, PathBuf::from);
         let root = tempfile::Builder::new().prefix("stampede-update-").tempdir_in(parent).unwrap();
         let home = root.path().join("home");
+        #[cfg(unix)]
         let program = home.join(".local/lib/stampede/stampede");
+        #[cfg(windows)]
+        let program = home.join(format!("AppData/Local/stampede/program/{RUNNING}/stampede.exe"));
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_stampede"), &program).unwrap();
         fs::create_dir(root.path().join("bin")).unwrap();
+        #[cfg(windows)]
+        for file in ["conpty.dll", "OpenConsole.exe"] {
+            fs::copy(Path::new(env!("CARGO_BIN_EXE_stampede")).with_file_name(file), program.with_file_name(file)).unwrap();
+        }
         let (data, config) = (root.path().join("data"), root.path().join("config.toml"));
         fs::write(&config, "").unwrap();
         let port = PortListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let host = {
             let systemctl = root.path().join("bin/systemctl");
             fs::write(&systemctl, SYSTEMCTL).unwrap();
@@ -269,12 +299,24 @@ impl Host {
             assert!(host.command("launchctl").args(["bootstrap", &domain, plist.to_str().unwrap()]).status().await.unwrap().success());
             host
         };
+        #[cfg(windows)]
+        let host = {
+            common::fake_program(&root.path().join("bin"), "schtasks");
+            let host = Self { root, port, program, releases };
+            let output = host.command(&host.program).args(["install", "--local-only", "--unit-name", UNIT, "--port", &port.to_string(), "--data-dir"])
+                .arg(data).arg("--config").arg(config).output().await.unwrap();
+            assert!(output.status.success(), "{}", stderr(&output));
+            host
+        };
         common::listening(port).await;
         host
     }
 
     fn start_call(&self) -> String {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        { "/create\n/run\n".to_owned() }
+
+        #[cfg(target_os = "linux")]
         {
             format!("--user start {UNIT}\n")
         }
@@ -288,7 +330,10 @@ impl Host {
 
     fn restarted(&self) -> bool {
         let calls = self.calls();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        { calls.matches("/run").count() > 1 }
+
+        #[cfg(target_os = "linux")]
         {
             calls.contains("restart")
         }
@@ -300,7 +345,15 @@ impl Host {
 
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = common::command(program, self.root.path());
+        #[cfg(unix)]
         let path = format!("{}:{}/tests/fake:{}", self.root.path().join("bin").display(), env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
+        #[cfg(windows)]
+        let path = {
+            let base = command.as_std().get_envs().find_map(|(name, value)| (name == "PATH").then_some(value).flatten()).unwrap();
+            let path = env::join_paths(std::iter::once(self.root.path().join("bin")).chain(env::split_paths(base))).unwrap();
+            command.env("STAMPEDE_FAKE_TASK_ROOT", self.root.path()).env("STAMPEDE_FAKE_TASK_RUN", "1");
+            path
+        };
         command.env("PATH", path).env("STAMPEDE_RELEASES_URL", &self.releases).env("STAMPEDE_GATE_VERSION", RUNNING).stdin(Stdio::null());
         command
     }
@@ -324,9 +377,16 @@ impl Host {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Host {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Ok(pid) = fs::read_to_string(self.root.path().join("running")) {
+                let _ = std::process::Command::new("taskkill").args(["/PID", pid.trim(), "/F"]).output();
+            }
+            common::reboot(self.root.path());
+        }
+        #[cfg(unix)]
         let _ = std::process::Command::new("python3")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/check_cleanup.py"))
             .arg(self.root.path())
@@ -415,15 +475,14 @@ async fn with_the_check_off_no_request_is_made() {
 
 async fn shell(port: u16) -> (View, u32) {
     let mut view = View::open(port, "update-device", None).await;
-    view.settle(|text| text.contains('$')).await;
-    view.send("printf 'marker %d\\n' $$; read -r _\r").await;
+    view.settle(common::shell_prompt).await;
+    view.send(common::shell_command("printf 'marker %d\\n' $$; read -r _\r", "Write-Output \"marker $PID\"; [Console]::ReadLine() | Out-Null\r")).await;
     view.settle(|text| marker(text).is_some()).await;
     let pid = marker(&view.text()).unwrap();
     (view, pid)
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     let host = Host::install(release(1, &newer(), None).await).await;
     let (before, pid) = shell(host.port).await;
@@ -431,15 +490,52 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     let output = host.update(&host.program, &[]).await;
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(host.version().await.as_deref(), Some("0.3.1"));
+    #[cfg(unix)]
     assert!(host.program.with_file_name("stampede.previous").exists());
+    #[cfg(windows)]
+    {
+        let old = host.program.parent().unwrap();
+        let new = old.with_file_name("0.3.1");
+        for file in ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"] {
+            assert!(new.join(file).is_file(), "missing {file}");
+        }
+        assert!(old.join("stampede.exe").is_file());
+        let link = old.parent().unwrap().parent().unwrap().join("bin/stampede.cmd");
+        assert_eq!(fs::read_to_string(link.with_extension("current")).unwrap().trim(), "0.3.1");
+    }
 
     let mut after = View::open(host.port, "update-device", Some(&before.terminal_id)).await;
     after.settle(|text| marker(text).is_some()).await;
     assert!(alive(pid), "the Terminal's shell {pid} ended with the Update");
+    #[cfg(windows)]
+    {
+        after.close().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let old = host.program.parent().unwrap();
+        while fs::OpenOptions::new().write(true).share_mode(0).open(&host.program).is_err() {
+            assert!(tokio::time::Instant::now() < deadline, "old holder did not exit");
+            sleep(Duration::from_millis(100)).await;
+        }
+        let new = old.with_file_name("0.3.1").join("stampede.exe");
+        for action in ["stop", "start"] {
+            let output = host.command(&new).args([action, "--unit-name", UNIT]).output().await.unwrap();
+            assert!(output.status.success(), "{}", stderr(&output));
+        }
+        common::listening(host.port).await;
+        assert!(!old.exists(), "old Release survived startup");
+        let output = host.command(&new).args(["uninstall", "--unit-name", UNIT]).output().await.unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        let root = old.parent().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while root.exists() {
+            assert!(tokio::time::Instant::now() < deadline, "uninstall left program folders: {}", stderr(&output));
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!root.parent().unwrap().join("bin/stampede.cmd").exists());
+    }
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
     let host = Host::install(release(1, &newer(), None).await).await;
     // Waits until the server watches update.json.
@@ -464,25 +560,28 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone() {
-    let host = Host::install(release(1, &newer(), Some(b"some other archive")).await).await;
-    let original = fs::read(&host.program).unwrap();
-    let mut socket = device(host.port).await;
-    assert_eq!(update(&mut socket).await["state"], "available");
+    for (signed, matching_digest, expected) in [
+        (Some(b"some other archive".as_slice()), true, "not signed by a trusted key"),
+        (None, false, "does not match release.json"),
+    ] {
+        let host = Host::install(release_with_digest(1, &newer(), signed, matching_digest).await).await;
+        let original = fs::read(&host.program).unwrap();
+        let mut socket = device(host.port).await;
+        assert_eq!(update(&mut socket).await["state"], "available");
 
-    let output = host.update(&host.program, &[]).await;
-    assert!(!output.status.success(), "{}", stderr(&output));
-    assert_eq!(fs::read(&host.program).unwrap(), original);
-    assert_eq!(host.calls(), host.start_call());
-    let refused = reaches(&mut socket, "refused").await;
-    assert!(refused["failure"].as_str().unwrap().contains("not signed by a trusted key"), "{refused}");
+        let output = host.update(&host.program, &[]).await;
+        assert!(!output.status.success(), "{}", stderr(&output));
+        assert_eq!(fs::read(&host.program).unwrap(), original);
+        assert_eq!(host.calls(), host.start_call());
+        let refused = reaches(&mut socket, "refused").await;
+        assert!(refused["failure"].as_str().unwrap().contains(expected), "{refused}");
+    }
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
-    let host = Host::install(release(1, "#!/bin/sh\nexit 1\n", None).await).await;
+    let host = Host::install(release(1, b"#!/bin/sh\nexit 1\n", None).await).await;
     let original = fs::read(&host.program).unwrap();
     let first = host.command(&host.program).args(["update", "--unit-name", UNIT]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     timeout(Duration::from_secs(20), async {
@@ -495,13 +594,14 @@ async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
     assert!(!output.status.success(), "{}", stderr(&output));
     assert_eq!(host.version().await.as_deref(), Some(RUNNING));
     assert_eq!(fs::read(&host.program).unwrap(), original);
+    #[cfg(windows)]
+    assert_eq!(fs::read_to_string(host.program.parent().unwrap().parent().unwrap().parent().unwrap().join("bin/stampede.current")).unwrap().trim(), RUNNING);
     let mut socket = device(host.port).await;
     let restored = reaches(&mut socket, "restored").await;
     assert!(restored["failure"].as_str().unwrap().contains("did not answer"), "{restored}");
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
     let host = Host::install(release(8, &newer(), None).await).await;
     let (mut before, pid) = shell(host.port).await;
@@ -509,12 +609,22 @@ async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
     assert!(stderr(&unaccepted).contains("--yes"), "{}", stderr(&unaccepted));
 
     let log = host.root.path().join("typed.log");
+    #[cfg(unix)]
     before.send(&format!(
         "\rPATH='{}':\"$PATH\" '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r",
         host.root.path().join("bin").display(),
         host.program.display(),
         log.display()
     )).await;
+    #[cfg(windows)]
+    {
+        let command = host.command(&host.program);
+        let path = command.as_std().get_envs().find_map(|(name, value)| (name == "PATH").then_some(value).flatten()).unwrap();
+        let path_file = host.root.path().join("path.txt");
+        fs::write(&path_file, path.to_string_lossy().as_bytes()).unwrap();
+        let shim = host.program.parent().unwrap().parent().unwrap().parent().unwrap().join("bin/stampede.cmd");
+        before.send(&format!("\r$env:PATH = [IO.File]::ReadAllText('{}'); & '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", path_file.display(), shim.display(), log.display())).await;
+    }
     timeout(Duration::from_secs(60), async {
         while host.version().await.as_deref() != Some("0.3.1") { sleep(Duration::from_millis(250)).await; }
     }).await.unwrap_or_else(|_| panic!("the Update typed in the Terminal never finished: {}", fs::read_to_string(&log).unwrap_or_default()));
