@@ -1,3 +1,5 @@
+import { rememberHost } from '#lib/host-info.svelte.ts';
+import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
 import type { State } from '#lib/editor/lsp.svelte.ts';
 import type { Trunk, Update } from '#lib/git.ts';
@@ -239,7 +241,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
@@ -478,6 +480,7 @@ export function establish(host?: string): Device {
 			const message = incoming(JSON.parse(data), host);
 			if (!message) return;
 			if (message.type === 'hello') {
+				if (message.host) rememberHost(host, message.host);
 				connection = 'connected';
 				delay = FIRST_RETRY;
 			}

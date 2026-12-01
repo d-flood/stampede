@@ -1,3 +1,4 @@
+import type { HostInfo } from '#lib/paths.ts';
 import { codeLines, fenceParser } from '#lib/chat/highlight.ts';
 import { highlight } from '#lib/editor/theme.ts';
 import { fileIcon } from '#lib/editor/languages.ts';
@@ -9,7 +10,8 @@ import Copy from '~icons/ph/copy?raw';
 
 const markdown = new MarkdownIt({ breaks: true, linkify: true, highlight: highlighted });
 const validate = markdown.validateLink;
-markdown.validateLink = (url) => (/^file:/i.test(url) ? !!fileLink(url) : validate(url));
+let renderingHost: HostInfo = { os: 'linux', home: '' };
+markdown.validateLink = (url) => (/^file:/i.test(url) ? !!fileLink(url, renderingHost) : validate(url));
 const rules = markdown.renderer.rules;
 const copy = `<button class="copy" type="button" aria-label="Copy">${Copy}${Check}</button>`;
 const maxCacheBytes = 2 << 20;
@@ -32,7 +34,7 @@ rules.link_open = (tokens, index, options, env, self) => {
 	token.attrSet('target', '_blank');
 	token.attrSet('rel', 'noreferrer');
 	const href = token.attrGet('href');
-	const file = env?.files && typeof href === 'string' ? fileLink(href) : undefined;
+	const file = env?.files && typeof href === 'string' ? fileLink(href, renderingHost) : undefined;
 	if (!file) return self.renderToken(tokens, index, options);
 	token.attrJoin('class', 'file');
 	return `${self.renderToken(tokens, index, options)}<span>${fileIcon(file.path)}</span>`;
@@ -107,4 +109,17 @@ function cached(render: (text: string) => string) {
 }
 
 export const render = cached((text) => markdown.render(text));
-export const renderCopyable = cached((text) => markdown.render(text, { copy: true, files: true }));
+const copyable = Object.fromEntries((['linux', 'macos', 'windows'] as const).map((os) => [os, cached((text) => {
+	const host: HostInfo = { os, home: '' };
+	const previous = renderingHost;
+	renderingHost = host;
+	try {
+		return markdown.render(text, { copy: true, files: true });
+	} finally {
+		renderingHost = previous;
+	}
+})]));
+
+export function renderCopyable(text: string, cache: boolean, host: HostInfo) {
+	return copyable[host.os](text, cache);
+}

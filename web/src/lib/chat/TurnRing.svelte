@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatHost } from '#lib/chat/host-context.ts';
 	import { brief } from '#lib/chat/brief.ts';
 	import type { Status } from '#lib/device.svelte.ts';
 	import { cubicOut } from 'svelte/easing';
@@ -8,10 +9,12 @@
 	import { WaitingMark } from '#lib/ui/spinners.ts';
 	import CheckBold from '~icons/ph/check-bold';
 
+	const host = chatHost();
+
 	let { status, activity, shell }: { status: Status; activity?: string | null; shell?: string } = $props();
 
 	const background = $derived(status === 'done' && !!shell);
-	const label = $derived(brief(status === 'waiting' ? 'Waiting for your response' : background ? shell ?? '' : activity || 'Working…'));
+	const label = $derived(brief(status === 'waiting' ? 'Waiting for your response' : background ? shell ?? '' : activity || 'Working…', host()));
 	const rise = $derived({ y: prefersReducedMotion.current ? 0 : 4, duration: 200 });
 	/** How far the comet's head runs ahead of its tail's dash start, as a share of the path, per the dash lengths below. */
 	const HEAD = 0.155;

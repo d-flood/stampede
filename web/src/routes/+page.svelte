@@ -1163,6 +1163,7 @@
 {#snippet launchpad(project: Project)}
 	{#key project.id}
 		<Launchpad
+			projectId={project.id}
 			name={projectLabels.get(project.id) ?? project.path}
 			path={project.path}
 			git={git.get(project.id)}

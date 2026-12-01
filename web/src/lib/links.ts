@@ -1,3 +1,5 @@
+import { projectHost } from '#lib/host-info.svelte.ts';
+import { isAbsolute, projectRelative, fromFileUri, type HostInfo } from '#lib/paths.ts';
 import { projectUrl } from '#lib/host.ts';
 import type { Project } from '#lib/device.svelte.ts';
 import type { Cursor } from '#lib/files.svelte.ts';
@@ -6,7 +8,7 @@ import { OSC8LinkProvider, type ILink, type Terminal } from 'ghostty-web';
 const URLS = /https?:\/\/[\w\-.~:/?#@!$&*+,;=%\[\]]+/g;
 const TRAILING = /[.,;!?)\]]+$/;
 const PATHS = /([./~]?[\w@.-]+(?:\/[\w@.-]+)*\.\w+)(?::(\d+)(?::(\d+))?)?/g;
-const FILE_URL = /^file:\/\/(?:localhost)?(?=\/)/i;
+const WINDOWS_PATHS = /((?:[a-z]:[\\/]|[\\/]{2}|[.~/\\])?[\w@.-]+(?:[\\/][\w@.-]+)*\.\w+)(?::(\d+)(?::(\d+))?)?/gi;
 const FILE_LINK = /^(.+?)(?:(?::|#L)(\d+)(?:[:C](\d+))?(?:-L?\d+(?:[:C]\d+)?)?)?$/;
 const FRESH_MS = 10_000;
 
@@ -25,21 +27,22 @@ function exists(projectId: string, path: string): Promise<boolean> {
 	return found;
 }
 
-export function relative(path: string, root: string): string | undefined {
-	if (!path.startsWith('/')) return path;
-	if (path.startsWith(`${root}/`)) return path.slice(root.length + 1);
-}
-
-export function fileLink(href: string): { path: string; cursor?: Cursor } | undefined {
-	const target = href.replace(FILE_URL, '');
-	if (/^([a-z][a-z0-9+-]*:|\/\/|#)/i.test(target)) return;
+export function fileLink(href: string, host: HostInfo = { os: 'linux', home: '' }): { path: string; cursor?: Cursor } | undefined {
 	// Split off the line before decoding, so an encoded `:` or `#` stays part of the path.
-	const [, encoded, line, column] = target.match(FILE_LINK) ?? [];
+	const [, encoded, line, column] = href.match(FILE_LINK) ?? [];
 	if (!encoded) return;
 	let path = encoded;
 	try {
 		path = decodeURIComponent(encoded);
 	} catch {}
+	const file = /^file:\/\//i.test(path);
+	if (file) {
+		path = fromFileUri(path, host);
+		if (!isAbsolute(path, host)) return;
+	} else {
+		if (/^\/\//.test(path)) return;
+		if (!isAbsolute(path, host) && /^([a-z][a-z0-9+-]*:|#)/i.test(path)) return;
+	}
 	return { path, cursor: line ? { line: Number(line), column: Number(column ?? 1) } : undefined };
 }
 
@@ -87,9 +90,10 @@ export function linkify(view: Terminal, project: () => Project | undefined, onop
 		}
 		const current = project();
 		if (!current) return links;
-		const paths = [...row.matchAll(PATHS)].map(async ({ 0: match, 1: written, 2: number, 3: column, index }) => {
+		const host = projectHost(current.id);
+		const paths = [...row.matchAll(host.os === 'windows' ? WINDOWS_PATHS : PATHS)].map(async ({ 0: match, 1: written, 2: number, 3: column, index }) => {
 			if (!plain(index) || urls.some(([start, end]) => index < end && index + match.length > start)) return;
-			const path = relative(written, current.path);
+			const path = projectRelative(current.path, written, host);
 			if (!path || !(await exists(current.id, path))) return;
 			const cursor = number ? { line: Number(number), column: Number(column ?? 1) } : undefined;
 			return link(match, span(y, index, match), () => onopen(path, cursor));

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatHost } from '#lib/chat/host-context.ts';
 	import { renderCopyable } from '#lib/chat/markdown.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import { untrack } from 'svelte';
@@ -21,7 +22,8 @@
 		}
 	});
 
-	const html = $derived(renderCopyable(framed.text, !framed.streaming));
+	const host = chatHost();
+	const html = $derived(renderCopyable(framed.text, !framed.streaming, host()));
 
 	function copy(event: MouseEvent) {
 		const button = (event.target as Element).closest<HTMLElement>('.copy');

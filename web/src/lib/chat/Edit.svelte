@@ -1,14 +1,18 @@
 <script lang="ts">
+	import { chatHost } from '#lib/chat/host-context.ts';
+	import { basename, isAbsolute } from '#lib/paths.ts';
 	import Code from '#lib/chat/Code.svelte';
 	import type { Item } from '#lib/device.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import { form } from '#lib/form.ts';
 
+	const host = chatHost();
+
 	let { item, ondiff }: { item: Extract<Item, { kind: 'edit' }>; ondiff(path: string): void } = $props();
 </script>
 
 {#snippet heading()}
-	<span class="title">Edited <span class="path" title={item.path}>{form() === 'phone' ? item.path.split('/').at(-1) : item.path}</span></span>
+	<span class="title">Edited <span class="path" title={item.path}>{form() === 'phone' ? basename(item.path, host()) : item.path}</span></span>
 	<span class="counts">{#if item.added}<span class="added">+{item.added}</span>{/if}{#if item.added && item.removed}{" "}{/if}{#if item.removed}<span class="removed">−{item.removed}</span>{/if}</span>
 {/snippet}
 
@@ -22,7 +26,7 @@
 				<Code code={item.diff} path={item.path} diff />
 			</div>
 		{/if}
-		{#if !item.path.startsWith('/')}
+		{#if !isAbsolute(item.path, host())}
 			<Button variant="link" onclick={() => ondiff(item.path)}>Open diff</Button>
 		{/if}
 	</details>

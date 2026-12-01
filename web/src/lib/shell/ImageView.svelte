@@ -8,7 +8,7 @@
 </script>
 
 <div class="image" role="tabpanel" hidden={!active}>
-	<Toolbar path={file.path} deleted={file.deleted} />
+	<Toolbar projectId={file.projectId} path={file.path} deleted={file.deleted} />
 	<div class="content"><ImagePreview {file} {device} {active} /></div>
 </div>
 

@@ -536,6 +536,7 @@ impl Device {
                     "version": crate::release::version(),
                     "buildId": env!("STAMPEDE_BUILD_ID"),
                     "released": crate::released(),
+                    "host": { "os": std::env::consts::OS, "home": crate::home() },
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list(),
                     "canvases": self.canvases.list(),

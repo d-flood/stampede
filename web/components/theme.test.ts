@@ -102,7 +102,7 @@ test('Jet layers its surfaces visibly while keeping them dark', () => {
 
 test('a monogram tile stays dark on a pure black background', async () => {
 	measure('Jet', palettes.Jet, 'dark');
-	const view = await render(ProjectIcon, { project: { path: '/alpha' } as Project });
+	const view = await render(ProjectIcon, { project: { id: 'alpha', path: '/alpha' } as Project });
 	const tile = view.container.querySelector<HTMLElement>('.monogram')!;
 	tile.style.setProperty('--hue', 'var(--ansi-2)');
 	expect(Math.max(...rendered(getComputedStyle(tile).backgroundColor))).toBeLessThanOrEqual(0x30);

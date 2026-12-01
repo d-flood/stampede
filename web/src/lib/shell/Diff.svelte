@@ -604,7 +604,7 @@
 
 <!-- svelte-ignore a11y_interactive_supports_focus (Alt-arrows walk a Comparison from anywhere in its tab.) -->
 <div class="diff" role="tabpanel" hidden={!active} onkeydown={stepKey}>
-	<Toolbar path={diff.from ? `${diff.from} → ${diff.path}` : diff.path} title={diff.path} deleted={diff.deleted} wrap={svg}>
+	<Toolbar projectId={diff.projectId} path={diff.from ? `${diff.from} → ${diff.path}` : diff.path} title={diff.path} deleted={diff.deleted} wrap={svg}>
 		{#if diff.against === 'disk'}
 			<span class="sides">Unsaved edits</span>
 		{:else if diff.against === 'index'}
