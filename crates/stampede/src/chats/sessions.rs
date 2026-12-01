@@ -295,7 +295,7 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
 
 fn canonical(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
-        if let Ok(resolved) = fs::canonicalize(ancestor) {
+        if let Ok(resolved) = crate::paths::canonicalize(ancestor) {
             let rest = path.strip_prefix(ancestor).unwrap();
             return if rest.as_os_str().is_empty() { resolved } else { resolved.join(rest) };
         }
@@ -929,7 +929,7 @@ fn remember(archive: &Connection, project: &Project) -> io::Result<()> {
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|path| fs::canonicalize(path.trim_end_matches('\n')).ok())
+        .and_then(|path| crate::paths::canonicalize(path.trim_end_matches('\n')).ok())
         .map(|path| path.to_string_lossy().into_owned());
     archive.execute("INSERT INTO projects(id, path, parent, common_dir) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path, parent=excluded.parent, common_dir=coalesce(excluded.common_dir, projects.common_dir)",
         params![project.id, project.path, project.worktree.as_ref().map(|worktree| &worktree.parent), common_dir]).map_err(io::Error::other)?;

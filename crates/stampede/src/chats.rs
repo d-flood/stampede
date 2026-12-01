@@ -264,7 +264,7 @@ fn seconds(milliseconds: u64) -> u64 {
 }
 
 fn relative(cwd: &Path, path: &str) -> String {
-    Path::new(path).strip_prefix(cwd).map_or_else(|_| path.to_owned(), |path| path.display().to_string())
+    Path::new(path).strip_prefix(cwd).ok().and_then(crate::paths::wire).unwrap_or_else(|| path.to_owned())
 }
 
 fn unified(old: &str, new: &str) -> String {

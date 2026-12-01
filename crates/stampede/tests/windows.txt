@@ -4,3 +4,5 @@ host_name::
 data_compatibility::
 themes::
 project_icons::
+files::
+worktrees::

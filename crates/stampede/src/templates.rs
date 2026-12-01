@@ -118,7 +118,7 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
 fn continuation(text: &str) -> Option<Option<&str>> {
     let (before, after) = CONTINUED.split_once("{path}")?;
     let (path, typed) = text.strip_prefix(before)?.split_once(after)?;
-    if !path.starts_with('/') || path.contains('\n') { return None; }
+    if !Path::new(path).is_absolute() || path.contains('\n') { return None; }
     match typed {
         "" => Some(None),
         typed => Some(Some(typed.strip_prefix("\n\n")?)),

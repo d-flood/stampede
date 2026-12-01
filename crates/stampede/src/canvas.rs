@@ -45,7 +45,8 @@ fn identify(root: &Path, path: &Path) -> Option<String> {
     let mut parts = path.strip_prefix(root).ok()?.components();
     let (Some(Component::Normal(dir)), Some(Component::Normal(name)), None) = (parts.next(), parts.next(), parts.next()) else { return None };
     let (dir, name) = (dir.to_str()?, name.to_str()?);
-    (valid(dir) && valid(name) && name.ends_with(".html")).then(|| format!("{dir}/{name}"))
+    if !valid(dir) || !valid(name) || !name.ends_with(".html") { return None; }
+    crate::paths::wire(&Path::new(dir).join(name))
 }
 
 pub fn recognize(data_dir: &Path, cwd: &Path, item: &mut Item) {
@@ -177,17 +178,25 @@ mod tests {
 
     #[test]
     fn edits_to_canvas_files_become_canvas_items() {
-        let data = Path::new("/data");
-        let mut item = edit("/data/canvases/0123abcd/pricing.html");
-        recognize(data, Path::new("/project"), &mut item);
+        let base = if cfg!(windows) { Path::new(r"C:\") } else { Path::new("/") };
+        let data = base.join("data");
+        let project = base.join("project");
+        let absolute = base.join("data/canvases/0123abcd/pricing.html");
+        let mut item = edit(absolute.to_str().unwrap());
+        recognize(&data, &project, &mut item);
         assert_eq!(item, Item::Canvas { canvas: "0123abcd/pricing.html".to_owned(), added: 3, removed: 1, write: false });
         let mut nested = edit("data/canvases/0123abcd/pricing.html");
-        recognize(data, Path::new("/"), &mut nested);
+        recognize(&data, base, &mut nested);
         assert!(matches!(nested, Item::Canvas { .. }));
-        for path in ["/data/canvases/0123abcd/notes.md", "/data/canvases/0123abcd/assets/page.html", "/data/canvases/.hidden/page.html", "/project/page.html", "page.html"] {
+        for path in ["data/canvases/0123abcd/notes.md", "data/canvases/0123abcd/assets/page.html", "data/canvases/.hidden/page.html", "project/page.html", "page.html"] {
+            let path = base.join(path);
+            let path = path.to_str().unwrap();
             let mut item = edit(path);
-            recognize(data, Path::new("/project"), &mut item);
+            recognize(&data, &project, &mut item);
             assert_eq!(item, edit(path), "{path}");
         }
+        let mut item = edit("page.html");
+        recognize(&data, &project, &mut item);
+        assert_eq!(item, edit("page.html"));
     }
 }

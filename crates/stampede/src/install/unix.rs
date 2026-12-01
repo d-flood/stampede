@@ -6,16 +6,16 @@ pub(super) fn remove_program(program: &Path) -> io::Result<()> {
     if !directory.is_dir() || directory.is_symlink() {
         return Ok(());
     }
-    let directory = directory.canonicalize()?;
+    let directory = crate::paths::canonicalize(directory)?;
     let link = crate::dirs::program_link();
     if let Ok(target) = fs::read_link(&link) {
         let target = link.parent().unwrap().join(target);
-        if target.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path())
+        if target.parent().and_then(|path| crate::paths::canonicalize(path).ok()).as_deref() == Some(directory.as_path())
         {
             fs::remove_file(link)?;
         }
     }
-    if program.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path()) {
+    if program.parent().and_then(|path| crate::paths::canonicalize(path).ok()).as_deref() == Some(directory.as_path()) {
         fs::remove_file(program).or_else(ignore_missing)?;
         let mut previous = program.as_os_str().to_owned();
         previous.push(".previous");

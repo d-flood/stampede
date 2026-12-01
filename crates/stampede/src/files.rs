@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
-use crate::{AppState, config};
+use crate::{AppState, config, paths};
 
 pub type Failure = (StatusCode, String);
 
@@ -162,7 +162,7 @@ pub async fn write(
                 if root.join(&save.path).is_symlink() {
                     return Err((StatusCode::FORBIDDEN, "Cannot recreate a dangling symlink".to_owned()));
                 }
-                let relative = Path::new(&save.path);
+                let relative = paths::from_wire(&save.path);
                 let parent = relative.parent().unwrap_or(Path::new(""));
                 resolve(&root, &parent.to_string_lossy())?.join(relative.file_name().ok_or_else(|| {
                     (StatusCode::BAD_REQUEST, "No file name".to_owned())
@@ -194,11 +194,18 @@ pub async fn create(
     let root = root(&state, &id)?;
     blocking(move || {
         let path = new_path(&root, &create.path)?;
-        if create.dir {
-            fs::create_dir(path).map_err(failure)?;
+        let result = if create.dir {
+            fs::create_dir(&path)
         } else {
-            fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(failure)?;
-        }
+            fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop)
+        };
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(&path).is_ok() {
+                failure(io::Error::from(io::ErrorKind::AlreadyExists))
+            } else {
+                failure(error)
+            }
+        })?;
         Ok(StatusCode::CREATED.into_response())
     })
     .await
@@ -322,7 +329,7 @@ pub async fn delete(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&query.path);
+        let relative = paths::from_wire(&query.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
             return Err((StatusCode::FORBIDDEN, "Path is outside the Project".to_owned()));
         }
@@ -348,7 +355,7 @@ pub async fn copy(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&copy.path);
+        let relative = paths::from_wire(&copy.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
         }
@@ -376,11 +383,7 @@ pub async fn copy(
                 _ => format!("{stem} copy {number}{extension}"),
             };
             match copy_entry(&source, &destination.join(&name)) {
-                Ok(()) => return Ok((StatusCode::CREATED, Json(json!({ "path": if copy.destination.is_empty() {
-                    name
-                } else {
-                    format!("{}/{name}", copy.destination)
-                } }))).into_response()),
+                Ok(()) => return Ok((StatusCode::CREATED, Json(json!({ "path": paths::wire(&paths::from_wire(&copy.destination).join(&name)) }))).into_response()),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(failure(error)),
             }
@@ -397,7 +400,7 @@ pub async fn rename(
 ) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let relative = Path::new(&rename.path);
+        let relative = paths::from_wire(&rename.path);
         if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
         }
@@ -408,7 +411,7 @@ pub async fn rename(
         let parent = relative.parent().unwrap_or(Path::new(""));
         let dir = resolve(&root, &parent.to_string_lossy())?;
         rename_new(&dir.join(name), &dir.join(&rename.name)).map_err(failure)?;
-        Ok(Json(json!({ "path": parent.join(&rename.name) })).into_response())
+        Ok(Json(json!({ "path": paths::wire(&parent.join(&rename.name)) })).into_response())
     })
     .await
 }
@@ -536,10 +539,11 @@ async fn blocking(
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     let outside = || (StatusCode::FORBIDDEN, format!("{rel} is outside the Project"));
     let relative = |component| matches!(component, Component::Normal(_) | Component::CurDir);
-    if !Path::new(rel).components().all(relative) {
+    let rel_path = paths::from_wire(rel);
+    if !rel_path.components().all(relative) {
         return Err(outside());
     }
-    let path = root.join(rel).canonicalize().map_err(failure)?;
+    let path = paths::canonicalize(root.join(rel_path)).map_err(failure)?;
     if !path.starts_with(root) {
         return Err(outside());
     }
@@ -547,7 +551,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
 }
 
 fn new_path(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
-    let relative = Path::new(rel);
+    let relative = paths::from_wire(rel);
     if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
         return Err((StatusCode::FORBIDDEN, "Invalid path within the Project".to_owned()));
     }
@@ -573,7 +577,7 @@ fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> 
             continue;
         }
         let Ok(name) = entry.file_name().into_string() else { continue };
-        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let path = paths::wire(&paths::from_wire(rel).join(&name)).unwrap();
         entries.push(Entry { dir: entry.path().is_dir(), name, path, ignored });
     }
     entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
@@ -587,7 +591,7 @@ fn walk(root: &Path) -> Vec<String> {
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()))
-        .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_str()?.to_owned()))
+        .filter_map(|entry| paths::wire(entry.path().strip_prefix(root).ok()?))
         .collect();
     paths.sort_unstable();
     paths

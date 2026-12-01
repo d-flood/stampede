@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::config::{abbreviate, expand};
+use crate::{config::{abbreviate, expand}, paths};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -91,7 +91,10 @@ impl Projects {
         if !path.is_absolute() {
             return Err("Not an absolute path".to_owned());
         }
-        let path = match fs::canonicalize(&path) {
+        let local_only = || "Projects must be on a local drive. Open Linux Projects in a WSL2 Host.".to_owned();
+        if !paths::local(&path) { return Err(local_only()); }
+        let path = match paths::canonicalize(&path) {
+            Ok(path) if !paths::local(&path) => return Err(local_only()),
             Ok(path) if path.is_dir() => path,
             Ok(_) => return Err("Not a directory".to_owned()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -114,8 +117,9 @@ impl Projects {
     }
 
     pub fn nest(&self, path: &str, worktree: Worktree) -> Project {
-        let id = id(path);
-        let mut nested = Project { id: id.clone(), path: path.to_owned(), icon: None, worktree: Some(worktree) };
+        let path = nested_path(path);
+        let id = id(&path);
+        let mut nested = Project { id: id.clone(), path, icon: None, worktree: Some(worktree) };
         self.change(|list| match list.iter().find(|project| project.id == id) {
             Some(open) => {
                 nested = open.clone();
@@ -210,6 +214,14 @@ fn save(file: &Path, list: &[Project]) -> io::Result<()> {
     fs::rename(tmp, file)
 }
 
+#[cfg(windows)]
+fn nested_path(path: &str) -> String {
+    paths::canonicalize(path).ok().and_then(|path| path.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_owned())
+}
+
+#[cfg(not(windows))]
+fn nested_path(path: &str) -> String { path.to_owned() }
+
 fn id(path: &str) -> String {
     Sha256::digest(path)[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -217,6 +229,7 @@ fn id(path: &str) -> String {
 pub fn directories(roots: &[PathBuf]) -> Vec<String> {
     let mut directories = Vec::new();
     for root in roots {
+        if !paths::local(root) { continue; }
         let Ok(entries) = fs::read_dir(root) else { continue };
         let mut children: Vec<_> = entries
             .filter_map(|entry| Some(entry.ok()?.path()))
@@ -226,5 +239,6 @@ pub fn directories(roots: &[PathBuf]) -> Vec<String> {
         children.sort();
         directories.extend(children);
     }
+    directories.extend(paths::drives().into_iter().filter_map(|path| path.into_os_string().into_string().ok()));
     directories
 }

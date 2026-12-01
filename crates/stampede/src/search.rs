@@ -76,7 +76,7 @@ pub fn run(
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
-        let Some(path) = entry.path().strip_prefix(root).ok().and_then(Path::to_str) else { continue };
+        let Some(path) = entry.path().strip_prefix(root).ok().and_then(crate::paths::wire) else { continue };
         let mut sink = Collect { matcher: &matcher, cancelled, limit: CAP + 1 - total, matches: Vec::new() };
         if searcher.search_path(&matcher, entry.path(), &mut sink).is_err() || sink.matches.is_empty() {
             continue;
@@ -86,11 +86,11 @@ pub fn run(
         if total > CAP {
             matches.truncate(matches.len() - (total - CAP));
             if !matches.is_empty() {
-                found(path, matches);
+                found(&path, matches);
             }
             return Ok(true);
         }
-        found(path, matches);
+        found(&path, matches);
     }
     Ok(false)
 }
