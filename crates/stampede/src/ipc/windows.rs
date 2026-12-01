@@ -27,7 +27,7 @@ fn name(path: &Path) -> io::Result<String> {
     Ok(format!(r"\\.\pipe\stampede-{hash}"))
 }
 
-fn user_sid() -> io::Result<String> {
+pub(crate) fn user_sid() -> io::Result<String> {
     unsafe {
         let mut token = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {

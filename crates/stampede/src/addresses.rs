@@ -218,8 +218,10 @@ async fn served(port: u16) -> Option<Vec<Address>> {
 }
 
 pub(crate) async fn tailscale_status(args: &[&str]) -> Option<Value> {
-    let status = Command::new("tailscale")
-        .args(args)
+    let mut command = Command::new(crate::programs::resolve("tailscale", None));
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let status = command.args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)

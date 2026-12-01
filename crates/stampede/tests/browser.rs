@@ -370,20 +370,20 @@ async fn previews_reject_nonlocal_targets_and_keep_ports_separate() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn tailscale_preview_uses_a_temporary_foreground_endpoint() {
     let root = tempfile::tempdir().unwrap();
-    let script = root.path().join("tailscale");
     let pid = root.path().join("pid");
+    #[cfg(unix)]
+    {
+    let script = root.path().join("tailscale");
     std::fs::write(&script, format!("#!/bin/sh\n[ \"$1\" = serve ] && [ \"$2\" = --yes ] || exit 1\nport=${{3#--https=}}\nprintf '%s' \"$$\" > '{}'\nprintf 'Available within your tailnet:\\nhttps://preview.example.ts.net:%s\\n' \"$port\"\nexec /bin/sleep 60\n", pid.display())).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        root.path().display(),
-        std::env::var("PATH").unwrap()
-    );
+    }
+    #[cfg(windows)]
+    common::fake_program(root.path(), "tailscale");
+    let path = std::env::join_paths(std::iter::once(root.path().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     let mut server =
-        common::Server::with_env("browser-tailscale-", "addresses = [\"preview.example.ts.net:8443\"]\n", vec![("PATH", path.into())]).await;
+        common::Server::with_env("browser-tailscale-", "addresses = [\"preview.example.ts.net:8443\"]\n", vec![("PATH", path), ("STAMPEDE_FAKE_TAILSCALE_ROOT", root.path().as_os_str().to_owned())]).await;
     let request = || {
         Client::new()
             .post(format!("http://127.0.0.1:{}/api/browser", server.port))

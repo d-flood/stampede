@@ -132,6 +132,7 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .arg(root.join("data"))
         .arg("--config")
         .arg(root.join("config.toml"))
+        .env("STAMPEDE_TEST_PORT", port.to_string())
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .kill_on_drop(true)
@@ -618,4 +619,10 @@ pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedRec
 
 pub async fn pushed(pushes: &mut mpsc::UnboundedReceiver<(String, Value)>) -> (String, Value) {
     timeout(Duration::from_secs(10), pushes.recv()).await.expect("no push arrived").unwrap()
+}
+
+#[cfg(windows)]
+pub fn fake_program(bin: &Path, name: &str) {
+    let launcher = Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join("examples/fake_agent.exe");
+    fs::copy(launcher, bin.join(format!("{name}.exe"))).unwrap();
 }

@@ -1,0 +1,32 @@
+import json
+import os
+import pathlib
+import sys
+import time
+
+args = sys.argv[1:]
+root = pathlib.Path(os.environ["STAMPEDE_FAKE_TAILSCALE_ROOT"])
+if args == ["status", "--json"]:
+    print(json.dumps({"Self": {"DNSName": "host.example.ts.net.", "UserID": 42}, "User": {"42": {"LoginName": "owner@example.com"}}}))
+elif args == ["serve", "status", "--json"]:
+    if "STAMPEDE_FAKE_TASK_ROOT" in os.environ:
+        web = {"host.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4580"}}}}
+        if (root / "serve.json").exists():
+            web.update(json.loads((root / "serve.json").read_text()))
+    elif "STAMPEDE_TEST_PORT" in os.environ:
+        web = {"host.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:" + os.environ["STAMPEDE_TEST_PORT"]}}}}
+    else:
+        web = {}
+    print(json.dumps({"Web": web}))
+elif args[:2] == ["serve", "--bg"]:
+    port = args[2].split("=")[1]
+    (root / "serve.json").write_text(json.dumps({"host.example.ts.net:" + port: {"Handlers": {"/": {"Proxy": args[3]}}}}))
+elif args[-1:] == ["off"]:
+    (root / "serve.json").unlink()
+elif args[:2] == ["serve", "--yes"]:
+    port = args[2].split("=")[1]
+    (root / "pid").write_text(str(os.getppid()))
+    print("Available within your tailnet:\nhttps://preview.example.ts.net:" + port, flush=True)
+    time.sleep(60)
+else:
+    sys.exit(1)
