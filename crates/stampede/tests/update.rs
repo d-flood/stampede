@@ -528,7 +528,7 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
         let root = old.parent().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while root.exists() {
-            assert!(tokio::time::Instant::now() < deadline, "uninstall left program folders");
+            assert!(tokio::time::Instant::now() < deadline, "uninstall left program folders: {}", stderr(&output));
             sleep(Duration::from_millis(100)).await;
         }
         assert!(!root.parent().unwrap().join("bin/stampede.cmd").exists());
@@ -617,7 +617,14 @@ async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
         log.display()
     )).await;
     #[cfg(windows)]
-    before.send(&format!("\r& '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", host.program.parent().unwrap().parent().unwrap().parent().unwrap().join("bin/stampede.cmd").display(), log.display())).await;
+    {
+        let command = host.command(&host.program);
+        let path = command.as_std().get_envs().find_map(|(name, value)| (name == "PATH").then_some(value).flatten()).unwrap();
+        let path_file = host.root.path().join("path.txt");
+        fs::write(&path_file, path.to_string_lossy().as_bytes()).unwrap();
+        let shim = host.program.parent().unwrap().parent().unwrap().parent().unwrap().join("bin/stampede.cmd");
+        before.send(&format!("\r$env:PATH = [IO.File]::ReadAllText('{}'); & '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", path_file.display(), shim.display(), log.display())).await;
+    }
     timeout(Duration::from_secs(60), async {
         while host.version().await.as_deref() != Some("0.3.1") { sleep(Duration::from_millis(250)).await; }
     }).await.unwrap_or_else(|_| panic!("the Update typed in the Terminal never finished: {}", fs::read_to_string(&log).unwrap_or_default()));

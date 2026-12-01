@@ -210,9 +210,7 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
         let link = crate::dirs::program_link();
         fs::remove_file(&link).or_else(ignore_missing)?;
         fs::remove_file(link.with_extension("current")).or_else(ignore_missing)?;
-        let mut cleanup = command("powershell.exe");
-        cleanup.creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS)
-            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+        let script = r#"
                 Wait-Process -Id $env:STAMPEDE_UNINSTALL_PID -ErrorAction SilentlyContinue
                 $ErrorActionPreference = 'Stop'
                 for ($i = 0; $i -lt 60; $i++) {
@@ -231,13 +229,15 @@ pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
                         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
                     }
                 }
-            "#])
+            "#;
+        let encoded = Base64::encode_string(&script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+        command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
             .env("STAMPEDE_UNINSTALL_PID", std::process::id().to_string())
             .env("STAMPEDE_UNINSTALL_PROGRAM", crate::dirs::program_dir())
             .env("STAMPEDE_UNINSTALL_DATA", &task.data_dir)
             .env("STAMPEDE_UNINSTALL_CONFIG", crate::dirs::config_dir())
             .env("STAMPEDE_UNINSTALL_PURGE", if args.purge { "1" } else { "" })
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn()?;
     } else if args.purge {
         remove_dir(&task.data_dir)?;
         remove_dir(&crate::dirs::config_dir())?;
