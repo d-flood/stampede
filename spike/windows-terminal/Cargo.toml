@@ -1,9 +1,0 @@
-[package]
-name = "windows-terminal-spike"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-[dependencies]
-libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb" }
-portable-pty = "0.9.0"

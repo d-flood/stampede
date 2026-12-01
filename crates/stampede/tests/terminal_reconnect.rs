@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use common::{Server, View, state};
+use common::{Server, View, state, shell_command, shell_prompt};
 use libghostty_vt::screen::Screen;
 use serde_json::json;
 use stampede::ipc::{Listener, Stream};
@@ -29,15 +29,30 @@ read -r _
 printf '\033[?1049l\033[?1l\033[?2004l\033[?1000l\033[?1006l\033[?1004l\nfinished\n'
 "#;
 
+const POWERSHELL_SCRIPT: &str = r#"
+$e = [char]27
+1..60 | ForEach-Object { [Console]::WriteLine("${e}[3$($_ % 8)mline $_${e}[0m") }
+[Console]::WriteLine("${e}[1;4mbold underline${e}[0m ${e}[7minverse${e}[0m ${e}[38;2;255;128;0mtruecolor${e}[0m")
+[Console]::WriteLine("soft wrap " + ('0' * 120))
+[Console]::Write("cursor parked here")
+[Console]::Write("${e}[?1h${e}[?2004h${e}[?1000h${e}[?1006h${e}[?1004h")
+[Console]::Write("${e}[?1049h${e}[2J${e}[H${e}[44;97malternate screen${e}[0m${e}[5;10H${e}[1;35mready${e}[0m${e}[3;7H")
+[Console]::ReadLine() | Out-Null
+[Console]::WriteLine("${e}[?1049l${e}[?1l${e}[?2004l${e}[?1000l${e}[?1006l${e}[?1004l")
+[Console]::WriteLine("finished")
+"#;
+
 #[tokio::test]
 async fn a_newly_attached_device_sees_the_holders_screen() {
     let server = Server::start("reconnect").await;
-    let script = server.root.path().join("script.sh");
-    fs::write(&script, SCRIPT).unwrap();
+    let script = server.root.path().join(shell_command("script.sh", "script.ps1"));
+    fs::write(&script, shell_command(SCRIPT, POWERSHELL_SCRIPT)).unwrap();
 
     let mut watcher = View::open(server.port, "watcher", None).await;
-    watcher.settle(|text| text.contains('$')).await;
-    watcher.send(&format!("bash {}\r", script.display())).await;
+    watcher.settle(shell_prompt).await;
+    let unix = format!("bash {}\r", script.display());
+    let windows = format!("& ([scriptblock]::Create((Get-Content -Raw '{}')))\r", script.display());
+    watcher.send(shell_command(&unix, &windows)).await;
     watcher.settle(|text| text.contains("ready")).await;
 
     let terminal_id = watcher.terminal_id.clone();
@@ -55,7 +70,7 @@ async fn a_newly_attached_device_sees_the_holders_screen() {
     assert_eq!(state(&late.terminal), state(&watcher.terminal));
 
     watcher.terminal.set_scrollback_max_bytes(Some(usize::MAX)).unwrap();
-    watcher.send("seq 1 2000; echo history-ready\r").await;
+    watcher.send(shell_command("seq 1 2000; echo history-ready\r", "1..2000; Write-Output history-ready\r")).await;
     watcher.settle(|text| text.contains("2000\nhistory-ready")).await;
     fs::write(server.root.path().join("config.toml"), "scrollback = 3\n").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -70,7 +85,7 @@ async fn a_newly_attached_device_sees_the_holders_screen() {
     }
 
     watcher.send("exit\r").await;
-    let socket = server.root.path().join(format!("data/terminals/{terminal_id}.sock"));
+    let socket = server.root.path().join(format!("data/terminals/{terminal_id}.json"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while socket.exists() {
         assert!(Instant::now() < deadline, "the holder outlived its shell");
@@ -89,7 +104,7 @@ async fn a_device_is_redrawn_when_the_holder_drops_the_server() {
     server.stop().await;
     let terminals = server.root.path().join("data/terminals");
     fs::create_dir_all(&terminals).unwrap();
-    let record = json!({ "id": "held", "cwd": "/", "command": ["bash"], "size": { "cols": 80, "rows": 24 }, "protocol": 7 });
+    let record = json!({ "id": "held", "cwd": server.root.path().join("home"), "command": [shell_command("bash", "powershell.exe")], "size": { "cols": 80, "rows": 24 }, "protocol": 7 });
     fs::write(terminals.join("held.json"), record.to_string()).unwrap();
     let listener = Listener::bind(&terminals.join("held.sock")).unwrap();
     let dropped = Arc::new(AtomicBool::new(false));

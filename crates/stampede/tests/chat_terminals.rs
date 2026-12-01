@@ -1,8 +1,8 @@
 use crate::common;
 
-use std::{env, fs, process::Stdio, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
 
-use common::{Server, View, control, next_control};
+use common::{Server, View, control, next_control, shell_command, shell_prompt};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -10,9 +10,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn launch() -> (Server, Socket, Value) {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-terminals", "[[rig]]\nname = \"source\"\nagent = \"claude-code\"\n", vec![
-        ("PATH", path.into()), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()),
+    let config = format!("[[rig]]\nname = \"source\"\nagent = \"{}\"\n", shell_command("claude-code", "antigravity"));
+    let server = Server::with_env("chat-terminals", &config, vec![
+        ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()),
     ]).await;
     let mut socket = connect(server.port).await;
     control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
@@ -55,7 +55,8 @@ async fn read(server: &Server, chat: &Value, id: &str, lines: usize) -> Value {
 #[tokio::test]
 async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     let (mut server, mut socket, chat) = launch().await;
-    let command = "printf 'unreviewed\\n' > result\nprintf 'second line\\n' >> result\n";
+    let command = shell_command("printf 'unreviewed\\n' > result\nprintf 'second line\\n' >> result\n",
+        "Set-Content result 'unreviewed'\nAdd-Content result 'second line'\n");
     let staged = call(&server, &chat, "stage_command", json!({ "command": command })).await;
     assert_eq!(staged["isError"], false, "{staged}");
     assert_eq!(staged["structuredContent"]["cwd"], chat["cwd"]);
@@ -64,7 +65,7 @@ async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     assert_eq!(changed["terminals"][0]["pending"], command);
     assert_eq!(changed["projectId"], chat["projectId"]);
     let mut view = View::open(server.port, "observer", Some(id)).await;
-    view.settle(|text| text.contains('$')).await;
+    view.settle(shell_prompt).await;
     drop(view);
     assert!(!server.root.path().join("home/result").exists());
     let pending = read(&server, &chat, id, 200).await;
@@ -79,19 +80,24 @@ async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     assert_eq!(read(&server, &chat, id, 200).await["pending"], true);
     assert!(!server.root.path().join("home/result").exists());
 
-    let reviewed = "printf 'reviewed\\n' >> result\r";
+    let reviewed = shell_command("printf 'reviewed\\n' >> result\r",
+        "Add-Content -LiteralPath result -Value reviewed\r");
+    let expected = shell_command("reviewed\n", "reviewed\r\n");
     for _ in 0..2 {
         control(&mut socket, json!({ "type": "terminal.submit", "terminalId": id, "text": reviewed })).await;
     }
-    timeout(Duration::from_secs(5), async {
-        while fs::read_to_string(server.root.path().join("home/result")).unwrap_or_default() != "reviewed\n" {
+    let finished = timeout(Duration::from_secs(5), async {
+        while fs::read_to_string(server.root.path().join("home/result")).unwrap_or_default() != expected {
             sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    }).await;
+    if finished.is_err() {
+        panic!("reviewed command did not append once: {}", read(&server, &chat, id, 200).await);
+    }
     assert_eq!(read(&server, &chat, id, 200).await["pending"], false);
     server.restart().await;
     assert_eq!(read(&server, &chat, id, 200).await["pending"], false);
-    assert_eq!(fs::read_to_string(server.root.path().join("home/result")).unwrap(), "reviewed\n");
+    assert_eq!(fs::read_to_string(server.root.path().join("home/result")).unwrap(), expected);
 }
 
 #[tokio::test]
@@ -112,8 +118,8 @@ async fn terminal_tools_read_hidden_scrollback_and_reject_unrelated_or_invalid_r
         assert_eq!(call(&server, &chat, "read_terminal", arguments).await["isError"], true);
     }
     let mut view = View::open(server.port, "observer", Some(id)).await;
-    view.settle(|text| text.contains('$')).await;
-    view.send("printf '\\033[31m'; seq 1 100; printf '\\033[0mcomplete\\n'\r").await;
+    view.settle(shell_prompt).await;
+    view.send(shell_command("printf '\\033[31m'; seq 1 100; printf '\\033[0mcomplete\\n'\r", "$e = [char]27; [Console]::Write(\"${e}[31m\"); 1..100; [Console]::WriteLine(\"${e}[0mcomplete\")\r")).await;
     view.settle(|text| text.contains("\ncomplete\n")).await;
     drop(view);
     let full = read(&server, &chat, id, 200).await;
@@ -131,7 +137,14 @@ async fn terminal_tools_read_hidden_scrollback_and_reject_unrelated_or_invalid_r
     let latest = read(&server, &chat, id, 3).await;
     assert_eq!(latest["truncated"], true);
     assert!(latest["output"].as_str().unwrap().lines().count() <= 3);
+    #[cfg(unix)]
     control(&mut socket, json!({ "type": "terminal.close", "terminalId": id })).await;
+    #[cfg(windows)]
+    {
+        let mut view = View::open(server.port, "close", Some(id)).await;
+        view.settle(|text| text.contains("\ncomplete\n")).await;
+        view.send("exit\r").await;
+    }
     timeout(Duration::from_secs(5), async {
         while server.root.path().join(format!("data/terminals/{id}.staged")).exists() {
             sleep(Duration::from_millis(20)).await;

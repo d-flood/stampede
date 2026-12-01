@@ -2,37 +2,29 @@ use crate::common;
 
 use std::{fs, net::TcpListener, process::Stdio, time::Duration};
 
-use common::{View, control, next_control, close_chat};
+use common::{View, control, next_control, close_chat, shell_command, shell_prompt};
 use serde_json::{Value, json};
 use tokio_tungstenite::connect_async;
-use tokio::{net::TcpStream, process::Command, time::{Instant, sleep, timeout}};
+use tokio::{net::TcpStream, time::{Instant, sleep, timeout}};
 
 #[tokio::test]
 async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
     let root = tempfile::tempdir().unwrap();
-    let executable = root.path().join("stampede");
-    let replacement = root.path().join("replacement");
+    let executable = root.path().join(shell_command("stampede", "stampede.exe"));
+    let replacement = root.path().join(shell_command("replacement", "replacement.exe"));
     fs::copy(env!("CARGO_BIN_EXE_stampede"), &executable).unwrap();
     fs::copy(&executable, &replacement).unwrap();
     let home = root.path().join("home");
     fs::create_dir(&home).unwrap();
     let config = root.path().join("config.toml");
-    fs::write(&config, format!("[[rig]]\nname = 'Antigravity'\nagent = 'antigravity'\nenv = {{ AGY_CLI_PATH = '{}/tests/fake/agy', STAMPEDE_FAKE_FIXTURE = 'simple-turn' }}\n", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    fs::write(&config, "[[rig]]\nname = 'Antigravity'\nagent = 'antigravity'\nenv = { STAMPEDE_FAKE_FIXTURE = 'simple-turn' }\n").unwrap();
     let log = root.path().join("server.log");
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut server = Command::new(&executable)
+    let mut server = common::command(&executable, root.path())
         .args(["serve", "--port", &port.to_string(), "--data-dir"])
         .arg(root.path().join("data"))
         .arg("--config")
         .arg(config)
-        .env("HOME", &home)
-        .env("STAMPEDE_TEST_ROOT", root.path())
-        .env("PATH", format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), std::env::var("PATH").unwrap()))
-        .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("COPILOT_HOME")
-        .env("SHELL", "/bin/bash")
-        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/")
         .stdout(Stdio::null())
         .stderr(fs::File::create(&log).unwrap())
         .kill_on_drop(true)
@@ -45,15 +37,17 @@ async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
     }
 
     let mut before = View::open(port, "before", None).await;
-    before.settle(|text| text.contains('$')).await;
+    before.settle(shell_prompt).await;
     before.send("exit\r").await;
+    #[cfg(windows)]
+    fs::rename(&executable, root.path().join("previous.exe")).unwrap();
     fs::rename(replacement, &executable).unwrap();
 
     let mut after = timeout(Duration::from_secs(5), View::open(port, "after", None))
         .await
         .unwrap_or_else(|_| panic!("terminal creation stalled:\n{}", fs::read_to_string(&log).unwrap()));
-    after.settle(|text| text.contains('$')).await;
-    after.send("printf 'created-after-rebuild\\n'\r").await;
+    after.settle(shell_prompt).await;
+    after.send(shell_command("printf 'created-after-rebuild\\n'\r", "Write-Output created-after-rebuild\r")).await;
     after.settle(|text| text.contains("\ncreated-after-rebuild\n")).await;
     after.send("exit\r").await;
 

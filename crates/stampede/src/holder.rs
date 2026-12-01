@@ -22,7 +22,7 @@ use libghostty_vt::{
     screen::Screen,
     snapshot::Decoder,
 };
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
 use crate::{ipc::{self, BlockingListener, BlockingStream}, processes::{self, DescendantKind, DescendantShutdown}, protocol::{self, Hello, Message, Size, Title}};
@@ -157,8 +157,22 @@ impl Drop for Files {
 }
 
 pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
-    processes::detach(processes::Detach::Background, args, prepare, |(listener, files, mut record, scrollback)| {
-        run(listener, &files, &mut record, scrollback)?;
+    #[cfg(unix)]
+    let prepare = prepare;
+    #[cfg(windows)]
+    let prepare = |args| {
+        let (listener, files, record, scrollback) = prepare(args)?;
+        let pty = open_pty(&record)?;
+        Ok::<_, Box<dyn Error>>((listener, files, record, scrollback, pty))
+    };
+    processes::detach(processes::Detach::Background, args, prepare, |prepared| {
+        #[cfg(unix)]
+        let (listener, files, mut record, scrollback) = prepared;
+        #[cfg(unix)]
+        let pty = open_pty(&record)?;
+        #[cfg(windows)]
+        let (listener, files, mut record, scrollback, pty) = prepared;
+        run(listener, &files, &mut record, scrollback, pty)?;
         Ok(0)
     }).map(drop)
 }
@@ -211,26 +225,39 @@ impl Conn {
     }
 }
 
+type Pty = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
+
+fn open_pty(record: &Record) -> Result<Pty, Box<dyn Error>> {
+    let pty = native_pty_system().openpty(pty_size(record.size))?;
+    let mut command = CommandBuilder::new(&record.command[0]);
+    command.args(&record.command[1..]);
+    let cwd = record.cwd.as_path();
+    #[cfg(windows)]
+    let cwd = cwd.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| path.as_bytes().get(1) == Some(&b':')).map(Path::new).unwrap_or(cwd);
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    processes::adopt_orphans();
+    let child = pty.slave.spawn_command(command)?;
+    drop(pty.slave);
+    Ok((pty.master, child))
+}
+
 fn run(
     listener: BlockingListener,
     files: &Files,
     record: &mut Record,
     scrollback: usize,
+    (master, mut child): Pty,
 ) -> Result<(), Box<dyn Error>> {
-    let pty = native_pty_system().openpty(pty_size(record.size))?;
-    let mut command = CommandBuilder::new(&record.command[0]);
-    command.args(&record.command[1..]);
-    command.cwd(&record.cwd);
-    command.env("TERM", "xterm-256color");
-    command.env("COLORTERM", "truecolor");
-    processes::adopt_orphans();
-    let mut child = pty.slave.spawn_command(command)?;
     let pid = child.process_id();
-    drop(pty.slave);
+    #[cfg(windows)]
+    let mut killer = child.clone_killer();
 
     // A bounded queue stops the reader, so the PTY holds back output the terminal cannot take in yet.
     let (events, received) = mpsc::sync_channel(QUEUED_EVENTS);
-    let mut reader = pty.master.try_clone_reader()?;
+    let mut reader = master.try_clone_reader()?;
     let tx = events.clone();
     thread::spawn(move || {
         let mut buf = vec![0; 1 << 16];
@@ -260,7 +287,7 @@ fn run(
         }
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
-    let mut writer = pty.master.take_writer()?;
+    let mut writer = master.take_writer()?;
     thread::spawn(move || {
         for bytes in pending {
             if writer.write_all(&bytes).is_err() {
@@ -269,6 +296,17 @@ fn run(
         }
     });
 
+    // ConPTY may wait for a cursor report during resize; keep consuming output.
+    #[cfg(windows)]
+    let (resizes, sizes) = mpsc::channel::<Size>();
+    #[cfg(windows)]
+    thread::spawn(move || {
+        for size in sizes {
+            let _ = master.resize(pty_size(size));
+        }
+    });
+    #[cfg(windows)]
+    let mut queries = CursorQueries::default();
     let titled = Cell::new(false);
     let mut terminal = Terminal::new(record.size.cols, record.size.rows)?;
     terminal
@@ -305,11 +343,18 @@ fn run(
     for event in received {
         match event {
             Event::Output(bytes) => {
+                #[cfg(windows)]
+                let bytes = queries.write(&mut terminal, bytes);
+                #[cfg(unix)]
                 terminal.vt_write(&bytes);
                 changed = true;
                 if titled.replace(false) {
                     let title = std::str::from_utf8(terminal.title().unwrap_or_default()).unwrap_or_default();
-                    titles.set(title, processes::foreground(&*pty.master));
+                    #[cfg(unix)]
+                    let leader = processes::foreground(&*master);
+                    #[cfg(windows)]
+                    let leader = None;
+                    titles.set(title, leader);
                 }
                 let frame = protocol::encode(&Message::Output(bytes));
                 conns.retain(|_, conn| !conn.attached || conn.send(frame.clone()));
@@ -345,7 +390,11 @@ fn run(
                 let _ = input.send(bytes);
             }
             Event::Received(_, Message::Resize(size)) => {
-                if resize(&mut terminal, &*pty.master, size).is_ok() {
+                #[cfg(unix)]
+                let resized = resize(&mut terminal, &*master, size).is_ok();
+                #[cfg(windows)]
+                let resized = terminal.resize(size.cols, size.rows, 0, 0).is_ok() && resizes.send(size).is_ok();
+                if resized {
                     record.size = size;
                     changed = true;
                     let _ = files.write_record(record);
@@ -369,6 +418,11 @@ fn run(
             }
             Event::Tick => {
                 processes::reap(pid);
+                #[cfg(windows)]
+                if !test_owner_alive() {
+                    let _ = killer.kill();
+                    break;
+                }
                 if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
                     closing.begin(DescendantKind::Terminal, CLOSING);
                 }
@@ -383,7 +437,8 @@ fn run(
                         let _ = files.write_scrollback(&bytes);
                     }
                 }
-                if let Some(leader) = processes::foreground(&*pty.master) {
+                #[cfg(unix)]
+                if let Some(leader) = processes::foreground(&*master) {
                     titles.foreground(leader);
                 }
                 titles.current.running = running(pid);
@@ -440,10 +495,52 @@ fn pty_size(size: Size) -> PtySize {
     }
 }
 
+#[cfg(unix)]
 fn resize(terminal: &mut Terminal, pty: &dyn MasterPty, size: Size) -> Result<(), Box<dyn Error>> {
     terminal.resize(size.cols, size.rows, 0, 0)?;
     pty.resize(pty_size(size))?;
     Ok(())
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct CursorQueries {
+    pending: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl CursorQueries {
+    fn write(&mut self, terminal: &mut Terminal, bytes: Vec<u8>) -> Vec<u8> {
+        const QUERIES: [&[u8]; 2] = [b"\x1b[6n", b"\x1b[?6n"];
+        let mut bytes = if self.pending.is_empty() {
+            bytes
+        } else {
+            self.pending.extend(bytes);
+            std::mem::take(&mut self.pending)
+        };
+        // Keep split queries out of both the forwarded stream and snapshot continuation.
+        let trailing = (1..=bytes.len().min(4)).rev().find(|&n| {
+            QUERIES.iter().any(|query| n < query.len() && query.starts_with(&bytes[bytes.len() - n..]))
+        }).unwrap_or(0);
+        if trailing != 0 {
+            self.pending = bytes.split_off(bytes.len() - trailing);
+        }
+        terminal.vt_write(&bytes);
+        if !QUERIES.iter().any(|query| bytes.windows(query.len()).any(|window| window == *query)) {
+            return bytes;
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            if let Some(query) = QUERIES.iter().find(|query| rest.starts_with(query)) {
+                rest = &rest[query.len()..];
+            } else {
+                out.push(rest[0]);
+                rest = &rest[1..];
+            }
+        }
+        out
+    }
 }
 
 fn connect(id: u64, stream: BlockingStream, events: SyncSender<Event>) -> io::Result<Conn> {

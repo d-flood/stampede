@@ -6,3 +6,7 @@ themes::
 project_icons::
 files::
 worktrees::
+terminal_survives_restart::
+terminal_reconnect::
+terminal_after_rebuild::
+chat_terminals::
