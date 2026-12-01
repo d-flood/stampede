@@ -399,7 +399,7 @@ mod tests {
         fs::write(root.path().join("storage/cache/test/cache"), vec![0; 8192]).unwrap();
         let message = storage.pressure(root.path(), u64::MAX).unwrap().unwrap();
         assert!(message.contains("Largest consumers:"));
-        assert!(message.contains("storage/cache"));
+        assert!(message.contains(&root.path().join("storage").join("cache").to_string_lossy().into_owned()));
         assert_eq!(storage.pressure(root.path(), 0).unwrap(), None);
     }
 }
