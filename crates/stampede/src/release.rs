@@ -132,11 +132,9 @@ fn read_progress(data_dir: &Path) -> Option<Progress> {
 }
 
 /// Whether `stampede update` or `./rebuild` holds the lock beside the program.
-#[cfg(unix)]
 fn updating() -> bool {
-    use nix::fcntl::{Flock, FlockArg};
     let Ok(file) = fs::File::open(crate::program_path().with_file_name("rebuild.lock")) else { return false };
-    Flock::lock(file, FlockArg::LockSharedNonblock).is_err()
+    file.try_lock_shared().is_err()
 }
 
 /// The progress `stampede update` records in `data_dir`, kept current as it changes.

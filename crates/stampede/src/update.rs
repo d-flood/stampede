@@ -5,18 +5,12 @@ use std::{
     fmt::Display,
     fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use nix::fcntl::{Flock, FlockArg};
 use serde_json::Value;
-use tokio::{
-    process::Command,
-    time::{Instant, sleep, timeout},
-};
+use tokio::time::{Instant, sleep};
 
 use crate::{
     chats,
@@ -30,7 +24,6 @@ use crate::{
 const ARCH: &str = std::env::consts::ARCH;
 const OS: &str = std::env::consts::OS;
 const READY: Duration = Duration::from_secs(30);
-const SERVICE_TIMEOUT: Duration = Duration::from_secs(45);
 const ENDING: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
@@ -130,14 +123,18 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     let mut previous = installed.program.clone().into_os_string();
     previous.push(".previous");
     let previous = PathBuf::from(previous);
-    if let Err(error) = swap(&installed.program, &previous, &program) {
+    if let Err(error) = install::swap(&installed.program, &previous, &program) {
         let failure = format!("cannot replace {}: {error}", installed.program.display());
         recorder.set(State::Refused, Some(&failure));
         return Err(failure);
     }
     recorder.set(State::Restarting, None);
     let before: HashSet<Holder> = self::holders(&installed.data_dir).into_iter().collect();
-    match restart(&unit, &installed, &available.version, ends_terminals).await {
+    let restarted = async {
+        install::restart(&unit, ends_terminals.then_some(|| end(&installed.data_dir, &self::holders(&installed.data_dir)))).await?;
+        answers(installed.port, &available.version).await
+    }.await;
+    match restarted {
         Ok(()) => {
             let _ = fs::remove_file(&recorder.path);
             say(format_args!("Stampede {} is running.", available.version));
@@ -179,10 +176,11 @@ impl Recorder {
     }
 }
 
-fn lock(program: &Path) -> Result<Flock<fs::File>, String> {
+fn lock(program: &Path) -> Result<fs::File, String> {
     let path = program.with_file_name("rebuild.lock");
-    let file = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| "another update or ./rebuild is running".to_owned())
+    let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    file.try_lock().map_err(|_| "another update or ./rebuild is running".to_owned())?;
+    Ok(file)
 }
 
 async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, String> {
@@ -197,57 +195,6 @@ async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<Vec<u8>, 
     release::program_in(&name, &archive, &signature, sha256)
 }
 
-fn swap(program: &Path, previous: &Path, new: &[u8]) -> io::Result<()> {
-    let staged = |path: &Path| {
-        let mut staged = path.as_os_str().to_owned();
-        staged.push(".new");
-        PathBuf::from(staged)
-    };
-    let (kept, replacement) = (staged(previous), staged(program));
-    let swapped = (|| {
-        fs::copy(program, &kept)?;
-        fs::rename(&kept, previous)?;
-        fs::write(&replacement, new)?;
-        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o755))?;
-        fs::rename(&replacement, program)
-    })();
-    if swapped.is_err() {
-        let _ = fs::remove_file(kept);
-        let _ = fs::remove_file(replacement);
-    }
-    swapped
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
-    if ends_terminals {
-        systemctl(&["stop", unit]).await?;
-        end(&installed.data_dir, &holders(&installed.data_dir));
-    }
-    systemctl(&["reset-failed", unit]).await?;
-    systemctl(&["restart", unit]).await?;
-    answers(installed.port, version).await
-}
-
-#[cfg(target_os = "macos")]
-async fn restart(unit: &str, installed: &Installed, version: &str, ends_terminals: bool) -> Result<(), String> {
-    let service = install::launchd_service(unit);
-    let domain = install::launchd_domain();
-    let plist = install::plist_path(unit);
-    let plist = plist.to_string_lossy();
-    if ends_terminals {
-        bootout(&service).await;
-        end(&installed.data_dir, &holders(&installed.data_dir));
-        bootstrap(&domain, &plist).await?;
-    } else if launchctl_ok(&["print", &service]).await {
-        launchctl(&["kickstart", "-k", &service]).await?;
-    } else {
-        bootstrap(&domain, &plist).await?;
-    }
-    answers(installed.port, version).await
-}
-
-#[cfg(not(target_os = "macos"))]
 async fn restore(
     unit: &str,
     installed: &Installed,
@@ -257,97 +204,13 @@ async fn restore(
     recorder: &Recorder,
     failure: &str,
 ) -> Result<(), String> {
-    let _ = systemctl(&["stop", unit]).await;
+    install::stop_for_restore(unit).await;
     let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
     end(&installed.data_dir, &started);
-    fs::rename(previous, &installed.program).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
+    install::restore_program(&installed.program, previous).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
     recorder.set(State::Restored, Some(failure));
-    systemctl(&["reset-failed", unit]).await?;
-    systemctl(&["start", unit]).await?;
+    install::start_restored(unit).await?;
     answers(installed.port, running).await
-}
-
-#[cfg(target_os = "macos")]
-async fn restore(
-    unit: &str,
-    installed: &Installed,
-    previous: &Path,
-    before: &HashSet<Holder>,
-    running: &str,
-    recorder: &Recorder,
-    failure: &str,
-) -> Result<(), String> {
-    let service = install::launchd_service(unit);
-    let domain = install::launchd_domain();
-    let plist = install::plist_path(unit);
-    let plist = plist.to_string_lossy();
-    bootout(&service).await;
-    let started: Vec<Holder> = holders(&installed.data_dir).into_iter().filter(|holder| !before.contains(holder)).collect();
-    end(&installed.data_dir, &started);
-    fs::rename(previous, &installed.program).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
-    recorder.set(State::Restored, Some(failure));
-    bootstrap(&domain, &plist).await?;
-    answers(installed.port, running).await
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn systemctl(args: &[&str]) -> Result<(), String> {
-    let command = || format!("systemctl --user {}", args.join(" "));
-    let mut systemctl = Command::new("systemctl");
-    systemctl.arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match timeout(SERVICE_TIMEOUT, systemctl.status()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
-        Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
-        Err(_) => Err(format!("`{}` timed out", command())),
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn launchctl(args: &[&str]) -> Result<(), String> {
-    let command = || format!("launchctl {}", args.join(" "));
-    let mut cmd = Command::new("launchctl");
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
-    match timeout(SERVICE_TIMEOUT, cmd.status()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(format!("`{}` {status}", command())),
-        Ok(Err(error)) => Err(format!("cannot run `{}`: {error}", command())),
-        Err(_) => Err(format!("`{}` timed out", command())),
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn launchctl_ok(args: &[&str]) -> bool {
-    let mut cmd = Command::new("launchctl");
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    matches!(timeout(SERVICE_TIMEOUT, cmd.status()).await, Ok(Ok(status)) if status.success())
-}
-
-#[cfg(target_os = "macos")]
-async fn bootout(service: &str) {
-    if !launchctl_ok(&["print", service]).await {
-        return;
-    }
-    let _ = launchctl_ok(&["bootout", service]).await;
-    let deadline = Instant::now() + ENDING;
-    while launchctl_ok(&["print", service]).await && Instant::now() < deadline {
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn bootstrap(domain: &str, plist: &str) -> Result<(), String> {
-    let mut last = None;
-    for attempt in 0..5 {
-        if attempt > 0 {
-            sleep(Duration::from_millis(100)).await;
-        }
-        match launchctl(&["bootstrap", domain, plist]).await {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(last.unwrap())
 }
 
 /// Waits for the service on `port` to report `version`.

@@ -44,7 +44,7 @@ pub(super) fn spawn_serve(port: u16) -> Result<(Child, Option<OwnedFd>), Failure
             }
             (command, Some((read, write)))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
             let mut command = Command::new("tailscale");
             command

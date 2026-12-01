@@ -1,0 +1,61 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+
+pub(super) fn remove_program(program: &Path) -> io::Result<()> {
+    let directory = crate::dirs::program_dir();
+    if !directory.is_dir() || directory.is_symlink() {
+        return Ok(());
+    }
+    let directory = directory.canonicalize()?;
+    let link = crate::dirs::program_link();
+    if let Ok(target) = fs::read_link(&link) {
+        let target = link.parent().unwrap().join(target);
+        if target.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path())
+        {
+            fs::remove_file(link)?;
+        }
+    }
+    if program.parent().and_then(|path| path.canonicalize().ok()).as_deref() == Some(directory.as_path()) {
+        fs::remove_file(program).or_else(ignore_missing)?;
+        let mut previous = program.as_os_str().to_owned();
+        previous.push(".previous");
+        fs::remove_file(Path::new(&previous)).or_else(ignore_missing)?;
+    }
+    Ok(())
+}
+
+pub(super) fn available(command: &str) -> bool {
+    use nix::unistd::{access, AccessFlags};
+    let executable = |path: &Path| path.is_file() && access(path, AccessFlags::X_OK).is_ok();
+    let path = Path::new(command);
+    if command.contains('/') {
+        executable(path)
+    } else {
+        env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|dir| executable(&dir.join(path))))
+    }
+}
+
+pub(crate) fn swap(program: &Path, previous: &Path, new: &[u8]) -> io::Result<()> {
+    let staged = |path: &Path| {
+        let mut staged = path.as_os_str().to_owned();
+        staged.push(".new");
+        PathBuf::from(staged)
+    };
+    let (kept, replacement) = (staged(previous), staged(program));
+    let swapped = (|| {
+        fs::copy(program, &kept)?;
+        fs::rename(&kept, previous)?;
+        fs::write(&replacement, new)?;
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o755))?;
+        fs::rename(&replacement, program)
+    })();
+    if swapped.is_err() {
+        let _ = fs::remove_file(kept);
+        let _ = fs::remove_file(replacement);
+    }
+    swapped
+}
+
+pub(crate) fn restore_program(program: &Path, previous: &Path) -> io::Result<()> {
+    fs::rename(previous, program)
+}

@@ -8,7 +8,7 @@ use std::{
 
 use crate::config::{Font, face};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const LOADABLE: [&str; 4] = ["ttf", "otf", "woff", "woff2"];
 
 type Families = BTreeMap<String, BTreeSet<PathBuf>>;
@@ -63,7 +63,7 @@ fn walk(directory: &Path, directories: &mut BTreeSet<PathBuf>) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn list() -> io::Result<Families> {
     let output = match std::process::Command::new("fc-list").args(["--format", "%{family[0]}\t%{file}\n"]).output() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
