@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     io::{BufRead, BufReader},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, UNIX_EPOCH},
@@ -14,6 +13,10 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use super::{Chat, Chats, Item, Landing, Lifecycle, Status, antigravity, claude, codex, copilot};
 use crate::{config::{Agent, Config, Rig}, epics::Epics, projects::{Project, Projects}};
+
+#[path = "sessions/unix.rs"]
+mod platform;
+use platform::fingerprint;
 
 const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
@@ -590,7 +593,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
         let directories = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).collect();
-        unsafe { nix::libc::nice(10); }
+        crate::processes::lower_priority();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue) }
         let mut catalogue = match key.0 {
             Agent::Copilot => Catalogue::Copilot(copilot::Catalogue::open(&crate::home(), &rig.env).await?),
@@ -652,7 +655,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let mut catalogue = codex::Catalogue::open(&crate::home(), &rig.env).await?;
         // Keep the shared daemon at normal priority.
-        unsafe { nix::libc::nice(10); }
+        crate::processes::lower_priority();
         let result = async {
             let mut rows = Vec::new();
             for thread in catalogue.list().await? {
@@ -1022,10 +1025,6 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
     Ok(rows)
 }
 
-fn fingerprint(metadata: &fs::Metadata) -> String {
-    format!("{}:{}:{}:{}:{}:{}", metadata.len(), metadata.mtime(), metadata.mtime_nsec(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
-}
-
 fn replace(index: &mut Connection, archive: &mut Connection, key: &Store, rows: Vec<Row>, target: Option<&str>) -> io::Result<bool> {
     let previous = current(index, key)?;
     let transaction = index.transaction().map_err(io::Error::other)?;
@@ -1180,7 +1179,7 @@ impl Sessions {
             let (send, receive) = oneshot::channel();
             std::thread::Builder::new().name("session-snapshot".to_owned()).spawn(move || {
                 // Lower only this dedicated worker, not Tokio's shared blocking pool.
-                unsafe { nix::libc::nice(10); }
+                crate::processes::lower_priority();
                 let result = (|| {
                     if crate::storage::Storage::new(&data).pressure(&data, minimum)?.is_some() { return Ok(None); }
                     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.clone())]);

@@ -22,16 +22,10 @@ use libghostty_vt::{
     screen::Screen,
     snapshot::Decoder,
 };
-#[cfg(target_os = "linux")]
-use nix::sys::{prctl, wait::{Id, WaitPidFlag, waitid, waitpid}};
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::{ForkResult, Pid, fork, setsid},
-};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
-use crate::{ipc::{self, BlockingListener, BlockingStream}, protocol::{self, Hello, Message, Size, Title}};
+use crate::{ipc::{self, BlockingListener, BlockingStream}, processes::{self, DescendantKind, DescendantShutdown}, protocol::{self, Hello, Message, Size, Title}};
 
 const MAX_CONTINUATION: usize = 1 << 20;
 const FOREGROUND_POLL: Duration = Duration::from_millis(100);
@@ -125,40 +119,6 @@ pub fn test_owner_alive() -> bool {
     pid.parse().ok().and_then(crate::processes::started).is_some_and(|actual| actual == started)
 }
 
-/// Makes processes orphaned beneath this holder its children rather than init's, so closing still reaches them.
-pub fn adopt_orphans() {
-    #[cfg(target_os = "linux")]
-    let _ = prctl::set_child_subreaper(true);
-}
-
-/// Reaps adopted orphans that have exited, leaving `child` to its own waiter.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-pub fn reap(child: Option<Pid>) {
-    #[cfg(target_os = "linux")]
-    while let Ok(status) = waitid(Id::All, WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT) {
-        let Some(pid) = status.pid().filter(|pid| Some(*pid) != child) else { break };
-        let _ = waitpid(pid, Some(WaitPidFlag::WNOHANG));
-    }
-}
-
-/// Sends `signal` to every live process descended from this one, returning whether any remain.
-pub fn signal_descendants(signal: Option<Signal>) -> bool {
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (pid, parent) in crate::processes::parents() {
-        children.entry(parent).or_default().push(pid);
-    }
-    let mut parents = vec![std::process::id()];
-    let mut found = false;
-    while let Some(parent) = parents.pop() {
-        for &pid in children.get(&parent).into_iter().flatten() {
-            let _ = kill(Pid::from_raw(pid as i32), signal);
-            parents.push(pid);
-            found = true;
-        }
-    }
-    found
-}
-
 fn running(shell: Option<u32>) -> Vec<String> {
     let Some(shell) = shell else { return Vec::new() };
     crate::processes::children(shell).into_iter().filter_map(|child| {
@@ -197,6 +157,13 @@ impl Drop for Files {
 }
 
 pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
+    processes::detach(processes::Detach::Background, args, prepare, |(listener, files, mut record, scrollback)| {
+        run(listener, &files, &mut record, scrollback)?;
+        Ok(0)
+    }).map(drop)
+}
+
+fn prepare(args: HoldArgs) -> Result<(BlockingListener, Files, Record, usize), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("terminals"))?;
     let listener = BlockingListener::bind(&socket_path(&args.data_dir, &args.id))?;
     let files = Files {
@@ -204,7 +171,7 @@ pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
         record: record_path(&args.data_dir, &args.id),
         scrollback: scrollback_path(&args.data_dir, &args.id),
     };
-    let mut record = Record {
+    let record = Record {
         cwd: match args.cwd {
             Some(cwd) => cwd,
             None => std::env::current_dir()?,
@@ -218,13 +185,7 @@ pub fn hold(args: HoldArgs) -> Result<(), Box<dyn Error>> {
         closing: false,
     };
     files.write_record(&record)?;
-    // SAFETY: no other threads exist yet.
-    if let ForkResult::Parent { .. } = unsafe { fork() }? {
-        // The detached child owns `files` now, so skip their Drop.
-        std::process::exit(0);
-    }
-    setsid()?;
-    run(listener, &files, &mut record, args.scrollback)
+    Ok((listener, files, record, args.scrollback))
 }
 
 enum Event {
@@ -262,7 +223,7 @@ fn run(
     command.cwd(&record.cwd);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    adopt_orphans();
+    processes::adopt_orphans();
     let mut child = pty.slave.spawn_command(command)?;
     let pid = child.process_id();
     drop(pty.slave);
@@ -338,7 +299,7 @@ fn run(
     let mut next_id = 0;
     let mut changed = false;
     let mut saved = Instant::now();
-    let mut deadline = None;
+    let mut closing = DescendantShutdown::default();
     let mut exited = false;
     let mut printed: Option<Instant> = None;
     for event in received {
@@ -348,7 +309,7 @@ fn run(
                 changed = true;
                 if titled.replace(false) {
                     let title = std::str::from_utf8(terminal.title().unwrap_or_default()).unwrap_or_default();
-                    titles.set(title, pty.master.process_group_leader());
+                    titles.set(title, processes::foreground(&*pty.master));
                 }
                 let frame = protocol::encode(&Message::Output(bytes));
                 conns.retain(|_, conn| !conn.attached || conn.send(frame.clone()));
@@ -358,7 +319,7 @@ fn run(
                     conns.retain(|_, conn| conn.attached || conn.send(frame.clone()));
                 }
             }
-            Event::Exited if deadline.is_none() || !signal_descendants(None) => break,
+            Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
             Event::Connected(stream) => {
                 next_id += 1;
@@ -395,9 +356,9 @@ fn run(
                 changed = true;
             }
             Event::Received(_, Message::Hangup) => {
-                signal_descendants(Some(Signal::SIGHUP));
-                if deadline.is_none() {
-                    deadline = Some(Instant::now() + CLOSING);
+                let started = closing.closing();
+                closing.begin(DescendantKind::Terminal, CLOSING);
+                if !started {
                     record.closing = true;
                     let _ = files.write_record(record);
                 }
@@ -407,14 +368,11 @@ fn run(
                 conns.remove(&id);
             }
             Event::Tick => {
-                reap(pid.map(|pid| Pid::from_raw(pid as i32)));
-                if deadline.is_none() && (!files.record.exists() || !test_owner_alive()) {
-                    signal_descendants(Some(Signal::SIGHUP));
-                    deadline = Some(Instant::now() + CLOSING);
+                processes::reap(pid);
+                if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
+                    closing.begin(DescendantKind::Terminal, CLOSING);
                 }
-                if let Some(deadline) = deadline
-                    && !signal_descendants((Instant::now() >= deadline).then_some(Signal::SIGKILL))
-                    && exited
+                if closing.closing() && !closing.remaining() && exited
                 {
                     break;
                 }
@@ -425,7 +383,7 @@ fn run(
                         let _ = files.write_scrollback(&bytes);
                     }
                 }
-                if let Some(leader) = pty.master.process_group_leader() {
+                if let Some(leader) = processes::foreground(&*pty.master) {
                     titles.foreground(leader);
                 }
                 titles.current.running = running(pid);

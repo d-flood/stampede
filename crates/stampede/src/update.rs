@@ -1,24 +1,17 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     env,
     ffi::OsString,
     fmt::Display,
     fs,
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
-use nix::{
-    fcntl::{Flock, FlockArg},
-    sys::{
-        signal::{Signal, kill},
-        wait::{WaitStatus, waitpid},
-    },
-    unistd::{ForkResult, Pid, fork, setsid},
-};
+use nix::fcntl::{Flock, FlockArg};
 use serde_json::Value;
 use tokio::{
     process::Command,
@@ -29,6 +22,7 @@ use crate::{
     chats,
     holder,
     install::{self, Installed},
+    processes::{self, Holder, holders},
     protocol,
     release::{self, Progress, State},
 };
@@ -54,26 +48,20 @@ pub struct UpdateArgs {
 /// Updates the installed service to the newest Release from a session of its own, so that neither the restart nor
 /// ending the Terminal it was typed in ends the Update. Returns the exit code.
 pub fn update(args: UpdateArgs) -> i32 {
-    // SAFETY: no other threads exist yet.
-    match unsafe { fork() } {
+    match processes::detach(processes::Detach::Wait, args, Ok::<_, io::Error>, |args| {
+        let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string());
+        Ok(match runtime.and_then(|runtime| runtime.block_on(run(args))) {
+            Ok(()) => 0,
+            Err(error) => {
+                complain(error);
+                1
+            }
+        })
+    }) {
+        Ok(code) => code,
         Err(error) => {
             complain(error);
             1
-        }
-        Ok(ForkResult::Parent { child }) => match waitpid(child, None) {
-            Ok(WaitStatus::Exited(_, code)) => code,
-            _ => 1,
-        },
-        Ok(ForkResult::Child) => {
-            let _ = setsid();
-            let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string());
-            match runtime.and_then(|runtime| runtime.block_on(run(args))) {
-                Ok(()) => 0,
-                Err(error) => {
-                    complain(error);
-                    1
-                }
-            }
         }
     }
 }
@@ -381,35 +369,6 @@ async fn answers(port: u16, version: &str) -> Result<(), String> {
     }
 }
 
-/// A Terminal or Chat holder serving the data dir.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Holder {
-    pid: i32,
-    started: String,
-    chat: bool,
-    id: String,
-}
-
-fn holders(data_dir: &Path) -> Vec<Holder> {
-    let data_dir = data_dir.as_os_str().as_bytes();
-    let found = crate::processes::pids().into_iter().filter_map(|pid| {
-        let cmdline = crate::processes::arguments(pid)?;
-        let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
-        let chat = match *args.get(1)? {
-            b"hold" => false,
-            b"hold-chat" => true,
-            _ => return None,
-        };
-        let value = |flag: &[u8]| args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1]);
-        if value(b"--data-dir") != Some(data_dir) {
-            return None;
-        }
-        let id = String::from_utf8(value(b"--id")?.to_vec()).ok()?;
-        Some(Holder { pid: pid as i32, started: crate::processes::started(pid)?, chat, id })
-    });
-    found.collect()
-}
-
 /// The oldest Terminal and Chat holder protocols spoken among `holders`.
 fn spoken(data_dir: &Path, holders: &[Holder]) -> (Option<u16>, Option<u16>) {
     let hello = |holder: &Holder| {
@@ -442,15 +401,7 @@ fn connect(socket: &Path) -> Option<crate::ipc::BlockingStream> {
 fn end(data_dir: &Path, holders: &[Holder]) {
     let snapshots: Vec<(&Holder, Vec<u8>)> =
         holders.iter().filter(|holder| !holder.chat).filter_map(|holder| Some((holder, snapshot(data_dir, &holder.id)?))).collect();
-    let pids: Vec<i32> = holders.iter().filter(|holder| crate::processes::started(holder.pid as u32).as_ref() == Some(&holder.started)).map(|holder| holder.pid).collect();
-    // Spares this updater, which descends from the holder of a Terminal it was typed in.
-    for pid in descendants(&pids).into_iter().filter(|pid| *pid as u32 != std::process::id()) {
-        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-    }
-    let deadline = std::time::Instant::now() + ENDING;
-    while pids.iter().any(|pid| crate::processes::started(*pid as u32).is_some()) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    processes::end_holders(holders, ENDING);
     for (holder, snapshot) in snapshots {
         let path = holder::scrollback_path(data_dir, &holder.id);
         let staged = path.with_extension("scrollback.tmp");
@@ -484,21 +435,6 @@ fn dormant(record: &Path) -> io::Result<()> {
     staged.push(".tmp");
     fs::write(&staged, serde_json::to_vec(&chat)?)?;
     fs::rename(&staged, record)
-}
-
-/// `pids` and every live process descended from them.
-fn descendants(pids: &[i32]) -> Vec<i32> {
-    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for (pid, parent) in crate::processes::parents() {
-        children.entry(parent as i32).or_default().push(pid as i32);
-    }
-    let mut found = pids.to_vec();
-    let mut index = 0;
-    while let Some(&parent) = found.get(index) {
-        found.extend(children.get(&parent).into_iter().flatten());
-        index += 1;
-    }
-    found
 }
 
 fn say(text: impl Display) {

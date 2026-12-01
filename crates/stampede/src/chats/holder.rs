@@ -4,23 +4,17 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Sender},
     thread,
-    time::Instant,
 };
 
 use futures_util::StreamExt;
-use nix::{
-    sys::signal::Signal,
-    unistd::{ForkResult, Pid, fork, setsid},
-};
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 use super::{CLOSING, protocol::{self, Hello, Message}};
-use crate::ipc::{self, BlockingListener, BlockingStream, OwnedReadHalf, OwnedWriteHalf};
+use crate::{ipc::{self, BlockingListener, BlockingStream, OwnedReadHalf, OwnedWriteHalf}, processes::{self, DescendantKind, DescendantShutdown}};
 
 pub type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
@@ -51,18 +45,18 @@ impl Drop for Socket {
 }
 
 pub fn hold_chat(args: HoldChatArgs) -> Result<(), Box<dyn Error>> {
+    processes::detach(processes::Detach::Background, args, prepare, |(listener, _socket, args)| {
+        let _leases = crate::storage::inherited_leases()?;
+        run(listener, &args.cwd, &args.command, &args.data_dir.join("chats").join(format!("{}.json", args.id)))?;
+        Ok(0)
+    }).map(drop)
+}
+
+fn prepare(args: HoldChatArgs) -> Result<(BlockingListener, Socket, HoldChatArgs), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("chats"))?;
     let path = socket_path(&args.data_dir, &args.id);
     let listener = BlockingListener::bind(&path)?;
-    let _socket = Socket(path);
-    // SAFETY: no other threads exist yet.
-    if let ForkResult::Parent { .. } = unsafe { fork() }? {
-        // The detached child owns the socket now, so skip its Drop.
-        std::process::exit(0);
-    }
-    setsid()?;
-    let _leases = crate::storage::inherited_leases()?;
-    run(listener, &args.cwd, &args.command, &args.data_dir.join("chats").join(format!("{}.json", args.id)))
+    Ok((listener, Socket(path), args))
 }
 
 enum Event {
@@ -75,16 +69,15 @@ enum Event {
 }
 
 fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
-    crate::holder::adopt_orphans();
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
+    processes::adopt_orphans();
+    let mut agent_command = Command::new(&command[0]);
+    agent_command.args(&command[1..])
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    let agent = Pid::from_raw(child.id() as i32);
+        .stderr(Stdio::null());
+    let mut child = processes::spawn_grouped(&mut agent_command, processes::Group::Independent)?;
+    let agent = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
 
@@ -125,12 +118,8 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
     let mut buffer = Vec::new();
-    let mut deadline = None;
+    let mut closing = DescendantShutdown::default();
     let mut exited = false;
-    let close = |deadline: &mut Option<Instant>| {
-        crate::holder::signal_descendants(Some(Signal::SIGTERM));
-        deadline.get_or_insert(Instant::now() + CLOSING);
-    };
     for event in received {
         match event {
             Event::Line(line) => {
@@ -140,16 +129,14 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 }
                 buffer.push(frame);
             }
-            Event::Exited if deadline.is_none() || !crate::holder::signal_descendants(None) => break,
+            Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
             Event::Tick => {
-                crate::holder::reap(Some(agent));
-                if deadline.is_none() && (!record.exists() || !crate::holder::test_owner_alive()) {
-                    close(&mut deadline);
+                processes::reap(Some(agent));
+                if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
+                    closing.begin(DescendantKind::Agent, CLOSING);
                 }
-                if let Some(deadline) = deadline
-                    && !crate::holder::signal_descendants((Instant::now() >= deadline).then_some(Signal::SIGKILL))
-                    && exited
+                if closing.closing() && !closing.remaining() && exited
                 {
                     break;
                 }
@@ -165,7 +152,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 let _ = input.send(line);
             }
             Event::Received(Message::Forget) => buffer.clear(),
-            Event::Received(Message::Hangup) => close(&mut deadline),
+            Event::Received(Message::Hangup) => closing.begin(DescendantKind::Agent, CLOSING),
             Event::Received(_) => {}
             Event::Closed(id) => {
                 conns.remove(&id);

@@ -1,6 +1,4 @@
-use std::{collections::HashMap, os::fd::OwnedFd, process::Stdio, sync::Arc, time::Duration};
-#[cfg(target_os = "macos")]
-use std::os::fd::AsRawFd;
+use std::{collections::HashMap, os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -20,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::TcpListener,
-    process::{Child, Command},
+    process::Child,
     sync::Mutex,
     task::JoinHandle,
     time::{Instant, interval_at, timeout},
@@ -34,6 +32,9 @@ use crate::{
     AppState, cloud, cloud_hosts,
     device::{PING_EVERY, SILENT_FOR},
 };
+
+#[path = "browser/unix.rs"]
+mod platform;
 
 type Failure = (StatusCode, String);
 
@@ -256,71 +257,7 @@ fn upstream(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<OwnedFd>), Failure> {
-    let (mut command, guard): (Command, Option<(OwnedFd, OwnedFd)>) = {
-        #[cfg(target_os = "macos")]
-        {
-            let (read, write) = std::io::pipe().map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
-            let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
-            let read_fd = read.as_raw_fd();
-            let mut command = Command::new("/bin/sh");
-            // Do not set kill_on_drop: killing the supervising shell would skip forwarding SIGTERM to tailscale.
-            // Dropping `write` (or server death) closes fd 3, waking the watchdog to terminate tailscale and reap it.
-            command
-                .args([
-                    "-c",
-                    "\"$@\" 3<&- &\nchild=$!\n(IFS= read -r _ <&3; kill -TERM \"$child\" 2>/dev/null) >/dev/null 2>&1 &\nwatcher=$!\nexec 3<&-\nwait \"$child\"\nstatus=$?\nkill \"$watcher\" 2>/dev/null\nexit \"$status\"",
-                    "sh",
-                    "tailscale",
-                    "serve",
-                    "--yes",
-                    &format!("--https={port}"),
-                    &format!("http://127.0.0.1:{port}"),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            unsafe {
-                command.pre_exec(move || {
-                    if read_fd != 3 {
-                        if nix::libc::dup2(read_fd, 3) < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    } else if nix::libc::fcntl(3, nix::libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            (command, Some((read, write)))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let mut command = Command::new("tailscale");
-            command
-                .args([
-                    "serve",
-                    "--yes",
-                    &format!("--https={port}"),
-                    &format!("http://127.0.0.1:{port}"),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            #[cfg(target_os = "linux")]
-            unsafe {
-                command.pre_exec(|| {
-                    nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGTERM)
-                        .map_err(std::io::Error::from)
-                });
-            }
-            (command, None)
-        }
-    };
-    let mut child = command
-        .spawn()
-        .map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
-    let guard = guard.map(|(_read, write)| write);
+    let (mut child, guard) = platform::spawn_serve(port)?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = timeout(Duration::from_secs(15), async {
         while let Some(line) = lines.next_line().await.map_err(upstream)? {

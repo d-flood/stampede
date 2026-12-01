@@ -1317,15 +1317,17 @@ async fn run_setup(storage: &crate::storage::Storage, command: &str, worktree: &
     }
     let owner = format!("setup-{}", Uuid::new_v4());
     let storage = storage.prepare(&owner, Path::new(worktree), &BTreeMap::new()).await.map_err(|error| error.to_string())?;
-    let output = Command::new("sh")
-        .args(["-c", command])
+    let mut setup = Command::new("sh");
+    setup.args(["-c", command])
         .current_dir(worktree)
         .envs(&storage.env)
-        .process_group(0)
         .kill_on_drop(true)
         .stdin(Stdio::null())
-        .output()
-        .await
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = async {
+        crate::processes::spawn_grouped_async(&mut setup, crate::processes::Group::Independent)?.wait_with_output().await
+    }.await
         .map_err(|error| format!("The Setup Command `{command}` could not run in {place}: {error}"))?;
     if output.status.success() {
         return Ok(());
