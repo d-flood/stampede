@@ -1,7 +1,6 @@
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -10,16 +9,14 @@ use std::{
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt},
-    net::UnixListener,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use crate::{
     chats::{Chat, Duty},
     cloud_setup::CloudSetup,
     epics::{Author, Epic, Epics, Event, Tag},
     git,
+    ipc::{self, Listener, Stream},
     pr_reviews::{self, PrReviews},
     runs::Runs,
 };
@@ -427,8 +424,7 @@ fn unreachable(path: &Path, error: io::Error) -> String {
 fn exchange(data_dir: &Path, request: &Request) -> Result<String, String> {
     let path = socket_path(data_dir);
     let unreachable = |error: io::Error| unreachable(&path, error);
-    let address = crate::unix::path(&path).map_err(unreachable)?;
-    let mut stream = UnixStream::connect(&address).map_err(unreachable)?;
+    let mut stream = ipc::connect_blocking(&path).map_err(unreachable)?;
     let mut line = serde_json::to_vec(request).map_err(|error| error.to_string())?;
     line.push(b'\n');
     stream.write_all(&line).map_err(unreachable)?;
@@ -580,21 +576,17 @@ fn read(source: &Path, what: &str) -> Result<String, String> {
 }
 
 /// Takes the socket early, so CLI requests made while the server is starting wait for `listen` instead of failing.
-pub fn bind(data_dir: &Path) -> io::Result<UnixListener> {
+pub fn bind(data_dir: &Path) -> io::Result<Listener> {
     let path = socket_path(data_dir);
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let address = crate::unix::path(&path)?;
-    UnixListener::bind(&address)
+    ipc::remove(&path)?;
+    Listener::bind(&path)
 }
 
-pub fn listen(listener: UnixListener, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
+pub fn listen(listener: Listener, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
-                Ok((stream, _)) => {
+                Ok(stream) => {
                     tokio::spawn(respond(stream, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&reviews), Arc::clone(&setup)));
                 }
                 Err(error) => eprintln!("cannot accept a CLI connection: {error}"),
@@ -603,7 +595,7 @@ pub fn listen(listener: UnixListener, epics: Arc<Epics>, runs: Arc<Runs>, review
     });
 }
 
-async fn respond(stream: tokio::net::UnixStream, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
+async fn respond(stream: Stream, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
     let (reader, mut writer) = stream.into_split();
     let mut line = String::new();
     if tokio::io::BufReader::new(reader).read_line(&mut line).await.is_err() {

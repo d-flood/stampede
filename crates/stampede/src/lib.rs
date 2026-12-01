@@ -19,6 +19,7 @@ mod git;
 mod github;
 mod holder;
 mod install;
+pub mod ipc;
 mod keep_awake;
 mod language_servers;
 mod layouts;
@@ -40,7 +41,6 @@ mod templates;
 mod terminals;
 mod themes;
 mod usage;
-mod unix;
 mod update;
 mod watcher;
 
@@ -298,7 +298,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     if let Some(cloud::Service::Sprite) = args.cloud {
-        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed());
+        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed())?;
     }
     chats::listen_delegations(delegations, Arc::clone(&chats), Arc::clone(&terminals), config.clone());
     memory::trim_periodically();

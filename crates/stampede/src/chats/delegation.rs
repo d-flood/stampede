@@ -1,11 +1,11 @@
-use std::{fs, io::{self, BufRead, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::Arc};
+use std::{fs, io::{self, BufRead, Write}, path::{Path, PathBuf}, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::UnixListener, sync::{broadcast, watch}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::{broadcast, watch}};
 
 use super::{ChatToolsArgs, Chats, Entry, Item, Notice, Outcome, Phase, RequestKind, Status, ToolKind, Totals};
-use crate::config::Config;
+use crate::{config::Config, ipc::{self, Listener, OwnedReadHalf}};
 
 pub const LIST: &str = "list_rigs";
 pub const TOOL: &str = "delegate_to_rig";
@@ -125,8 +125,7 @@ fn error(message: impl ToString) -> Value {
 
 pub fn call(args: &ChatToolsArgs, params: Value) -> Value {
     let exchange = || -> io::Result<Value> {
-        let address = crate::unix::path(&socket_path(&args.data_dir))?;
-        let mut stream = UnixStream::connect(&address)?;
+        let mut stream = ipc::connect_blocking(&socket_path(&args.data_dir))?;
         let request = json!({ "chat_id": args.chat_id, "name": params["name"], "arguments": params["arguments"] });
         writeln!(stream, "{request}")?;
         let mut reply = String::new();
@@ -142,20 +141,17 @@ pub fn call(args: &ChatToolsArgs, params: Value) -> Value {
     })
 }
 
-pub fn bind(data_dir: &Path) -> io::Result<UnixListener> {
+pub fn bind(data_dir: &Path) -> io::Result<Listener> {
     let path = socket_path(data_dir);
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    UnixListener::bind(&crate::unix::path(&path)?)
+    ipc::remove(&path)?;
+    Listener::bind(&path)
 }
 
-pub fn listen(listener: UnixListener, chats: Arc<Chats>, terminals: Arc<crate::terminals::Terminals>, config: watch::Receiver<Arc<Config>>) {
+pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::terminals::Terminals>, config: watch::Receiver<Arc<Config>>) {
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
-                Ok((stream, _)) => {
+                Ok(stream) => {
                     let (chats, terminals, config) = (Arc::clone(&chats), Arc::clone(&terminals), config.clone());
                     tokio::spawn(async move {
                         let (reader, mut writer) = stream.into_split();
@@ -204,7 +200,7 @@ pub fn listen(listener: UnixListener, chats: Arc<Chats>, terminals: Arc<crate::t
 }
 
 impl Chats {
-    async fn delegate(self: &Arc<Self>, parent_id: &str, rig: &crate::config::Rig, task: String, reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> io::Result<Report> {
+    async fn delegate(self: &Arc<Self>, parent_id: &str, rig: &crate::config::Rig, task: String, reader: &mut BufReader<OwnedReadHalf>) -> io::Result<Report> {
         let parent = self.get(parent_id).ok_or_else(|| io::Error::other("The calling chat is no longer open."))?;
         let source = parent.chat.lock().unwrap().clone();
         if source.parent.is_some() {
@@ -319,10 +315,10 @@ mod tests {
     #[test]
     fn a_server_that_stops_mid_call_gives_a_clean_result() {
         let data = tempfile::tempdir().unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(crate::unix::path(&socket_path(data.path())).unwrap()).unwrap();
+        let listener = ipc::BlockingListener::bind(&socket_path(data.path())).unwrap();
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
-                let (stream, _) = listener.accept().unwrap();
+                let stream = listener.accept().unwrap();
                 let mut line = String::new();
                 std::io::BufReader::new(stream).read_line(&mut line).unwrap();
             }

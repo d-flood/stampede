@@ -2,7 +2,6 @@ use crate::common;
 
 use std::{
     fs,
-    os::fd::AsRawFd,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,9 +12,9 @@ use std::{
 use common::{Server, View, state};
 use libghostty_vt::screen::Screen;
 use serde_json::json;
+use stampede::ipc::{Listener, Stream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
     time::{Instant, sleep},
 };
 
@@ -92,12 +91,10 @@ async fn a_device_is_redrawn_when_the_holder_drops_the_server() {
     fs::create_dir_all(&terminals).unwrap();
     let record = json!({ "id": "held", "cwd": "/", "command": ["bash"], "size": { "cols": 80, "rows": 24 }, "protocol": 7 });
     fs::write(terminals.join("held.json"), record.to_string()).unwrap();
-    let directory = fs::File::open(&terminals).unwrap();
-    // A socket path must fit in 108 bytes.
-    let listener = UnixListener::bind(format!("/proc/self/fd/{}/held.sock", directory.as_raw_fd())).unwrap();
+    let listener = Listener::bind(&terminals.join("held.sock")).unwrap();
     let dropped = Arc::new(AtomicBool::new(false));
     tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
+        while let Ok(socket) = listener.accept().await {
             tokio::spawn(hold(socket, Arc::clone(&dropped)));
         }
     });
@@ -108,7 +105,7 @@ async fn a_device_is_redrawn_when_the_holder_drops_the_server() {
 }
 
 /// Speaks for a holder, dropping the first connection to attach once it is drawn.
-async fn hold(mut socket: UnixStream, dropped: Arc<AtomicBool>) {
+async fn hold(mut socket: Stream, dropped: Arc<AtomicBool>) {
     let hello = json!({ "protocol": 7, "holder_version": "test" });
     let title = json!({ "title": null, "cwd": "/" });
     for (tag, payload) in [(HELLO, hello), (TITLE_CHANGED, title)] {

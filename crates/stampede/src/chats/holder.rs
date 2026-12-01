@@ -4,10 +4,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    os::unix::{
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
-    },
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Sender},
@@ -20,10 +17,10 @@ use nix::{
     sys::signal::Signal,
     unistd::{ForkResult, Pid, fork, setsid},
 };
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 use super::{CLOSING, protocol::{self, Hello, Message}};
+use crate::ipc::{self, BlockingListener, BlockingStream, OwnedReadHalf, OwnedWriteHalf};
 
 pub type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
@@ -49,15 +46,14 @@ struct Socket(PathBuf);
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = ipc::remove(&self.0);
     }
 }
 
 pub fn hold_chat(args: HoldChatArgs) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(args.data_dir.join("chats"))?;
     let path = socket_path(&args.data_dir, &args.id);
-    let address = crate::unix::path(&path)?;
-    let listener = UnixListener::bind(&address)?;
+    let listener = BlockingListener::bind(&path)?;
     let _socket = Socket(path);
     // SAFETY: no other threads exist yet.
     if let ForkResult::Parent { .. } = unsafe { fork() }? {
@@ -72,13 +68,13 @@ pub fn hold_chat(args: HoldChatArgs) -> Result<(), Box<dyn Error>> {
 enum Event {
     Line(Vec<u8>),
     Exited,
-    Connected(UnixStream),
+    Connected(BlockingStream),
     Received(Message),
     Closed(u64),
     Tick,
 }
 
-fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
+fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
     crate::holder::adopt_orphans();
     let mut child = Command::new(&command[0])
         .args(&command[1..])
@@ -179,7 +175,7 @@ fn run(listener: UnixListener, cwd: &Path, command: &[String], record: &Path) ->
     Ok(())
 }
 
-fn accept(id: u64, stream: UnixStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
+fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
@@ -243,8 +239,7 @@ pub async fn spawn<'a>(
 
 /// Connects to a Chat holder, returning how many buffered frames it replays before streaming live.
 pub async fn connect(data_dir: &Path, id: &str) -> io::Result<(Frames, OwnedWriteHalf, usize)> {
-    let address = crate::unix::path(&socket_path(data_dir, id))?;
-    let socket = tokio::net::UnixStream::connect(&address).await?;
+    let socket = ipc::connect(&socket_path(data_dir, id)).await?;
     let (reader, writer) = socket.into_split();
     let codec = LengthDelimitedCodec::builder().max_frame_length(crate::protocol::MAX_FRAME).new_codec();
     let mut frames = FramedRead::new(reader, codec);

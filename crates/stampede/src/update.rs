@@ -5,7 +5,7 @@ use std::{
     fmt::Display,
     fs,
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -431,8 +431,8 @@ fn spoken(data_dir: &Path, holders: &[Holder]) -> (Option<u16>, Option<u16>) {
     (oldest(false), oldest(true))
 }
 
-fn connect(socket: &Path) -> Option<UnixStream> {
-    let stream = UnixStream::connect(crate::unix::path(socket).ok()?).ok()?;
+fn connect(socket: &Path) -> Option<crate::ipc::BlockingStream> {
+    let stream = crate::ipc::connect_blocking(socket).ok()?;
     stream.set_read_timeout(Some(ENDING)).ok()?;
     Some(stream)
 }
@@ -458,10 +458,10 @@ fn end(data_dir: &Path, holders: &[Holder]) {
     }
     for holder in holders {
         if holder.chat {
-            let _ = fs::remove_file(chats::holder::socket_path(data_dir, &holder.id));
+            let _ = crate::ipc::remove(&chats::holder::socket_path(data_dir, &holder.id));
             let _ = dormant(&data_dir.join("chats").join(format!("{}.json", holder.id)));
         } else {
-            let _ = fs::remove_file(holder::socket_path(data_dir, &holder.id));
+            let _ = crate::ipc::remove(&holder::socket_path(data_dir, &holder.id));
         }
     }
 }
