@@ -159,14 +159,7 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     let rows = list(&mut socket, &worktree_id, |rows| rows.len() == 1).await;
     assert_eq!(rows[0]["project"]["id"], worktree_id);
     control(&mut socket, json!({ "type": "chat.open", "projectId": worktree_id, "key": rows[0]["key"] })).await;
-    let opened = timeout(Duration::from_secs(10), async {
-        loop {
-            let message = next(&mut socket).await;
-            if matches!(message["type"].as_str(), Some("chat.created" | "chat.open.error")) { break message; }
-        }
-    }).await.unwrap();
-    assert_eq!(opened["type"], "chat.created", "{opened}");
-    let chat = &opened["chat"];
+    let chat = opened(&mut socket).await;
     assert_eq!((&chat["projectId"], &chat["cwd"], &chat["dormant"]), (&worktree_id, &json!(worktree), &json!(true)));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
@@ -347,7 +340,7 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
     let rows = list(&mut socket, &project_id, |rows| rows.iter().any(|row| row["key"]["store"] == json!(second_store))).await;
     let key = &rows.as_array().unwrap().iter().find(|row| row["key"]["store"] == json!(second_store)).unwrap()["key"];
     control(&mut socket, json!({ "type": "chat.open", "projectId": project_id, "key": key })).await;
-    let other = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.created")).await.unwrap()["chat"].clone();
+    let other = opened(&mut socket).await;
     assert_eq!(other["rig"], "other claude");
     assert_eq!(other["cwd"], json!(worktree));
     assert_eq!(other["sessionStore"], json!(second_store));
@@ -674,10 +667,23 @@ async fn open(socket: &mut Socket, project_id: &Value, agent: &str, session: &st
     let listed = list(socket, project_id, |rows| rows.iter().any(|row| row["key"]["agent"] == agent && row["key"]["sessionId"] == session)).await;
     let key = &listed.as_array().unwrap().iter().find(|row| row["key"]["agent"] == agent && row["key"]["sessionId"] == session).unwrap()["key"];
     control(socket, json!({ "type": "chat.open", "projectId": project_id, "key": key })).await;
-    let created = timeout(Duration::from_secs(10), next_control(socket, "chat.created")).await;
-    let chat = created.expect("the chat was never created")["chat"].clone();
+    let chat = opened(socket).await;
     assert_eq!(chat["agent"], agent);
     chat
+}
+
+/// The opened Chat; outlasts the ten seconds Sessions may wait for a current snapshot before opening.
+async fn opened(socket: &mut Socket) -> Value {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let message = next(socket).await;
+            match message["type"].as_str() {
+                Some("chat.created") => break message["chat"].clone(),
+                Some("chat.open.error") => panic!("cannot open the Session: {}", message["error"]),
+                _ => {}
+            }
+        }
+    }).await.expect("the chat was never created")
 }
 
 async fn attach(socket: &mut Socket, chat_id: &str) -> Vec<Value> {
