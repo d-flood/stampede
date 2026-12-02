@@ -60,16 +60,16 @@ def kind(message):
 
 
 def append_line(path, line):
-    with open(path, 'ab') as log:
-        if os.name == 'nt':
-            import msvcrt
-            log.seek(0)
-            msvcrt.locking(log.fileno(), msvcrt.LK_LOCK, 1)
-        log.write(line + b'\n')
-        log.flush()
-        if os.name == 'nt':
-            log.seek(0)
-            msvcrt.locking(log.fileno(), msvcrt.LK_UNLCK, 1)
+    if os.name == 'nt':
+        import msvcrt
+        with open(str(path) + '.lock', 'ab') as lock:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            with open(path, 'ab') as log:
+                log.write(line + b'\n')
+    else:
+        with open(path, 'ab') as log:
+            log.write(line + b'\n')
 
 
 def readline():
