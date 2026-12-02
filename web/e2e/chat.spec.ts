@@ -630,7 +630,7 @@ test('Rigs launch Chats from New Tab, the Palette, and shortcuts on every device
 test('past sessions of both Agents are listed newest first, searchable, and open as a Dormant Chat', async ({ page }, { project }) => {
 	const name = `sessions-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT;
-	const path = join(root, 'projects', name);
+	const path = join(root!, 'projects', name);
 	mkdirSync(path, { recursive: true });
 	const sessions = `${root}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 	mkdirSync(sessions, { recursive: true });

@@ -42,16 +42,16 @@ for form in forms:
         if form == "pixel":
             thread["id"] = thread["sessionId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, thread["id"]))
         listed.append(thread)
-write(root / "codex-threads.json", json.dumps(listed))
+write(root / "codex-threads.json", json.dumps(listed, ensure_ascii=False))
 
-config = [f"roots = [{json.dumps(str(root / 'projects'))}]"]
+config = [f"roots = [{json.dumps(str(root / 'projects'), ensure_ascii=False)}]"]
 claude = {"CLAUDE_CONFIG_DIR": root / "claude"}
 codex = {"CODEX_HOME": root / "codex"}
 
 
 def rig(name, agent, fixture, env, shortcut=None):
     variables = {"STAMPEDE_FAKE_FIXTURE": fixture, **env}
-    values = ", ".join(f"{key} = {json.dumps(str(value))}" for key, value in variables.items())
+    values = ", ".join(f"{key} = {json.dumps(str(value), ensure_ascii=False)}" for key, value in variables.items())
     config.extend(["", "[[rig]]", f'name = "{name}"', f'agent = "{agent}"', f"env = {{ {values} }}"])
     if shortcut:
         config.append(f'shortcut = "{shortcut}"')

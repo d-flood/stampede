@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
 import type { Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -8,7 +9,7 @@ const prompt = 'Run the shell command `mkdir -p out && touch out/approved.txt` e
 test('past Claude questions reopen with their full options, previews and answers', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `past-questions-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT;
-	const path = `${root}/projects/${name}`;
+	const path = join(root!, 'projects', name);
 	const sessions = `${root}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 	mkdirSync(path, { recursive: true });
 	mkdirSync(sessions, { recursive: true });

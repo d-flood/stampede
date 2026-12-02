@@ -139,21 +139,26 @@ def cleanup_windows():
 $ErrorActionPreference = 'Stop'
 $root = $env:STAMPEDE_CLEANUP_ROOT.Replace('/', '\')
 $all = @(Get-CimInstance Win32_Process)
-$ids = [Collections.Generic.HashSet[int]]::new()
+$owned = @{}
 foreach ($p in $all) {
     if ($p.Name -eq 'stampede.exe' -and $p.CommandLine -and
         $p.CommandLine.Replace('/', '\').IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        [void]$ids.Add($p.ProcessId)
+        $owned[$p.ProcessId] = $p.CreationDate
     }
 }
 do {
-    $count = $ids.Count
+    $count = $owned.Count
     foreach ($p in $all) {
-        if ($ids.Contains($p.ParentProcessId)) { [void]$ids.Add($p.ProcessId) }
+        if ($owned.ContainsKey($p.ParentProcessId) -and $p.CreationDate -ge $owned[$p.ParentProcessId]) {
+            $owned[$p.ProcessId] = $p.CreationDate
+        }
     }
-} while ($count -ne $ids.Count)
-foreach ($pidToStop in $ids) {
-    Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
+} while ($count -ne $owned.Count)
+foreach ($pidToStop in $owned.Keys) {
+    $process = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
+    if ($process -and [Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
+        Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
+    }
 }
 """
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],

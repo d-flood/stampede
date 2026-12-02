@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { closeTab, expectCurrent, openProject } from './shell.ts';
@@ -108,7 +109,7 @@ test.describe('with the fake Agents', () => {
 
 	test('a found Session previews its matching turn and opens as a Dormant Chat at the match', { tag: '@desktop' }, async ({ page }, { project }) => {
 		const name = `preview-${project.name}`;
-		const path = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
+		const path = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', name);
 		const sessions = `${process.env.STAMPEDE_E2E_ROOT}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 		mkdirSync(path, { recursive: true });
 		mkdirSync(sessions, { recursive: true });
