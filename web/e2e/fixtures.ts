@@ -62,7 +62,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			}
 		}
 	}, { scope: 'worker' }],
-	baseURL: async ({ starterRigs, projectTemplate }, use, testInfo) => {
+	baseURL: [async ({ starterRigs, projectTemplate }, use, testInfo) => {
 		const parent = process.env.STAMPEDE_E2E_ROOT!;
 		const root = mkdtempSync(join(parent, 'test-'));
 		let server: ChildProcess | undefined;
@@ -103,5 +103,5 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			if (windowsHost && server?.exitCode === null && server.signalCode === null) server.kill();
 			await removeRoot(root);
 		}
-	}
+	}, { timeout: windowsHost ? 90_000 : undefined }]
 });
