@@ -433,16 +433,35 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     .await
     .unwrap_or_else(|_| panic!("the chat never closed; running: {:?}", leftovers(root)));
     assert!(!root.join(format!("data/chats/{chat_id}.json")).exists());
-    // Standalone app-servers include background Session catalogues with a 30s RPC timeout.
-    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 35 } else { 5 });
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        #[cfg(unix)]
         let running = leftovers(root);
+        #[cfg(windows)]
+        let running = chat_leftovers(root, chat_id);
         if running.is_empty() {
             break;
         }
         assert!(Instant::now() < deadline, "left running: {running:?}");
         sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[cfg(windows)]
+fn chat_leftovers(root: &Path, chat_id: &str) -> Vec<String> {
+    let pids = stampede::processes::pids();
+    let mut running = Vec::new();
+    // Session catalogues and Usage probes have no Chat scratch directory.
+    if let Ok(entries) = fs::read_dir(root.join("agent-pids").join(chat_id)) {
+        for entry in entries {
+            let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+            for pid in text.lines().filter_map(|line| line.parse::<u32>().ok()) {
+                if pids.contains(&pid) { running.push(format!("agent PID {pid}")); }
+            }
+        }
+    }
+    running.extend(leftovers(root).into_iter().filter(|command| command.contains(chat_id)));
+    running
 }
 
 /// Every process but the server that names the test's root in its command line or runs inside it.
