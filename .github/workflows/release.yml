@@ -1,7 +1,7 @@
 name: Release
 
 env:
-  PUBLISH_WINDOWS: "false"
+  PUBLISH_WINDOWS: "true"
 
 on:
   workflow_run:
