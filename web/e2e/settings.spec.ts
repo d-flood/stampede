@@ -2,7 +2,7 @@ import type { ServerMessage } from '#lib/device.svelte.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
-import { closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
+import { hostCommand, closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
 
 test('Fira Sans loads for the UI, Literata for chat text and JetBrains Mono for code', { tag: '@desktop' }, async ({ page }) => {
 	await page.goto('/');
@@ -95,7 +95,7 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
 	const input = page.getByRole('tabpanel').locator('.terminal textarea');
 	await input.focus();
-	await page.keyboard.type('echo size-before');
+	await page.keyboard.type(hostCommand('echo size-before'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	const columns = await page.evaluate(() => window.terminal!.cols);
@@ -107,7 +107,7 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
 	await input.focus();
-	await page.keyboard.type('echo size-after');
+	await page.keyboard.type(hostCommand('echo size-after'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
 	await page.reload();

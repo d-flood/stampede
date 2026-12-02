@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import type { ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { Locator, WebSocketRoute } from '@playwright/test';
@@ -629,13 +630,13 @@ test('Rigs launch Chats from New Tab, the Palette, and shortcuts on every device
 test('past sessions of both Agents are listed newest first, searchable, and open as a Dormant Chat', async ({ page }, { project }) => {
 	const name = `sessions-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT;
-	const path = `${root}/projects/${name}`;
+	const path = join(root, 'projects', name);
 	mkdirSync(path, { recursive: true });
 	const sessions = `${root}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 	mkdirSync(sessions, { recursive: true });
 	const session = '9afa077a-3173-4e49-9197-7ed54344b24e';
 	const fixture = new URL(`../../crates/stampede/tests/fixtures/chats/claude-code/sessions/${session}.jsonl`, import.meta.url);
-	writeFileSync(`${sessions}/${session}.jsonl`, readFileSync(fileURLToPath(fixture), 'utf8').replaceAll('/tmp/stampede-chat', path));
+	writeFileSync(`${sessions}/${session}.jsonl`, readFileSync(fileURLToPath(fixture), 'utf8').replaceAll('/tmp/stampede-chat', JSON.stringify(path).slice(1, -1)));
 	appendFileSync(`${sessions}/${session}.jsonl`, `\n${JSON.stringify({ type: 'custom-title', customTitle: 'Palette study' })}\n`);
 	utimesSync(`${sessions}/${session}.jsonl`, new Date(), new Date());
 	await openProject(page, name);

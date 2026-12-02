@@ -2,15 +2,17 @@ import { expect, test as base } from '../tests/browser.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export { expect } from '@playwright/test';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
-const fixtures = join(repository, 'scripts/check_fixtures.sh');
+const fixtures = join(repository, 'scripts/check_fixtures.py');
 const cleanup = join(repository, 'scripts/check_cleanup.py');
 const fakes = join(repository, 'crates/stampede/tests/fake');
+const windows = process.platform === 'win32';
+const python = windows ? 'python' : 'python3';
 const shell = join(repository, 'web/e2e/bash');
 
 async function unusedPort() {
@@ -30,7 +32,15 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 	projectTemplate: [async ({}, use) => {
 		const template = mkdtempSync(join(process.env.STAMPEDE_E2E_ROOT!, 'template-'));
 		try {
-			execFileSync('bash', [fixtures, template]);
+			execFileSync(python, [fixtures, template]);
+			if (windows) {
+				const bin = join(template, 'fake-bin');
+				mkdirSync(bin);
+				const launcher = join(dirname(process.env.STAMPEDE_E2E_BINARY!), 'examples/fake_agent.exe');
+				for (const name of ['claude', 'codex', 'copilot', 'agy', 'gh', 'schtasks', 'tailscale']) {
+					cpSync(launcher, join(bin, name + '.exe'));
+				}
+			}
 			await use(template);
 		} finally {
 			rmSync(template, { recursive: true, force: true });
@@ -42,7 +52,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 		try {
 			cpSync(projectTemplate, root, { recursive: true });
 			for (const file of ['config.toml', 'codex-threads.json']) {
-				writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replaceAll(projectTemplate, root));
+				writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replaceAll(JSON.stringify(projectTemplate).slice(1, -1), JSON.stringify(root).slice(1, -1)));
 			}
 			const port = String(await unusedPort());
 			if (starterRigs) writeFileSync(join(root, 'config.toml'), `roots = [${JSON.stringify(join(root, 'projects'))}]\n`);
@@ -55,9 +65,10 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			], { env: {
 				...process.env,
 				CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: undefined,
-				SHELL: process.env.STAMPEDE_E2E_SHELL ?? shell,
+				SHELL: windows ? undefined : process.env.STAMPEDE_E2E_SHELL ?? shell,
 				CODEX_HOME: join(root, 'codex'),
-				PATH: `${fakes}:${process.env.PATH}`,
+				PATH: [windows ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
+				PYTHONUTF8: '1',
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);
@@ -70,8 +81,8 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			await use(url);
 		} finally {
 			process.env.STAMPEDE_E2E_ROOT = parent;
-			execFileSync('python3', [cleanup, root]);
-			rmSync(root, { recursive: true, force: true });
+			execFileSync(python, [cleanup, root]);
+			rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 		}
 	}
 });

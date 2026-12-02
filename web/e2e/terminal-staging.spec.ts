@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
-import { expectShown, newTab, openProject, screen, showTab } from './shell.ts';
+import { hostCommand, expectShown, newTab, openProject, screen, showTab } from './shell.ts';
 
 function call(chatId: string, name: string, args: object) {
 	const output = execFileSync(process.env.STAMPEDE_E2E_BINARY!, [
@@ -26,7 +26,7 @@ test('agents stage editable commands, users run them, and hidden output remains 
 	await openProject(page, 'alpha');
 	await newTab(page, 'Fake Claude');
 	await expect.poll(() => chatId).not.toBe('');
-	const command = "printf 'unreviewed\\n' > staged-output\nprintf 'second line\\n'";
+	const command = hostCommand("printf 'unreviewed\\n' > staged-output\nprintf 'second line\\n'", "[IO.File]::WriteAllText((Join-Path $pwd staged-output), \"unreviewed`n\")\nWrite-Output 'second line'");
 	const { terminal_id: id } = call(chatId, 'stage_command', { command });
 	await expectShown(page, id);
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('button', { name: 'Run', exact: true }) });
@@ -44,7 +44,7 @@ test('agents stage editable commands, users run them, and hidden output remains 
 		const bounds = element.getBoundingClientRect();
 		return bounds.width > 0 && bounds.right <= innerWidth && element.scrollWidth <= element.clientWidth;
 	})).toBe(true);
-	await composer.fill("printf 'edited\\n' > staged-output\nprintf '\\033[31mvisible-result\\033[0m\\n'");
+	await composer.fill(hostCommand("printf 'edited\\n' > staged-output\nprintf '\\033[31mvisible-result\\033[0m\\n'", "[IO.File]::WriteAllText((Join-Path $pwd staged-output), \"edited`n\")\nWrite-Host -ForegroundColor Red 'visible-result'"));
 	if (project.name === 'desktop') await composer.press('Enter');
 	else await panel.getByRole('button', { name: 'Run', exact: true }).click();
 	await expect(page.getByText('Review command before running')).not.toBeVisible();

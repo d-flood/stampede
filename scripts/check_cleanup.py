@@ -1,6 +1,7 @@
 from collections import defaultdict
 import ctypes
 import os
+import subprocess
 from pathlib import Path
 import signal
 import struct
@@ -131,6 +132,37 @@ def stop(pids, sig):
         except ProcessLookupError:
             pass
 
+
+def cleanup_windows():
+    # Detached holders retain the test's data directory in their command line.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$root = $env:STAMPEDE_CLEANUP_ROOT.Replace('/', '\')
+$all = @(Get-CimInstance Win32_Process)
+$ids = [Collections.Generic.HashSet[int]]::new()
+foreach ($p in $all) {
+    if ($p.Name -eq 'stampede.exe' -and $p.CommandLine -and
+        $p.CommandLine.Replace('/', '\').IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        [void]$ids.Add($p.ProcessId)
+    }
+}
+do {
+    $count = $ids.Count
+    foreach ($p in $all) {
+        if ($ids.Contains($p.ParentProcessId)) { [void]$ids.Add($p.ProcessId) }
+    }
+} while ($count -ne $ids.Count)
+foreach ($pidToStop in $ids) {
+    Stop-Process -Id $pidToStop -Force -ErrorAction SilentlyContinue
+}
+"""
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                   env={**os.environ, "STAMPEDE_CLEANUP_ROOT": sys.argv[1]}, check=True)
+
+
+if os.name == "nt":
+    cleanup_windows()
+    sys.exit(0)
 
 stop(processes(), signal.SIGTERM)
 deadline = time.monotonic() + 2

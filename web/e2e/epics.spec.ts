@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expectCurrent, openProject, showProjects, showSidebar } from './shell.ts';
+import { hostCommand, expectCurrent, openProject, showProjects, showSidebar } from './shell.ts';
 
 const stampede = process.env.STAMPEDE_E2E_BINARY ?? fileURLToPath(new URL('../../target/debug/stampede', import.meta.url));
 
@@ -458,7 +458,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	const run = panel.getByRole('region', { name: 'Run', exact: true });
 	const startRun = run.getByRole('button', { name: 'Start Run' });
 	await expect(startRun).toBeDisabled();
-	cli('', 'epic', 'set-setup', slug, `until [ -e ${gate} ]; do sleep 0.1; done`);
+	cli('', 'epic', 'set-setup', slug, hostCommand(`until [ -e "${gate}" ]; do sleep 0.1; done`, `while (!(Test-Path -LiteralPath '${gate.replaceAll("'", "''")}')) { Start-Sleep -Milliseconds 100 }`));
 	await expect(startRun).toBeEnabled();
 	const settings = run.getByRole('button', { name: /^Run settings/ });
 	await settings.click();
