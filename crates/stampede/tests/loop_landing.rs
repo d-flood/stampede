@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -35,9 +35,9 @@ struct Landed {
 
 impl Landed {
     async fn new(prefix: &str) -> Self {
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env(prefix, RIGS, vec![("PATH", path.into())]).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+
+        let server = Server::with_env(prefix, RIGS, Vec::new()).await;
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
             git(&repo, &["config", key, value]);
@@ -76,7 +76,7 @@ impl Landed {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     async fn land(&self) -> Result<String, String> {

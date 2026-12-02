@@ -8,7 +8,6 @@ use std::{
 };
 
 use tokio::{
-    process::Command,
     sync::{
         broadcast::{self, error::RecvError},
         mpsc, watch,
@@ -358,7 +357,7 @@ impl Runs {
                 .await
                 .map_err(|error| format!("Stampede could not check out the submodules of its worktree: {error}"))?;
             let place = format!("Reviewer {number}'s new worktree");
-            run_setup(&self.storage, epic.setup.as_deref().unwrap_or_default(), &worktree, &place).await?;
+            run_setup(&self.storage, &self.config, epic.setup.as_deref().unwrap_or_default(), &worktree, &place).await?;
             let home = self.home(slug, &project, &worktree, Role::Reviewer(number));
             match self.chats.create(&home, Path::new(&worktree), &rig, None, Some(Duty::Reviewer)).await {
                 Ok(chat) => Ok((home, chat)),
@@ -421,7 +420,10 @@ impl Runs {
         let over = |done: bool, chat: &Option<String>| if done { idle(chat) } else { review.ended };
         for reviewer in review.reviewers.iter().filter(|reviewer| over(reviewer.done(), &reviewer.chat)) {
             if let Some(chat) = &reviewer.chat {
+                #[cfg(unix)]
                 self.chats.end(chat);
+                #[cfg(windows)]
+                if self.chats.stop(chat).await.is_err() { self.chats.end(chat); }
             }
             if let (Some(worktree), Some(integration)) = (&reviewer.worktree, &epic.integration)
                 && worktree.exists()
@@ -886,7 +888,7 @@ impl Runs {
                     discard(&integration, &worktree, &branch).await;
                     return Err(format!("Stampede could not check out the submodules of {slug}/{number}'s new worktree: {error}"));
                 }
-                if let Err(note) = run_setup(&self.storage, &setup, &worktree, "this Ticket's new worktree").await {
+                if let Err(note) = run_setup(&self.storage, &self.config, &setup, &worktree, "this Ticket's new worktree").await {
                     discard(&integration, &worktree, &branch).await;
                     return Err(self.setup_failed(slug, number, note));
                 }
@@ -952,7 +954,7 @@ impl Runs {
             discard(&project.path, &worktree, &branch).await;
             return Err(format!("Stampede could not check out the submodules of {slug}'s new Integration Worktree: {error}"));
         }
-        if let Err(note) = run_setup(&self.storage, setup, &worktree, "the Epic's new Integration Worktree").await {
+        if let Err(note) = run_setup(&self.storage, &self.config, setup, &worktree, "the Epic's new Integration Worktree").await {
             discard(&project.path, &worktree, &branch).await;
             return Err(self.setup_failed(slug, number, note));
         }
@@ -1229,6 +1231,10 @@ impl Runs {
         let name = worktree.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
         let (path, branch) = (worktree.to_string_lossy(), ticket_branch(slug, &name));
         let kept = |reason: String| Event::WorktreeKept { ticket: number, reason };
+        #[cfg(windows)]
+        if let Some(claim) = &ticket.claim {
+            let _ = self.chats.stop(&claim.chat).await;
+        }
         let event = match submodules::status(worktree).await {
             Err(_) if !worktree.exists() => {
                 git::run_alone(integration, &["worktree", "prune"]).await?;
@@ -1311,15 +1317,15 @@ fn ticket_branch(slug: &str, name: &str) -> String {
 }
 
 /// Runs the Setup Command in a fresh worktree, giving a Note with the end of its output when it fails.
-async fn run_setup(storage: &crate::storage::Storage, command: &str, worktree: &str, place: &str) -> Result<(), String> {
+async fn run_setup(storage: &crate::storage::Storage, config: &watch::Receiver<Arc<Config>>, command: &str, worktree: &str, place: &str) -> Result<(), String> {
     if command.trim().is_empty() {
         return Ok(());
     }
     let owner = format!("setup-{}", Uuid::new_v4());
     let storage = storage.prepare(&owner, Path::new(worktree), &BTreeMap::new()).await.map_err(|error| error.to_string())?;
-    let mut setup = Command::new("sh");
-    setup.args(["-c", command])
-        .current_dir(worktree)
+    let mut setup = crate::terminals::shell_command(config.borrow().shell.as_deref(), command, false)
+        .map_err(|error| format!("The Setup Command `{command}` could not run in {place}: {error}"))?;
+    setup.current_dir(worktree)
         .envs(&storage.env)
         .kill_on_drop(true)
         .stdin(Stdio::null())

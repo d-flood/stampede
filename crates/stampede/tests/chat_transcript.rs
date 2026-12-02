@@ -632,7 +632,7 @@ async fn a_forked_skill_is_an_explorable_subagent_live_and_after_restart() {
     assert!(!view.items.iter().any(|item| item["kind"] == "tools"), "{:?}", view.items);
     let index = view.items.iter().position(|item| item["kind"] == "subagent").unwrap();
     control(&mut socket, json!({ "type": "chat.expand", "chatId": chat_id, "index": index })).await;
-    view.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none()).await;
+    view.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none() && view.items[index]["items"][0].is_object()).await;
     assert_eq!(view.items[index]["items"][0]["command"], "echo one");
     fs::remove_file(directory.path().join("forked")).unwrap();
     view.follow(&mut socket, &chat_id, |view| view.statuses.last().is_some_and(|status| status == "done")).await;
@@ -653,7 +653,7 @@ async fn a_forked_skill_is_an_explorable_subagent_live_and_after_restart() {
     let (mut socket, mut restored) = reattach(&server, &chat_id, before.len()).await;
     assert_eq!(restored.items.len(), before.len());
     control(&mut socket, json!({ "type": "chat.expand", "chatId": chat_id, "index": index })).await;
-    restored.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none()).await;
+    restored.follow(&mut socket, &chat_id, |view| view.items[index].get("elided").is_none() && view.items[index]["items"][0].is_object()).await;
     finished(&restored.items[index]);
     assert_eq!(restored.items[index]["startedAt"], 1793887202000u64);
     assert_eq!(restored.items[index]["totals"]["durationMs"], 10000);

@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, ffi::OsString, fs, path::Path, time::Duration};
+use std::{ffi::OsString, fs, path::Path, time::Duration};
 
 use common::{Server, close_chat, control, next, next_control};
 use serde_json::{Value, json};
@@ -441,6 +441,7 @@ fn clear_fixture(agent: &str, directory: &Path) -> String {
 }
 
 async fn launch_fixture(agent: &str, env: Vec<(&'static str, OsString)>, fixture: &str) -> (Server, Socket, String, View) {
+    let fixture = fixture.replace('\\', "/");
     let config = format!(
         r#"
 [[rig]]
@@ -450,9 +451,7 @@ command = "{agent}"
 env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let mut env = env;
-    env.push(("PATH", path.into()));
+
     let server = Server::with_env("chat-commands", &config, env).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;

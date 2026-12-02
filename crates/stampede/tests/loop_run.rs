@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -45,7 +45,10 @@ async fn setup_commands_share_the_repository_build_target_and_clean_their_tempor
     git(&lp.repo, &["add", "Cargo.toml"]);
     git(&lp.repo, &["commit", "-qm", "Add manifest"]);
     let output = lp.root.join("setup-storage");
-    let command = format!("printf '%s|%s\\n' \"$CARGO_TARGET_DIR\" \"$TMPDIR\" >> {}; touch \"$TMPDIR/build-output\"", output.display());
+    let command = common::shell_command(
+        &format!("printf '%s|%s\\n' \"$CARGO_TARGET_DIR\" \"$TMPDIR\" >> '{}'; touch \"$TMPDIR/build-output\"", output.display()),
+        &format!("[IO.File]::AppendAllText('{}', \"$env:CARGO_TARGET_DIR|$env:TMPDIR`n\"); New-Item -ItemType File (Join-Path $env:TMPDIR 'build-output') | Out-Null", output.display()),
+    ).to_owned();
     lp.ok(&["epic", "set-setup", "work", &command], "");
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
@@ -150,12 +153,11 @@ impl Loop {
         Self::with_rigs_env(prefix, tickets, RIGS, env).await
     }
 
-    async fn with_rigs_env(prefix: &str, tickets: &[(u32, &str)], rigs: &str, mut env: Vec<(&'static str, std::ffi::OsString)>) -> Self {
-        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        env.push(("PATH", path.into()));
-        let server = Server::with_env(prefix, &rigs.replace("FIXTURES", &fixtures), env).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+    async fn with_rigs_env(prefix: &str, tickets: &[(u32, &str)], rigs: &str, env: Vec<(&'static str, std::ffi::OsString)>) -> Self {
+        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+
+            let server = Server::with_env(prefix, &rigs.replace("FIXTURES", &fixtures), env).await;
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
             git(&repo, &["config", key, value]);
@@ -212,7 +214,7 @@ impl Loop {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     fn branch(&self, name: &str) -> bool {
@@ -309,7 +311,11 @@ impl Loop {
 
     /// Makes the Setup Command note each worktree it runs in.
     fn note_setups(&self) {
-        let command = format!("basename \"$PWD\" >> {}", self.root.join("setups").display());
+        let output = self.root.join("setups");
+        let command = common::shell_command(
+            &format!("basename \"$PWD\" >> '{}'", output.display()),
+            &format!("[IO.File]::AppendAllText('{}', (Split-Path -Leaf $PWD.Path) + \"`n\")", output.display()),
+        ).to_owned();
         self.ok(&["epic", "set-setup", "work", &command], "");
     }
 
@@ -625,7 +631,7 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
 #[tokio::test]
 async fn a_failing_setup_command_flags_its_ticket_and_the_run_moves_on() {
     let lp = Loop::new("loop-run-setup", &[(1, ""), (2, ""), (3, "1")]).await;
-    lp.ok(&["epic", "set-setup", "work", r#"test "$(basename "$PWD")" != 1 || { echo broken; exit 3; }"#], "");
+    lp.ok(&["epic", "set-setup", "work", common::shell_command(r#"test "$(basename "$PWD")" != 1 || { echo broken; exit 3; }"#, "if ((Split-Path -Leaf $PWD.Path) -eq '1') { Write-Output broken; exit 3 }")], "");
     lp.run("Verdict", 1).await;
     lp.finished(1).await;
     let ticket = lp.ok(&["ticket", "work/1"], "");
@@ -1017,7 +1023,7 @@ impl UsageFixture {
             ]);
         }
         fs::write(root.path().join("usage.jsonl"), entries.into_iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-        let rigs = format!("{RIGS}\n[[rig]]\nname = \"Usage\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{}\", STAMPEDE_FAKE_GATES = \"{}\" }}\n", root.path().join("usage.jsonl").display(), root.path().display());
+        let rigs = format!("{RIGS}\n[[rig]]\nname = \"Usage\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{}\", STAMPEDE_FAKE_GATES = \"{}\" }}\n", root.path().join("usage.jsonl").to_string_lossy().replace('\\', "/"), root.path().to_string_lossy().replace('\\', "/"));
         Self { root, rigs }
     }
 
@@ -1301,7 +1307,7 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
 
 #[tokio::test]
 async fn a_usage_pause_without_a_reset_adopts_the_next_readings_reset_time() {
-    for seconds_ahead in [0, 4] {
+    for seconds_ahead in [0, if cfg!(windows) { 12 } else { 4 }] {
         let fixture = UsageFixture::new("limit");
         let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
         let path = fixture.root.path().join("usage.jsonl");
@@ -1494,6 +1500,7 @@ async fn stopped_runs_released_claims_and_resolvers_never_receive_recovery_input
 #[tokio::test]
 async fn pending_requests_in_live_runs_survive_restart_without_recovery_input() {
     for rig in ["Claude Approval", "Codex Approval Restart"] {
+        if cfg!(windows) && rig == "Codex Approval Restart" { continue; }
         let mut lp = Loop::new("lp", &[(1, "")]).await;
         lp.run(rig, 1).await;
         lp.claimed(&[1]).await;

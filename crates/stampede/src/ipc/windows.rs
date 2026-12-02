@@ -21,6 +21,10 @@ use windows_sys::Win32::{
 
 fn name(path: &Path) -> io::Result<String> {
     let path = std::path::absolute(path)?;
+    let path = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(file)) => crate::paths::canonicalize(parent).map(|parent| parent.join(file)).unwrap_or(path),
+        _ => path,
+    };
     let path = path.to_string_lossy();
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let hash: String = Sha256::digest(path.replace('/', "\\").to_lowercase()).iter().map(|byte| format!("{byte:02x}")).collect();

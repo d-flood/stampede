@@ -101,7 +101,7 @@ enum Command {
     Run(Builtin),
     Close,
     Delegated(Item),
-    Shell(String),
+    Shell(String, Option<Vec<String>>),
     Checkpoint(usize, oneshot::Sender<Option<String>>),
 }
 
@@ -134,8 +134,8 @@ impl Driver for Claude {
         let _ = self.commands.send(Command::Close);
     }
 
-    fn shell(&self, command: &str) {
-        let _ = self.commands.send(Command::Shell(command.to_owned()));
+    fn shell(&self, command: &str, setting: Option<Vec<String>>) {
+        let _ = self.commands.send(Command::Shell(command.to_owned(), setting));
     }
 
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) {
@@ -359,7 +359,7 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                             break;
                         }
                     }
-                    Some(Command::Shell(command)) => transcript.run_shell(command, &progress),
+                    Some(Command::Shell(command, setting)) => transcript.run_shell(command, setting.as_deref(), &progress),
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
                     Some(Command::Retry) => {
@@ -2015,12 +2015,12 @@ impl Transcript {
         }
     }
 
-    fn run_shell(&mut self, command: String, progress: &UnboundedSender<shell::Progress>) {
+    fn run_shell(&mut self, command: String, setting: Option<&[String]>, progress: &UnboundedSender<shell::Progress>) {
         let started_at = super::now();
         let item = Item::Shell { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), pending: false, started_at: Some(started_at) };
         let index = self.push(item.clone());
         let env = self.location.as_ref().map(|location| location.env.clone()).unwrap_or_default();
-        match shell::spawn(index, &command, &self.cwd, &env, progress.clone()) {
+        match shell::spawn(index, &command, setting, &self.cwd, &env, progress.clone()) {
             Ok(stop) => {
                 self.running.insert(index, Running { item, stdout: shell::Capture::default(), stderr: shell::Capture::default(), stop: Some(stop) });
             }
@@ -3423,9 +3423,11 @@ mod subagent_tests {
     #[tokio::test]
     async fn shell_output_waits_for_the_next_prompt_and_returns_from_history() {
         let (events, mut received) = mpsc::unbounded_channel();
-        let mut transcript = Transcript::new(events, Path::new("/"));
+        let cwd = tempfile::tempdir().unwrap();
+        let mut transcript = Transcript::new(events, cwd.path());
         let (progress, mut progressed) = mpsc::unbounded_channel();
-        transcript.run_shell("printf out; printf '<err>' >&2; exit 3".to_owned(), &progress);
+        let script = if cfg!(windows) { "[Console]::Write('out'); [Console]::Error.Write('<err>'); exit 3" } else { "printf out; printf '<err>' >&2; exit 3" };
+        transcript.run_shell(script.to_owned(), None, &progress);
         while !transcript.running.is_empty() {
             transcript.shell_progress(progressed.recv().await.unwrap());
         }
@@ -3452,7 +3454,7 @@ mod subagent_tests {
             if let Event::Item(index, item) = event { items.insert(index, item); }
         }
         assert_eq!(items.len(), 3);
-        assert!(matches!(&items[&0], Item::Shell { command, status: CommandStatus::Failed, output, .. } if command.starts_with("printf out") && output.ends_with("<err>")));
+        assert!(matches!(&items[&0], Item::Shell { command, status: CommandStatus::Failed, output, .. } if command == script && output.ends_with("<err>")));
         assert!(matches!(&items[&1], Item::User { text, .. } if text == "Why?"));
         assert!(matches!(&items[&2], Item::Shell { command, status: CommandStatus::Ok, output, .. } if command == "ls" && output == "a > b"));
     }

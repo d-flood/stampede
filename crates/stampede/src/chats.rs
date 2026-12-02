@@ -701,7 +701,7 @@ pub trait Driver: Send + Sync {
     fn run(&self, builtin: Builtin);
     fn close(&self);
     fn delegated(&self, item: Item);
-    fn shell(&self, command: &str);
+    fn shell(&self, command: &str, setting: Option<Vec<String>>);
     /// Answers with the Agent's own id for the user message at `index`, before which a fork ends.
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>);
 }
@@ -1080,7 +1080,7 @@ impl Driver for Inert {
     fn run(&self, _: Builtin) {}
     fn close(&self) {}
     fn delegated(&self, _: Item) {}
-    fn shell(&self, _: &str) {}
+    fn shell(&self, _: &str, _: Option<Vec<String>>) {}
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
 }
 
@@ -1885,7 +1885,7 @@ impl Chats {
                         self.save(&entry, chat);
                         if advance {
                             transcript.reported = Status::Working;
-                            entry.driver().send(&templates::TICKETS.opening(&self.data_dir), &[]);
+                            entry.driver().send(&templates::TICKETS.setup_opening(&self.data_dir, self.config.borrow().shell.as_deref()), &[]);
                             continue;
                         }
                         chat = entry.chat.lock().unwrap();
@@ -2266,7 +2266,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) { entry.driver().shell(command.trim()); }
+        if let Some(entry) = self.get(id) { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.

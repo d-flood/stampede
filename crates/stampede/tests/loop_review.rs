@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -60,7 +60,7 @@ struct Loop {
 impl Loop {
     async fn new(prefix: &str) -> Self {
         let gates = tempfile::tempdir().unwrap();
-        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
+        let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
         let done_fixture = gates.path().join("done.jsonl");
         let mut gated = String::new();
         for line in fs::read_to_string(format!("{fixtures}/claude-code/simple-turn.recorded.jsonl")).unwrap().lines() {
@@ -71,11 +71,11 @@ impl Loop {
             gated.push('\n');
         }
         fs::write(&done_fixture, gated).unwrap();
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let env = vec![("PATH", path.into()), ("STAMPEDE_FAKE_GATES", gates.path().into())];
-        let config = RIGS.replace("FIXTURES", &fixtures).replace("DONE_FIXTURE", done_fixture.to_str().unwrap());
+
+        let env = vec![("STAMPEDE_FAKE_GATES", gates.path().into())];
+        let config = RIGS.replace("FIXTURES", &fixtures).replace("DONE_FIXTURE", &done_fixture.to_string_lossy().replace('\\', "/"));
         let server = Server::with_env(prefix, &config, env).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
             git(&repo, &["config", key, value]);
@@ -120,7 +120,7 @@ impl Loop {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     fn log(&self) -> Vec<Value> {

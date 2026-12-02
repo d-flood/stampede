@@ -1,3 +1,2 @@
-chats::claude::subagent_tests::shell_output_waits_for_the_next_prompt_and_returns_from_history # 18
 storage::tests::scratch_survives_while_its_chat_record_exists_and_expires_afterward # 16
 storage::tests::tmpdir_is_a_short_alias_of_scratch_that_goes_with_it # 16

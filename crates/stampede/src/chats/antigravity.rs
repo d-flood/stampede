@@ -47,7 +47,7 @@ enum Action {
     Run(Builtin),
     Delegated(Item),
     Close,
-    Shell(String),
+    Shell(String, Option<Vec<String>>),
 }
 
 enum Pending {
@@ -69,7 +69,7 @@ impl Driver for Antigravity {
     fn run(&self, builtin: Builtin) { let _ = self.requests.send(Action::Run(builtin)); }
     fn delegated(&self, item: Item) { let _ = self.requests.send(Action::Delegated(item)); }
     fn close(&self) { let _ = self.requests.send(Action::Close); }
-    fn shell(&self, command: &str) { let _ = self.requests.send(Action::Shell(command.to_owned())); }
+    fn shell(&self, command: &str, setting: Option<Vec<String>>) { let _ = self.requests.send(Action::Shell(command.to_owned(), setting)); }
     fn checkpoint(&self, _index: usize, reply: oneshot::Sender<Option<String>>) { let _ = reply.send(None); }
 }
 
@@ -501,7 +501,7 @@ impl Live {
     async fn early(&mut self, action: Option<Action>, pending: &mut Vec<Pending>) -> bool {
         match action {
             Some(Action::Close) | None => return false,
-            Some(Action::Shell(command)) => self.transcript.run_shell(command, &self.progress, &self.env),
+            Some(Action::Shell(command, setting)) => self.transcript.run_shell(command, setting.as_deref(), &self.progress, &self.env),
             Some(Action::Delegated(item)) => self.transcript.delegated(item),
             Some(Action::Send(text, images)) => self.queue_send(pending, text, images),
             Some(Action::Retry) => if let Some((text, images)) = self.transcript.last_input.clone() {
@@ -632,7 +632,7 @@ impl Live {
             Action::Answer(id, answer) => self.answer(&id, answer).await,
             Action::Run(builtin) => self.run(builtin).await,
             Action::Delegated(item) => { self.transcript.delegated(item); Ok(()) }
-            Action::Shell(command) => { self.transcript.run_shell(command, &self.progress, &self.env); Ok(()) }
+            Action::Shell(command, setting) => { self.transcript.run_shell(command, setting.as_deref(), &self.progress, &self.env); Ok(()) }
             Action::Close => Ok(()),
         }
     }
@@ -1200,10 +1200,10 @@ impl Transcript {
         }
     }
 
-    fn run_shell(&mut self, command: String, progress: &UnboundedSender<shell::Progress>, env: &BTreeMap<String, String>) {
+    fn run_shell(&mut self, command: String, setting: Option<&[String]>, progress: &UnboundedSender<shell::Progress>, env: &BTreeMap<String, String>) {
         let item = Item::Shell { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), pending: false, started_at: Some(super::now()) };
         let index = self.push(item.clone());
-        match shell::spawn(index, &command, &self.cwd, env, progress.clone()) {
+        match shell::spawn(index, &command, setting, &self.cwd, env, progress.clone()) {
             Ok(stop) => { self.running.insert(index, Running { item, stdout: shell::Capture::default(), stderr: shell::Capture::default(), stop: Some(stop) }); }
             Err(error) => {
                 self.items[index] = Item::Shell { elided: false, command, status: CommandStatus::Failed, output: error.to_string(), pending: false, started_at: None };
