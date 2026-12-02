@@ -33,6 +33,7 @@ struct View {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
     let gates = tempfile::tempdir().unwrap();
     let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());

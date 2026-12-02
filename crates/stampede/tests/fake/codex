@@ -16,6 +16,7 @@ stdout = sys.stdout.buffer
 HERE = '/tmp/stampede-chat'
 INTERACTIVE = ['cli', 'vscode']
 buffered = b''
+stdio = sys.argv[1:] == ['app-server', '--stdio']
 
 
 def fail(reason):
@@ -119,6 +120,20 @@ def waiting():
             buffered += stdin.read(65536)
         if not buffered:
             return False
+        if stdio:
+            payload, newline, rest = buffered.partition(b'\n')
+            if not newline:
+                return False
+            message = json.loads(payload)
+            if message.get('method') not in ('model/list', 'skills/list') + HISTORY:
+                return True
+            buffered = rest
+            log(message, payload)
+            if message['method'] in HISTORY:
+                history(message)
+            else:
+                answer(message)
+            continue
         if len(buffered) < 2:
             return False
         opcode, size = buffered[0] & 0x0F, buffered[1] & 0x7F
@@ -166,6 +181,13 @@ def handshake():
 
 
 def receive():
+    if stdio:
+        line = readline()
+        if not line:
+            return None
+        message = json.loads(line)
+        log(message, line.rstrip())
+        return message
     while len(header := take(2)) == 2:
         opcode, length = header[0] & 0x0F, header[1] & 0x7F
         if length > 125:
@@ -292,6 +314,10 @@ def history(message):
 
 def send(message):
     payload = json.dumps(message, ensure_ascii=False).replace(HERE, json.dumps(os.getcwd(), ensure_ascii=False)[1:-1]).encode()
+    if stdio:
+        stdout.write(payload + b"\n")
+        stdout.flush()
+        return
     length = len(payload)
     if length < 126:
         header = bytes([0x81, length])
@@ -333,7 +359,8 @@ def check(message, recorded):
 def proxy():
     if not daemon().is_dir():
         fail('no daemon is running')
-    handshake()
+    if not stdio:
+        handshake()
     entries = [json.loads(line) for line in fixture().read_text().splitlines()]
     ids = {}
     index = 0
@@ -367,7 +394,8 @@ def proxy():
             time.sleep(entry['sleep'])
         elif 'daemon' in entry:
             # Like the real proxy, which notices that its daemon has gone only once it relays something.
-            stdin.read(1)
+            if not stdio:
+                stdin.read(1)
             sys.exit(1)
         else:
             message = entry['stdout']
@@ -393,6 +421,9 @@ def proxy():
 args = sys.argv[1:]
 if args == ['app-server', 'daemon', 'start']:
     daemon().mkdir(parents=True, exist_ok=True)
+elif args == ['app-server', '--stdio']:
+    daemon().mkdir(parents=True, exist_ok=True)
+    proxy()
 elif args == ['app-server', 'proxy']:
     proxy()
 else:

@@ -372,7 +372,10 @@ impl DescendantShutdown {
         self.alive()
     }
 }
-pub(crate) fn lower_priority() {}
+pub(crate) fn lower_priority() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+}
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Holder {
     pid: u32,

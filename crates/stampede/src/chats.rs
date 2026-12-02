@@ -1153,7 +1153,7 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
-    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's daemon carry a turn
+    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's Unix daemon carry a turn
     /// across one, while Copilot's and Antigravity's processes end with the server, as do delegated Chats, which
     /// restoration closes.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
@@ -1161,7 +1161,7 @@ impl Chats {
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
         let delegating = |id: &str| chats.iter().any(|child| child.parent.as_deref() == Some(id) && active(child));
         let interrupted = |chat: &&Chat| {
-            chat.parent.is_none() && (matches!(chat.agent, Agent::Copilot | Agent::Antigravity) && active(chat) || delegating(&chat.id))
+            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
         chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
@@ -2714,6 +2714,10 @@ fn write_record(data_dir: &Path, chat: &Chat) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec(chat)?)?;
     fs::rename(tmp, path)
+}
+
+fn agent_words(command: &str) -> Vec<Vec<String>> {
+    if cfg!(windows) { vec![vec![command.to_owned()]] } else { words(command) }
 }
 
 fn words(command: &str) -> Vec<Vec<String>> {

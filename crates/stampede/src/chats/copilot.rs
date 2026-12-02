@@ -18,16 +18,18 @@ use copilot_sdk::{
 };
 use serde_json::{Value, json};
 use tokio::{
-    process::{Child, Command},
+    process::{Command},
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
 
+use crate::processes::AgentChild as Child;
+
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, ChoiceDescription, CommandStatus,
     Cache, Context, Driver, Event, Image, Item, Lapse, Notice, Outcome, Phase, Question, Request, RequestKind, NativeSession,
-    Settings, Status, Subagent, Tokens, ToolCall, ToolKind, html, relative, unified, words, HOUR,
+    Settings, Status, Subagent, Tokens, ToolCall, ToolKind, html, relative, unified, agent_words, HOUR,
 };
 use crate::{config::{Agent, AgentSettings}, usage::{Consumption, Reading, Unit, Window}};
 
@@ -92,11 +94,12 @@ struct Connection {
 impl Connection {
     async fn open(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<Self> {
         let executable = env.get("COPILOT_CLI_PATH").cloned().or_else(|| std::env::var("COPILOT_CLI_PATH").ok()).unwrap_or_else(|| "copilot".to_owned());
-        let mut child = Command::new(crate::programs::resolve(&executable, env.get("PATH").map(String::as_str)))
-            .args(["--server", "--stdio"])
+        let mut command = Command::new(crate::programs::resolve(&executable, env.get("PATH").map(String::as_str)));
+        command.args(["--server", "--stdio"])
             .current_dir(cwd).envs(env)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn()
+            .kill_on_drop(true);
+        let mut child = crate::processes::spawn_agent_async(&mut command)
             .map_err(|error| io::Error::new(error.kind(), format!("Cannot start GitHub Copilot CLI: {error}. Install Copilot CLI and run `copilot login`.")))?;
         let result = async {
             let client = Client::from_streams(ClientMode::CodingAgent, child.stdout.take().unwrap(), child.stdin.take().unwrap(), cwd.to_owned()).map_err(io::Error::other)?;
@@ -348,7 +351,7 @@ impl PermissionHandler for Handlers {
         let value = data.extra.get("permissionRequest").unwrap_or(&data.extra);
         let request = match data.kind {
             Some(PermissionRequestKind::Shell) => RequestKind::Command {
-                id, words: words(value["fullCommandText"].as_str().unwrap_or("Shell command")), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: false,
+                id, words: agent_words(value["fullCommandText"].as_str().unwrap_or("Shell command")), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
             },
             Some(PermissionRequestKind::Write) => RequestKind::Edit {
                 id, path: value["fileName"].as_str().unwrap_or_default().to_owned(), diff: value["diff"].as_str().unwrap_or_default().to_owned(),
@@ -1129,7 +1132,7 @@ impl Transcript {
         let name = data["toolName"].as_str().unwrap_or("tool");
         let args = &data["arguments"];
         let item = if let Some(command) = args["command"].as_str().filter(|_| matches!(name, "bash" | "powershell" | "shell" | "local_shell")) {
-            Item::Command { elided: false, command: command.to_owned(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell: false }
+            Item::Command { elided: false, command: command.to_owned(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell: cfg!(windows) }
         } else if data["mcpServerName"] == html::SERVER && data["mcpToolName"] == html::TOOL {
             html::item(args).unwrap_or_else(|| tool(name, args, ToolKind::Mcp))
         } else {

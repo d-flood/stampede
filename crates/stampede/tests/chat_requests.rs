@@ -30,7 +30,12 @@ async fn the_first_answer_to_a_claude_request_wins() {
 #[tokio::test]
 async fn the_first_answer_to_a_codex_request_wins() {
     let (request, _) = first_answer_wins("codex", "approval", COMPOUND, json!({ "decision": "accept" })).await;
-    assert_eq!(request["words"], json!([["mkdir", "-p", "out"], ["touch", "out/approved.txt"]]));
+    if cfg!(windows) {
+        assert_eq!(request["words"], json!([["/usr/bin/zsh -lc 'mkdir -p out && touch out/approved.txt'"]]));
+        assert_eq!(request["allowRules"], false);
+    } else {
+        assert_eq!(request["words"], json!([["mkdir", "-p", "out"], ["touch", "out/approved.txt"]]));
+    }
 }
 
 #[tokio::test]
@@ -71,6 +76,7 @@ async fn a_pending_claude_request_survives_a_server_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_pending_codex_request_is_replayed_after_a_server_restart() {
     let launched = restart("codex", "approval-restart", json!({ "decision": "accept" })).await;
     let methods: Vec<Value> = launched.received().iter().map(|message| message["method"].clone()).collect();
@@ -95,6 +101,7 @@ async fn a_pending_codex_request_is_replayed_after_a_server_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_codex_approval_replayed_before_the_resume_response_is_kept() {
     let recorded = include_str!("fixtures/chats/codex/approval-restart.recorded.jsonl");
     let mut entries: Vec<Value> = recorded.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -217,6 +224,7 @@ async fn claude_rules_preserve_each_prefix_and_scope() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn codex_rules_use_session_decisions_or_persist_each_selected_prefix() {
     for scope in ["chat", "always"] {
         let launched = Launched::new("codex", "approval").await;
@@ -361,7 +369,11 @@ async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     device.send(command).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    assert_eq!(request["words"], json!([["touch", "approved.txt"]]));
+    if cfg!(windows) && agent == "codex" {
+        assert_eq!(request["words"], json!([["/usr/bin/zsh -lc 'touch approved.txt'"]]));
+    } else {
+        assert_eq!(request["words"], json!([["touch", "approved.txt"]]));
+    }
     device.answer(&request, json!({ "allow": false, "instead": INSTEAD })).await;
     device.follow(|device| device.status == "done").await;
     assert_eq!(device.statuses, ["working", "waiting", "working", "done"]);

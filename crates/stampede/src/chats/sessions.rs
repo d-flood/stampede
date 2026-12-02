@@ -279,7 +279,7 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
         store_variable(agent).and_then(|variable| env.get(variable).map(PathBuf::from)
             .or_else(|| std::env::var_os(variable).map(PathBuf::from)))
             .unwrap_or_else(|| {
-                let home = env.get("HOME").map(PathBuf::from).unwrap_or_else(crate::home);
+                let home = env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(crate::home);
                 home.join(match agent {
                     Agent::Codex => ".codex",
                     Agent::Copilot => ".copilot",

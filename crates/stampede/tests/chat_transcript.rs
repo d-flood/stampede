@@ -236,6 +236,7 @@ async fn claude_finished_shells_stay_finished_after_a_restart() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn resumed_shells_are_checked_against_live_processes() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/codex/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();

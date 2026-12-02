@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{Server, apply, chat_turn, close_chat, control, next, next_control};
 use serde_json::{Value, json};
@@ -12,11 +12,11 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-const AGY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/agy");
+const AGY: &str = "agy";
 
 async fn start(config: &str) -> (Server, Socket, Value) {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("antigravity", config, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("antigravity", config, Vec::new()).await;
     let mut socket = device(server.port).await;
     control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
     let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
@@ -129,7 +129,7 @@ async fn antigravity_maps_updates_settings_and_permissions() {
     for allow in [true, false] {
         control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
         let request = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap()["request"].clone();
-        assert_eq!((&request["kind"], &request["words"], &request["allowRules"]), (&json!("command"), &json!([["echo", "stampede-probe"]]), &json!(false)));
+        assert_eq!((&request["kind"], &request["words"], &request["allowRules"]), (&json!("command"), &if cfg!(windows) { json!([["echo stampede-probe"]]) } else { json!([["echo", "stampede-probe"]]) }, &json!(false)));
         control(&mut socket, json!({ "type": "chat.answer", "chatId": id, "requestId": request["id"], "answer": { "allow": allow } })).await;
         done(&mut socket).await;
     }
@@ -139,7 +139,9 @@ async fn antigravity_maps_updates_settings_and_permissions() {
     let items = transcript["items"].as_array().unwrap();
     assert_eq!(items[0], json!({ "kind": "user", "text": "Run the probe", "images": 0 }));
     assert_eq!(items[1]["text"], "Run the probe first.");
-    assert_eq!(items[2], json!({ "kind": "command", "command": "echo stampede-probe", "status": "ok", "output": "Command exited with code 0.\n\nCommand output:\nstampede-probe\r\n" }));
+    let mut expected = json!({ "kind": "command", "command": "echo stampede-probe", "status": "ok", "output": "Command exited with code 0.\n\nCommand output:\nstampede-probe\r\n" });
+    if cfg!(windows) { expected["powershell"] = json!(true); }
+    assert_eq!(items[2], expected);
     assert_eq!((&items[3]["kind"], &items[3]["path"], &items[3]["added"], &items[3]["removed"]), (&json!("edit"), &json!("file.txt"), &json!(1), &json!(1)));
     assert_eq!(items[4], json!({ "kind": "tools", "calls": [{ "kind": "read", "name": "Read README.md", "detail": "README.md" }] }));
     assert_eq!(items[5], json!({ "kind": "text", "text": "done", "streaming": false, "phase": "final" }));
@@ -196,7 +198,7 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     let listed: Vec<_> = sessions.as_array().unwrap().iter().filter(|session| session["key"]["agent"] == "antigravity").collect();
     assert_eq!(listed.len(), 1, "{sessions}");
     assert_eq!((&listed[0]["key"]["sessionId"], &listed[0]["title"], &listed[0]["updatedAt"]), (&session, &json!("Shell Command Execution Test"), &updated_at));
-    assert_eq!(listed[0]["key"]["store"], json!(server.root.path().join("home/.gemini/antigravity-cli")));
+    assert_eq!(listed[0]["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home/.gemini/antigravity-cli")).unwrap()));
     assert_eq!(first, listed[0]["key"]);
     for (search_id, query) in [("agy-reply", "glad"), ("agy-turn-2", "Again")] {
         assert_eq!(search_session(&mut socket, &project, search_id, query).await, listed[0]["key"]);
@@ -273,8 +275,8 @@ async fn antigravity_explains_missing_sign_in_and_install() {
 
 #[tokio::test]
 async fn antigravity_quota_reads_each_group_window() {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("antigravity", &rig("simple-turn", ""), vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("antigravity", &rig("simple-turn", ""), Vec::new()).await;
     let reading = |window: &str, name: &str, short: &str, used: f64, resets_at: u64| json!({ "agent": "antigravity", "window": window, "group": { "name": name, "short": short }, "used": used, "resetsAt": resets_at });
     let five_hour = |name: &str, short: &str| reading("five-hour", name, short, 0.9, 1795084935000);
     let argon = reading("weekly", "Gemini 4 Argon", "argon", 0.0, 1795673400000);

@@ -32,3 +32,10 @@ chat_transcript::
 chat_attention::
 chat_canvas::
 chat_media::
+chat_codex::
+chat_copilot::
+chat_antigravity::
+chat_sessions::
+chat_meters::
+chat_rig_fields::
+chat_reboot::

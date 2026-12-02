@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{Server, apply, chat_turn, close_chat, control, leftovers, next, next_control};
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ async fn a_codex_chat_streams_a_turn_and_closing_stops_its_proxy() {
     assert_eq!(record["status"], "done");
     assert_eq!(record["rig"], "codex");
     let running = leftovers(server.root.path());
-    assert!(running.iter().any(|process| process.contains("/tests/fake/codex app-server proxy")), "{running:?}");
+    assert!(running.iter().any(|process| if cfg!(windows) { process.contains("codex.exe") && process.contains("app-server --stdio") } else { process.contains("/tests/fake/codex app-server proxy") }), "{running:?}");
 
     close_chat(&mut socket, server.root.path(), chat_id).await;
     let received = received(&server);
@@ -123,11 +123,11 @@ async fn launch(fixture: &str) -> (Server, Socket, Value) {
 name = "codex"
 agent = "codex"
 command = "codex"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat", &config, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("chat", &config, Vec::new()).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
