@@ -1307,7 +1307,7 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
 
 #[tokio::test]
 async fn a_usage_pause_without_a_reset_adopts_the_next_readings_reset_time() {
-    for seconds_ahead in [0, 4] {
+    for seconds_ahead in [0, if cfg!(windows) { 12 } else { 4 }] {
         let fixture = UsageFixture::new("limit");
         let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
         let path = fixture.root.path().join("usage.jsonl");

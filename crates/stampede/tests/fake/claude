@@ -59,6 +59,19 @@ def kind(message):
     return message.get('type'), request.get('subtype'), request.get('cancel_queued'), message.get('priority')
 
 
+def append_line(path, line):
+    with open(path, 'ab') as log:
+        if os.name == 'nt':
+            import msvcrt
+            log.seek(0)
+            msvcrt.locking(log.fileno(), msvcrt.LK_LOCK, 1)
+        log.write(line + b'\n')
+        log.flush()
+        if os.name == 'nt':
+            log.seek(0)
+            msvcrt.locking(log.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def readline():
     global pending
     while b'\n' not in pending:
@@ -69,8 +82,7 @@ def readline():
     line, _, pending = pending.partition(b'\n')
     received = os.environ.get('STAMPEDE_FAKE_RECEIVED')
     if received:
-        with open(received, 'ab') as log:
-            log.write(line + b'\n')
+        append_line(received, line)
     return line
 
 
@@ -92,8 +104,7 @@ def waiting():
 
 def log(received):
     config().mkdir(parents=True, exist_ok=True)
-    with open(config() / 'fake-received.jsonl', 'a') as file:
-        file.write(received.decode() + "\n")
+    append_line(config() / 'fake-received.jsonl', received)
 
 
 def read(expected):
@@ -230,7 +241,7 @@ for entry in entries[start:]:
             fail(f'{expected} is missing from {args}')
     elif 'file' in entry:
         path = Path.cwd() / entry['file']['path']
-        path.write_text(entry['file']['text'])
+        path.write_bytes(entry['file']['text'].encode())
     elif 'session' in entry:
         record(entry['session'])
     elif 'epic' in entry:

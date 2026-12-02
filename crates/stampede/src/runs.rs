@@ -420,7 +420,10 @@ impl Runs {
         let over = |done: bool, chat: &Option<String>| if done { idle(chat) } else { review.ended };
         for reviewer in review.reviewers.iter().filter(|reviewer| over(reviewer.done(), &reviewer.chat)) {
             if let Some(chat) = &reviewer.chat {
+                #[cfg(unix)]
                 self.chats.end(chat);
+                #[cfg(windows)]
+                if self.chats.stop(chat).await.is_err() { self.chats.end(chat); }
             }
             if let (Some(worktree), Some(integration)) = (&reviewer.worktree, &epic.integration)
                 && worktree.exists()
@@ -1228,6 +1231,10 @@ impl Runs {
         let name = worktree.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
         let (path, branch) = (worktree.to_string_lossy(), ticket_branch(slug, &name));
         let kept = |reason: String| Event::WorktreeKept { ticket: number, reason };
+        #[cfg(windows)]
+        if let Some(claim) = &ticket.claim {
+            let _ = self.chats.stop(&claim.chat).await;
+        }
         let event = match submodules::status(worktree).await {
             Err(_) if !worktree.exists() => {
                 git::run_alone(integration, &["worktree", "prune"]).await?;
