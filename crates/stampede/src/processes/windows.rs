@@ -1,12 +1,12 @@
-use std::{fmt::Display, fs, io, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, process::{Command, Output}, ops::{Deref, DerefMut}, os::windows::process::CommandExt, ptr, time::{Duration, Instant}};
+use std::{fmt::Display, fs, io, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}}, path::{Path, PathBuf}, process::{Command, Output}, ops::{Deref, DerefMut}, os::windows::process::CommandExt, ptr, sync::{OnceLock, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use windows_sys::Win32::{
     Foundation::{ERROR_ACCESS_DENIED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT, HANDLE},
     System::{
         Environment::GetCommandLineW,
-        Console::{CTRL_C_EVENT, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler},
+        Console::{CTRL_C_EVENT, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler},
         Diagnostics::ToolHelp::*,
         JobObjects::*,
-        SystemServices::JOB_OBJECT_ASSIGN_PROCESS,
+        SystemServices::{JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_TERMINATE},
         Threading::{CREATE_SUSPENDED, CREATE_NO_WINDOW, GetCurrentProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject},
     },
 };
@@ -253,6 +253,10 @@ impl Job {
     }
 }
 
+// Reopen the job by name: a held handle would keep it, and its kill-on-close, alive past the holder.
+static SHELL_JOB: OnceLock<Vec<u16>> = OnceLock::new();
+static SHELL_ATTACHED: AtomicBool = AtomicBool::new(false);
+
 // The launcher joins the job before starting the shell; portable-pty cannot spawn suspended.
 pub fn terminal_shell(name: &str, args: &[String]) -> io::Result<i32> {
     unsafe {
@@ -261,13 +265,36 @@ pub fn terminal_shell(name: &str, args: &[String]) -> io::Result<i32> {
         let job = Job(OwnedHandle::from_raw_handle(handle));
         job.assign(GetCurrentProcess())?;
         drop(job);
-        unsafe extern "system" fn ignore_interrupt(event: u32) -> i32 {
-            matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) as i32
-        }
-        SetConsoleCtrlHandler(Some(ignore_interrupt), 1);
+        let _ = SHELL_JOB.set(wide(name));
+        SetConsoleCtrlHandler(Some(shell_control), 1);
     }
-    let status = Command::new(&args[0]).args(&args[1..]).status()?;
+    let mut child = Command::new(&args[0]).args(&args[1..]).spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !attached(child.id()) && child.try_wait()?.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    SHELL_ATTACHED.store(true, Ordering::Relaxed);
+    let status = child.wait()?;
     Ok(status.code().unwrap_or(1))
+}
+
+unsafe extern "system" fn shell_control(event: u32) -> i32 {
+    if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) { return 1; }
+    // A shell that has not attached yet misses the console's close and would outlive its Terminal.
+    if !SHELL_ATTACHED.load(Ordering::Relaxed) && let Some(name) = SHELL_JOB.get() {
+        let job = unsafe { OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
+        if !job.is_null() { Job(unsafe { OwnedHandle::from_raw_handle(job) }).terminate(); }
+    }
+    0
+}
+
+fn attached(pid: u32) -> bool {
+    let mut list = [0u32; 64];
+    let count = unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) } as usize;
+    match list.get(..count) {
+        Some([]) | None => true,
+        Some(list) => list.contains(&pid),
+    }
 }
 
 pub(crate) enum Group { Independent, WithoutTerminal }

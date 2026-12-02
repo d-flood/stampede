@@ -14,6 +14,8 @@ export default defineConfig({
 	testDir: 'e2e',
 	fullyParallel: !performance,
 	workers: performance ? 1 : 3,
+	// The parallel browsers saturate Windows runners, stalling process launches for seconds.
+	expect: { timeout: process.platform === 'win32' ? 10_000 : 5_000 },
 	reporter: [['dot'], ['json', { outputFile: performance ? '../target/check/e2e-perf-results.json' : '../target/check/e2e-results.json' }]],
 	use: { launchOptions: browserLaunchOptions, reducedMotion: 'reduce' },
 	projects: performance ? [
