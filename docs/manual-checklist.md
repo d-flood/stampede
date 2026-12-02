@@ -179,7 +179,7 @@ The override points the installer at the downloaded folder through loopback HTTP
 - [ ] Apply an Update with a Terminal running. Its command survives, and the new Release serves. Record Defender, SmartScreen and Smart App Control behaviour. **Check with the second Windows Release**: a candidate is not signed with the Release key, and the first Windows Release has no earlier Windows Release to Update from.
 - [ ] Run a WSL2 Host and a native Windows Host side by side. Both have distinct Host names, different ports, and open their own Projects.
 - [ ] Open the Windows Host's tailnet URL from a phone over Tailscale while the PC is locked.
-- [ ] Run `stampede uninstall --purge`. No login task, running Stampede processes, installed program, data, configuration, CLI PATH entry or Stampede Tailscale Serve route remains.
+- [ ] Run `stampede uninstall --purge`. No login task, running Stampede processes, installed program, data, configuration, CLI command or Stampede Tailscale Serve route remains. Remove the now-unused Stampede bin directory from the user PATH if present.
 
 ### Release procedure
 

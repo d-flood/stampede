@@ -592,7 +592,6 @@ fn pr_review(root: &Path, chat: &str, calls: &[Value]) -> Vec<(String, bool)> {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "Windows Agent startup (Ticket 16)")]
 async fn a_chats_pr_review_tool_suggests_drafts_that_hold_the_send_until_accepted() {
     let config = "[[rig]]\nname = \"opus\"\nagent = \"claude-code\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"simple-turn\" }\n";
     let server = Server::with_config("pr-reviews-tool", config).await;

@@ -342,7 +342,8 @@ async fn a_failing_setup_command_leaves_the_ticket_untaken_with_a_note() {
     assert_eq!(error, "The Setup Command failed for work/1; its Note has the end of the output");
     let failed = lp.ticket_until(1, |ticket| ticket.get("attention").is_some()).await;
     let note = failed["notes"][0]["text"].as_str().unwrap();
-    assert!(note.contains("failed in the Epic's new Integration Worktree (exit status: 4)") && note.contains("cutting"), "{note}");
+    let exit = common::shell_command("exit status", "exit code");
+    assert!(note.contains(&format!("failed in the Epic's new Integration Worktree ({exit}: 4)")) && note.contains("cutting"), "{note}");
     assert!(!lp.worktree("integration").exists());
     assert!(!has_branch(&lp.repo, "stampede/work/epic"));
     assert!(!lp.kinds().contains(&"branch.cut".to_owned()));
@@ -357,7 +358,7 @@ async fn a_failing_setup_command_leaves_the_ticket_untaken_with_a_note() {
     assert_eq!(failed["notes"][1]["author"], "stampede");
     let note = failed["notes"][1]["text"].as_str().unwrap();
     assert!(note.starts_with(&format!("The Setup Command `{setup}`")), "{note}");
-    assert!(note.contains("failed in this Ticket's new worktree (exit status: 3)"), "{note}");
+    assert!(note.contains(&format!("failed in this Ticket's new worktree ({exit}: 3)")), "{note}");
     assert!(note.ends_with("```text\nfirst\nbroken\n```"), "{note}");
     assert!(failed.get("claim").is_none() && failed.get("worktree").is_none());
     assert!(lp.worktree("integration").exists());

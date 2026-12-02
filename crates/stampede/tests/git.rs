@@ -534,7 +534,6 @@ async fn changes_stash_and_come_back() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "Windows Agent startup (Ticket 16)")]
 async fn the_commit_rig_drafts_a_message_from_the_staged_diff() {
     let received = tempfile::tempdir().unwrap();
     let log = received.path().join("received.jsonl");

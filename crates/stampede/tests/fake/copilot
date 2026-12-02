@@ -16,6 +16,21 @@ effort = 'medium'
 waiting = None
 
 
+def log_request(request):
+    path = state / 'received.jsonl'
+    line = (json.dumps(request) + '\n').encode()
+    if os.name == 'nt':
+        import msvcrt
+        with (state / 'received.lock').open('ab') as lock:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            with path.open('ab') as log:
+                log.write(line)
+    else:
+        with path.open('ab') as log:
+            log.write(line)
+
+
 def observation(amount=1234.5):
     value = {'provider': {'id': 'copilot', 'label': 'GitHub Copilot', 'kind': 'copilot'}, 'quotaId': 'premium_interactions', 'unit': 'ai_credits', 'accessState': 'allowed', 'capacityState': 'unlimited', 'observationKind': 'account_snapshot'}
     if fixture not in ['usage-missing', 'cost-unavailable', 'usage-partial']:
@@ -66,8 +81,7 @@ while True:
         key, value = line.decode().strip().split(':', 1)
         headers[key.lower()] = value.strip()
     request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
-    with (state / 'received.jsonl').open('a') as log:
-        log.write(json.dumps(request) + '\n')
+    log_request(request)
     method = request.get('method', '')
     params = request.get('params', {})
     if method == 'connect':
