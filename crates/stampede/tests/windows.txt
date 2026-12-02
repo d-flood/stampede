@@ -21,3 +21,14 @@ terminal_close::
 terminal_title::
 terminal_unmanaged::
 update::
+chat_claude::
+chat_claude_restart::
+chat_requests::
+chat_questions::
+chat_html::
+chat_delegation::
+chat_input::
+chat_transcript::
+chat_attention::
+chat_canvas::
+chat_media::

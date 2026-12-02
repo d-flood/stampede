@@ -141,7 +141,6 @@ async fn commands_are_visible_before_their_results_arrive() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn claude_shells_survive_reattachment_but_stop_when_the_holder_is_lost() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/claude-code/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -706,7 +705,7 @@ async fn subagents(agent: &str) {
     assert_eq!(child["status"], "done");
     assert!(child["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert!(child["startedAt"].is_u64());
-    let home = server.root.path().join("home").display().to_string();
+    let home = stampede::paths::canonicalize(server.root.path()).unwrap().join("home").display().to_string();
     let finished = |child: &Value, restored: bool| {
         assert_eq!(child["origin"], "harness");
         assert_eq!(child["outcome"], "completed");
@@ -820,11 +819,10 @@ async fn launch_with_gates(agent: &str, fixture: &str, gates: Option<&std::path:
 name = "rig"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let mut environment = vec![("PATH", path.into())];
+    let mut environment = Vec::new();
     if let Some(gates) = gates {
         environment.push(("STAMPEDE_FAKE_GATES", gates.as_os_str().to_owned()));
     }

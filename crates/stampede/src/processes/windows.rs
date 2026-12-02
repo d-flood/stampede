@@ -317,15 +317,16 @@ fn resume(pid: u32) -> io::Result<()> {
     Err(io::Error::other("suspended process has no thread"))
 }
 
-pub(crate) fn spawn_grouped(command: &mut Command, mode: Group) -> io::Result<Grouped<std::process::Child>> {
+// A detached holder has no console to share, so the Agent gets a windowless one of its own.
+pub(crate) fn spawn_agent(command: &mut Command) -> io::Result<(std::process::Child, DescendantShutdown)> {
     let job = Job::new(None)?;
-    group(command, mode);
+    group(command, Group::WithoutTerminal);
     let mut child = command.spawn()?;
     if let Err(error) = job.assign(child.as_raw_handle()).and_then(|_| resume(child.id())) {
         let _ = child.kill();
         return Err(error);
     }
-    Ok(Grouped { child, job })
+    Ok((child, DescendantShutdown::with_job(job)))
 }
 
 pub(crate) fn spawn_grouped_async(command: &mut tokio::process::Command, mode: Group) -> io::Result<Grouped<tokio::process::Child>> {

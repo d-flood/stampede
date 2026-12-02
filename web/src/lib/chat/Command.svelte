@@ -21,15 +21,15 @@
 <div class="entry {item.status}" class:full>
 	{#if full}
 		<div class="heading"><span>Command</span>{@render outcome()}</div>
-		<CommandCode code={item.command} />
+		<CommandCode code={item.command} powershell={item.powershell} />
 	{/if}
 	{#if !full || output || item.elided}
 		<details class={item.status} bind:open ontoggle={(event) => event.currentTarget.open && item.elided && onexpand?.()}>
 			<summary>
-				<span class="command">{#if full}Output{:else if open}Command{:else}$ <Code code={item.command} path="command.sh" />{/if}</span>
+				<span class="command">{#if full}Output{:else if open}Command{:else}$ <Code code={item.command} path={item.powershell ? 'command.ps1' : 'command.sh'} />{/if}</span>
 				{#if !full}{@render outcome()}{/if}
 			</summary>
-			{#if open && !full}<CommandCode code={item.command} />{/if}
+			{#if open && !full}<CommandCode code={item.command} powershell={item.powershell} />{/if}
 			{#if output}<pre class="output">{output}</pre>{/if}
 		</details>
 	{/if}

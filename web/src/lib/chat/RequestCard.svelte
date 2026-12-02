@@ -52,19 +52,21 @@
 		</div>
 	{:else}
 		{#if request.kind === 'command'}
-			<CommandCode code={request.words.map((words) => words.map(quote).join(' ')).join('\n')} />
+			<CommandCode code={request.powershell ? request.words.flat().join('\n') : request.words.map((words) => words.map(quote).join(' ')).join('\n')} powershell={request.powershell} />
 			{#if picking}
 				<label>Rule scope <Select aria-label="Rule scope" bind:value={scope} {disabled}><option value="chat">This Chat</option><option value="always">Always</option></Select></label>
-				{#if scope === 'always' && !request.sessionPrefixes && request.words.length > 1}<div class="progress">Additional compound rules take effect after Codex restarts.</div>{/if}
-				{#if scope === 'chat' && !request.sessionPrefixes}<div class="progress">This Chat allows the exact command. Prefix rules require Always.</div>{/if}
-				{#each request.words as words, index}
-					<div class="words" aria-label="Command part {index + 1}">
-						{#each words as word, at}
-							<button class="word" aria-pressed={at < stop(index, words.length)} disabled={disabled || (scope === 'chat' && !request.sessionPrefixes)} onclick={() => (stops[index] = at + 1)}>{word}</button>
-						{/each}
-					</div>
-					<output>{words.slice(0, stop(index, words.length)).map(quote).join(' ')}{stop(index, words.length) < words.length ? ' *' : ''}</output>
-				{/each}
+				{#if !request.powershell}
+					{#if scope === 'always' && !request.sessionPrefixes && request.words.length > 1}<div class="progress">Additional compound rules take effect after Codex restarts.</div>{/if}
+					{#if scope === 'chat' && !request.sessionPrefixes}<div class="progress">This Chat allows the exact command. Prefix rules require Always.</div>{/if}
+					{#each request.words as words, index}
+						<div class="words" aria-label="Command part {index + 1}">
+							{#each words as word, at}
+								<button class="word" aria-pressed={at < stop(index, words.length)} disabled={disabled || (scope === 'chat' && !request.sessionPrefixes)} onclick={() => (stops[index] = at + 1)}>{word}</button>
+							{/each}
+						</div>
+						<output>{words.slice(0, stop(index, words.length)).map(quote).join(' ')}{stop(index, words.length) < words.length ? ' *' : ''}</output>
+					{/each}
+				{/if}
 			{/if}
 		{:else if request.kind === 'edit'}
 			<div class="path">{request.path}</div>

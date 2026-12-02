@@ -64,9 +64,9 @@ fn group(command: &mut Command, group: Group) {
     }
 }
 
-pub(crate) fn spawn_grouped(command: &mut Command, mode: Group) -> io::Result<std::process::Child> {
-    group(command, mode);
-    command.spawn()
+pub(crate) fn spawn_agent(command: &mut Command) -> io::Result<(std::process::Child, DescendantShutdown)> {
+    group(command, Group::Independent);
+    Ok((command.spawn()?, DescendantShutdown::default()))
 }
 
 pub(crate) fn spawn_grouped_async(command: &mut tokio::process::Command, mode: Group) -> io::Result<tokio::process::Child> {

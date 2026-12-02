@@ -29,7 +29,7 @@
 	let shownTools = $state<Record<string, boolean>>({});
 	const segments = $derived(summarize(items));
 	const edits = $derived(chips(items));
-	const running = $derived(items.flatMap((item) => (item.kind === 'command' && activity === `Running ${item.command}` ? [item.command] : []))[0]);
+	const running = $derived(items.flatMap((item) => (item.kind === 'command' && activity === `Running ${item.command}` ? [item] : []))[0]);
 	const current = $derived(items.at(-1));
 	// Codex starts a command before its approval review lands, so the verdict can trail the running command.
 	const latest = $derived(items.findLast((item) => item.kind !== 'tools' || item.calls.some((call) => call.kind !== 'approval')));
@@ -65,11 +65,11 @@
 <div class="calls">
 	<div class="head">
 		<button class="summary" aria-expanded={expanded} onclick={toggle}>
-			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if activity && !command && !tool}<span class="live" title={activity}>{#if running}{' · Running '}<code><Code code={brief(running, host()).slice(0, ROW_CHARACTERS)} path="command.sh" /></code>{:else}{` · ${brief(activity, host())}`}{/if}</span>{/if}</span>
+			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if activity && !command && !tool}<span class="live" title={activity}>{#if running}{' · Running '}<code><Code code={brief(running.command, host()).slice(0, ROW_CHARACTERS)} path={running.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${brief(activity, host())}`}{/if}</span>{/if}</span>
 		</button>
 		{#if activity && (command || tool)}
 			<button class="live" aria-expanded={watching} title={activity} onclick={() => (watching = !watching)}>
-				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, host()).slice(0, ROW_CHARACTERS)} path="command.sh" /></code>{:else}{` · ${command ? 'Running' : brief(activity, host())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
+				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, host()).slice(0, ROW_CHARACTERS)} path={command.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${command ? 'Running' : brief(activity, host())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
 			</button>
 		{/if}
 	</div>

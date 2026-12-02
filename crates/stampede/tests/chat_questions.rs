@@ -184,9 +184,8 @@ async fn a_restart_during_questions_tells_the_agent_the_user_never_answered() {
 
 async fn launch(agent: &str) -> (Server, Socket, Value, Value) {
     let fixture = format!("{}/tests/fixtures/chats/{agent}/rich-questions.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-    let config = format!("[[rig]]\nname = \"test\"\nagent = \"{agent}\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{fixture}\" }}\n");
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-questions", &config, vec![("PATH", path.into())]).await;
+    let config = format!("[[rig]]\nname = \"test\"\nagent = \"{agent}\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
+    let server = Server::with_config("chat-questions", &config).await;
     fs::copy(format!("{}/../../web/static/icons/icon-512.png", env!("CARGO_MANIFEST_DIR")), server.root.path().join("home/preview.png")).unwrap();
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;

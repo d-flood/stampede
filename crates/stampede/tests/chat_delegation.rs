@@ -185,10 +185,7 @@ async fn catalog(server: &Server, chat: &Value) -> Value {
 
 #[tokio::test]
 async fn starter_rigs_are_editable_discoverable_and_delegatable_and_survive_restart() {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let mut server = Server::with_env("starter-rigs", "", vec![
-        ("PATH", path.into()), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()),
-    ]).await;
+    let mut server = Server::with_env("starter-rigs", "", vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{}/api/rigs", server.port);
     let rigs: Value = serde_json::from_slice(&client.get(&url).send().await.unwrap().bytes().await.unwrap()).unwrap();
@@ -382,17 +379,16 @@ async fn launch(agent: &str, target: &str, delegates: bool) -> (Server, Socket, 
 [[rig]]
 name = "source"
 agent = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_RECEIVED = "source-received.jsonl" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = "source-received.jsonl" }}
 [[rig]]
 name = "target"
 agent = "{target}"
 model = "{model}"
 effort = "low"
 mode = "{mode}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{}", STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_RECEIVED = "target-received.jsonl" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_RECEIVED = "target-received.jsonl" }}
 "#, source.display(), child.display());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-delegation", &config, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("chat-delegation", &config).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
     next_control(&mut socket, "hello").await;

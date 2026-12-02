@@ -19,8 +19,7 @@ const SESSION: &str = "5678b8c0-71a1-4040-8ccc-e6bcaf84f90e";
 
 #[tokio::test]
 async fn a_claude_chat_streams_a_turn_and_closing_stops_its_agent() {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat", CONFIG, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("chat", CONFIG).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -54,7 +53,7 @@ async fn a_claude_chat_streams_a_turn_and_closing_stops_its_agent() {
     assert_eq!(record["rig"], "claude");
     let running = leftovers(server.root.path());
     assert!(running.iter().any(|process| process.contains(" hold-chat ")), "{running:?}");
-    assert!(running.iter().any(|process| process.contains("/tests/fake/claude ")), "{running:?}");
+    assert!(running.iter().any(|process| process.contains(&format!("{} ", Path::new("tests/fake").join("claude").display()))), "{running:?}");
 
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 }
@@ -71,9 +70,8 @@ async fn subagent_name(kind: &str) -> Option<Value> {
     let recording = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chats/claude-code/subagents.recorded.jsonl")).unwrap();
     let fixture = directory.path().join("subagents.recorded.jsonl");
     fs::write(&fixture, recording.replace(r#""subagent_type": "Explore""#, &format!(r#""subagent_type": "{kind}""#))).unwrap();
-    let config = format!("[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{}\" }}\n", fixture.display());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat", &config, vec![("PATH", path.into())]).await;
+    let config = format!("[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}' }}\n", fixture.display());
+    let server = Server::with_config("chat", &config).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;

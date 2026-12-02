@@ -21,7 +21,7 @@ def delegate(config, arguments):
         raise RuntimeError(f'delegation failed: {result}')
     if 'incorrect value' not in result['structuredContent']['report']:
         raise RuntimeError(f'review finding was not returned: {result}')
-    Path('reviewed.txt').write_text('corrected value\n')
+    Path('reviewed.txt').write_bytes(b'corrected value\n')
     return result
 
 
