@@ -192,7 +192,7 @@ async fn checkout(common_dir: &Path) -> Result<PathBuf, String> {
     let list = git::run_alone(common_dir, &["worktree", "list", "--porcelain"]).await.map_err(|error| format!("git could not list the worktrees of {shown}: {error}"))?;
     let mut lines = list.lines();
     match (lines.next().and_then(|line| line.strip_prefix("worktree ")), lines.next()) {
-        (Some(path), next) if next != Some("bare") => Ok(PathBuf::from(path)),
+        (Some(path), next) if next != Some("bare") => Ok(crate::paths::native(PathBuf::from(path))),
         _ => Err(format!("{shown} has no checkout of its own to land into")),
     }
 }

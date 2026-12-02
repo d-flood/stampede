@@ -80,7 +80,7 @@ impl Driver for Copilot {
     fn run(&self, builtin: Builtin) { let _ = self.requests.send(Action::Run(builtin)); }
     fn delegated(&self, item: Item) { let _ = self.requests.send(Action::Delegated(item)); }
     fn close(&self) { let _ = self.requests.send(Action::Close); }
-    fn shell(&self, command: &str) { let _ = self.requests.send(Action::Shell(command.to_owned())); }
+    fn shell(&self, command: &str, _setting: Option<Vec<String>>) { let _ = self.requests.send(Action::Shell(command.to_owned())); }
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) { let _ = self.requests.send(Action::Checkpoint(index, reply)); }
 }
 

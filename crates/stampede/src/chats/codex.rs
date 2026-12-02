@@ -96,7 +96,7 @@ impl Driver for Codex {
         let _ = self.requests.send(Request::Close);
     }
 
-    fn shell(&self, command: &str) {
+    fn shell(&self, command: &str, _setting: Option<Vec<String>>) {
         let _ = self.requests.send(Request::Shell(command.to_owned()));
     }
 

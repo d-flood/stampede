@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, io, path::Path, process::Stdio, time::Duration}
 use crate::processes;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
     sync::{mpsc::UnboundedSender, oneshot},
     time::timeout,
 };
@@ -18,10 +17,9 @@ pub enum Progress {
 }
 
 /// Runs a user's `!` command; dropping or firing the returned sender stops its whole process group.
-pub fn spawn(index: usize, command: &str, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    let mut command_builder = Command::new(shell);
-    command_builder.arg("-lc").arg(command).current_dir(cwd).envs(env)
+pub fn spawn(index: usize, command: &str, setting: Option<&[String]>, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
+    let mut command_builder = crate::terminals::shell_command(setting, command, true)?;
+    command_builder.current_dir(cwd).envs(env)
         .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);

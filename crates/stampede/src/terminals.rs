@@ -40,6 +40,47 @@ pub(crate) fn default_shell() -> [std::ffi::OsString; 2] {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn command_shell(setting: Option<&[String]>) -> std::ffi::OsString {
+    setting.and_then(|args| args.first()).map(Into::into).unwrap_or_else(|| default_shell()[0].clone())
+}
+
+#[cfg(windows)]
+pub(crate) fn shell_name(program: &std::ffi::OsStr) -> String {
+    Path::new(program).file_stem().unwrap_or(program).to_string_lossy().to_ascii_lowercase()
+}
+
+pub(crate) fn shell_command(setting: Option<&[String]>, command: &str, profile: bool) -> io::Result<Command> {
+    #[cfg(windows)]
+    {
+        let program = command_shell(setting);
+        let mut builder = Command::new(&program);
+        match shell_name(&program).as_str() {
+            "pwsh" | "powershell" => {
+                builder.args(["-NoLogo", "-NonInteractive"]);
+                if !profile { builder.arg("-NoProfile"); }
+                builder.args(["-Command", command]);
+            }
+            "cmd" => {
+                if !profile { builder.arg("/D"); }
+                builder.args(["/S", "/C"]);
+                builder.raw_arg(format!(r#""{command}""#));
+            }
+            "bash" | "sh" => { builder.args([if profile { "-lc" } else { "-c" }, command]); }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Unsupported shell setting: {}", program.to_string_lossy()))),
+        }
+        Ok(builder)
+    }
+    #[cfg(unix)]
+    {
+        let _ = setting;
+        let program = if profile { std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned()) } else { "sh".to_owned() };
+        let mut builder = Command::new(program);
+        builder.args([if profile { "-lc" } else { "-c" }, command]);
+        Ok(builder)
+    }
+}
+
 type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
 pub struct Terminals {

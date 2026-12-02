@@ -12,7 +12,8 @@ test('a ! command runs at once, shows its output, and reaches Claude with the ne
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 
-	await composer.fill("!printf 'hello <shell>'; exit 4");
+	const command = process.platform === 'win32' ? "[Console]::Write('hello <shell>'); exit 4" : "printf 'hello <shell>'; exit 4";
+	await composer.fill(`!${command}`);
 	await expect(composer).toHaveClass(/code/);
 	await expect(composer).toHaveAttribute('autocapitalize', 'off');
 	await panel.getByRole('button', { name: 'Run', exact: true }).click();
@@ -30,7 +31,7 @@ test('a ! command runs at once, shows its output, and reaches Claude with the ne
 	const received = () => readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/claude/fake-received.jsonl`, 'utf8').split('\n').filter(Boolean)
 		.map((line) => JSON.parse(line)).filter((message) => message.type === 'user').map((message) => message.message.content);
 	await expect.poll(received).toEqual([
-		"<bash-input>printf 'hello &lt;shell&gt;'; exit 4</bash-input>\n<bash-stdout>hello &lt;shell&gt;</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>4</bash-exit-code>\n\nWhat did it say?"
+		`<bash-input>${command.replace('<', '&lt;').replace('>', '&gt;')}</bash-input>\n<bash-stdout>hello &lt;shell&gt;</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>4</bash-exit-code>\n\nWhat did it say?`
 	]);
 	await expect(panel.getByText(/^Hello and welcome!/)).toBeVisible();
 	await expect(tab.getByTitle('done')).toBeVisible();
@@ -38,12 +39,13 @@ test('a ! command runs at once, shows its output, and reaches Claude with the ne
 	await composer.press('ArrowUp');
 	await expect(composer).toHaveValue('What did it say?');
 	await composer.press('ArrowUp');
-	await expect(composer).toHaveValue("!printf 'hello <shell>'; exit 4");
+	await expect(composer).toHaveValue(`!${command}`);
 
-	await composer.fill('!sleep 30');
+	const sleep = process.platform === 'win32' ? 'Start-Sleep -Seconds 30' : 'sleep 30';
+	await composer.fill(`!${sleep}`);
 	if (project.name === 'desktop') await composer.press('Enter');
 	else await panel.getByRole('button', { name: 'Run', exact: true }).click();
-	const sleeping = panel.locator('details.shell', { hasText: 'sleep 30' });
+	const sleeping = panel.locator('details.shell', { hasText: sleep });
 	await expect(sleeping).toContainText('running…');
 	await expect(sleeping.locator('.elapsed')).toHaveText(/^0:\d{2}$/);
 	const elapsed = await sleeping.locator('.elapsed').textContent();

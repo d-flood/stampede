@@ -32,3 +32,11 @@ chat_transcript::
 chat_attention::
 chat_canvas::
 chat_media::
+chat_commands::
+loop_run::
+loop_merge::
+loop_landing::
+loop_review::
+loop_submodules::
+loop_templates::
+chat_create_epic::
