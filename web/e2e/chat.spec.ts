@@ -752,6 +752,7 @@ test('a Chat pins todos and counts its completed subagent in the Tray', async ({
 	await expect(subagents.getByRole('button')).toHaveAccessibleName('Subagents: 1 done');
 	const chatId = (await tab.getAttribute('data-tab')) ?? (await tab.getAttribute('data-current-tab'))!;
 	await newTab(page, 'Terminal');
+	await expectShown(page, chatId, false);
 	await expect(picker).toHaveCount(0);
 	await showTab(page, chatId);
 	await expect(picker).toHaveCount(0);

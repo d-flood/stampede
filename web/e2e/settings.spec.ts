@@ -107,7 +107,8 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
 	await input.focus();
-	await page.keyboard.type(hostCommand('echo size-after'));
+	await expect(settings).toBeHidden();
+	await page.keyboard.type(hostCommand('echo size-after'), { delay: 15 });
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
 	await page.reload();
