@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
-import { closeProject, newTab, openProject, pinned } from './shell.ts';
+import { hostCommand, closeProject, newTab, openProject, pinned } from './shell.ts';
 
 test('a ! command runs at once, shows its output, and reaches Claude with the next message', async ({ page }, { project }) => {
 	const name = `shell-${project.name}`;
@@ -12,7 +12,7 @@ test('a ! command runs at once, shows its output, and reaches Claude with the ne
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 
-	const command = process.platform === 'win32' ? "[Console]::Write('hello <shell>'); exit 4" : "printf 'hello <shell>'; exit 4";
+	const command = hostCommand("printf 'hello <shell>'; exit 4", "[Console]::Write('hello <shell>'); exit 4");
 	await composer.fill(`!${command}`);
 	await expect(composer).toHaveClass(/code/);
 	await expect(composer).toHaveAttribute('autocapitalize', 'off');
@@ -41,7 +41,7 @@ test('a ! command runs at once, shows its output, and reaches Claude with the ne
 	await composer.press('ArrowUp');
 	await expect(composer).toHaveValue(`!${command}`);
 
-	const sleep = process.platform === 'win32' ? 'Start-Sleep -Seconds 30' : 'sleep 30';
+	const sleep = hostCommand('sleep 30', 'Start-Sleep -Seconds 30');
 	await composer.fill(`!${sleep}`);
 	if (project.name === 'desktop') await composer.press('Enter');
 	else await panel.getByRole('button', { name: 'Run', exact: true }).click();

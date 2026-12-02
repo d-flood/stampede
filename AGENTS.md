@@ -3,7 +3,7 @@
 - Run tests only via `./check`: `./check e2e <spec> [playwright args]`, `./check rust --test integration <module>::`. Never raw `cargo test`/`playwright`. A run waits while another worktree holds the lock. `./check` ≈8 min, desktop E2E only; `./check all` adds phone and perf. Background them.
 - E2E failure artifacts: `web/test-results/<test>-<desktop|pixel>/` (`error-context.md`, `server.log`, PNGs). The next run wipes them. "Logged preview failure" from browser.spec.ts is expected.
 - Screenshots/manual UI checks: temp `web/e2e/zz-*.spec.ts` importing `./fixtures.ts` + `./shell.ts`, run via `./check e2e`, then delete. Don't launch Chromium or the server yourself.
-- E2E projects (alpha/beta) and "Fake …" rigs: `scripts/check_fixtures.sh`. Fake agents `crates/stampede/tests/fake/*` replay `tests/fixtures/chats/<agent>/$STAMPEDE_FAKE_FIXTURE.*.jsonl`.
+- E2E projects (alpha/beta) and "Fake …" rigs: `scripts/check_fixtures.py`. Fake agents `crates/stampede/tests/fake/*` replay `tests/fixtures/chats/<agent>/$STAMPEDE_FAKE_FIXTURE.*.jsonl`.
 - Wiring: REST routes in `crates/stampede/src/lib.rs` `fn router`; WebSocket `device.rs` `enum Control` ↔ `web/src/lib/device.svelte.ts` `ClientMessage`/`ServerMessage`, dispatched in `+page.svelte` `function message`. `protocol.rs` is holder IPC; no `server.rs`.
 - Read GLOSSARY.md before grepping for a UI term. Frontend lives in `web/` (`pnpm -C web …`).
 - A change a user would notice adds a changeset: `.changeset/<any-name>.md` with front matter `bump: patch` (fixes) or `bump: minor` (features), never larger, then one or two sentences written for users. Refactors, tests and docs add none. Pushing main with changesets pending makes CI fold them into the version and CHANGELOG.md and publish a Release.

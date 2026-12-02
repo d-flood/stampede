@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { closeTab, expectCurrent, openProject } from './shell.ts';
@@ -108,7 +109,7 @@ test.describe('with the fake Agents', () => {
 
 	test('a found Session previews its matching turn and opens as a Dormant Chat at the match', { tag: '@desktop' }, async ({ page }, { project }) => {
 		const name = `preview-${project.name}`;
-		const path = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
+		const path = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', name);
 		const sessions = `${process.env.STAMPEDE_E2E_ROOT}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;
 		mkdirSync(path, { recursive: true });
 		mkdirSync(sessions, { recursive: true });
@@ -123,7 +124,10 @@ test.describe('with the fake Agents', () => {
 		await openProject(page, name);
 
 		const recent = page.getByRole('region', { name, exact: true }).getByRole('region', { name: 'Recent sessions' });
-		await recent.getByRole('combobox', { name: 'Search sessions' }).fill('quokka');
+		await expect(recent.getByRole('option', { name: /Witness survey/ })).toBeVisible();
+		const search = recent.getByRole('combobox', { name: 'Search sessions' });
+		await search.fill('quokka');
+		await expect(search).toHaveValue('quokka');
 		await expect(recent.getByRole('option')).toHaveText([/Witness survey/]);
 		const preview = recent.getByRole('region', { name: 'Session preview' });
 		await expect(preview.getByRole('region', { name: /^User message/ })).toHaveText([/Question 3/, /Question 4/, /Question 5/]);

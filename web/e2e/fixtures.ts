@@ -1,17 +1,31 @@
 import { expect, test as base } from '../tests/browser.ts';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export { expect } from '@playwright/test';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
-const fixtures = join(repository, 'scripts/check_fixtures.sh');
+const fixtures = join(repository, 'scripts/check_fixtures.py');
 const cleanup = join(repository, 'scripts/check_cleanup.py');
 const fakes = join(repository, 'crates/stampede/tests/fake');
+export const windowsHost = process.platform === 'win32';
+const python = windowsHost ? 'python' : 'python3';
 const shell = join(repository, 'web/e2e/bash');
+const pendingRemoval = new Set<string>();
+
+async function removeRoot(root: string) {
+	try {
+		await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		pendingRemoval.delete(root);
+	} catch (error) {
+		if (!windowsHost || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+		pendingRemoval.add(root);
+	}
+}
 
 async function unusedPort() {
 	const server = createServer();
@@ -30,19 +44,32 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 	projectTemplate: [async ({}, use) => {
 		const template = mkdtempSync(join(process.env.STAMPEDE_E2E_ROOT!, 'template-'));
 		try {
-			execFileSync('bash', [fixtures, template]);
+			execFileSync(python, [fixtures, template]);
+			if (windowsHost) {
+				const bin = join(template, 'fake-bin');
+				mkdirSync(bin);
+				const launcher = join(dirname(process.env.STAMPEDE_E2E_BINARY!), 'examples/fake_agent.exe');
+				for (const name of ['claude', 'codex', 'copilot', 'agy', 'gh', 'schtasks', 'tailscale']) {
+					cpSync(launcher, join(bin, name + '.exe'));
+				}
+			}
 			await use(template);
 		} finally {
 			rmSync(template, { recursive: true, force: true });
+			await Promise.all([...pendingRemoval].map(async (root) => {
+				await removeRoot(root);
+				if (pendingRemoval.has(root)) console.warn(`Temporary directory remains locked: ${root}`);
+			}));
 		}
-	}, { scope: 'worker' }],
-	baseURL: async ({ starterRigs, projectTemplate }, use, testInfo) => {
+	}, { scope: 'worker', timeout: windowsHost ? 180_000 : undefined }],
+	baseURL: [async ({ starterRigs, projectTemplate }, use, testInfo) => {
 		const parent = process.env.STAMPEDE_E2E_ROOT!;
 		const root = mkdtempSync(join(parent, 'test-'));
+		let server: ChildProcess | undefined;
 		try {
 			cpSync(projectTemplate, root, { recursive: true });
 			for (const file of ['config.toml', 'codex-threads.json']) {
-				writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replaceAll(projectTemplate, root));
+				writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replaceAll(JSON.stringify(projectTemplate).slice(1, -1), JSON.stringify(root).slice(1, -1)));
 			}
 			const port = String(await unusedPort());
 			if (starterRigs) writeFileSync(join(root, 'config.toml'), `roots = [${JSON.stringify(join(root, 'projects'))}]\n`);
@@ -50,28 +77,31 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			const log = testInfo.outputPath('server.log');
 			mkdirSync(dirname(log), { recursive: true });
 			const output = openSync(log, 'w');
-			const server = spawn(process.env.STAMPEDE_E2E_BINARY!, [
+			const running = server = spawn(process.env.STAMPEDE_E2E_BINARY!, [
 				'serve', '--port', port, '--data-dir', join(root, 'data'), '--config', join(root, 'config.toml')
 			], { env: {
 				...process.env,
 				CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: undefined,
-				SHELL: process.env.STAMPEDE_E2E_SHELL ?? shell,
+				SHELL: windowsHost ? undefined : process.env.STAMPEDE_E2E_SHELL ?? shell,
 				CODEX_HOME: join(root, 'codex'),
-				PATH: `${fakes}:${process.env.PATH}`,
+				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
+				PYTHONUTF8: '1',
+				...(windowsHost ? { STAMPEDE_TEST_ROOT: root } : {}),
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);
 			const url = `http://127.0.0.1:${port}`;
 			await expect.poll(async () => {
-				if (server.exitCode !== null) throw new Error(`Test server exited: ${server.exitCode}; see ${log}`);
+				if (running.exitCode !== null) throw new Error(`Test server exited: ${running.exitCode}; see ${log}`);
 				try { return (await fetch(`${url}/api/version`)).ok; }
 				catch { return false; }
 			}, { timeout: 10_000, intervals: [25, 50, 100] }).toBe(true);
 			await use(url);
 		} finally {
 			process.env.STAMPEDE_E2E_ROOT = parent;
-			execFileSync('python3', [cleanup, root]);
-			rmSync(root, { recursive: true, force: true });
+			execFileSync(python, [cleanup, root]);
+			if (windowsHost && server?.exitCode === null && server.signalCode === null) server.kill();
+			await removeRoot(root);
 		}
-	}
+	}, { scope: 'test', timeout: windowsHost ? 90_000 : undefined }]
 });

@@ -23,7 +23,7 @@ test('UI, chat and code fonts each come from the Host and apply only to their ow
 	const families: string[] = await (await page.request.get('/api/fonts')).json();
 	const family = families.find((name) => name === 'DejaVu Sans') ?? families.find((name) => !/JetBrains|Symbols/.test(name));
 	expect(family).toBeDefined();
-	const chosen = new RegExp(`^"${family}"`);
+	const chosen = new RegExp(`^"?${family!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"?(?:,|$)`);
 	await newTab(page, 'Terminal');
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.fontFamily)).toMatch(/^"JetBrains Mono"/);
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);

@@ -2,7 +2,7 @@ import type { ServerMessage } from '#lib/device.svelte.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
-import { closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
+import { hostCommand, closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
 
 test('Fira Sans loads for the UI, Literata for chat text and JetBrains Mono for code', { tag: '@desktop' }, async ({ page }) => {
 	await page.goto('/');
@@ -95,7 +95,7 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
 	const input = page.getByRole('tabpanel').locator('.terminal textarea');
 	await input.focus();
-	await page.keyboard.type('echo size-before');
+	await page.keyboard.type(hostCommand('echo size-before'));
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	const columns = await page.evaluate(() => window.terminal!.cols);
@@ -107,7 +107,8 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
 	await input.focus();
-	await page.keyboard.type('echo size-after');
+	await expect(settings).toBeHidden();
+	await page.keyboard.type(hostCommand('echo size-after'), { delay: 15 });
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
 	await page.reload();
@@ -171,10 +172,13 @@ test('available modes are chosen per Agent and limit a Chat\'s mode menu', { tag
 	await openProject(page, name);
 	const dialog = await openSettings(page, 'Agents');
 	const claude = dialog.getByRole('group', { name: 'Claude Code', exact: true });
-	await claude.getByRole('checkbox', { name: 'accept edits', exact: true }).uncheck();
+	const saved = page.waitForResponse((response) => response.url().endsWith('/api/modes') && response.request().method() === 'PUT');
+	await claude.getByRole('checkbox', { name: 'accept edits', exact: true }).click();
+	expect((await saved).ok()).toBe(true);
+	await expect(claude.getByRole('checkbox', { name: 'accept edits', exact: true })).not.toBeChecked();
 	await expect.poll(() => readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8')).toContain('[modes]\nclaude-code = ["default", "plan", "auto", "dontAsk", "bypassPermissions"]');
 	const copilot = dialog.getByRole('group', { name: 'GitHub Copilot', exact: true });
-	await copilot.getByRole('checkbox', { name: 'full access', exact: true }).uncheck();
+	await copilot.getByRole('checkbox', { name: 'full access', exact: true }).click();
 	await expect(copilot.getByRole('checkbox', { name: 'default', exact: true })).toBeDisabled();
 	await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 	await dialog.getByRole('button', { name: 'Close', exact: true }).click();

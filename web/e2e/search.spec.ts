@@ -28,7 +28,7 @@ test('late Search replies stay with the Project that requested them', { tag: '@d
 	holding = false;
 	for (const message of held) route!.send(message);
 	await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'Open Project' }).click();
-	await expect(page.getByRole('option', { name: /\/alpha$/ })).toBeVisible();
+	await expect(page.getByRole('option', { name: /[/\\]alpha$/ })).toBeVisible();
 	await expect(sidebar.locator('.results')).toBeEmpty();
 });
 

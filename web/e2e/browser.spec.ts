@@ -111,6 +111,7 @@ test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ pa
 		await frame.getByRole('textbox', { name: 'Preview input' }).fill('kept through HMR');
 		await frame.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect(frame.locator('#reply')).toHaveText('Saved on Host: kept through HMR');
+		await expect.poll(() => nativeLogs.some((message) => message.includes('[vite] connected.')), { timeout: 15_000 }).toBe(true);
 		await writeFile(join(root, 'message.ts'), 'export const message = "Hot update from Host";');
 		await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');
 		await expect(frame.getByRole('textbox', { name: 'Preview input' })).toHaveValue('kept through HMR');

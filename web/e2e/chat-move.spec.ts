@@ -1,3 +1,4 @@
+import { normalize } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
@@ -38,7 +39,7 @@ test('a Chat moves to a new worktree with the uncommitted changes and a note in 
 
 	const worktree = git(alpha(), 'worktree', 'list', '--porcelain').split('\n').find((line) => line.startsWith('worktree ') && line.endsWith('/moved'))!.slice('worktree '.length);
 	await expect(page.getByRole('tab', { name: 'Say hello' })).toHaveAttribute('aria-selected', 'true');
-	await expect(composer).toHaveValue(new RegExp(`^FYI: Stampede moved this Chat to a new git worktree\\. The working directory is now \`${worktree}\`, on the new branch \`moved\`, cut from \`main\` at \`\\w+\`, and the uncommitted changes moved with it\\.`));
+	await expect(composer).toHaveValue(new RegExp(`^FYI: Stampede moved this Chat to a new git worktree\\. The working directory is now \`${normalize(worktree).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`, on the new branch \`moved\`, cut from \`main\` at \`\\w+\`, and the uncommitted changes moved with it\\.`));
 	expect(git(worktree, 'status', '--porcelain')).toBe(` M ${project.name}.txt`);
 	expect(git(alpha(), 'status', '--porcelain')).toBe('');
 	const sidebar = await showSidebar(page);

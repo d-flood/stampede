@@ -1,10 +1,12 @@
+import { join } from 'node:path';
+import { homedir } from 'node:os';
 import type { Chat, Project, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { expectSelected, newTab, openProject, pinned, showProjects, showSidebar } from './shell.ts';
 
-const alpha = () => `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
+const alpha = () => join(process.env.STAMPEDE_E2E_ROOT!, 'projects', 'alpha');
 const git = (...args: string[]) => execFileSync('git', ['-C', alpha(), ...args], { encoding: 'utf8' }).trim();
 
 async function projectsScreen(page: Page) {
@@ -60,7 +62,7 @@ test('a Project at a repository root mints worktrees from a chosen ref or an exi
 	await page.getByRole('menuitem', { name: 'Delete worktree' }).click();
 	await expect(tile).toHaveCount(0);
 	await expectSelected(chosen);
-	expect(git('branch', '--list', 'try/it')).toBe('');
+	await expect.poll(() => git('branch', '--list', 'try/it')).toBe('');
 
 	await mint(page, '', 'keep/me');
 	const kept = worktrees.getByRole('button', { name: 'keep/me', exact: true });
@@ -107,7 +109,7 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 	const toggle = rail.getByRole('button', { name: 'Expand project rail' });
 	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 	await toggle.click();
-	await expect(row).toContainText(alpha().replace(/^(?:\/home|\/Users)\/[^/]+/, '~'));
+	await expect(row).toContainText(alpha().replace(homedir(), '~'));
 	await expect(worktrees.locator('.name')).toHaveText(['one', 'two']);
 	await expect.poll(async () => {
 		const [top, list] = [await square.boundingBox(), await worktrees.boundingBox()];
@@ -116,7 +118,7 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 
 	await page.reload();
 	await expect(rail.getByRole('button', { name: 'Collapse project rail' })).toHaveAttribute('aria-expanded', 'true');
-	await expect(row).toContainText(alpha().replace(/^(?:\/home|\/Users)\/[^/]+/, '~'));
+	await expect(row).toContainText(alpha().replace(homedir(), '~'));
 });
 
 test('a working Chat in a worktree spins on its Project square and tile', { tag: '@desktop' }, async ({ page }) => {
@@ -220,4 +222,19 @@ test('a Launchpad lists Chats waiting in its worktrees and opens the chosen one'
 	await waiting.getByRole('button', { name: /waits/ }).click();
 	await expectSelected(tab);
 	await expect(rail.getByRole('group', { name: 'Worktrees of alpha' }).getByRole('button', { name: /^waits/ })).toHaveAttribute('aria-current', 'true');
+});
+
+test('Windows Hosts hide deferred Cloud Hosts and language servers', { tag: ['@desktop', '@windows'] }, async ({ page }) => {
+	await openProject(page, 'alpha');
+	const rail = page.getByRole('navigation', { name: 'Projects' });
+	await rail.getByRole('button', { name: 'alpha', exact: true }).click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'New worktree…' }).click();
+	const dialog = page.getByRole('dialog', { name: 'New worktree' });
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole('radio', { name: 'Cloud Host' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+	await (await showSidebar(page)).getByRole('button', { name: 'greeting.ts', exact: true }).click();
+	await expect(page.locator('.editor:not([hidden]) .cm-content')).toContainText('greeting');
+	await expect(page.getByRole('switch', { name: 'Language server' })).toHaveCount(0);
 });
