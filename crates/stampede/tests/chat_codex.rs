@@ -35,7 +35,7 @@ async fn a_codex_chat_streams_a_turn_and_closing_stops_its_proxy() {
     assert_eq!(record["status"], "done");
     assert_eq!(record["rig"], "codex");
     let running = leftovers(server.root.path());
-    assert!(running.iter().any(|process| if cfg!(windows) { process.contains("codex.exe") && process.contains("app-server --stdio") } else { process.contains("/tests/fake/codex app-server proxy") }), "{running:?}");
+    assert!(running.iter().any(|process| if cfg!(windows) { process.to_ascii_lowercase().contains("codex.exe") && process.contains("app-server --stdio") } else { process.contains("/tests/fake/codex app-server proxy") }), "{running:?}");
 
     close_chat(&mut socket, server.root.path(), chat_id).await;
     let received = received(&server);

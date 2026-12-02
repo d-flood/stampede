@@ -591,7 +591,7 @@ async fn an_ended_session_continues_in_a_new_chat_with_its_messages_as_context()
     control(&mut socket, json!({ "type": "chat.continue", "chatId": source_id, "rig": "fresh codex", "text": "Carry on" })).await;
     let continued = next_control(&mut socket, "chat.created").await["chat"].clone();
     assert_eq!((&continued["rig"], &continued["forkedFrom"], &continued["projectId"]), (&json!("fresh codex"), &source["id"], &project_id));
-    assert!(continued["continuation"].as_str().unwrap().ends_with("/continued.md"));
+    assert_eq!(Path::new(continued["continuation"].as_str().unwrap()).file_name().unwrap(), "continued.md");
     let written = context(&continued);
     for said in ["First prompt", "firstreply", "Second prompt", "secondreply"] { assert!(written.contains(said), "{said} missing from {written}"); }
     timeout(Duration::from_secs(15), async { while openings(&server).is_empty() { tokio::time::sleep(Duration::from_millis(50)).await; } }).await.expect("the continued Chat never started a turn");

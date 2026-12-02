@@ -286,7 +286,7 @@ async fn launch(agent: &str, fixture: &str, env: Vec<(&'static str, OsString)>) 
 name = "meters"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
 

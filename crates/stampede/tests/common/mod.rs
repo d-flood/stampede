@@ -433,7 +433,8 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     .await
     .unwrap_or_else(|_| panic!("the chat never closed; running: {:?}", leftovers(root)));
     assert!(!root.join(format!("data/chats/{chat_id}.json")).exists());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Standalone app-servers include background Session catalogues with a 30s RPC timeout.
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 35 } else { 5 });
     loop {
         let running = leftovers(root);
         if running.is_empty() {
