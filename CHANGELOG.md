@@ -1,3 +1,8 @@
+## 0.4.0
+
+- Google Antigravity Rigs can now draft commit messages, and new Antigravity Rigs can delegate to other Rigs by default, in line with Google's updated terms. Existing Rigs retain their tool settings.
+- Experimental native Windows 11 (24H2 and later) x64 Hosts now support Windows Projects, Terminals, Chats, Epics and Runs. Configure the Terminal shell in `config.toml`; Editor saves preserve existing line endings, and Codex interpreter commands display the full command.
+
 ## 0.3.0
 
 - The Composer's working comet now glows softly above its top edge instead of being cut off by the transcript's fade.
