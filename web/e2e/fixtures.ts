@@ -103,5 +103,5 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			if (windowsHost && server?.exitCode === null && server.signalCode === null) server.kill();
 			await removeRoot(root);
 		}
-	}, { timeout: windowsHost ? 90_000 : undefined }]
+	}, { scope: 'test', timeout: windowsHost ? 90_000 : undefined }]
 });
