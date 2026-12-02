@@ -54,6 +54,9 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $zigDir
           & (Join-Path $zigDir 'zig.exe') version
 
+      - name: PowerShell installer tests
+        run: python -m unittest discover -s tests -p install_ps1_test.py
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
@@ -110,3 +113,17 @@ jobs:
           $filters = @(Get-Content crates/stampede/tests/windows.txt | Where-Object { $_.Trim() })
           if (!$filters.Count) { throw 'No integration test filters' }
           cargo test --locked --test integration -- @filters
+
+      - name: Build Windows candidate
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release_build.py out
+          tar.exe -tzf out/stampede-x86_64-windows.tar.gz
+          Copy-Item install.ps1 out/
+          python scripts/release_gate.py --help
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-candidate
+          path: out/
+          if-no-files-found: error

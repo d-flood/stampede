@@ -1,5 +1,8 @@
 name: Release
 
+env:
+  PUBLISH_WINDOWS: "false"
+
 on:
   workflow_run:
     workflows: [Checks]
@@ -99,7 +102,7 @@ jobs:
     name: build (${{ matrix.runner }})
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -126,7 +129,7 @@ jobs:
         run: cargo install --locked cargo-zigbuild@0.24.1
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: startsWith(matrix.runner, 'macos-')
+        if: startsWith(matrix.runner, 'macos-') || startsWith(matrix.runner, 'windows-')
         with:
           node-version: 24
 
@@ -148,8 +151,50 @@ jobs:
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components 1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
+      - name: Install toolchains (Windows)
+        if: startsWith(matrix.runner, 'windows-')
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm install --global pnpm
+          rustc --version
+          cargo --version
+          rustup show active-toolchain
+
+          $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
+          $version = $index.PSObject.Properties.Name |
+            Where-Object { $_ -match '^0\.17\.\d+$' } |
+            Sort-Object { [version]$_ } |
+            Select-Object -Last 1
+          if (-not $version) { throw 'No Zig 0.17.x release found in index' }
+          $entry = $index.$version.'x86_64-windows'
+          Write-Host "Downloading Zig $version from $($entry.tarball)"
+          $zip = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          Invoke-WebRequest -Uri $entry.tarball -OutFile $zip
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $entry.shasum.ToLowerInvariant()) {
+            throw "Zig SHA-256 mismatch: expected $($entry.shasum), got $actual"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'zig-extract'
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          $zigDir = (Get-ChildItem -Path $extract -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path (Join-Path $zigDir 'zig.exe'))) {
+            throw "zig.exe not found under $zigDir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $zigDir
+          & (Join-Path $zigDir 'zig.exe') version
+
       - name: Build
+        if: "!startsWith(matrix.runner, 'windows-')"
         run: scripts/release_build.py out
+
+      - name: Build (Windows)
+        if: startsWith(matrix.runner, 'windows-')
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release_build.py out
+          tar.exe -tzf out/stampede-x86_64-windows.tar.gz
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -215,7 +260,8 @@ jobs:
           key=$(sed -n 's/^const SIGNING: &str = "\(.*\)";$/\1/p' crates/stampede/src/release.rs)
           [ -n "$key" ] || { echo 'no SIGNING key in release.rs' >&2; exit 1; }
           test -f release/install.sh
-          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz release.json; do
+          test -f release/install.ps1
+          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz stampede-x86_64-windows.tar.gz release.json; do
             minisign -V -P "$key" -m "release/$file"
           done
           (cd release && sha256sum -c stampede-*.tar.gz.sha256)
@@ -232,7 +278,7 @@ jobs:
     name: gate (${{ matrix.runner }})
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -298,6 +344,7 @@ jobs:
           path: candidate/
 
       - name: Download the previous Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -307,12 +354,23 @@ jobs:
           fi
 
       - name: Gate
+        if: "!startsWith(matrix.runner, 'windows-')"
         run: |
           if [ -d previous ]; then
             scripts/release_gate.py --previous previous candidate
           else
             scripts/release_gate.py candidate
           fi
+
+      - name: Gate (Windows)
+        if: startsWith(matrix.runner, 'windows-')
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (Test-Path previous) {
+            python scripts/release_gate.py --previous previous candidate
+          } else {
+            python scripts/release_gate.py candidate
+          }
 
       - name: Service journal (Linux)
         if: failure() && startsWith(matrix.runner, 'ubuntu-')
@@ -346,6 +404,9 @@ jobs:
           promote=true
           if [ -n "$latest" ] && ! printf '%s\n%s\n' "${latest#v}" "$version" | sort -C -V; then
             promote=false
+          fi
+          if [ "$PUBLISH_WINDOWS" != true ]; then
+            rm release/stampede-x86_64-windows.tar.gz{,.sha256,.minisig} release/install.ps1
           fi
           gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stampede $version" --notes-file notes.md --latest="$promote"
