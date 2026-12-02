@@ -157,7 +157,12 @@ def gate(name):
     if not gates:
         return
     path = Path(gates) / name
-    path.touch()
+    if os.name == 'nt':
+        marker = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+        marker.touch()
+        marker.replace(path)
+    else:
+        path.touch()
     while path.exists():
         time.sleep(0.02)
 
