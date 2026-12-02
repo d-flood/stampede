@@ -69,6 +69,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 				CODEX_HOME: join(root, 'codex'),
 				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
 				PYTHONUTF8: '1',
+				...(windowsHost ? { STAMPEDE_TEST_ROOT: root } : {}),
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);
@@ -82,7 +83,13 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 		} finally {
 			process.env.STAMPEDE_E2E_ROOT = parent;
 			execFileSync(python, [cleanup, root]);
-			rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			try {
+				rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			} catch (error) {
+				if (!windowsHost) throw error;
+				execFileSync(python, [cleanup, root]);
+				rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			}
 		}
 	}
 });

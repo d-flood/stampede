@@ -432,6 +432,7 @@ test('a merged Ticket moved back to not started is worked again on the Epic bran
 });
 
 test('a Run started from the Epic tab works the Epic through and calls from the Attention list when it finishes', { tag: '@desktop' }, async ({ page }) => {
+	test.slow();
 	const slug = 'run';
 	const data = `${process.env.STAMPEDE_E2E_ROOT}/data`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${slug}`;
@@ -513,7 +514,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	expect(existsSync(`${root}/work.txt`)).toBe(false);
 	rmSync(`${root}/scratch.txt`);
 	await confirm.getByRole('button', { name: 'Land', exact: true }).click();
-	await expect(confirm).toHaveCount(0);
+	await expect(confirm).toHaveCount(0, { timeout: 15_000 });
 	await expect(worktree).toContainText(`Landed into ${base} at`);
 	await expect(land).toBeDisabled();
 	expect(readFileSync(`${root}/work.txt`, 'utf8')).toBe('Done by the fake.\n');

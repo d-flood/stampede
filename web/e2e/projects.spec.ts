@@ -35,7 +35,7 @@ test('with no Project open, the inline picker lists Project locations chosen fro
 	expect((await page.request.put('/api/project-locations', { data: [] })).ok()).toBe(true);
 	if (windowsHost) {
 		await expect(picker).toHaveCount(0);
-		await openSettings(page, 'General');
+		await openSettings(page, 'Projects');
 	} else {
 		await expect(page.getByRole('main').getByText('No Project locations')).toBeVisible();
 		await page.getByRole('main').getByRole('button', { name: 'Choose Project locations' }).click();

@@ -7,28 +7,21 @@ import { newTab, openProject } from './shell.ts';
 
 test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ page }, { project }) => {
 	const sockets: string[] = [];
-	const updates: string[] = [];
 	const nativeLogs: string[] = [];
 	page.on('console', (message) => nativeLogs.push(message.text()));
-	page.on('websocket', (socket) => {
-		sockets.push(socket.url());
-		socket.on('framereceived', ({ payload }) => {
-			if (typeof payload === 'string' && payload.includes('update')) updates.push(payload);
-		});
-		socket.on('socketerror', (error) => nativeLogs.push(error));
-	});
+	page.on('websocket', (socket) => sockets.push(socket.url()));
 	const root = await mkdtemp(join(tmpdir(), 'stampede-preview-'));
 	await writeFile(join(root, 'index.html'), `<!doctype html><html><head><title>Preview fixture</title><link rel="stylesheet" href="/style.css"><script>console.log('Preview startup', { phase: 'head' });</script></head>
 		<body><h1>Host development preview</h1><input aria-label="Preview input"><button id="save">Save</button><p id="reply"></p><a href="/nested/path?q=1">Nested page</a>
-		<script type="module" src="/main.ts"></script></body></html>`);
-	await writeFile(join(root, 'main.ts'), `import { message } from '/message.ts';
+		<script type="module">
+			import { message } from '/message.ts';
 			document.querySelector('h1').textContent = message;
 			if (import.meta.hot) import.meta.hot.accept('/message.ts', (module) => { document.querySelector('h1').textContent = module.message; });
 			document.querySelector('#save').onclick = async () => {
 				const response = await fetch('/api/save', { method: 'POST', body: document.querySelector('input').value });
 				document.querySelector('#reply').textContent = await response.text();
 			};
-	`);
+		</script></body></html>`);
 	await writeFile(join(root, 'style.css'), 'body { color: rgb(12, 34, 56); font-family: sans-serif; } input { max-width: 60%; }');
 	await writeFile(join(root, 'message.ts'), 'export const message = "Host development preview";');
 	const vite = await createServer({
@@ -118,13 +111,9 @@ test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ pa
 		await frame.getByRole('textbox', { name: 'Preview input' }).fill('kept through HMR');
 		await frame.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect(frame.locator('#reply')).toHaveText('Saved on Host: kept through HMR');
+		await expect.poll(() => nativeLogs.some((message) => message.includes('[vite] connected.')), { timeout: 15_000 }).toBe(true);
 		await writeFile(join(root, 'message.ts'), 'export const message = "Hot update from Host";');
-		try {
-			await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');
-		} catch (error) {
-			console.log({ updates, sockets, logs: nativeLogs.slice(-40) });
-			throw error;
-		}
+		await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');
 		await expect(frame.getByRole('textbox', { name: 'Preview input' })).toHaveValue('kept through HMR');
 		await frame.getByRole('link', { name: 'Nested page' }).click();
 		await expect.poll(() => page.frames().some((frame) => frame.url() === `${src}nested/path?q=1`)).toBe(true);

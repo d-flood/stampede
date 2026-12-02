@@ -567,6 +567,7 @@ test('Git lists uncommitted work above History in one scroll', async ({ page }) 
 	await expect(message).toBeInViewport();
 	await expect(history).toBeInViewport();
 	await expect(history).toContainText('Jump');
+	await expect(commits.getByText('Initial commit')).toBeAttached();
 	await expect(commits.getByText('Initial commit')).not.toBeInViewport();
 
 	await history.click();

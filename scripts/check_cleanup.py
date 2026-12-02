@@ -138,38 +138,59 @@ def cleanup_windows():
     # Detached holders retain the test's data directory in their command line.
     script = r"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = $env:STAMPEDE_CLEANUP_ROOT.Replace('/', '\')
-$all = @(Get-CimInstance Win32_Process)
-$owned = @{}
-foreach ($p in $all) {
-    $stampede = $p.Name -eq 'stampede.exe' -and $p.CommandLine -and
-        $p.CommandLine.Replace('/', '\').IndexOf($root + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0
-    $fake = $p.ExecutablePath -and $p.ExecutablePath.StartsWith($root + '\fake-bin\', [StringComparison]::OrdinalIgnoreCase)
-    if ($stampede -or $fake) {
-        $owned[$p.ProcessId] = $p.CreationDate
-    }
-}
-do {
-    $count = $owned.Count
+function Stop-TestProcesses {
+    $all = @(Get-CimInstance Win32_Process)
+    $owned = @{}
     foreach ($p in $all) {
-        if ($owned.ContainsKey($p.ParentProcessId) -and $p.CreationDate -ge $owned[$p.ParentProcessId]) {
+        $stampede = $p.Name -eq 'stampede.exe' -and $p.CommandLine -and
+            $p.CommandLine.Replace('/', '\').IndexOf($root + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0
+        $fake = $p.ExecutablePath -and $p.ExecutablePath.StartsWith($root + '\fake-bin\', [StringComparison]::OrdinalIgnoreCase)
+        if ($stampede -or $fake) {
             $owned[$p.ProcessId] = $p.CreationDate
         }
     }
-} while ($count -ne $owned.Count)
-foreach ($pidToStop in $owned.Keys) {
-    $process = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
-    if (!$process) { continue }
-    try {
-        if ([Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
-            $process.Kill()
-            [void]$process.WaitForExit(2000)
+    $records = Join-Path $root 'agent-pids'
+    if (Test-Path -LiteralPath $records) {
+        foreach ($file in Get-ChildItem -LiteralPath $records -File -Recurse) {
+            foreach ($agentPid in Get-Content -LiteralPath $file.FullName) {
+                $p = $all | Where-Object { $_.ProcessId -eq $agentPid }
+                if ($p.Name -eq 'python.exe' -and $p.CommandLine -match 'tests[\\/]fake[\\/]' -and
+                    $p.CreationDate -le $file.LastWriteTime -and $p.CreationDate -ge $file.CreationTime.AddSeconds(-5)) {
+                    $owned[$p.ProcessId] = $p.CreationDate
+                }
+            }
         }
-    } catch {
-        if (!$process.HasExited) { throw }
     }
+    do {
+        $count = $owned.Count
+        foreach ($p in $all) {
+            if ($owned.ContainsKey($p.ParentProcessId) -and $p.CreationDate -ge $owned[$p.ParentProcessId]) {
+                $owned[$p.ProcessId] = $p.CreationDate
+            }
+        }
+    } while ($count -ne $owned.Count)
+    foreach ($pidToStop in $owned.Keys) {
+        $process = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
+        if (!$process) { continue }
+        try {
+            if ([Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
+                $process.Kill()
+                [void]$process.WaitForExit(2000)
+            }
+        } catch {
+            if (!$process.HasExited) { throw }
+        }
+    }
+    return $owned.Count
 }
-exit 0
+# Catch Agents launched between the first snapshot and stopping the server.
+for ($i = 0; $i -lt 5; $i++) {
+    if ((Stop-TestProcesses) -eq 0) { exit 0 }
+    Start-Sleep -Milliseconds 100
+}
+throw "Test processes are still running under $root"
 """
     encoded = b64encode(script.encode("utf-16le")).decode("ascii")
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
