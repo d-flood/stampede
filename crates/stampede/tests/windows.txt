@@ -31,8 +31,3 @@ chat_transcript::
 chat_attention::
 chat_canvas::
 chat_media::
-chat_create_epic::
-chat_handoff::
-chat_move::
-chat_rig_fields::
-chat_storage::

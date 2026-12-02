@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use common::{Server, apply, control, next, next_control};
 use serde_json::{Value, json};
@@ -34,8 +34,7 @@ struct View {
 #[tokio::test]
 async fn a_claude_chat_streams_on_through_a_server_restart() {
     let gates = tempfile::tempdir().unwrap();
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let env = vec![("PATH", path.into()), ("STAMPEDE_FAKE_GATES", gates.path().into())];
+    let env = vec![("STAMPEDE_FAKE_GATES", gates.path().into())];
     let mut server = Server::with_env("chat-restart", CONFIG, env).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;

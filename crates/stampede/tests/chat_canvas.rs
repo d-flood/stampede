@@ -22,7 +22,7 @@ fn instructions(data_dir: &Path, chat_id: Option<&str>) -> String {
 fn chat_instructions_point_to_the_canvas_directory_and_cli_server() {
     let root = tempfile::tempdir().unwrap();
     let described = instructions(root.path(), Some("0123abcd"));
-    assert!(described.contains(&format!(" in {}; ", root.path().join("canvases/0123abcd").display())), "{described}");
+    assert!(described.contains(&format!(" in {}; ", root.path().join("canvases").join("0123abcd").display())), "{described}");
     let general = instructions(root.path(), None);
     assert!(!general.contains("canvases") && !general.contains("{canvas}"), "{general}");
     for text in [&described, &general] {

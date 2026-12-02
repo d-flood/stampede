@@ -1574,7 +1574,7 @@ impl Transcript {
                 let id = self.ask(message, None);
                 let proposed = params["proposedExecpolicyAmendment"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
                 let suggestion = words.iter().map(|part| if !proposed.is_empty() && part.starts_with(&proposed) { proposed.clone() } else { part.clone() }).collect();
-                self.raise(super::RequestKind::Command { id, words, suggestion, session_prefixes: false, allow_rules: None });
+                self.raise(super::RequestKind::Command { id, words, suggestion, session_prefixes: false, allow_rules: None, powershell: false });
             }
             Some("item/tool/requestUserInput") => {
                 let id = self.ask(message, None);
@@ -1970,7 +1970,7 @@ fn command(item: &Value) -> Item {
     let output = item["aggregatedOutput"].as_str().unwrap_or_default().to_owned();
     match item["source"].as_str() {
         Some("userShell") => Item::Shell { elided: false, command, status, output, pending: false, started_at: (status == CommandStatus::Running).then(super::now) },
-        _ => Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then(super::now) },
+        _ => Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then(super::now), powershell: false },
     }
 }
 

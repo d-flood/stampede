@@ -348,7 +348,7 @@ impl PermissionHandler for Handlers {
         let value = data.extra.get("permissionRequest").unwrap_or(&data.extra);
         let request = match data.kind {
             Some(PermissionRequestKind::Shell) => RequestKind::Command {
-                id, words: words(value["fullCommandText"].as_str().unwrap_or("Shell command")), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false),
+                id, words: words(value["fullCommandText"].as_str().unwrap_or("Shell command")), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: false,
             },
             Some(PermissionRequestKind::Write) => RequestKind::Edit {
                 id, path: value["fileName"].as_str().unwrap_or_default().to_owned(), diff: value["diff"].as_str().unwrap_or_default().to_owned(),
@@ -1129,7 +1129,7 @@ impl Transcript {
         let name = data["toolName"].as_str().unwrap_or("tool");
         let args = &data["arguments"];
         let item = if let Some(command) = args["command"].as_str().filter(|_| matches!(name, "bash" | "powershell" | "shell" | "local_shell")) {
-            Item::Command { elided: false, command: command.to_owned(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at) }
+            Item::Command { elided: false, command: command.to_owned(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell: false }
         } else if data["mcpServerName"] == html::SERVER && data["mcpToolName"] == html::TOOL {
             html::item(args).unwrap_or_else(|| tool(name, args, ToolKind::Mcp))
         } else {

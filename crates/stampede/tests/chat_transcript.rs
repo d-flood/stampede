@@ -819,11 +819,10 @@ async fn launch_with_gates(agent: &str, fixture: &str, gates: Option<&std::path:
 name = "rig"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let mut environment = vec![("PATH", path.into())];
+    let mut environment = Vec::new();
     if let Some(gates) = gates {
         environment.push(("STAMPEDE_FAKE_GATES", gates.as_os_str().to_owned()));
     }

@@ -29,7 +29,8 @@ def fixture():
     name = os.environ.get('STAMPEDE_FAKE_FIXTURE') or fail('STAMPEDE_FAKE_FIXTURE is not set')
     if '/' in name or os.sep in name:
         return Path(name)
-    return FIXTURES / f'{name}.recorded.jsonl'
+    recorded = FIXTURES / f'{name}.recorded.jsonl'
+    return recorded if recorded.exists() else FIXTURES / f'{name}.synthetic.jsonl'
 
 
 def config():

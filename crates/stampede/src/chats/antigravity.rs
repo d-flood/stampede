@@ -790,7 +790,7 @@ impl Live {
         let input = &call["rawInput"];
         let kind = match call["kind"].as_str() {
             Some("execute") => RequestKind::Command {
-                id: id.clone(), words: words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false),
+                id: id.clone(), words: words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: false,
             },
             _ if let Some(change) = diff(&call) => RequestKind::Edit {
                 id: id.clone(), path: relative(&self.transcript.cwd, change["path"].as_str().unwrap_or_default()),
@@ -1152,7 +1152,7 @@ impl Transcript {
         if call["kind"] == "execute" {
             let status = match status { Some("completed") => CommandStatus::Ok, Some("failed") => CommandStatus::Failed, _ => CommandStatus::Running };
             let started_at = started_at.filter(|_| status == CommandStatus::Running);
-            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at };
+            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at, powershell: false };
         }
         if status == Some("completed") && let Some(change) = diff(call) && let Some(path) = change["path"].as_str() {
             let new = change["newText"].as_str().unwrap_or_default();

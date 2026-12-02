@@ -94,6 +94,8 @@ pub enum Item {
         output: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        powershell: bool,
     },
     Shell {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -523,6 +525,8 @@ pub enum RequestKind {
         session_prefixes: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         allow_rules: Option<bool>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        powershell: bool,
     },
     Question { id: String, questions: Vec<Question> },
     Plan { id: String, plan: String },

@@ -20,8 +20,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[tokio::test]
 async fn a_finished_chat_needs_attention_until_viewed_and_pushes_to_browsers_not_showing_it() {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("attention", CONFIG, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("attention", CONFIG).await;
     let mut pushes = subscribe(&server, &["showing", "away"]).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device", "browserId": "showing" })).await;
@@ -56,8 +55,7 @@ async fn a_done_chat_with_a_running_shell_waits_for_the_shell_before_it_needs_at
     let gates = tempfile::tempdir().unwrap();
     let fixture = format!("{}/tests/fixtures/chats/claude-code/background-shell.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
     let config = format!("[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = {fixture:?}, STAMPEDE_FAKE_GATES = {:?} }}\n", gates.path());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("background", &config, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("background", &config).await;
     let mut pushes = subscribe(&server, &["away"]).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device", "browserId": "away" })).await;
@@ -87,8 +85,7 @@ async fn a_shell_that_finishes_without_the_agent_resuming_announces_the_chat_onc
     let gates = tempfile::tempdir().unwrap();
     let fixture = format!("{}/tests/fixtures/chats/claude-code/background-shell-idle.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
     let config = format!("[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = {fixture:?}, STAMPEDE_FAKE_GATES = {:?} }}\n", gates.path());
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("background-idle", &config, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("background-idle", &config).await;
     let mut pushes = subscribe(&server, &["away"]).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device", "browserId": "away" })).await;
