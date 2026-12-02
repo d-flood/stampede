@@ -1,6 +1,7 @@
 import { expect, test as base } from '../tests/browser.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,17 @@ const fakes = join(repository, 'crates/stampede/tests/fake');
 export const windowsHost = process.platform === 'win32';
 const python = windowsHost ? 'python' : 'python3';
 const shell = join(repository, 'web/e2e/bash');
+const pendingRemoval = new Set<string>();
+
+async function removeRoot(root: string) {
+	try {
+		await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		pendingRemoval.delete(root);
+	} catch (error) {
+		if (!windowsHost || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+		pendingRemoval.add(root);
+	}
+}
 
 async function unusedPort() {
 	const server = createServer();
@@ -44,11 +56,16 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			await use(template);
 		} finally {
 			rmSync(template, { recursive: true, force: true });
+			for (const root of pendingRemoval) {
+				await removeRoot(root);
+				if (pendingRemoval.has(root)) console.warn(`Temporary directory remains locked: ${root}`);
+			}
 		}
 	}, { scope: 'worker' }],
 	baseURL: async ({ starterRigs, projectTemplate }, use, testInfo) => {
 		const parent = process.env.STAMPEDE_E2E_ROOT!;
 		const root = mkdtempSync(join(parent, 'test-'));
+		let closed: Promise<void> | undefined;
 		try {
 			cpSync(projectTemplate, root, { recursive: true });
 			for (const file of ['config.toml', 'codex-threads.json']) {
@@ -72,6 +89,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 				...(windowsHost ? { STAMPEDE_TEST_ROOT: root } : {}),
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
+			closed = new Promise((resolve) => server.once('close', () => resolve()));
 			closeSync(output);
 			const url = `http://127.0.0.1:${port}`;
 			await expect.poll(async () => {
@@ -83,13 +101,8 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 		} finally {
 			process.env.STAMPEDE_E2E_ROOT = parent;
 			execFileSync(python, [cleanup, root]);
-			try {
-				rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-			} catch (error) {
-				if (!windowsHost) throw error;
-				execFileSync(python, [cleanup, root]);
-				rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-			}
+			await closed;
+			await removeRoot(root);
 		}
 	}
 });

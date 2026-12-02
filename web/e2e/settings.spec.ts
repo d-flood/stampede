@@ -171,10 +171,13 @@ test('available modes are chosen per Agent and limit a Chat\'s mode menu', { tag
 	await openProject(page, name);
 	const dialog = await openSettings(page, 'Agents');
 	const claude = dialog.getByRole('group', { name: 'Claude Code', exact: true });
-	await claude.getByRole('checkbox', { name: 'accept edits', exact: true }).uncheck();
+	const saved = page.waitForResponse((response) => response.url().endsWith('/api/modes') && response.request().method() === 'PUT');
+	await claude.getByRole('checkbox', { name: 'accept edits', exact: true }).click();
+	expect((await saved).ok()).toBe(true);
+	await expect(claude.getByRole('checkbox', { name: 'accept edits', exact: true })).not.toBeChecked();
 	await expect.poll(() => readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8')).toContain('[modes]\nclaude-code = ["default", "plan", "auto", "dontAsk", "bypassPermissions"]');
 	const copilot = dialog.getByRole('group', { name: 'GitHub Copilot', exact: true });
-	await copilot.getByRole('checkbox', { name: 'full access', exact: true }).uncheck();
+	await copilot.getByRole('checkbox', { name: 'full access', exact: true }).click();
 	await expect(copilot.getByRole('checkbox', { name: 'default', exact: true })).toBeDisabled();
 	await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
