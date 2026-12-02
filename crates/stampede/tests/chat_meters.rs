@@ -2,7 +2,6 @@ use crate::common;
 
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     fs,
     path::Path,
@@ -45,8 +44,8 @@ async fn codex_resets_refresh_all_devices_and_retries_do_not_spend_twice() {
     ] });
     usage.as_object_mut().unwrap().remove("rateLimitsByLimitId");
     fs::write(&path, json!({ "usage": usage }).to_string()).unwrap();
-    let fake_path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("resets", USAGE, vec![("PATH", fake_path.into()), ("STAMPEDE_FAKE_RESETS", path.clone().into())]).await;
+
+    let server = Server::with_env("resets", USAGE, vec![("STAMPEDE_FAKE_RESETS", path.clone().into())]).await;
     let mut watcher = device(server.port).await;
     let initial = timeout(Duration::from_secs(10), async {
         loop {
@@ -174,6 +173,7 @@ async fn a_claude_chat_keeps_its_meters_through_a_restart_mid_turn() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_codex_chat_keeps_its_meters_through_restarts() {
     let gates = tempfile::tempdir().unwrap();
     let env = vec![("STAMPEDE_FAKE_GATES", gates.path().into())];
@@ -206,8 +206,8 @@ async fn a_codex_chat_keeps_its_meters_through_restarts() {
 #[tokio::test]
 async fn devices_receive_the_four_usage_windows_and_an_update_replaces_a_reading() {
     let started = now();
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("meters", USAGE, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("meters", USAGE, Vec::new()).await;
     let mut watcher = device(server.port).await;
     let mut socket = device(server.port).await;
 
@@ -286,11 +286,10 @@ async fn launch(agent: &str, fixture: &str, env: Vec<(&'static str, OsString)>) 
 name = "meters"
 agent = "{agent}"
 command = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
 "#
     );
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let env = [vec![("PATH", path.into())], env].concat();
+
     let server = Server::with_env("chat-meters", &config, env).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;

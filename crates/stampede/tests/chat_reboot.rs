@@ -1,8 +1,7 @@
 use crate::common;
 
-use std::{env, fs, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
-#[cfg(unix)]
 use common::reboot;
 use common::{Server, apply, close_chat, control, next, next_control, pushed, subscribe};
 use serde_json::{Value, json};
@@ -43,7 +42,6 @@ struct View {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_claude_chat_whose_holder_is_gone_resumes_its_session_and_is_interrupted() {
     let (mut server, gates, mut pushes) = start().await;
     let (mut socket, project_id) = open(server.port).await;
@@ -60,6 +58,7 @@ async fn a_claude_chat_whose_holder_is_gone_resumes_its_session_and_is_interrupt
     server.stop().await;
     reboot(server.root.path());
     fs::remove_file(gates.path().join("stop")).unwrap();
+    #[cfg(unix)]
     assert!(server.root.path().join(format!("data/chats/{chat_id}.sock")).exists());
     server.restart().await;
 
@@ -109,7 +108,6 @@ async fn a_codex_chat_whose_daemon_restarts_mid_turn_is_interrupted() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
 async fn a_codex_chat_whose_daemon_forgot_its_turn_across_a_reboot_is_interrupted() {
     let (mut server, gates, mut pushes) = start().await;
     let (mut socket, project_id) = open(server.port).await;
@@ -134,8 +132,8 @@ async fn a_codex_chat_whose_daemon_forgot_its_turn_across_a_reboot_is_interrupte
 
 async fn start() -> (Server, tempfile::TempDir, UnboundedReceiver<(String, Value)>) {
     let gates = tempfile::tempdir().unwrap();
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let env = vec![("PATH", path.into()), ("STAMPEDE_FAKE_GATES", gates.path().into())];
+
+    let env = vec![("STAMPEDE_FAKE_GATES", gates.path().into())];
     let server = Server::with_env("chat-reboot", CONFIG, env).await;
     let pushes = subscribe(&server, &["away"]).await;
     (server, gates, pushes)

@@ -29,3 +29,15 @@ pub fn command(pid: u32) -> Option<String> {
 
 #[cfg(windows)]
 pub use platform::terminal_shell;
+
+#[cfg(unix)]
+pub(crate) type AgentChild = tokio::process::Child;
+#[cfg(windows)]
+pub(crate) type AgentChild = platform::Grouped<tokio::process::Child>;
+
+pub(crate) fn spawn_agent_async(command: &mut tokio::process::Command) -> std::io::Result<AgentChild> {
+    #[cfg(unix)]
+    { command.spawn() }
+    #[cfg(windows)]
+    { spawn_grouped_async(command, Group::WithoutTerminal) }
+}

@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::{
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -88,7 +87,7 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     let (server, mut socket, project_id) = start(RIGS, Vec::new()).await;
     let elsewhere = server.root.path().join("home/.claude/projects/-tmp-stampede-elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    fs::write(elsewhere.join("0d9c4b7e-2f41-4a8e-9b3c-6e5d1a7f8c20.jsonl"), fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap().replace(server.root.path().join("home").to_str().unwrap(), "/tmp/stampede-elsewhere")).unwrap();
+    fs::write(elsewhere.join("0d9c4b7e-2f41-4a8e-9b3c-6e5d1a7f8c20.jsonl"), fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap().replace(&json_path(&server.root.path().join("home")), "/tmp/stampede-elsewhere")).unwrap();
     touch(&elsewhere.join("0d9c4b7e-2f41-4a8e-9b3c-6e5d1a7f8c20.jsonl"), 1_792_182_880);
 
     assert_eq!(
@@ -145,13 +144,13 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     let response = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/projects/{parent}/worktrees", server.port))
         .header("content-type", "application/json").body(json!({ "branch": "history", "from": "HEAD" }).to_string()).send().await.unwrap().error_for_status().unwrap();
     let worktree_id = serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap()["projectId"].clone();
-    let worktree = server.root.path().join("data/worktrees/_branches").join(&parent).join("history");
+    let worktree = stampede::paths::canonicalize(server.root.path().join("data/worktrees/_branches").join(&parent).join("history")).unwrap();
     let slug: String = worktree.to_str().unwrap().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
     let directory = sessions(&server).parent().unwrap().join(slug);
     fs::create_dir_all(&directory).unwrap();
     let session = "b811825f-bf23-4b09-820b-f7e01fdbcbae";
     let transcript = fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap()
-        .replace(server.root.path().join("home").to_str().unwrap(), worktree.to_str().unwrap()).replace(COLOR, session);
+        .replace(&json_path(&server.root.path().join("home")), &json_path(&worktree)).replace(COLOR, session);
     fs::write(directory.join(format!("{session}.jsonl")), transcript).unwrap();
     let rows = list(&mut socket, &worktree_id, |rows| rows.len() == 1).await;
     assert_eq!(rows[0]["project"]["id"], worktree_id);
@@ -334,12 +333,13 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
     let home = server.root.path().join("home");
     let worktree = server.root.path().join("data/worktrees/_branches").join(project_id.as_str().unwrap()).join("branch");
     fs::create_dir_all(&worktree).unwrap();
+    let worktree = stampede::paths::canonicalize(worktree).unwrap();
     let slug: String = worktree.to_str().unwrap().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
     let directory = second.path().join("projects").join(slug);
     fs::create_dir_all(&directory).unwrap();
-    let transcript = fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap().replace(home.to_str().unwrap(), worktree.to_str().unwrap());
+    let transcript = fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap().replace(&json_path(&home), &json_path(&worktree));
     fs::write(directory.join(format!("{COLOR}.jsonl")), transcript).unwrap();
-    let second_store = fs::canonicalize(second.path()).unwrap();
+    let second_store = stampede::paths::canonicalize(second.path()).unwrap();
     let rows = list(&mut socket, &project_id, |rows| rows.iter().any(|row| row["key"]["store"] == json!(second_store))).await;
     let key = &rows.as_array().unwrap().iter().find(|row| row["key"]["store"] == json!(second_store)).unwrap()["key"];
     control(&mut socket, json!({ "type": "chat.open", "projectId": project_id, "key": key })).await;
@@ -349,7 +349,7 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
     assert_eq!(other["sessionStore"], json!(second_store));
     let other_id = other["id"].as_str().unwrap();
     assert_eq!(turn(&mut socket, other_id, "Now name a fruit in one word.").await, ["working", "done"]);
-    assert!(leftovers(server.root.path()).iter().any(|process| process.contains(&format!(" --resume {COLOR}"))));
+    assert!(leftovers(server.root.path()).iter().any(|process| process.contains(&format!(" --resume {COLOR}")) || process.contains(&format!(" --resume \"{COLOR}\""))));
     close_chat(&mut socket, server.root.path(), other_id).await;
     fs::remove_file(directory.join(format!("{COLOR}.jsonl"))).unwrap();
     // Wait for the deleted fixture to leave the catalogue before checking the default-store resume.
@@ -508,7 +508,7 @@ async fn a_past_codex_thread_opens_dormant_and_resumes_from_the_first_codex_rig(
         "initialize", "initialized", "thread/resume", "thread/items/list", "thread/items/list", "thread/turns/list",
         "model/list", "skills/list", "turn/start", "thread/unsubscribe",
     ]);
-    assert_eq!(common::without_storage(&received[2]["params"]), json!({ "threadId": THREAD, "cwd": server.root.path().join("home"), "excludeTurns": true, "config": {
+    assert_eq!(common::without_storage(&received[2]["params"]), json!({ "threadId": THREAD, "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(), "excludeTurns": true, "config": {
         "tools.update_plan": { "enabled": true },
         "tools.experimental_request_user_input": { "enabled": false },
         "mcp_servers.stampede_chat": { "command": env!("CARGO_BIN_EXE_stampede"), "args": ["chat-tools", "--data-dir", server.root.path().join("data"), "--chat-id", chat_id], "tool_timeout_sec": 86400 },
@@ -591,7 +591,7 @@ async fn an_ended_session_continues_in_a_new_chat_with_its_messages_as_context()
     control(&mut socket, json!({ "type": "chat.continue", "chatId": source_id, "rig": "fresh codex", "text": "Carry on" })).await;
     let continued = next_control(&mut socket, "chat.created").await["chat"].clone();
     assert_eq!((&continued["rig"], &continued["forkedFrom"], &continued["projectId"]), (&json!("fresh codex"), &source["id"], &project_id));
-    assert!(continued["continuation"].as_str().unwrap().ends_with("/continued.md"));
+    assert_eq!(Path::new(continued["continuation"].as_str().unwrap()).file_name().unwrap(), "continued.md");
     let written = context(&continued);
     for said in ["First prompt", "firstreply", "Second prompt", "secondreply"] { assert!(written.contains(said), "{said} missing from {written}"); }
     timeout(Duration::from_secs(15), async { while openings(&server).is_empty() { tokio::time::sleep(Duration::from_millis(50)).await; } }).await.expect("the continued Chat never started a turn");
@@ -610,16 +610,15 @@ async fn an_ended_session_continues_in_a_new_chat_with_its_messages_as_context()
 }
 
 /// A server whose home holds the fixture Claude sessions, with a Device on the home Project.
-async fn start(config: &str, mut env: Vec<(&'static str, OsString)>) -> (Server, Socket, Value) {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    env.push(("PATH", path.into()));
+async fn start(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, Value) {
+
     let server = Server::with_env("chat", config, env).await;
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chats/claude-code/sessions");
     let sessions = sessions(&server);
     fs::create_dir_all(&sessions).unwrap();
     for (session, seconds) in [(COLOR, 1_792_182_850), (GRILL, 1_792_182_860), (MODEL, 1_792_182_870)] {
         let name = format!("{session}.jsonl");
-        fs::write(sessions.join(&name), fs::read_to_string(fixtures.join(&name)).unwrap().replace("/tmp/stampede-chat", server.root.path().join("home").to_str().unwrap())).unwrap();
+        fs::write(sessions.join(&name), fs::read_to_string(fixtures.join(&name)).unwrap().replace("/tmp/stampede-chat", &json_path(&server.root.path().join("home")))).unwrap();
         touch(&sessions.join(&name), seconds);
     }
     fs::create_dir(sessions.join(COLOR)).unwrap();
@@ -634,9 +633,15 @@ async fn start(config: &str, mut env: Vec<(&'static str, OsString)>) -> (Server,
 
 /// Where Claude keeps the sessions of the home Project.
 fn sessions(server: &Server) -> PathBuf {
-    let home = fs::canonicalize(server.root.path().join("home")).unwrap();
+    let home = stampede::paths::canonicalize(server.root.path().join("home")).unwrap();
     let name: String = home.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     server.root.path().join("home/.claude/projects").join(name)
+}
+
+fn json_path(path: &Path) -> String {
+    let path = stampede::paths::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let json = json!(path).to_string();
+    json[1..json.len()-1].to_owned()
 }
 
 fn touch(path: &Path, seconds: u64) {

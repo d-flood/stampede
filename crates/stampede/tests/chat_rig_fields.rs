@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{Server, chat_turn, close_chat, control, next_control};
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ async fn a_codex_chat_starts_its_thread_with_its_rigs_model_effort_and_mode() {
     assert_eq!(
         common::without_storage(&received[2]["params"]),
         json!({
-            "cwd": server.root.path().join("home"),
+            "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(),
             "model": "gpt-6-luna",
             "config": {
                 "model_reasoning_effort": "low",
@@ -186,8 +186,8 @@ async fn open() -> (Server, Socket, Value) {
 }
 
 async fn open_with_config(config: &str) -> (Server, Socket, Value) {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("rig-fields", config, vec![("PATH", path.into())]).await;
+
+    let server = Server::with_env("rig-fields", config, Vec::new()).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;

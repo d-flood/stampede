@@ -6,18 +6,25 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
-    io::Join,
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout, Command},
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
     time::{Instant, interval, sleep, timeout},
 };
+#[cfg(unix)]
 use tokio_tungstenite::{
     WebSocketStream, client_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
+
+#[cfg(unix)]
+use tokio::io::Join;
+#[cfg(windows)]
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use crate::processes::AgentChild as Child;
 
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Cache, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Item, Notice, Outcome, Phase, Setting,
@@ -443,6 +450,16 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
 }
 
 async fn connect(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child)> {
+    let (mut connection, proxy) = transport(cwd, env).await?;
+    let client = json!({ "name": "stampede", "title": "Stampede", "version": env!("CARGO_PKG_VERSION") });
+    let initialize = json!({ "clientInfo": client, "capabilities": { "experimentalApi": true } });
+    connection.call("initialize", initialize).await?;
+    connection.write(json!({ "method": "initialized" })).await?;
+    Ok((connection, proxy))
+}
+
+#[cfg(unix)]
+async fn transport(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child)> {
     let mut daemon = codex(cwd, env);
     if env.contains_key("STAMPEDE_SCRATCH") {
         for name in crate::storage::ENVIRONMENT { daemon.env_remove(name); }
@@ -462,12 +479,17 @@ async fn connect(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Conn
     // A page of history holding generated images can exceed tungstenite's default frame and message limits.
     let config = WebSocketConfig::default().max_frame_size(None).max_message_size(None);
     let (socket, _) = client_async_with_config("ws://localhost/", stdio, Some(config)).await.map_err(io::Error::other)?;
-    let mut connection = Connection { socket, next: 0 };
-    let client = json!({ "name": "stampede", "title": "Stampede", "version": env!("CARGO_PKG_VERSION") });
-    let initialize = json!({ "clientInfo": client, "capabilities": { "experimentalApi": true } });
-    connection.call("initialize", initialize).await?;
-    connection.write(json!({ "method": "initialized" })).await?;
-    Ok((connection, proxy))
+    Ok((Connection { socket, next: 0 }, proxy))
+}
+
+#[cfg(windows)]
+async fn transport(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child)> {
+    let mut command = codex(cwd, env);
+    command.args(["app-server", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+    let mut child = crate::processes::spawn_agent_async(&mut command)?;
+    let incoming = BufReader::new(child.stdout.take().unwrap()).lines();
+    let stdin = child.stdin.take().unwrap();
+    Ok((Connection { incoming, stdin, next: 0 }, child))
 }
 
 fn run(
@@ -598,6 +620,7 @@ async fn drive(
                             (Answer::Allow, Some(permissions)) => json!({ "permissions": permissions, "scope": "turn" }),
                             (Answer::Deny { .. }, Some(_)) => json!({ "permissions": {}, "scope": "turn" }),
                             (Answer::Allow, None) => json!({ "decision": "accept" }),
+                            (Answer::Rules(_), None) if cfg!(windows) => json!({ "decision": "decline" }),
                             (Answer::Rules(rules), None) if rules.iter().all(|rule| rule.scope == Scope::Chat) => json!({ "decision": "acceptForSession" }),
                             (Answer::Rules(rules), None) => {
                                 match persist_extra_rules(&env, rules) {
@@ -802,7 +825,12 @@ fn codex(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
 }
 
 struct Connection {
+    #[cfg(unix)]
     socket: WebSocketStream<Join<ChildStdout, ChildStdin>>,
+    #[cfg(windows)]
+    incoming: Lines<BufReader<ChildStdout>>,
+    #[cfg(windows)]
+    stdin: ChildStdin,
     next: u64,
 }
 
@@ -833,10 +861,20 @@ impl Connection {
         Ok(())
     }
 
+    #[cfg(unix)]
     async fn write(&mut self, message: Value) -> io::Result<()> {
         self.socket.send(Message::text(message.to_string())).await.map_err(io::Error::other)
     }
 
+    #[cfg(windows)]
+    async fn write(&mut self, message: Value) -> io::Result<()> {
+        self.stdin.write_all(format!("{message}\n").as_bytes()).await
+    }
+
+    #[cfg(windows)]
+    async fn ping(&mut self) -> io::Result<()> { Ok(()) }
+
+    #[cfg(unix)]
     async fn ping(&mut self) -> io::Result<()> {
         self.socket.send(Message::Ping(Default::default())).await.map_err(io::Error::other)
     }
@@ -895,6 +933,15 @@ impl Connection {
         Ok(turns)
     }
 
+    #[cfg(windows)]
+    async fn next(&mut self) -> Option<Value> {
+        while let Ok(Some(line)) = self.incoming.next_line().await {
+            if let Ok(message) = serde_json::from_str(&line) { return Some(message); }
+        }
+        None
+    }
+
+    #[cfg(unix)]
     async fn next(&mut self) -> Option<Value> {
         while let Some(Ok(message)) = self.socket.next().await {
             if let Message::Text(text) = message
@@ -1565,13 +1612,20 @@ impl Transcript {
             }
             Some("item/started") if item["type"] == "fileChange" => self.edited(item),
             Some("item/commandExecution/requestApproval") => {
+                let id = self.ask(message, None);
+                if cfg!(windows) {
+                    self.raise(super::RequestKind::Command {
+                        id, words: super::agent_words(params["command"].as_str().unwrap_or_default()), suggestion: Vec::new(),
+                        session_prefixes: false, allow_rules: Some(false), powershell: true,
+                    });
+                    return;
+                }
                 let actions = params["commandActions"].as_array().into_iter().flatten();
                 let actions: Vec<&str> = actions.filter_map(|action| action["command"].as_str()).collect();
                 let words = match actions.as_slice() {
                     [] => words(params["command"].as_str().unwrap_or_default()),
                     actions => actions.iter().flat_map(|action| words(action)).collect(),
                 };
-                let id = self.ask(message, None);
                 let proposed = params["proposedExecpolicyAmendment"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
                 let suggestion = words.iter().map(|part| if !proposed.is_empty() && part.starts_with(&proposed) { proposed.clone() } else { part.clone() }).collect();
                 self.raise(super::RequestKind::Command { id, words, suggestion, session_prefixes: false, allow_rules: None, powershell: false });
@@ -1918,11 +1972,16 @@ impl Transcript {
     }
 }
 
-fn strip_shell(line: &str) -> String {
+fn posix_script(line: &str) -> Option<String> {
+    if cfg!(windows) && !line.starts_with("/bin/") && !line.starts_with("/usr/bin/") { return None; }
     match shlex::split(line).as_deref() {
-        Some([_, flag, script]) if flag == "-lc" || flag == "-c" => script.clone(),
-        _ => line.to_owned(),
+        Some([shell, flag, script]) if matches!(Path::new(shell).file_name().and_then(|name| name.to_str()), Some("bash" | "sh" | "zsh" | "dash" | "ksh" | "fish")) && (flag == "-lc" || flag == "-c") => Some(script.clone()),
+        _ => None,
     }
+}
+
+fn strip_shell(line: &str) -> String {
+    posix_script(line).unwrap_or_else(|| line.to_owned())
 }
 
 fn review_action(cwd: &Path, action: &Value) -> String {
@@ -1931,7 +1990,7 @@ fn review_action(cwd: &Path, action: &Value) -> String {
         Some("execve") => {
             let args = action["argv"].as_array().into_iter().flatten().skip(1).filter_map(Value::as_str);
             let argv: Vec<&str> = std::iter::once(action["program"].as_str().unwrap_or_default()).chain(args).collect();
-            shlex::try_join(argv.iter().copied()).unwrap_or_else(|_| argv.join(" "))
+            if cfg!(windows) { serde_json::to_string(&argv).unwrap_or_default() } else { shlex::try_join(argv.iter().copied()).unwrap_or_else(|_| argv.join(" ")) }
         }
         Some("writeStdin") => match action["stdin"].as_str().map(str::trim).filter(|stdin| !stdin.is_empty()) {
             Some(stdin) => format!("stdin: {stdin}"),
@@ -1961,7 +2020,10 @@ fn review_action(cwd: &Path, action: &Value) -> String {
 }
 
 fn command(item: &Value) -> Item {
-    let command = strip_shell(item["command"].as_str().unwrap_or_default());
+    let raw = item["command"].as_str().unwrap_or_default();
+    let script = posix_script(raw);
+    let powershell = cfg!(windows) && script.is_none();
+    let command = script.unwrap_or_else(|| raw.to_owned());
     let status = match item["status"].as_str() {
         Some("inProgress") => CommandStatus::Running,
         Some("completed") => CommandStatus::Ok,
@@ -1970,7 +2032,7 @@ fn command(item: &Value) -> Item {
     let output = item["aggregatedOutput"].as_str().unwrap_or_default().to_owned();
     match item["source"].as_str() {
         Some("userShell") => Item::Shell { elided: false, command, status, output, pending: false, started_at: (status == CommandStatus::Running).then(super::now) },
-        _ => Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then(super::now), powershell: false },
+        _ => Item::Command { elided: false, command, status, output, started_at: (status == CommandStatus::Running).then(super::now), powershell },
     }
 }
 
@@ -2059,7 +2121,7 @@ mod tests {
         assert!(transcript.subagents.is_empty());
 
         let cwd = Path::new("/project");
-        assert_eq!(review_action(cwd, &json!({ "type": "execve", "program": "/usr/bin/git", "argv": ["git", "commit", "-m", "a b"] })), "/usr/bin/git commit -m 'a b'");
+        assert_eq!(review_action(cwd, &json!({ "type": "execve", "program": "/usr/bin/git", "argv": ["git", "commit", "-m", "a b"] })), if cfg!(windows) { r#"["/usr/bin/git","commit","-m","a b"]"# } else { "/usr/bin/git commit -m 'a b'" });
         assert_eq!(review_action(cwd, &json!({ "type": "writeStdin", "stdin": "y\n" })), "stdin: y");
         assert_eq!(review_action(cwd, &json!({ "type": "applyPatch", "files": ["/project/src/lib.rs", "/etc/hosts"] })), "src/lib.rs, /etc/hosts");
         assert_eq!(review_action(cwd, &json!({ "type": "networkAccess", "target": "https://example.com" })), "https://example.com");

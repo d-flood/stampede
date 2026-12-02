@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use crate::common;
 
 use std::{env, fs, ops::RangeInclusive, path::Path, time::Duration};

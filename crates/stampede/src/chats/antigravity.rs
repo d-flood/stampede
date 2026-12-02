@@ -9,16 +9,18 @@ use std::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, Command},
+    process::{ChildStdin, Command},
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
 
+use crate::processes::AgentChild as Child;
+
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Image, Item,
     Notice, Phase, Request, RequestKind, NativeSession, Settings, Status, Tokens, ToolCall, ToolKind, delegation, html, questions,
-    relative, shell, terminal_tools, unified, words,
+    relative, shell, terminal_tools, unified, agent_words,
 };
 use crate::{
     config::{Agent, AgentSettings},
@@ -84,9 +86,10 @@ impl Connection {
         command.arg("acp");
         for directory in readable { command.arg("--add-dir").arg(directory); }
         if full_access { command.arg("--dangerously-skip-permissions"); }
-        let mut child = command.current_dir(cwd).envs(env)
+        command.current_dir(cwd).envs(env)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn()
+            .kill_on_drop(true);
+        let mut child = crate::processes::spawn_agent_async(&mut command)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => io::Error::new(error.kind(), "Google Antigravity's CLI, `agy`, isn't installed. Install it from antigravity.google, then run `agy` in a Terminal and sign in with Google."),
                 _ => io::Error::new(error.kind(), format!("Cannot start Google Antigravity: {error}")),
@@ -790,7 +793,7 @@ impl Live {
         let input = &call["rawInput"];
         let kind = match call["kind"].as_str() {
             Some("execute") => RequestKind::Command {
-                id: id.clone(), words: words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: false,
+                id: id.clone(), words: agent_words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
             },
             _ if let Some(change) = diff(&call) => RequestKind::Edit {
                 id: id.clone(), path: relative(&self.transcript.cwd, change["path"].as_str().unwrap_or_default()),
@@ -1152,7 +1155,7 @@ impl Transcript {
         if call["kind"] == "execute" {
             let status = match status { Some("completed") => CommandStatus::Ok, Some("failed") => CommandStatus::Failed, _ => CommandStatus::Running };
             let started_at = started_at.filter(|_| status == CommandStatus::Running);
-            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at, powershell: false };
+            return Item::Command { elided: false, command: command(call), status, output: output(call), started_at, powershell: cfg!(windows) };
         }
         if status == Some("completed") && let Some(change) = diff(call) && let Some(path) = change["path"].as_str() {
             let new = change["newText"].as_str().unwrap_or_default();
