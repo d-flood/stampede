@@ -76,7 +76,7 @@ impl Landed {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     async fn land(&self) -> Result<String, String> {

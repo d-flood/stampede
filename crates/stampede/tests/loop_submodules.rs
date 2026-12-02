@@ -92,7 +92,7 @@ impl Fixture {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     /// Commits a change inside a worktree's submodule, as a Ticket's Agent would, and gives the new commit.

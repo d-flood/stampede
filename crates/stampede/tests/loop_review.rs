@@ -120,7 +120,7 @@ impl Loop {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     fn log(&self) -> Vec<Value> {
