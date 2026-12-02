@@ -2,7 +2,7 @@
 
 These steps have not been verified on a Windows computer yet.
 
-Stampede runs on Linux, so on Windows it runs inside a WSL2 Linux distribution and is opened from a browser on Windows.
+Use a WSL2 Host for Linux Projects on a Windows computer, opened from a browser on Windows. For Projects on local Windows drives or needing Windows toolchains, see the [native Windows Host](windows.md). Both Hosts can run side by side.
 
 ## Prerequisites
 

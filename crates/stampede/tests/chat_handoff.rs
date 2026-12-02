@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{Server, close_chat, control, next, next_control};
 use serde_json::{Value, json};
@@ -128,15 +128,14 @@ async fn launch_fixture(agent: &str, target: &str, fixture: &str) -> (Server, So
 [[rig]]
 name = "source"
 agent = "{agent}"
-env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}", STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_RECEIVED = "source-received.jsonl" }}
+env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}', STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_RECEIVED = "source-received.jsonl" }}
 
 [[rig]]
 name = "target"
 agent = "{target}"
 env = {{ STAMPEDE_FAKE_FIXTURE = "simple-turn" }}
 "#);
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    let server = Server::with_env("chat-handoff", &config, vec![("PATH", path.into())]).await;
+    let server = Server::with_config("chat-handoff", &config).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
     next_control(&mut socket, "hello").await;

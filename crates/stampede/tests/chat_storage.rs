@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, path::{Path, PathBuf}, time::Duration};
+use std::{fs, path::{Path, PathBuf}, time::Duration};
 
 use common::{Server, control, git, init, leftovers, next_control};
 use serde_json::{Value, json};
@@ -40,8 +40,7 @@ async fn both_agents_get_owned_scratch_and_shared_worktree_build_settings() {
         let output = capture.path().join("environment.jsonl");
         let fixture = "simple-turn";
         let config = format!("[[rig]]\nname = \"test\"\nagent = \"{agent}\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"{fixture}\", STAMPEDE_FAKE_ENVIRONMENT = {:?} }}\n", output);
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env("chat-storage", &config, vec![("PATH", path.into())]).await;
+        let server = Server::with_config("chat-storage", &config).await;
         let repo = init(server.root.path(), "repo");
         fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
         git(&repo, &["add", "Cargo.toml"]);
@@ -56,15 +55,15 @@ async fn both_agents_get_owned_scratch_and_shared_worktree_build_settings() {
         let first_scratch = PathBuf::from(environments[0]["CLAUDE_CODE_TMPDIR"].as_str().unwrap());
         let second_scratch = PathBuf::from(environments[1]["CLAUDE_CODE_TMPDIR"].as_str().unwrap());
         assert_ne!(first_scratch, second_scratch);
-        assert!(first_scratch.starts_with(server.root.path().join("data/storage/scratch")), "{first_scratch:?} outside {:?}", server.root.path());
+        assert!(first_scratch.starts_with(stampede::paths::canonicalize(server.root.path()).unwrap().join("data/storage/scratch")), "{first_scratch:?} outside {:?}", server.root.path());
         assert!(second_scratch.exists());
         for environment in &environments {
             let temp = environment["TMPDIR"].as_str().unwrap();
-            assert!(temp.len() <= 40, "{temp} is too long for Unix socket paths beneath it");
-            assert_eq!(fs::canonicalize(temp).unwrap().to_str(), environment["CLAUDE_CODE_TMPDIR"].as_str());
+            if cfg!(unix) { assert!(temp.len() <= 40, "{temp} is too long for Unix socket paths beneath it"); }
+            assert_eq!(stampede::paths::canonicalize(temp).unwrap().to_str(), environment["CLAUDE_CODE_TMPDIR"].as_str());
             assert_eq!(Path::new(environment["CARGO_TARGET_DIR"].as_str().unwrap()), repo.join("target"));
             assert_eq!(environment["NODE_COMPILE_CACHE"], environments[0]["NODE_COMPILE_CACHE"]);
-            assert_eq!(environment["PATH"].as_str().unwrap().split(':').next().map(Path::new), Path::new(env!("CARGO_BIN_EXE_stampede")).parent());
+            assert_eq!(std::env::split_paths(environment["PATH"].as_str().unwrap()).next().as_deref(), Path::new(env!("CARGO_BIN_EXE_stampede")).parent());
         }
         control(&mut socket, json!({ "type": "chat.close", "chatId": first })).await;
         timeout(Duration::from_secs(10), async {

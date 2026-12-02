@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::{
-    env, fs,
+    fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -19,7 +19,7 @@ const RIGS: &str = r#"
 [[rig]]
 name = "Verdict"
 agent = "claude-code"
-env = { STAMPEDE_FAKE_FIXTURE = "FIXTURES/claude-code/verdict.synthetic.jsonl" }
+env = { STAMPEDE_FAKE_FIXTURE = 'FIXTURES/claude-code/verdict.synthetic.jsonl' }
 
 [[rig]]
 name = "Done"
@@ -51,9 +51,8 @@ struct Loop {
 impl Loop {
     async fn new(prefix: &str) -> Self {
         let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR"));
-        let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-        let server = Server::with_env(prefix, &RIGS.replace("FIXTURES", &fixtures), vec![("PATH", path.into())]).await;
-        let root = fs::canonicalize(server.root.path()).unwrap();
+        let server = Server::with_config(prefix, &RIGS.replace("FIXTURES", &fixtures)).await;
+        let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
             git(&repo, &["config", key, value]);
@@ -78,7 +77,7 @@ impl Loop {
     }
 
     fn worktree(&self, name: &str) -> PathBuf {
-        self.root.join("data/worktrees/work").join(name)
+        self.root.join("data").join("worktrees").join("work").join(name)
     }
 
     async fn start(&mut self, ticket: u32, rig: &str) -> Result<String, String> {
@@ -176,7 +175,7 @@ async fn a_started_ticket_is_worked_merged_and_cleaned_up_and_unblocks_the_next(
     let error = lp.start(1, "Verdict").await.unwrap_err();
     assert!(error.contains("work has no Setup Command yet"), "{error}");
     let setup_log = lp.root.join("setup.log");
-    lp.ok(&["epic", "set-setup", "work", &format!("pwd >> {}", setup_log.display())], "");
+    lp.ok(&["epic", "set-setup", "work", common::shell_command(&format!("pwd >> {}", setup_log.display()), &format!("[IO.File]::AppendAllText('{}', $PWD.Path + \"`n\")", setup_log.display()))], "");
     let error = lp.start(2, "Verdict").await.unwrap_err();
     assert_eq!(error, "work/2 is not on the Frontier until work/1 are merged or skipped");
 
@@ -348,7 +347,7 @@ async fn a_failing_setup_command_leaves_the_ticket_untaken_with_a_note() {
     assert!(!has_branch(&lp.repo, "stampede/work/epic"));
     assert!(!lp.kinds().contains(&"branch.cut".to_owned()));
 
-    let setup = r#"test "$(basename "$PWD")" = integration || { echo first; echo broken >&2; exit 3; }"#;
+    let setup = common::shell_command(r#"test "$(basename "$PWD")" = integration || { echo first; echo broken >&2; exit 3; }"#, "if ((Split-Path -Leaf $PWD.Path) -ne 'integration') { Write-Output first; [Console]::Error.WriteLine('broken'); exit 3 }");
     lp.ok(&["epic", "set-setup", "work", setup], "");
     let error = lp.start(1, "Done").await.unwrap_err();
     assert_eq!(error, "The Setup Command failed for work/1; its Note has the end of the output");
@@ -357,7 +356,7 @@ async fn a_failing_setup_command_leaves_the_ticket_untaken_with_a_note() {
     assert_eq!(failed["attention"], "The Setup Command failed; its Note has the end of the output.");
     assert_eq!(failed["notes"][1]["author"], "stampede");
     let note = failed["notes"][1]["text"].as_str().unwrap();
-    assert!(note.starts_with("The Setup Command `test "), "{note}");
+    assert!(note.starts_with(&format!("The Setup Command `{setup}`")), "{note}");
     assert!(note.contains("failed in this Ticket's new worktree (exit status: 3)"), "{note}");
     assert!(note.ends_with("```text\nfirst\nbroken\n```"), "{note}");
     assert!(failed.get("claim").is_none() && failed.get("worktree").is_none());

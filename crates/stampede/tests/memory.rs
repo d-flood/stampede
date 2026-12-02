@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{env, fs, io::Write, iter, path::Path, time::Duration};
+use std::{fs, io::Write, iter, path::Path, time::Duration};
 
 use common::{Server, View, apply, control, expand, next, next_control, watching};
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ const CONFIG: &str = r#"
 name = "claude"
 agent = "claude-code"
 command = "claude"
-env = { STAMPEDE_FAKE_FIXTURE = "PATH_TO_FIXTURE" }
+env = { STAMPEDE_FAKE_FIXTURE = 'PATH_TO_FIXTURE' }
 "#;
 
 fn recorded(fixture: &str) -> Vec<Value> {
@@ -80,8 +80,7 @@ fn nested_subagent_turn() -> NamedTempFile {
 }
 
 async fn launch(fixture: &str) -> Server {
-    let path = format!("{}/tests/fake:{}", env!("CARGO_MANIFEST_DIR"), env::var("PATH").unwrap());
-    Server::with_env("memory", &CONFIG.replace("PATH_TO_FIXTURE", fixture), vec![("PATH", path.into())]).await
+    Server::with_config("memory", &CONFIG.replace("PATH_TO_FIXTURE", fixture)).await
 }
 
 async fn finish_turn(socket: &mut Socket, chat_id: &Value) {

@@ -143,9 +143,53 @@ Run results, observations and unavailable checks: `epic/loop/16-manual-checklist
 
 ## 8. Windows Host
 
-### Probes before the rest is built
+### Candidate build
+
+Before Windows Releases are published, download and extract the `windows-candidate` artifact from the latest Windows workflow run. With Python installed, put the extracted files under `candidate/latest/download/` and serve that directory structure on loopback in a separate PowerShell window:
+
+```powershell
+python -m http.server 8765 --bind 127.0.0.1 --directory candidate
+```
+
+In your installation PowerShell window:
+
+```powershell
+$env:STAMPEDE_RELEASES_URL = 'http://127.0.0.1:8765'
+irm "$env:STAMPEDE_RELEASES_URL/latest/download/install.ps1" | iex
+Remove-Item Env:STAMPEDE_RELEASES_URL
+```
+
+The override points the installer at the downloaded folder through loopback HTTP. Stop the local HTTP server when finished. This uses the same installer as the published one-liner (`irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | iex`), which is not available until publishing is enabled.
+
+### Initial spike probes
 
 - [ ] Download the `windows-terminal-spike` artifact with a browser, run it in Windows Terminal, and note what Defender, SmartScreen and Smart App Control do.
 - [ ] Download the same file with `Invoke-WebRequest` in PowerShell, run it in Windows Terminal, and note what Defender, SmartScreen and Smart App Control do.
 - [ ] Confirm `windows-terminal-spike.exe` prints `stampede-spike-ok`.
 - [ ] With Codex installed and logged in, run `codex app-server daemon start` and note whether it starts.
+
+### Core checks
+
+- [ ] Install with the one-liner above on a default Windows 11 x64 PC, without administrator rights. Record what Defender, SmartScreen and Smart App Control do to the unsigned program; the local and tailnet addresses and Toolkit report print, and the Host opens.
+- [ ] Reboot. The Host is down until login, then starts automatically. Lock Windows and confirm it continues serving; unlock and confirm `stampede status` reports it running.
+- [ ] Open a Terminal. It runs PowerShell, renders an Agent TUI and a full-screen program (e.g. Vim) correctly, and handles Shift+Enter and Ctrl+arrows.
+- [ ] Run a long-lived command in a Terminal; `stampede stop`, then `stampede start`. The Terminal reconnects with its output and command still running.
+- [ ] Start a Chat from a Rig for each of Claude Code, Codex, Copilot and Antigravity. Send a turn, answer a permission request where offered, and confirm the result and Session can be reopened.
+- [ ] Start a Run through one Ticket with a PowerShell Setup Command. The command runs in the new worktrees; the Ticket completes and merges.
+- [ ] Apply an Update with a Terminal running. Its command survives, and the new Release serves. Record Defender, SmartScreen and Smart App Control behaviour. **Check with the second Windows Release**: a candidate is not signed with the Release key, and the first Windows Release has no earlier Windows Release to Update from.
+- [ ] Run a WSL2 Host and a native Windows Host side by side. Both have distinct Host names, different ports, and open their own Projects.
+- [ ] Open the Windows Host's tailnet URL from a phone over Tailscale while the PC is locked.
+- [ ] Run `stampede uninstall --purge`. No login task, running Stampede processes, installed program, data, configuration, CLI PATH entry or Stampede Tailscale Serve route remains.
+
+### Release procedure
+
+After every item above passes (except the deferred second-Release Update check):
+
+1. Set `PUBLISH_WINDOWS: "true"` in `.github/workflows/release.yml` to enable Windows publishing.
+2. Add the held changesets, one per change:
+   - `bump: minor` — Experimental native Windows 11 x64 Hosts now support Windows Projects, Terminals, Chats, Epics and Runs.
+   - `bump: patch` — Editor saves preserve a file's existing line endings.
+   - `bump: minor` — Configure the Terminal shell with the top-level `shell` setting, an array of the program and its arguments.
+
+   Ticket 22 recorded no user-visible fixes requiring additional changesets.
+3. Push to `main`. Checks and the Release gate must pass before artifacts are published.

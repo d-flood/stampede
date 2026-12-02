@@ -1,2 +1,2 @@
-storage::tests::scratch_survives_while_its_chat_record_exists_and_expires_afterward # 16
-storage::tests::tmpdir_is_a_short_alias_of_scratch_that_goes_with_it # 16
+storage::tests::scratch_survives_while_its_chat_record_exists_and_expires_afterward # Automatic storage maintenance is not supported on Windows (Ticket 16).
+storage::tests::tmpdir_is_a_short_alias_of_scratch_that_goes_with_it # Windows named pipes do not need short Unix socket paths.

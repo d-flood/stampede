@@ -72,3 +72,6 @@ jobs:
             web/test-results/
             target/check/
           if-no-files-found: ignore
+
+  windows:
+    uses: ./.github/workflows/windows.yml

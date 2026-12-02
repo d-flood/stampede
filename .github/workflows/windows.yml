@@ -4,6 +4,7 @@ on:
   push:
     branches: ['ci/windows/**']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -115,9 +116,12 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --example fake_agent
-          $filters = @(Get-Content crates/stampede/tests/windows.txt | Where-Object { $_.Trim() })
-          if (!$filters.Count) { throw 'No integration test filters' }
-          cargo test --locked --test integration -- @filters
+          $skip = @()
+          Get-Content crates/stampede/tests/windows-skip.txt | ForEach-Object {
+            $test = ($_ -split '#', 2)[0].Trim()
+            if ($test) { $skip += '--skip', $test }
+          }
+          cargo test --locked --test integration -- @skip
 
       - name: Build Windows candidate
         run: |
