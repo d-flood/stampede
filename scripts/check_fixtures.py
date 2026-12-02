@@ -64,7 +64,14 @@ for name, fixture in (("Tools", "tools"), ("Workflow", "workflow"), ("Edits", "e
     rig(f"Fake Claude {name}", "claude-code", fixture, claude)
 rig("Fake Codex Edits", "codex", "edits", codex)
 rig("Claude Approval", "claude-code", "approval", claude)
-rig("Codex Approval", "codex", "approval", codex)
+approval = "approval"
+if sys.platform == "win32":
+    approval = root / "codex-approval.jsonl"
+    recorded = (chats / "codex/approval.recorded.jsonl").read_text(encoding="utf-8")
+    unix = "mkdir -p out && touch out/approved.txt"
+    windows = "New-Item -ItemType Directory out; New-Item out/approved.txt"
+    write(approval, recorded.replace(f"/usr/bin/zsh -lc '{unix}'", windows).replace(unix, windows))
+rig("Codex Approval", "codex", approval, codex)
 for form in forms:
     for name, folder, fixture in (
         ("Gated", "gated", chats / "claude-code/verdict.synthetic.jsonl"),

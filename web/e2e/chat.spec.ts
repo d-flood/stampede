@@ -412,7 +412,7 @@ test('/create-epic sends two turns while showing one user command', async ({ pag
 	await panel.getByRole('button', { name: 'Send' }).click();
 
 	await expect(panel.locator('.user')).toHaveText('/create-epic go');
-	const data = `${root}/data`;
+	const data = join(root!, 'data');
 	const sent = () =>
 		readFileSync(`${root}/claude/fake-received.jsonl`, 'utf8')
 			.split('\n')
@@ -489,7 +489,7 @@ test('a file link in a Chat previews on hover and opens the file at its line', a
 	await newTab(page, 'Fake Claude');
 	await expectSelected(await pinned(page.getByRole('tab', { name: /^Fake Claude/ })));
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	await panel.getByRole('textbox', { name: 'Composer' }).fill(`See [row 240](${root}/src/rows.txt:240)`);
+	await panel.getByRole('textbox', { name: 'Composer' }).fill(`See [row 240](${join(root, 'src', 'rows.txt').replaceAll('\\', '/')}:240)`);
 	await panel.getByRole('button', { name: 'Send' }).click();
 	const link = panel.getByRole('region', { name: 'User message 1' }).getByRole('link', { name: 'row 240' });
 	await expect(link.locator('svg')).toBeVisible();
@@ -713,7 +713,7 @@ async function finishElsewhere(name: string) {
 	socket.send(JSON.stringify({ type: 'hello', deviceId: crypto.randomUUID() }));
 	socket.send(JSON.stringify({ type: 'projects.list' }));
 	const { projects } = await next('projects.changed');
-	const projectId = projects.find((project) => project.path.endsWith(`/${name}`))!.id;
+	const projectId = projects.find((project) => project.path.split(/[/\\]/).at(-1) === name)!.id;
 	socket.send(JSON.stringify({ type: 'chat.create', projectId, rig: 'Fake Claude' }));
 	const { chat } = await next('chat.created');
 	socket.send(JSON.stringify({ type: 'chat.send', chatId: chat.id, text: 'Greet the reader' }));

@@ -108,6 +108,7 @@ test.describe('with the fake Agents', () => {
 	test.use({ starterRigs: false });
 
 	test('a found Session previews its matching turn and opens as a Dormant Chat at the match', { tag: '@desktop' }, async ({ page }, { project }) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
 		const name = `preview-${project.name}`;
 		const path = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', name);
 		const sessions = `${process.env.STAMPEDE_E2E_ROOT}/claude/projects/${path.replace(/[^a-zA-Z0-9]/g, '-')}`;

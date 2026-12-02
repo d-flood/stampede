@@ -1,3 +1,4 @@
+import { normalize } from 'node:path';
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -505,7 +506,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await land.click();
 	const confirm = page.getByRole('dialog', { name: `Land ${slug} into ${base}?` });
 	await confirm.getByRole('button', { name: 'Land', exact: true }).click();
-	const refusal = `${root} has uncommitted changes in scratch.txt; commit them or put them aside and land again`;
+	const refusal = `${normalize(root)} has uncommitted changes in scratch.txt; commit them or put them aside and land again`;
 	await expect(confirm.getByRole('alert')).toHaveText(refusal);
 	const worktree = panel.getByRole('region', { name: 'Integration Worktree' });
 	await expect(worktree).toContainText(`Landing was refused: ${refusal}.`);

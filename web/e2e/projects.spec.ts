@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { expect, test } from './fixtures.ts';
+import { openSettings } from './shell.ts';
+import { expect, test, windowsHost } from './fixtures.ts';
 
 test('the project picker focuses its input and opens a path chosen with arrow keys and Enter', { tag: '@desktop' }, async ({ page }) => {
 	await page.goto('/');
@@ -15,7 +16,7 @@ test('the project picker focuses its input and opens a path chosen with arrow ke
 	await open.click();
 	await expect(input).toBeFocused();
 	await expect(input).toHaveValue('');
-	const paths = dialog.getByRole('option');
+	const paths = dialog.getByRole('option', { name: /[/\\](alpha|beta)$/ });
 	await expect(paths).toHaveCount(2);
 	await page.keyboard.press('ArrowDown');
 	await expect(paths.nth(1)).toHaveAttribute('aria-selected', 'true');
@@ -32,8 +33,13 @@ test('with no Project open, the inline picker lists Project locations chosen fro
 	const picker = page.getByRole('main').getByRole('option', { name: /[/\\]beta$/ });
 	await expect(picker).toBeVisible();
 	expect((await page.request.put('/api/project-locations', { data: [] })).ok()).toBe(true);
-	await expect(page.getByRole('main').getByText('No Project locations')).toBeVisible();
-	await page.getByRole('main').getByRole('button', { name: 'Choose Project locations' }).click();
+	if (windowsHost) {
+		await expect(picker).toHaveCount(0);
+		await openSettings(page, 'General');
+	} else {
+		await expect(page.getByRole('main').getByText('No Project locations')).toBeVisible();
+		await page.getByRole('main').getByRole('button', { name: 'Choose Project locations' }).click();
+	}
 	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await settings.getByRole('textbox', { name: 'Folder path' }).fill(join(process.env.STAMPEDE_E2E_ROOT!, 'projects'));
 	await settings.getByRole('button', { name: 'Add', exact: true }).click();

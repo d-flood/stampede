@@ -7,9 +7,16 @@ import { newTab, openProject } from './shell.ts';
 
 test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ page }, { project }) => {
 	const sockets: string[] = [];
+	const updates: string[] = [];
 	const nativeLogs: string[] = [];
 	page.on('console', (message) => nativeLogs.push(message.text()));
-	page.on('websocket', (socket) => sockets.push(socket.url()));
+	page.on('websocket', (socket) => {
+		sockets.push(socket.url());
+		socket.on('framereceived', ({ payload }) => {
+			if (typeof payload === 'string' && payload.includes('update')) updates.push(payload);
+		});
+		socket.on('socketerror', (error) => nativeLogs.push(error));
+	});
 	const root = await mkdtemp(join(tmpdir(), 'stampede-preview-'));
 	await writeFile(join(root, 'index.html'), `<!doctype html><html><head><title>Preview fixture</title><link rel="stylesheet" href="/style.css"><script>console.log('Preview startup', { phase: 'head' });</script></head>
 		<body><h1>Host development preview</h1><input aria-label="Preview input"><button id="save">Save</button><p id="reply"></p><a href="/nested/path?q=1">Nested page</a>
@@ -112,7 +119,12 @@ test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ pa
 		await frame.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect(frame.locator('#reply')).toHaveText('Saved on Host: kept through HMR');
 		await writeFile(join(root, 'message.ts'), 'export const message = "Hot update from Host";');
-		await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');
+		try {
+			await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');
+		} catch (error) {
+			console.log({ updates, sockets, logs: nativeLogs.slice(-40) });
+			throw error;
+		}
 		await expect(frame.getByRole('textbox', { name: 'Preview input' })).toHaveValue('kept through HMR');
 		await frame.getByRole('link', { name: 'Nested page' }).click();
 		await expect.poll(() => page.frames().some((frame) => frame.url() === `${src}nested/path?q=1`)).toBe(true);

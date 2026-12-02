@@ -11,8 +11,8 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const fixtures = join(repository, 'scripts/check_fixtures.py');
 const cleanup = join(repository, 'scripts/check_cleanup.py');
 const fakes = join(repository, 'crates/stampede/tests/fake');
-const windows = process.platform === 'win32';
-const python = windows ? 'python' : 'python3';
+export const windowsHost = process.platform === 'win32';
+const python = windowsHost ? 'python' : 'python3';
 const shell = join(repository, 'web/e2e/bash');
 
 async function unusedPort() {
@@ -33,7 +33,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 		const template = mkdtempSync(join(process.env.STAMPEDE_E2E_ROOT!, 'template-'));
 		try {
 			execFileSync(python, [fixtures, template]);
-			if (windows) {
+			if (windowsHost) {
 				const bin = join(template, 'fake-bin');
 				mkdirSync(bin);
 				const launcher = join(dirname(process.env.STAMPEDE_E2E_BINARY!), 'examples/fake_agent.exe');
@@ -65,9 +65,9 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			], { env: {
 				...process.env,
 				CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: undefined,
-				SHELL: windows ? undefined : process.env.STAMPEDE_E2E_SHELL ?? shell,
+				SHELL: windowsHost ? undefined : process.env.STAMPEDE_E2E_SHELL ?? shell,
 				CODEX_HOME: join(root, 'codex'),
-				PATH: [windows ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
+				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
 				PYTHONUTF8: '1',
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });

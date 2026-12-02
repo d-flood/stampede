@@ -1,3 +1,4 @@
+from base64 import b64encode
 from collections import defaultdict
 import ctypes
 import os
@@ -141,8 +142,10 @@ $root = $env:STAMPEDE_CLEANUP_ROOT.Replace('/', '\')
 $all = @(Get-CimInstance Win32_Process)
 $owned = @{}
 foreach ($p in $all) {
-    if ($p.Name -eq 'stampede.exe' -and $p.CommandLine -and
-        $p.CommandLine.Replace('/', '\').IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    $stampede = $p.Name -eq 'stampede.exe' -and $p.CommandLine -and
+        $p.CommandLine.Replace('/', '\').IndexOf($root + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0
+    $fake = $p.ExecutablePath -and $p.ExecutablePath.StartsWith($root + '\fake-bin\', [StringComparison]::OrdinalIgnoreCase)
+    if ($stampede -or $fake) {
         $owned[$p.ProcessId] = $p.CreationDate
     }
 }
@@ -156,13 +159,20 @@ do {
 } while ($count -ne $owned.Count)
 foreach ($pidToStop in $owned.Keys) {
     $process = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
-    if ($process -and [Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
-        Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
+    if (!$process) { continue }
+    try {
+        if ([Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
+            $process.Kill()
+            [void]$process.WaitForExit(2000)
+        }
+    } catch {
+        if (!$process.HasExited) { throw }
     }
 }
 exit 0
 """
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+    encoded = b64encode(script.encode("utf-16le")).decode("ascii")
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                    env={**os.environ, "STAMPEDE_CLEANUP_ROOT": sys.argv[1]}, check=True)
 
 

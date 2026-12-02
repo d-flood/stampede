@@ -62,7 +62,7 @@ test('a Project at a repository root mints worktrees from a chosen ref or an exi
 	await page.getByRole('menuitem', { name: 'Delete worktree' }).click();
 	await expect(tile).toHaveCount(0);
 	await expectSelected(chosen);
-	expect(git('branch', '--list', 'try/it')).toBe('');
+	await expect.poll(() => git('branch', '--list', 'try/it')).toBe('');
 
 	await mint(page, '', 'keep/me');
 	const kept = worktrees.getByRole('button', { name: 'keep/me', exact: true });

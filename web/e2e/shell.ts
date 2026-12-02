@@ -1,4 +1,4 @@
-import { expect } from './fixtures.ts';
+import { expect, windowsHost } from './fixtures.ts';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
@@ -160,5 +160,5 @@ export async function closePinned(tab: Locator) {
 }
 
 export function hostCommand(unix: string, windows = unix) {
-	return process.platform === 'win32' ? windows : unix;
+	return windowsHost ? windows : unix;
 }
