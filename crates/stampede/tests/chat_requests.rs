@@ -350,7 +350,7 @@ async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     device.send(edit).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    let path = launched.server.root.path().join("home/hello.txt");
+    let path = stampede::paths::canonicalize(launched.server.root.path()).unwrap().join("home/hello.txt");
     let expected = json!({ "kind": "edit", "id": request["id"], "path": path, "diff": "+hi\n" });
     assert_eq!(request, expected);
     device.answer(&request, json!({ "allow": false })).await;

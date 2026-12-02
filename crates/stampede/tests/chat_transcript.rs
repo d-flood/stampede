@@ -705,7 +705,7 @@ async fn subagents(agent: &str) {
     assert_eq!(child["status"], "done");
     assert!(child["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert!(child["startedAt"].is_u64());
-    let home = server.root.path().join("home").display().to_string();
+    let home = stampede::paths::canonicalize(server.root.path()).unwrap().join("home").display().to_string();
     let finished = |child: &Value, restored: bool| {
         assert_eq!(child["origin"], "harness");
         assert_eq!(child["outcome"], "completed");
