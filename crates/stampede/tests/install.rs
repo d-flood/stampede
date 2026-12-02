@@ -182,7 +182,9 @@ fn install_registers_a_login_task_and_uninstall_removes_it() {
     assert!(output.contains("Using port ") && !output.contains("Local: http://127.0.0.1:4580"), "{output}");
     assert!(output.contains("Using HTTPS port 8444 instead of 8443"), "{output}");
     assert!(output.contains("Tailnet: https://host.example.ts.net:8444"), "{output}");
-    let xml = fs::read_to_string(root.path().join("task.xml")).unwrap();
+    let bytes = fs::read(root.path().join("task.xml")).unwrap();
+    assert_eq!(bytes[..2], [0xFF, 0xFE], "schtasks reads only UTF-16 task XML");
+    let xml = String::from_utf16(&bytes[2..].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
     for setting in ["<LogonTrigger>", "<LogonType>InteractiveToken</LogonType>", "<RunLevel>LeastPrivilege</RunLevel>",
         "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
         "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"] {

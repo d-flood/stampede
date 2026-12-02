@@ -75,7 +75,7 @@ fn task_xml(task: &Installed) -> io::Result<String> {
         format!("\"{text}{}\"", "\\".repeat(text.chars().rev().take_while(|ch| *ch == '\\').count()))
     };
     let arguments = format!("serve --login-task --port {} --data-dir {} --config {}", task.port, quote_path(&task.data_dir), quote_path(&task.config));
-    Ok(format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+    Ok(format!(r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>X-Stampede:{metadata}</Description></RegistrationInfo>
   <Triggers><LogonTrigger><UserId>{account}</UserId></LogonTrigger></Triggers>
@@ -95,8 +95,12 @@ fn task_xml(task: &Installed) -> io::Result<String> {
 fn register(unit: &str, task: &Installed) -> io::Result<()> {
     use std::io::Write;
     let mut file = tempfile::NamedTempFile::new()?;
-    file.write_all(task_xml(task)?.as_bytes())?;
-    scheduler(unit, "/Create", &["/XML", &file.path().to_string_lossy(), "/F"])
+    // schtasks reads its XML as UTF-16 and refuses to switch to any other declared encoding.
+    let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(task_xml(task)?.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    file.write_all(&bytes)?;
+    // Close the file first: schtasks cannot read it while this handle is open.
+    let path = file.into_temp_path();
+    scheduler(unit, "/Create", &["/XML", &path.to_string_lossy(), "/F"])
 }
 
 fn managed(program: &Path) -> bool {
@@ -122,7 +126,8 @@ fn point_command(program: &Path) -> io::Result<()> {
         return Err(io::Error::other("Stampede must be installed in a versioned program folder"));
     }
     let version = program.parent().unwrap().file_name().unwrap().to_string_lossy();
-    let shim = b"@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"stampede_version=\"\r\nset /p \"stampede_version=\"<\"%~dp0stampede.current\"\r\nif not defined stampede_version exit /b 1\r\n\"%~dp0..\\program\\%stampede_version%\\stampede.exe\" %* & exit /b\r\n";
+    // `(goto)` leaves the batch before Stampede runs, so cmd never rereads a shim that uninstall deleted.
+    let shim = b"@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"stampede_version=\"\r\nset /p \"stampede_version=\"<\"%~dp0stampede.current\"\r\nif not defined stampede_version exit /b 1\r\n(goto) 2>nul & \"%~dp0..\\program\\%stampede_version%\\stampede.exe\" %*\r\n";
     atomic_write(&current, format!("{version}\r\n").as_bytes())?;
     if fs::read(&link).as_deref().ok() != Some(shim.as_slice()) {
         atomic_write(&link, shim)?;
