@@ -13,15 +13,15 @@ test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ pa
 	const root = await mkdtemp(join(tmpdir(), 'stampede-preview-'));
 	await writeFile(join(root, 'index.html'), `<!doctype html><html><head><title>Preview fixture</title><link rel="stylesheet" href="/style.css"><script>console.log('Preview startup', { phase: 'head' });</script></head>
 		<body><h1>Host development preview</h1><input aria-label="Preview input"><button id="save">Save</button><p id="reply"></p><a href="/nested/path?q=1">Nested page</a>
-		<script type="module">
-			import { message } from '/message.ts';
+		<script type="module" src="/main.ts"></script></body></html>`);
+	await writeFile(join(root, 'main.ts'), `import { message } from '/message.ts';
 			document.querySelector('h1').textContent = message;
 			if (import.meta.hot) import.meta.hot.accept('/message.ts', (module) => { document.querySelector('h1').textContent = module.message; });
 			document.querySelector('#save').onclick = async () => {
 				const response = await fetch('/api/save', { method: 'POST', body: document.querySelector('input').value });
 				document.querySelector('#reply').textContent = await response.text();
 			};
-		</script></body></html>`);
+	`);
 	await writeFile(join(root, 'style.css'), 'body { color: rgb(12, 34, 56); font-family: sans-serif; } input { max-width: 60%; }');
 	await writeFile(join(root, 'message.ts'), 'export const message = "Host development preview";');
 	const vite = await createServer({

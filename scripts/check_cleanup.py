@@ -160,6 +160,7 @@ foreach ($pidToStop in $owned.Keys) {
         Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
     }
 }
+exit 0
 """
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                    env={**os.environ, "STAMPEDE_CLEANUP_ROOT": sys.argv[1]}, check=True)
