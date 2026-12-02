@@ -109,11 +109,15 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     watcher.watches().add(sessions(&server).join(format!("{COLOR}.jsonl")), inotify::WatchMask::OPEN).unwrap();
     let hold = home.join(".hold-session-list");
     fs::write(&hold, "").unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !home.join(".listing-held").exists() {
+            // Retry if the current refresh already passed the hold.
+            list(&mut socket, &project_id, |rows| rows.len() == 4).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("no refresh reached the hold");
     let warm = timeout(Duration::from_millis(100), list(&mut socket, &project_id, |rows| rows.len() == 4)).await.expect("warm list waited on an Agent");
     assert_eq!(warm.as_array().unwrap().len(), 4);
-    timeout(Duration::from_secs(10), async {
-        while !home.join(".listing-held").exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
-    }).await.unwrap();
     control(&mut socket, json!({ "type": "sessions.search", "searchId": "warm", "projectId": project_id, "query": "Crimson" })).await;
     let warm = timeout(Duration::from_millis(100), async {
         loop {
