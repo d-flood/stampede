@@ -198,7 +198,7 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     let listed: Vec<_> = sessions.as_array().unwrap().iter().filter(|session| session["key"]["agent"] == "antigravity").collect();
     assert_eq!(listed.len(), 1, "{sessions}");
     assert_eq!((&listed[0]["key"]["sessionId"], &listed[0]["title"], &listed[0]["updatedAt"]), (&session, &json!("Shell Command Execution Test"), &updated_at));
-    assert_eq!(listed[0]["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home/.gemini/antigravity-cli")).unwrap()));
+    assert_eq!(listed[0]["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home")).unwrap().join(".gemini").join("antigravity-cli")));
     assert_eq!(first, listed[0]["key"]);
     for (search_id, query) in [("agy-reply", "glad"), ("agy-turn-2", "Again")] {
         assert_eq!(search_session(&mut socket, &project, search_id, query).await, listed[0]["key"]);

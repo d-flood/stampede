@@ -403,7 +403,7 @@ async fn copilot_lists_models_and_saved_sessions() {
     assert_eq!(saved["key"]["sessionId"], "saved-copilot-session");
     assert_eq!(saved["title"], "A saved Copilot conversation");
     assert_eq!(saved["updatedAt"], 1792411200000_u64);
-    assert_eq!(saved["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home/.copilot")).unwrap()));
+    assert_eq!(saved["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home")).unwrap().join(".copilot")));
     control(&mut socket, json!({ "type": "sessions.search", "searchId": "copilot-reply", "projectId": chat["projectId"], "query": "narwhal" })).await;
     let found = timeout(Duration::from_secs(15), async {
         loop {

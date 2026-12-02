@@ -262,6 +262,10 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
     Ok((index, archive))
 }
 
+fn profile_variable() -> &'static str {
+    if cfg!(windows) { "USERPROFILE" } else { "HOME" }
+}
+
 fn store_variable(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
@@ -279,7 +283,7 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
         store_variable(agent).and_then(|variable| env.get(variable).map(PathBuf::from)
             .or_else(|| std::env::var_os(variable).map(PathBuf::from)))
             .unwrap_or_else(|| {
-                let home = env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(crate::home);
+                let home = env.get(profile_variable()).map(PathBuf::from).unwrap_or_else(crate::home);
                 home.join(match agent {
                     Agent::Codex => ".codex",
                     Agent::Copilot => ".copilot",
@@ -297,7 +301,7 @@ fn canonical(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
         if let Ok(resolved) = crate::paths::canonicalize(ancestor) {
             let rest = path.strip_prefix(ancestor).unwrap();
-            return if rest.as_os_str().is_empty() { resolved } else { resolved.join(rest) };
+            return if rest.as_os_str().is_empty() { resolved } else { crate::paths::native(resolved.join(rest)) };
         }
     }
     path.to_owned()
@@ -309,13 +313,15 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
     if let Some(variable) = store_variable(agent) {
         env.insert(variable.to_owned(), path.to_owned());
     } else if let Some(home) = Path::new(path).parent().and_then(Path::parent).filter(|home| home.join(".gemini/antigravity-cli") == Path::new(path)) {
-        env.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
+        env.insert(profile_variable().to_owned(), home.to_string_lossy().into_owned());
     }
 }
 
 impl Sessions {
     pub async fn new(data: &Path, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
         let dir = data.join("sessions");
+        #[cfg(windows)]
+        let dir = canonical(&dir);
         let (writer, jobs) = mpsc::channel::<Job>();
         let (ready, opened) = oneshot::channel();
         let path = dir.clone();

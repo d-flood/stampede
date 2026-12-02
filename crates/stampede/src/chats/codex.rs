@@ -2121,7 +2121,7 @@ mod tests {
         assert!(transcript.subagents.is_empty());
 
         let cwd = Path::new("/project");
-        assert_eq!(review_action(cwd, &json!({ "type": "execve", "program": "/usr/bin/git", "argv": ["git", "commit", "-m", "a b"] })), "/usr/bin/git commit -m 'a b'");
+        assert_eq!(review_action(cwd, &json!({ "type": "execve", "program": "/usr/bin/git", "argv": ["git", "commit", "-m", "a b"] })), if cfg!(windows) { r#"["/usr/bin/git","commit","-m","a b"]"# } else { "/usr/bin/git commit -m 'a b'" });
         assert_eq!(review_action(cwd, &json!({ "type": "writeStdin", "stdin": "y\n" })), "stdin: y");
         assert_eq!(review_action(cwd, &json!({ "type": "applyPatch", "files": ["/project/src/lib.rs", "/etc/hosts"] })), "src/lib.rs, /etc/hosts");
         assert_eq!(review_action(cwd, &json!({ "type": "networkAccess", "target": "https://example.com" })), "https://example.com");

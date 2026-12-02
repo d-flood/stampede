@@ -18,7 +18,7 @@ use copilot_sdk::{
 };
 use serde_json::{Value, json};
 use tokio::{
-    process::{Command},
+    process::Command,
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot},
     time::timeout,
 };
