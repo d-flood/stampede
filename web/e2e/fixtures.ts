@@ -56,12 +56,12 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			await use(template);
 		} finally {
 			rmSync(template, { recursive: true, force: true });
-			for (const root of pendingRemoval) {
+			await Promise.all([...pendingRemoval].map(async (root) => {
 				await removeRoot(root);
 				if (pendingRemoval.has(root)) console.warn(`Temporary directory remains locked: ${root}`);
-			}
+			}));
 		}
-	}, { scope: 'worker' }],
+	}, { scope: 'worker', timeout: windowsHost ? 180_000 : undefined }],
 	baseURL: [async ({ starterRigs, projectTemplate }, use, testInfo) => {
 		const parent = process.env.STAMPEDE_E2E_ROOT!;
 		const root = mkdtempSync(join(parent, 'test-'));
