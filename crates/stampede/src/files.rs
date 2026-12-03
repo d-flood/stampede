@@ -149,6 +149,35 @@ pub async fn image(
     .await
 }
 
+pub async fn media(
+    State(state): State<AppState>,
+    Param(id): Param<String>,
+    Query(query): Query<FileQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let root = root(&state, &id)?;
+    let mime = mime_guess::from_path(&query.path).first_or_octet_stream();
+    if mime.type_() != "audio" && mime.type_() != "video" {
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not an audio or video file".to_owned()));
+    }
+    let file = tokio::task::spawn_blocking(move || {
+        let path = resolve(&root, &query.path)?;
+        if !fs::metadata(&path).map_err(failure)?.is_file() {
+            return Err((StatusCode::BAD_REQUEST, "Not a file".to_owned()));
+        }
+        let _ = state.opened.send((id, path.clone()));
+        fs::File::open(path).map_err(failure)
+    }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    let content_type = match mime.as_ref() {
+        "audio/m4a" => "audio/mp4",
+        "video/x-m4v" => "video/mp4",
+        other => other,
+    };
+    let mut response = crate::media::stream(tokio::fs::File::from_std(file), content_type, "no-store", headers).await;
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".parse().unwrap());
+    Ok(response)
+}
+
 pub async fn write(
     State(state): State<AppState>,
     Param(id): Param<String>,

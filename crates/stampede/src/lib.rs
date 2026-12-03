@@ -137,7 +137,7 @@ struct AppState {
 }
 
 fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
-    let compression = CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("font/woff")));
+    let compression = CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("font/woff")).and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")));
     let mut home_only = Router::new()
         .route("/api/cloud-hosts", get(cloud_hosts::list))
         .route("/api/cloud-hosts/{id}", delete(cloud_hosts::destroy))
@@ -212,6 +212,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/icon", put(project_icons::save).delete(project_icons::remove))
         .route("/api/projects/{id}/files", get(files::paths))
         .route("/api/projects/{id}/image", get(files::image))
+        .route("/api/projects/{id}/media", get(files::media))
         .route("/api/projects/{id}/file/copy", post(files::copy))
         .route("/api/projects/{id}/file/transfer", get(files::download).post(files::upload))
         .route("/api/projects/{id}/file/rename", post(files::rename))

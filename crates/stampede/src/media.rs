@@ -167,7 +167,11 @@ fn range(value: &str, length: u64) -> Option<(u64, u64)> {
 
 pub async fn read(State(state): State<AppState>, Param(asset): Param<String>, headers: HeaderMap) -> Response {
     let Some(content_type) = mime(&asset) else { return StatusCode::NOT_FOUND.into_response() };
-    let Ok(mut file) = tokio::fs::File::open(state.media_dir.join(asset)).await else { return StatusCode::NOT_FOUND.into_response() };
+    let Ok(file) = tokio::fs::File::open(state.media_dir.join(asset)).await else { return StatusCode::NOT_FOUND.into_response() };
+    stream(file, content_type, "private, max-age=31536000, immutable", headers).await
+}
+
+pub(crate) async fn stream(mut file: tokio::fs::File, content_type: &str, cache_control: &str, headers: HeaderMap) -> Response {
     let Ok(metadata) = file.metadata().await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     let length = metadata.len();
     if !metadata.is_file() || length == 0 { return StatusCode::NOT_FOUND.into_response(); }
@@ -192,7 +196,7 @@ pub async fn read(State(state): State<AppState>, Param(asset): Param<String>, he
         (header::CONTENT_TYPE, content_type.to_owned()),
         (header::CONTENT_LENGTH, (end - start + 1).to_string()),
         (header::ACCEPT_RANGES, "bytes".to_owned()),
-        (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_owned()),
+        (header::CACHE_CONTROL, cache_control.to_owned()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
     ], Body::from_stream(stream)).into_response();
     if status == StatusCode::PARTIAL_CONTENT {

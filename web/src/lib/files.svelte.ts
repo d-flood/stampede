@@ -19,6 +19,11 @@ export function image(path: string): boolean {
 	return /\.(avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i.test(path);
 }
 
+export function mediaKind(path: string): 'audio' | 'video' | undefined {
+	if (/\.(mp4|m4v|mov|webm|ogv)$/i.test(path)) return 'video';
+	if (/\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|weba)$/i.test(path)) return 'audio';
+}
+
 export function imageSource(projectId: string, path: string, src: string): string | null {
 	if (/^(https?|data):/i.test(src)) return src;
 	const host = projectHost(projectId);

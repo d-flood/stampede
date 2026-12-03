@@ -1,9 +1,11 @@
-import { image } from '#lib/files.svelte.ts';
+import { image, mediaKind } from '#lib/files.svelte.ts';
 import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import File from '~icons/ph/file?raw';
 import FileCode from '~icons/ph/file-code?raw';
 import FileImage from '~icons/ph/file-image?raw';
+import FileAudio from '~icons/ph/file-audio?raw';
+import FileVideo from '~icons/ph/file-video?raw';
 import FilePdf from '~icons/ph/file-pdf?raw';
 import FileText from '~icons/ph/file-text?raw';
 import GitDiff from '~icons/ph/git-diff?raw';
@@ -106,5 +108,6 @@ export function languageServers(path: string): [servers: string[], languageId: s
 export function fileIcon(path: string): string {
 	const name = languageOf(path);
 	if (name) return languages[name].icon;
-	return image(path) ? FileImage : /\.pdf$/i.test(path) ? FilePdf : File;
+	const media = mediaKind(path);
+	return image(path) ? FileImage : media === 'audio' ? FileAudio : media === 'video' ? FileVideo : /\.pdf$/i.test(path) ? FilePdf : File;
 }
