@@ -21,7 +21,7 @@ On Linux and macOS the installer checks your platform and user session (`glibc` 
 
 The installer never runs `sudo`. If enabling linger (Linux) or Tailscale operator access requires elevated privileges, it prints the `sudo` commands so you can choose to run them yourself.
 
-On Windows, run in PowerShell without administrator rights (when Windows Releases are published):
+On Windows, run in PowerShell without administrator rights:
 
 ```powershell
 irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | iex

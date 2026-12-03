@@ -12,7 +12,7 @@ Install and sign in to the Agent CLIs you use. The installer reports missing Too
 
 ## Install
 
-From PowerShell, without administrator rights, once Windows Releases are published:
+From PowerShell, without administrator rights:
 
 ```powershell
 irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | iex
