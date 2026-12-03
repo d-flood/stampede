@@ -30,6 +30,8 @@ struct Request {
 #[derive(Serialize, Deserialize)]
 struct Report {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_session: Option<String>,
     rig: String,
     #[serde(default)]
     agent: Option<crate::config::Agent>,
@@ -83,13 +85,33 @@ pub fn item(result: &Value, data_dir: Option<&Path>) -> Option<Item> {
         (saved.id == id && value["rig"] == saved.rig).then_some(saved)
     }).or_else(|| serde_json::from_value::<Report>(value.clone()).ok()).or_else(|| {
         Some(Report {
-            id: value["id"].as_str()?.to_owned(), rig: value["rig"].as_str()?.to_owned(), agent: None, task: "Delegated task".to_owned(),
+            id: value["id"].as_str()?.to_owned(), parent_session: None, rig: value["rig"].as_str()?.to_owned(), agent: None, task: "Delegated task".to_owned(),
             model: None, started_at: 0, outcome: serde_json::from_value(value["outcome"].clone()).ok(),
             report: value["report"].as_str().map(str::to_owned), totals: Totals { duration_ms: 0, tools: 0, tokens: None },
         })
     })?;
     let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final }).collect();
     Some(report.item(Status::Done, None, items))
+}
+
+pub(super) struct Replay(Vec<Report>);
+
+impl Replay {
+    pub(super) fn load(data_dir: &Path, session: &str) -> Self {
+        let mut reports: Vec<Report> = fs::read_dir(data_dir.join("delegations")).into_iter().flatten().flatten()
+            .filter_map(|entry| serde_json::from_slice::<Report>(&fs::read(entry.path()).ok()?).ok())
+            .filter(|report| report.parent_session.as_deref() == Some(session))
+            .collect();
+        reports.sort_by_key(|report| (report.started_at, report.id.clone()));
+        Self(reports)
+    }
+
+    pub(super) fn recover(&self, input: &Value, items: &[Item]) -> Option<Item> {
+        let report = self.0.iter().find(|report| input["rig"] == report.rig && input["task"] == report.task
+            && !items.iter().any(|item| matches!(item, Item::Subagent { id, .. } if id == &report.id)))?;
+        let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final }).collect();
+        Some(report.item(Status::Done, None, items))
+    }
 }
 
 pub fn list_tool() -> Value {
@@ -209,7 +231,7 @@ impl Chats {
         let mut changes = self.subscribe();
         let child = self.start(&source.project_id, &source.cwd, rig, None, super::Seed::default(), Some(source.id.clone()), None).await?;
         let entry = self.get(&child.id).ok_or_else(|| io::Error::other("The delegated agent did not start."))?;
-        let mut report = Report { id: child.id.clone(), rig: child.rig.clone(), agent: Some(rig.agent), task, model: child.settings.chosen.model.clone(),
+        let mut report = Report { id: child.id.clone(), parent_session: source.agent_session.clone(), rig: child.rig.clone(), agent: Some(rig.agent), task, model: child.settings.chosen.model.clone(),
             started_at: super::now(), outcome: None, report: None, totals: Totals { duration_ms: 0, tools: 0, tokens: None } };
         self.send(&child.id, &report.task, false, &[]);
         let mut disconnected = [0];
@@ -335,7 +357,7 @@ mod tests {
     fn compact_results_preserve_full_reports_and_legacy_replay() {
         let data = tempfile::tempdir().unwrap();
         let mut report = Report {
-            id: "0123456789abcdef".to_owned(), rig: "Reviewer".to_owned(), agent: Some(crate::config::Agent::Codex), task: "Review this task".to_owned(),
+            id: "0123456789abcdef".to_owned(), parent_session: None, rig: "Reviewer".to_owned(), agent: Some(crate::config::Agent::Codex), task: "Review this task".to_owned(),
             model: Some("model".to_owned()), started_at: 42, outcome: Some(Outcome::Completed),
             report: Some("界".repeat(MAX_REPORT)), totals: Totals { duration_ms: 1000, tools: 3, tokens: Some(100) },
         };

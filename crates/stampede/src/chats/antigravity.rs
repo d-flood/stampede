@@ -306,7 +306,7 @@ impl Catalogue {
         let mut transcript = Transcript::new(data, cwd, events, Settings::default());
         for message in held {
             if message["method"] == "session/update" && message["params"]["sessionId"] == session {
-                transcript.update(&message["params"]["update"], true);
+                transcript.update(&message["params"]["update"], true, Some(session));
             } else if message.get("id").is_some() && message.get("method").is_some() {
                 return Err(io::Error::other("Unexpected request during Antigravity history replay"));
             }
@@ -556,6 +556,7 @@ impl Live {
         self.full_access = full_access;
         if !self.loaded {
             for message in held { self.handle(message, true).await; }
+            self.transcript.delegations = None;
         }
         self.loaded = true;
         let chosen = self.transcript.settings.chosen.clone();
@@ -737,7 +738,7 @@ impl Live {
                         self.transcript.report_settings();
                     }
                 } else {
-                    self.transcript.update(update, history);
+                    self.transcript.update(update, history, self.session.as_deref());
                     if !history && self.prompts.is_empty() { self.track_unsolicited(update); }
                 }
             }
@@ -920,6 +921,7 @@ struct Transcript {
     open: Option<(Chunk, usize)>,
     thinking: Option<Instant>,
     tools: HashMap<String, (usize, Value, Option<u64>)>,
+    delegations: Option<delegation::Replay>,
     settings: Settings,
     capabilities: Capabilities,
     options: Vec<Value>,
@@ -935,7 +937,7 @@ struct Transcript {
 impl Transcript {
     fn new(data_dir: &Path, cwd: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
         Self {
-            data_dir: data_dir.to_owned(), cwd: cwd.to_owned(), events, items: Vec::new(), open: None, thinking: None, tools: HashMap::new(),
+            data_dir: data_dir.to_owned(), cwd: cwd.to_owned(), events, items: Vec::new(), open: None, thinking: None, tools: HashMap::new(), delegations: None,
             settings, capabilities: Capabilities::default(), options: Vec::new(), mode: None, status: Status::Done, tokens: Tokens { input: 0, output: 0 },
             last_input: None, running: HashMap::new(), shell: None, shell_context: Vec::new(),
         }
@@ -1037,12 +1039,12 @@ impl Transcript {
         self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None })
     }
 
-    fn update(&mut self, update: &Value, history: bool) {
+    fn update(&mut self, update: &Value, history: bool, session: Option<&str>) {
         match update["sessionUpdate"].as_str() {
             Some("user_message_chunk") => self.chunk(Chunk::User, &update["content"], history),
             Some("agent_message_chunk") => self.chunk(Chunk::Text, &update["content"], history),
             Some("agent_thought_chunk") => self.chunk(Chunk::Thought, &update["content"], history),
-            Some("tool_call" | "tool_call_update") => self.tool(update, history),
+            Some("tool_call" | "tool_call_update") => self.tool(update, history, session),
             Some("usage_update") => {
                 if let (Some(used), Some(window)) = (update["used"].as_u64(), update["size"].as_u64()) {
                     let _ = self.events.send(Event::Meters(Some(Context { used, window, cache: None }), None));
@@ -1128,7 +1130,7 @@ impl Transcript {
         call
     }
 
-    fn tool(&mut self, update: &Value, history: bool) {
+    fn tool(&mut self, update: &Value, history: bool, session: Option<&str>) {
         self.close();
         let Some(id) = update["toolCallId"].as_str() else { return };
         let call = self.merged(update);
@@ -1144,13 +1146,13 @@ impl Transcript {
             (*index, *started_at)
         };
         if !matches!(self.items[index], Item::Subagent { .. }) {
-            self.items[index] = self.item(&call, started_at);
+            self.items[index] = self.item(&call, started_at, session.filter(|_| history));
             self.changed(index);
         }
         self.tools.insert(id.to_owned(), (index, call, started_at));
     }
 
-    fn item(&self, call: &Value, started_at: Option<u64>) -> Item {
+    fn item(&mut self, call: &Value, started_at: Option<u64>, history_session: Option<&str>) -> Item {
         let status = call["status"].as_str();
         if call["kind"] == "execute" {
             let status = match status { Some("completed") => CommandStatus::Ok, Some("failed") => CommandStatus::Failed, _ => CommandStatus::Running };
@@ -1170,7 +1172,13 @@ impl Transcript {
                 html::item(&input)
             }
             Some(crate::media::TOOL) if status == Some("completed") => crate::media::item(&result(call)),
-            Some(delegation::TOOL) if matches!(status, Some("completed" | "failed")) => delegation::item(&result(call), Some(&self.data_dir)),
+            Some(delegation::TOOL) if matches!(status, Some("completed" | "failed")) => {
+                delegation::item(&result(call), Some(&self.data_dir)).or_else(|| {
+                    let session = history_session.filter(|_| status == Some("failed"))?;
+                    self.delegations.get_or_insert_with(|| delegation::Replay::load(&self.data_dir, session))
+                        .recover(&call["rawInput"], &self.items)
+                })
+            },
             _ => None,
         };
         if let Some(item) = rendered { return item; }
@@ -1364,6 +1372,38 @@ mod tests {
         }).await.expect("unsolicited turn never settled");
         let _ = actions_tx.send(Action::Close);
         driver.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_out_delegation_replays_its_saved_report() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut live, _received) = test_live(root.path());
+        live.session = Some("parent-session".to_owned());
+        let directory = root.path().join("delegations");
+        std::fs::create_dir(&directory).unwrap();
+        for (id, parent, started_at) in [
+            ("0123456789abcdef", "other-session", 1),
+            ("1123456789abcdef", "parent-session", 2),
+            ("2123456789abcdef", "parent-session", 3),
+        ] {
+            let report = json!({ "id": id, "parent_session": parent, "rig": "Fable", "agent": "claude-code",
+                "task": "Review this", "model": "fable", "started_at": started_at, "outcome": "completed",
+                "report": id, "totals": { "durationMs": 1000, "tools": 1 } });
+            std::fs::write(directory.join(format!("{id}.json")), report.to_string()).unwrap();
+        }
+        for tool_id in ["call_1", "call_2"] {
+            live.handle(session_update(json!({
+                "sessionUpdate": "tool_call", "toolCallId": tool_id, "status": "failed",
+                "kind": "other", "title": "mcp_stampede_chat_delegate_to_rig",
+                "rawInput": { "rig": "Fable", "task": "Review this" },
+                "rawOutput": { "output": "MCP tool call timed out after 3m0s: context deadline exceeded" },
+            })), true).await;
+        }
+        let ids: Vec<_> = live.transcript.items.iter().filter_map(|item| match item {
+            Item::Subagent { id, report: Some(report), .. } if id == report => Some(id.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(ids, ["1123456789abcdef", "2123456789abcdef"]);
     }
 
     #[tokio::test]
