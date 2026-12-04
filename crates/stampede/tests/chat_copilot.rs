@@ -157,7 +157,8 @@ async fn copilot_updates_billing_consumption_and_retains_it_for_new_devices() {
 }
 
 async fn launch(fixture: &str, mode: &str) -> (Server, Socket, Value) {
-    let config = format!("[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nmode = '{mode}'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
+    let mut config = format!("[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nmode = '{mode}'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
+    if fixture == "fusion" { config.push_str("model = 'fusion'\neffort = 'high'\n"); }
 
     let server = Server::with_env("copilot", &config, Vec::new()).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
@@ -493,4 +494,65 @@ async fn copilot_uses_the_fresh_session_catalog_in_rigs_and_chat_models() {
         { "value": "gemini-3.8-flash", "label": "Gemini 3.8 Flash" }
     ]));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn copilot_fusion_discovers_routes_and_preserves_the_selected_tier() {
+    let (mut server, mut socket, chat) = launch("fusion", "default").await;
+    let id = chat["id"].as_str().unwrap();
+    let capabilities = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.capabilities").await;
+            if message["capabilities"]["ready"] == true { break message["capabilities"].clone(); }
+        }
+    }).await.unwrap();
+    assert_eq!(capabilities["efforts"], json!(["standard", "high", "max"]));
+    let options = reqwest::Client::new().get(format!("http://127.0.0.1:{}/api/rigs/options?agent=copilot&rig=Copilot", server.port)).send().await.unwrap();
+    let options: Value = serde_json::from_str(&options.text().await.unwrap()).unwrap();
+    let fusion = options["models"].as_array().unwrap().iter().find(|model| model["value"] == "fusion").unwrap();
+    assert_eq!(fusion["efforts"], json!(["standard", "high", "max"]));
+    assert_eq!(options["settings"]["model"], "fusion");
+    assert_eq!(options["settings"]["effort"], "high");
+    assert!(received(&server).iter().any(|call| call["method"] == "session.create" && call["params"]["model"] == "auto" && call["params"]["github"]["capi"]["autoTier"] == "high-alternative" && call["params"]["inference"]["reasoningEffort"].is_null()));
+    control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "effort", "value": "standard" })).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.settings").await;
+            if message["settings"]["effort"] == "standard" {
+                assert_eq!(message["settings"]["model"], "fusion");
+                assert_eq!(message["settings"]["pending"], json!(["effort"]));
+                break;
+            }
+        }
+    }).await.unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Hello" })).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.settings").await;
+            if message["settings"]["effort"] == "standard" && message["settings"]["pending"].is_null() {
+                assert_eq!(message["settings"]["model"], "fusion");
+                break;
+            }
+        }
+    }).await.unwrap();
+    done(&mut socket).await;
+    assert!(received(&server).iter().any(|call| call["method"] == "session.model.switchTo" && call["params"]["modelId"] == "auto" && call["params"]["autoTier"] == "balance" && call["params"]["reasoningEffort"].is_null()));
+    control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "effort", "value": "max" })).await;
+    timeout(Duration::from_secs(10), async {
+        while next_control(&mut socket, "chat.settings").await["settings"]["effort"] != "max" {}
+    }).await.unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Try Max" })).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.settings").await;
+            if message["settings"]["effort"] == "standard" && message["settings"]["pending"].is_null() { break; }
+        }
+    }).await.unwrap();
+    done(&mut socket).await;
+    server.restart().await;
+    let mut socket = device(server.port).await;
+    let restored = items(&mut socket, &chat).await;
+    assert!(!restored["items"].as_array().unwrap().is_empty());
+    assert!(received(&server).iter().any(|call| call["method"] == "session.resume" && call["params"]["model"] == "auto" && call["params"]["github"]["capi"]["autoTier"] == "balance"));
+    close_chat(&mut socket, server.root.path(), id).await;
 }

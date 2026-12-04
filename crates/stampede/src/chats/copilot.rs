@@ -9,11 +9,11 @@ use std::{
 
 use async_trait::async_trait;
 use copilot_sdk::{
-    Attachment, Client, ClientMode, CreateSessionOptions, MessageOptions, PermissionRequestData, PermissionRequestKind, RequestId,
+    Attachment, AutoTier, CapiSessionOptions, Client, ClientMode, CreateSessionOptions, MessageOptions, PermissionRequestData, PermissionRequestKind, RequestId,
     ResumeSessionOptions, SessionEvent, SessionId, SessionListFilter, SetModelOptions, SystemMessageConfig,
     handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
     session::Session as CopilotSession,
-    rpc::{EventsCursorStatus, EventsReadDirection, ModelListRequest, SessionsForkRequest, SessionsReadPersistedEventsRequest},
+    rpc::{AutoTierMetadata, CurrentModel, EventsCursorStatus, EventsReadDirection, ModelListRequest, SessionModelList, SessionsForkRequest, SessionsReadPersistedEventsRequest},
     session_events::{AiCreditsStatus, ProviderMonthlyUsageScope, ProviderMonthlyUsageState, ProviderQuotaState, ProviderQuotaUnit, SessionQuotaObservationData, UsageGetMetricsResult},
 };
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ use crate::processes::AgentChild as Child;
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, ChoiceDescription, CommandStatus,
     Cache, Context, Driver, Event, Image, Item, Lapse, Notice, Outcome, Phase, Question, Request, RequestKind, NativeSession,
-    Settings, Status, Subagent, Tokens, ToolCall, ToolKind, html, relative, unified, agent_words, HOUR,
+    Setting, Settings, Status, Subagent, Tokens, ToolCall, ToolKind, html, relative, unified, agent_words, HOUR,
 };
 use crate::{config::{Agent, AgentSettings}, usage::{Consumption, Reading, Unit, Window}};
 
@@ -67,9 +67,8 @@ impl EarlyAction {
 }
 
 struct Metadata {
-    models: io::Result<Vec<Value>>,
-    current_model: Option<String>,
-    current_effort: Option<String>,
+    models: io::Result<SessionModelList>,
+    current: Option<CurrentModel>,
     quota: Option<Vec<Reading>>,
     cost: Option<Reading>,
 }
@@ -129,19 +128,29 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
     let mut connection = Connection::open(cwd, env).await?;
     let result = async {
         let mut config = CreateSessionOptions::default().with_permissions(|group| group.deny_all_permissions()).with_working_directory(cwd);
-        if let Some(model) = &settings.model { config = config.with_model(model); }
-        if let Some(effort) = &settings.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+        match fusion_preference(&connection.client, settings).await {
+            Ok(Some(tier)) => {
+                config = config.with_model("auto").with_github(|group| group.with_capi(CapiSessionOptions::new().with_auto_tier(AutoTier::Custom(tier))));
+            }
+            Ok(None) => {
+                if let Some(model) = &settings.model { config = config.with_model(model); }
+                if let Some(effort) = &settings.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
         let session = rpc(connection.client.create_session(config)).await?;
         let result = async {
-            let models = models(&session).await?;
+            let catalog = models(&session).await?;
             let current = rpc(session.rpc().model().get_current()).await?;
+            let (model, effort, _) = selection(&current, catalog.auto.as_ref());
             let chosen = AgentSettings {
-                model: current.model_id.or_else(|| settings.model.clone()),
-                effort: current.reasoning_effort.or_else(|| settings.effort.clone()),
+                model: model.or_else(|| settings.model.clone()),
+                effort: effort.or_else(|| settings.effort.clone()),
                 mode: settings.mode.clone(),
                 ..AgentSettings::default()
             };
-            Ok((models, chosen))
+            Ok((model_choices(catalog), chosen))
         }.await;
         let _ = rpc(session.disconnect()).await;
         let _ = rpc(connection.client.delete_session(session.id())).await;
@@ -151,8 +160,64 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
     result
 }
 
-async fn models(session: &CopilotSession) -> io::Result<Vec<Value>> {
-    rpc(session.rpc().model().list_with_params(ModelListRequest { skip_cache: Some(true) })).await.map(|catalog| catalog.list)
+async fn models(session: &CopilotSession) -> io::Result<SessionModelList> {
+    rpc(session.rpc().model().list_with_params(ModelListRequest { skip_cache: Some(true) })).await
+}
+
+pub(crate) const FUSION: &str = "fusion";
+
+fn fusion_tiers(auto: Option<&AutoTierMetadata>) -> impl Iterator<Item = (&str, &str)> {
+    auto.into_iter().flat_map(|auto| &auto.tiers).filter_map(|tier| {
+        (tier.status.enabled && tier.status.picker_visible != Some(false)).then_some((tier.fusion_tier.as_deref()?, tier.id.as_str()))
+    })
+}
+
+fn fusion_id(auto: Option<&AutoTierMetadata>, effort: Option<&str>) -> io::Result<String> {
+    let mut tiers = fusion_tiers(auto);
+    let id = match effort {
+        Some(effort) => tiers.find(|(name, _)| *name == effort),
+        None => fusion_tiers(auto).find(|(_, id)| auto.is_some_and(|auto| auto.default_tier == *id))
+            .or_else(|| fusion_tiers(auto).find(|(name, _)| *name == "standard"))
+            .or_else(|| tiers.next()),
+    };
+    id.map(|(_, id)| id.to_owned()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Requested Copilot Fusion tier is unavailable"))
+}
+
+async fn fusion_preference(client: &Client, settings: &AgentSettings) -> io::Result<Option<String>> {
+    if settings.model.as_deref() != Some(FUSION) { return Ok(None); }
+    let catalog = rpc(client.rpc().models().list()).await?;
+    fusion_id(catalog.auto.as_ref(), settings.effort.as_deref()).map(Some)
+}
+
+pub(crate) async fn fusion_cli_tier(cwd: &Path, env: &BTreeMap<String, String>, settings: &AgentSettings) -> io::Result<String> {
+    let mut connection = Connection::open(cwd, env).await?;
+    let result = fusion_preference(&connection.client, settings).await;
+    connection.close().await;
+    result?.ok_or_else(|| io::Error::other("Choose Copilot Fusion first"))
+}
+
+fn model_choices(mut catalog: SessionModelList) -> Vec<Value> {
+    let mut efforts = Vec::new();
+    for (name, _) in fusion_tiers(catalog.auto.as_ref()) {
+        if !efforts.contains(&name) { efforts.push(name); }
+    }
+    if !efforts.is_empty() {
+        catalog.list.push(json!({ "id": FUSION, "name": "Copilot Fusion", "supportedReasoningEfforts": efforts }));
+    }
+    catalog.list
+}
+
+fn selection(current: &CurrentModel, auto: Option<&AutoTierMetadata>) -> (Option<String>, Option<String>, bool) {
+    if current.model_id.as_deref() == Some("auto") {
+        let pending = current.pending_auto_tier.as_ref().or(current.activating_auto_tier.as_ref());
+        let tier = pending.or(current.auto_tier.as_ref())
+            .and_then(|id| auto?.tiers.iter().find(|tier| tier.id == id.as_str()))
+            .and_then(|tier| tier.fusion_tier.clone());
+        if let Some(tier) = tier.or_else(|| if pending.is_none() { current.fusion_tier.clone() } else { None }) {
+            return (Some(FUSION.to_owned()), Some(tier), pending.is_some());
+        }
+    }
+    (current.model_id.clone(), current.reasoning_effort.clone(), false)
 }
 
 pub fn model_choice(model: &Value) -> Option<Choice> {
@@ -393,21 +458,30 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     server["timeout"] = json!(86400000);
     let servers = serde_json::from_value(json!({ html::SERVER: server }))?;
     let stampede = SystemMessageConfig::new().with_content(html::instructions(data_dir, Some(&chat.id), &chat.disabled_tools));
+    let fusion = fusion_preference(client, &chat.settings.chosen).await?;
     if let Some(id) = &chat.agent_session {
         let mut config = ResumeSessionOptions::new(SessionId::new(id))
             .with_working_directory(&chat.cwd).with_filesystem(|group| group.with_additional_directories(readable)).with_events(|group| group.with_streaming(true)).with_mcp(|group| group.with_servers(servers))
             .with_system_message(stampede).with_tools(|group| group.with_excluded_tools(["ask_user"]))
             .with_permissions(|group| group.with_on_request(handlers.clone())).with_interaction(|group| group.with_on_user_input_request(handlers));
-        if let Some(model) = &chat.settings.chosen.model { config = config.with_model(model); }
-        if let Some(effort) = &chat.settings.chosen.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+        if let Some(tier) = fusion {
+            config = config.with_model("auto").with_github(|group| group.with_capi(CapiSessionOptions::new().with_auto_tier(AutoTier::Custom(tier))));
+        } else {
+            if let Some(model) = &chat.settings.chosen.model { config = config.with_model(model); }
+            if let Some(effort) = &chat.settings.chosen.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+        }
         rpc(client.resume_session(config)).await
     } else {
         let mut config = CreateSessionOptions::default()
             .with_working_directory(&chat.cwd).with_filesystem(|group| group.with_additional_directories(readable)).with_events(|group| group.with_streaming(true)).with_mcp(|group| group.with_servers(servers))
             .with_system_message(stampede).with_tools(|group| group.with_excluded_tools(["ask_user"]))
             .with_permissions(|group| group.with_on_request(handlers.clone())).with_interaction(|group| group.with_on_user_input_request(handlers));
-        if let Some(model) = &chat.settings.chosen.model { config = config.with_model(model); }
-        if let Some(effort) = &chat.settings.chosen.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+        if let Some(tier) = fusion {
+            config = config.with_model("auto").with_github(|group| group.with_capi(CapiSessionOptions::new().with_auto_tier(AutoTier::Custom(tier))));
+        } else {
+            if let Some(model) = &chat.settings.chosen.model { config = config.with_model(model); }
+            if let Some(effort) = &chat.settings.chosen.effort { config = config.with_inference(|group| group.with_reasoning_effort(effort)); }
+        }
         rpc(client.create_session(config)).await
     }
 }
@@ -428,13 +502,9 @@ async fn fetch_metadata(session: Arc<CopilotSession>, chat_id: String) -> Metada
         async { rpc(session.rpc().quota().get()).await },
         async { rpc(session.rpc().usage().get_metrics()).await },
     );
-    let (current_model, current_effort) = match current {
-        Ok(current) => (current.model_id, current.reasoning_effort),
-        Err(_) => (None, None),
-    };
     let quota = quota.ok().map(|quota| readings(quota.provider_quotas.as_deref().unwrap_or_default(), super::now()));
     let cost = metrics.ok().map(|metrics| session_cost(session.id(), Some(&chat_id), &metrics));
-    Metadata { models, current_model, current_effort, quota, cost }
+    Metadata { models, current: current.ok(), quota, cost }
 }
 
 async fn establish(
@@ -693,6 +763,10 @@ async fn drive(
             event = subscribed.recv() => match event {
                 Ok(event) => {
                     transcript.read(&event, false);
+                    if matches!(event.event_type.as_str(), "session.model_change" | "session.auto_tier_switch_failed") {
+                        if let Err(error) = refresh_selection(&session, &mut transcript).await { transcript.error(error.to_string()); }
+                        if event.event_type == "session.auto_tier_switch_failed" { transcript.error("Copilot could not activate the requested routing tier".to_owned()); }
+                    }
                     if matches!(event.event_type.as_str(), "assistant.usage" | "session.idle") {
                         transcript.saw_cost = true;
                         report_cost(&session, &chat_id, &transcript.events).await;
@@ -727,8 +801,16 @@ async fn send(session: &CopilotSession, transcript: &mut Transcript, text: &str,
 
 async fn run(session: &CopilotSession, transcript: &mut Transcript, builtin: Builtin) -> io::Result<()> {
     match builtin {
+        Builtin::Model(model) if model == FUSION => {
+            return switch_fusion(session, transcript, None).await;
+        }
+        Builtin::Effort(effort) if transcript.settings.chosen.model.as_deref() == Some(FUSION) => {
+            return switch_fusion(session, transcript, Some(&effort)).await;
+        }
         Builtin::Model(model) => {
-            rpc(session.set_model(&model, None)).await?;
+            let options = (model == "auto" && transcript.settings.chosen.model.as_deref() == Some(FUSION)).then(|| SetModelOptions::default().with_reset_auto_tier());
+            rpc(session.set_model(&model, options)).await?;
+            transcript.settings.pending.clear();
             (transcript.model_overridden, transcript.effort_overridden) = (true, true);
             transcript.settings.chosen.model = Some(model);
             transcript.settings.chosen.effort = rpc(session.rpc().model().get_current()).await?.reasoning_effort;
@@ -757,6 +839,20 @@ async fn run(session: &CopilotSession, transcript: &mut Transcript, builtin: Bui
     Ok(())
 }
 
+async fn switch_fusion(session: &CopilotSession, transcript: &mut Transcript, effort: Option<&str>) -> io::Result<()> {
+    if transcript.auto.is_none() { transcript.auto = models(session).await?.auto; }
+    let tier = fusion_id(transcript.auto.as_ref(), effort)?;
+    rpc(session.set_model("auto", Some(SetModelOptions::default().with_auto_tier(AutoTier::Custom(tier))))).await?;
+    refresh_selection(session, transcript).await
+}
+
+async fn refresh_selection(session: &CopilotSession, transcript: &mut Transcript) -> io::Result<()> {
+    if transcript.auto.is_none() && !transcript.capabilities.ready { transcript.auto = models(session).await?.auto; }
+    let current = rpc(session.rpc().model().get_current()).await?;
+    transcript.adopt_selection(&current);
+    Ok(())
+}
+
 struct Transcript {
     data_dir: Option<PathBuf>,
     cwd: PathBuf,
@@ -777,6 +873,7 @@ struct Transcript {
     saw_cost: bool,
     capabilities: Capabilities,
     efforts: HashMap<String, Vec<String>>,
+    auto: Option<AutoTierMetadata>,
     status: Status,
     tokens: Tokens,
     cache: Option<Cache>,
@@ -785,7 +882,7 @@ struct Transcript {
 
 impl Transcript {
     fn new(cwd: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
-        Self { data_dir: None, cwd: cwd.to_owned(), events, items: Vec::new(), seen: HashSet::new(), messages: HashMap::new(), user_events: HashMap::new(), provisional_users: HashMap::new(), last_input: None, tools: HashMap::new(), thinking: None, settings, model_overridden: false, effort_overridden: false, saw_quota: false, saw_cost: false, capabilities: Capabilities::default(), efforts: HashMap::new(), status: Status::Done, tokens: Tokens { input: 0, output: 0 }, cache: None, subagents: HashMap::new() }
+        Self { data_dir: None, cwd: cwd.to_owned(), events, items: Vec::new(), seen: HashSet::new(), messages: HashMap::new(), user_events: HashMap::new(), provisional_users: HashMap::new(), last_input: None, tools: HashMap::new(), thinking: None, settings, model_overridden: false, effort_overridden: false, saw_quota: false, saw_cost: false, capabilities: Capabilities::default(), efforts: HashMap::new(), auto: None, status: Status::Done, tokens: Tokens { input: 0, output: 0 }, cache: None, subagents: HashMap::new() }
     }
 
     fn init_capabilities(&mut self) {
@@ -798,7 +895,9 @@ impl Transcript {
     /// Adopts what Copilot reports of a session, failing when it couldn't list its models.
     fn apply_metadata(&mut self, metadata: Metadata) -> io::Result<()> {
         self.capabilities.ready = true;
-        let listed = metadata.models.map(|models| {
+        let listed = metadata.models.map(|catalog| {
+            self.auto = catalog.auto.clone();
+            let models = model_choices(catalog);
             self.capabilities.models = models.iter().filter_map(model_choice).collect();
             self.efforts = models.iter().filter_map(|model| {
                 let id = model["id"].as_str()?.to_owned();
@@ -806,8 +905,14 @@ impl Transcript {
                 Some((id, efforts))
             }).collect();
         });
-        if !self.model_overridden { self.settings.chosen.model = metadata.current_model.or(self.settings.chosen.model.take()); }
-        if !self.effort_overridden { self.settings.chosen.effort = metadata.current_effort.or(self.settings.chosen.effort.take()); }
+        if let Some(current) = metadata.current {
+            let (model, effort, pending) = selection(&current, self.auto.as_ref());
+            if !self.model_overridden { self.settings.chosen.model = model.or(self.settings.chosen.model.take()); }
+            if !self.effort_overridden {
+                self.settings.chosen.effort = effort.or(self.settings.chosen.effort.take());
+                self.settings.pending = if pending { vec![Setting::Effort] } else { Vec::new() };
+            }
+        }
         if !self.saw_quota && let Some(quota) = metadata.quota { let _ = self.events.send(Event::Usage(quota)); }
         if !self.saw_cost && let Some(cost) = metadata.cost { let _ = self.events.send(Event::Usage(vec![cost])); }
         self.report_settings();
@@ -844,6 +949,14 @@ impl Transcript {
     }
     fn status(&mut self, status: Status) { self.status = status; let _ = self.events.send(Event::Status(status)); }
     fn error(&mut self, text: String) { self.push(Item::Notice { notice: Notice::Error, text }); }
+    fn adopt_selection(&mut self, current: &CurrentModel) {
+        let (model, effort, pending) = selection(current, self.auto.as_ref());
+        (self.model_overridden, self.effort_overridden) = (true, true);
+        (self.settings.chosen.model, self.settings.chosen.effort) = (model, effort);
+        self.settings.pending = if pending { vec![Setting::Effort] } else { Vec::new() };
+        self.report_settings();
+    }
+
     fn report_settings(&self) {
         let _ = self.events.send(Event::Settings(self.settings.clone()));
         let mut capabilities = self.capabilities.clone();
@@ -1016,13 +1129,7 @@ impl Transcript {
             "session.title_changed" => {
                 if let Some(title) = data["title"].as_str() { let _ = self.events.send(Event::Title(title.to_owned())); }
             }
-            "session.model_change" => {
-                if let Some(model) = data["newModel"].as_str() {
-                    self.model_overridden = true;
-                    self.settings.chosen.model = Some(model.to_owned());
-                    self.report_settings();
-                }
-            }
+
             "session.commands_changed" => {
                 self.capabilities.commands = data["commands"].as_array().into_iter().flatten().filter_map(|command| Some(AgentCommand {
                     name: command["name"].as_str()?.to_owned(), description: command["description"].as_str().unwrap_or_default().to_owned(), hint: String::new(),

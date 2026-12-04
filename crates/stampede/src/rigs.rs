@@ -145,8 +145,13 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
         Agent::Copilot => {
             let mut command = Command::new(crate::programs::resolve("copilot", rig.env.get("PATH").map(String::as_str)));
             command.args(["--silent", "--no-custom-instructions", "--available-tools=none", "--disable-builtin-mcps", "--no-ask-user"]);
-            command.args(rig.model.iter().flat_map(|model| ["--model", model]));
-            command.args(rig.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
+            if rig.model.as_deref() == Some(copilot::FUSION) {
+                let tier = copilot::fusion_cli_tier(cwd, &rig.env, &rig.settings()).await?;
+                command.args(["--model", "auto", "--auto-tier", &tier]);
+            } else {
+                command.args(rig.model.iter().flat_map(|model| ["--model", model]));
+                command.args(rig.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
+            }
             once(command, &rig.env, cwd, prompt).await
         }
         Agent::Antigravity => antigravity::ask(&rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,

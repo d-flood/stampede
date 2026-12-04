@@ -13,6 +13,8 @@ session = None
 history = []
 model = 'claude-sonnet-4.6'
 effort = 'medium'
+auto_tier = None
+pending_tier = None
 waiting = None
 
 
@@ -38,6 +40,21 @@ def observation(amount=1234.5):
     return value
 
 
+def fusion_catalog():
+    if fixture != 'fusion':
+        return {}
+    return {'auto': {'defaultTier': 'balance', 'tiers': [
+        {'id': id, 'displayName': name, 'description': '', 'type': 'fusion', 'fusionTier': name, 'status': status}
+        for id, name, status in [
+            ('balance', 'standard', {'enabled': True}),
+            ('hydrafusion', 'high', {'enabled': False}),
+            ('high-alternative', 'high', {'enabled': True}),
+            ('hydrafusion-max', 'max', {'enabled': True}),
+            ('hidden', 'fast', {'enabled': True, 'pickerVisible': False}),
+        ]
+    ]}}
+
+
 def metrics():
     calls = sum(entry['type'] == 'assistant.usage' for entry in history)
     return {'aiCreditsStatus': 'unavailable' if fixture == 'cost-unavailable' else 'partial' if fixture == 'usage-partial' else 'complete', 'totalNanoAiu': calls * 2500000000, 'totalPremiumRequestCost': calls, 'totalUserRequests': calls, 'totalApiDurationMs': 10, 'sessionStartTime': '2026-10-19T12:00:00Z', 'lastCallInputTokens': 120, 'lastCallOutputTokens': 25, 'modelMetrics': {}, 'codeChanges': {'filesModified': [], 'filesModifiedCount': 0, 'linesAdded': 0, 'linesRemoved': 0}}
@@ -55,7 +72,7 @@ def reply(request, result):
 
 def event(kind, data):
     value = {'id': str(uuid.uuid4()), 'timestamp': '2026-10-19T12:00:00Z', 'parentId': history[-1]['id'] if history else None, 'type': kind, 'data': data}
-    if kind not in ['assistant.message_delta', 'session.idle', 'permission.requested', 'user_input.requested']:
+    if kind not in ['assistant.message_delta', 'session.idle', 'permission.requested', 'user_input.requested', 'session.auto_tier_switch_failed']:
         history.append(value)
         (state / f'{session}.json').write_text(json.dumps(history))
     send({'jsonrpc': '2.0', 'method': 'session.event', 'params': {'sessionId': session, 'event': value}})
@@ -95,21 +112,22 @@ while True:
     elif method == 'session.usage.getMetrics':
         reply(request, metrics())
     elif method in ['models.list', 'server.models.list']:
-        reply(request, {'models': [{'id': 'claude-sonnet-4.6', 'name': 'Claude Sonnet 4.6', 'capabilities': {'supports': {'vision': True, 'reasoningEffort': True}, 'limits': {'max_context_window_tokens': 200000}}, 'supportedReasoningEfforts': ['low', 'medium', 'high'], 'defaultReasoningEffort': 'medium'}]})
+        reply(request, {'models': [{'id': 'claude-sonnet-4.6', 'name': 'Claude Sonnet 4.6', 'capabilities': {'supports': {'vision': True, 'reasoningEffort': True}, 'limits': {'max_context_window_tokens': 200000}}, 'supportedReasoningEfforts': ['low', 'medium', 'high'], 'defaultReasoningEffort': 'medium'}], **fusion_catalog()})
     elif method in ['session.create', 'session.resume']:
         session = params['sessionId']
         path = state / f'{session}.json'
         history = json.loads(path.read_text()) if path.exists() else []
         model = params.get('model', model)
         effort = params.get('inference', {}).get('reasoningEffort', effort)
+        auto_tier = params.get('github', {}).get('capi', {}).get('autoTier')
         reply(request, {'sessionId': session})
     elif method == 'session.model.list':
         models = [{'id': 'claude-sonnet-4.6', 'name': 'Claude Sonnet 4.6', 'supportedReasoningEfforts': ['low', 'medium', 'high']}]
         if params.get('skipCache'):
             models.append({'id': 'gemini-3.8-flash', 'name': 'Gemini 3.8 Flash', 'capabilities': {'supports': {'reasoning_effort': ['low', 'high']}}})
-        reply(request, {'list': models})
+        reply(request, {'list': models, **fusion_catalog()})
     elif method == 'session.model.getCurrent':
-        reply(request, {'modelId': model, 'reasoningEffort': effort})
+        reply(request, {'modelId': model, 'reasoningEffort': effort, **({'autoTier': auto_tier, 'pendingAutoTier': pending_tier} if fixture == 'fusion' else {})})
     elif method == 'session.getMessages':
         reply(request, {'events': history})
     elif method in ['session.list', 'sessions.list']:
@@ -132,6 +150,13 @@ while True:
         if waiting == 'interrupt':
             continue
         event('user.message', {'messageId': message, 'content': params['prompt'], 'attachments': params.get('attachments', [])})
+        if pending_tier is not None and model == 'auto':
+            requested, pending_tier = pending_tier, None
+            if requested == 'hydrafusion-max':
+                event('session.auto_tier_switch_failed', {'requestedAutoTier': requested, 'effectiveAutoTier': auto_tier, 'reason': 'policy_rejected'})
+            else:
+                auto_tier = requested
+                event('session.model_change', {'newModel': 'auto', 'autoTier': auto_tier})
         if fixture == 'approval':
             waiting = 'approval'
             event('tool.execution_start', {'toolCallId': 'shell', 'toolName': 'bash', 'arguments': {'command': 'git status'}})
@@ -172,6 +197,8 @@ while True:
     elif method == 'session.model.switchTo':
         model = params['modelId']
         effort = params.get('reasoningEffort', effort)
+        if 'autoTier' in params:
+            pending_tier = params['autoTier']
         reply(request, {})
     elif method == 'session.history.compact':
         reply(request, {'success': True, 'messagesRemoved': 0, 'tokensRemoved': 0})
