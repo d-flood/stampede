@@ -10,8 +10,8 @@ autotests = false
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["ws"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
-clap = { version = "4.6.9", features = ["derive"] }
-copilot-sdk = { version = "2.0.3", default-features = false }
+clap = { version = "4.6.10", features = ["derive"] }
+copilot-sdk = { version = "2.0.8", default-features = false }
 flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 grep-matcher = "0.1.10"
@@ -27,7 +27,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 shlex = "2.0.1"
 tar = "0.4.46"
 tempfile = "3.27.0"
@@ -35,7 +35,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "p
 tokio-tungstenite = "0.30.0"
 tokio-util = { version = "0.7.20", features = ["codec", "io"] }
 tower-http = { version = "0.7.1", features = ["compression-gzip"] }
-toml = "1.2.2"
+toml = "1.2.3"
 ttf-parser = "0.25.1"
 uuid = { version = "1.29.3", features = ["v4"] }
 web-push-native = "0.5.0"
