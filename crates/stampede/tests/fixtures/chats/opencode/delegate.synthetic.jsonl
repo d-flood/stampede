@@ -1,0 +1,2 @@
+{"mcp": "delegate_to_rig", "input": {"rig": "target", "task": "Review reviewed.txt without editing. Report incorrect values and the needed fix."}, "save": "delegation-result.json"}
+{"text": ["Review complete; fixed the issue."]}

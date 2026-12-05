@@ -1,3 +1,4 @@
+pub(crate) mod mcp;
 mod pool;
 mod transcript;
 
@@ -19,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Status, Tokens};
+use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Status, Tokens, html, questions};
 use crate::config::{Agent, AgentSettings};
 use transcript::Transcript;
 
@@ -244,16 +245,39 @@ fn primary(mode: &str) -> &'static str {
     if mode == "plan" { "plan" } else { "build" }
 }
 
-/// The Session's own permission rules for a mode, which OpenCode applies after its agent's, the last match winning.
-fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>) -> Value {
-    if mode == "full-access" {
-        return json!([{ "action": "*", "resource": "*", "effect": "allow" }]);
+/// What a Chat may use of Stampede's tools, which its Session's permissions and instructions carry.
+#[derive(Clone)]
+struct Tools {
+    chat: String,
+    denied: Vec<&'static str>,
+    instructions: String,
+}
+
+impl Tools {
+    fn new(data_dir: &Path, chat: &Chat) -> Self {
+        let mut instructions = html::instructions(data_dir, Some(&chat.id), &chat.disabled_tools);
+        if let Some(duty) = chat.duty {
+            instructions.push_str(&format!("\n\nYour `epic` tool's actions: {}", crate::cli::description(duty)));
+        }
+        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions }
     }
-    let rules = super::readable(data_dir, env).into_iter().flat_map(|directory| {
-        let resource = directory.join("*").display().to_string();
-        ["external_directory", "read"].map(|action| json!({ "action": action, "resource": resource, "effect": "allow" }))
-    });
-    Value::Array(rules.collect())
+}
+
+/// The Session's own permission rules for a mode, which OpenCode applies after its agent's, the last match winning. A
+/// denied tool is one OpenCode hides from the model.
+fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tools: &Tools) -> Value {
+    let mut rules: Vec<Value> = if mode == "full-access" {
+        vec![json!({ "action": "*", "resource": "*", "effect": "allow" })]
+    } else {
+        super::readable(data_dir, env).into_iter().flat_map(|directory| {
+            let resource = directory.join("*").display().to_string();
+            ["external_directory", "read"].map(|action| json!({ "action": action, "resource": resource, "effect": "allow" }))
+        }).collect()
+    };
+    let deny = |action: String| json!({ "action": action, "resource": "*", "effect": "deny" });
+    if !tools.denied.contains(&questions::TOOL) { rules.push(deny("question".to_owned())); }
+    rules.extend(tools.denied.iter().map(|tool| deny(format!("{}_{tool}", html::SERVER))));
+    Value::Array(rules)
 }
 
 /// A caller-chosen message id in OpenCode's ascending form, so that resending a prompt can't enqueue it twice.
@@ -319,14 +343,14 @@ struct Established {
     default: Option<(String, Option<String>, Option<String>)>,
 }
 
-/// Opens the Chat's Session on its pool's daemon, creating it if `session` is none, with the Chat's model, mode and storage.
-async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String>, chosen: AgentSettings, session: Option<String>) -> io::Result<Established> {
+/// Opens the Chat's Session on its pool's daemon, creating it if `session` is none, with the Chat's model, mode, tools and storage.
+async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String>, chosen: AgentSettings, session: Option<String>, tools: Tools) -> io::Result<Established> {
     let lease = pool::acquire(&data_dir, &env).await?;
     let daemon = Arc::clone(&lease.daemon);
     let changes = daemon.catalog();
     let catalog = Catalog::load(&daemon, &cwd, CATALOG).await?;
     let mode = chosen.mode.as_deref().unwrap_or("default");
-    let permissions = permissions(mode, &data_dir, &env);
+    let permissions = permissions(mode, &data_dir, &env, &tools);
     let model = catalog.reference(&chosen);
     let info = match &session {
         Some(id) => daemon.call(Method::GET, &format!("/api/session/{id}"), &[], None).await.map_err(|error| match error.kind() {
@@ -340,9 +364,11 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
         }
     };
     let id = info["id"].as_str().ok_or_else(|| io::Error::other("OpenCode opened no Session"))?.to_owned();
-    let subscription = daemon.subscribe(&id);
+    let subscription = daemon.subscribe(&id, &tools.chat);
     let path = |rest: &str| format!("/api/session/{id}{rest}");
     daemon.call(Method::PUT, &path("/environment"), &[], Some(json!({ "variables": pool::per_session(&env) }))).await?;
+    let instructions = format!("/api/experimental/session/{id}/instructions/entries/stampede");
+    daemon.call(Method::PUT, &instructions, &[], Some(json!({ "value": tools.instructions }))).await?;
     if session.is_some() {
         daemon.call(Method::POST, &path("/agent"), &[], Some(json!({ "agent": primary(mode) }))).await?;
         daemon.call(Method::PATCH, &path(""), &[], Some(json!({ "permissions": permissions }))).await?;
@@ -356,10 +382,10 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
 pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Opencode, UnboundedReceiver<Event>)> {
     let (events, received) = mpsc::unbounded_channel();
     let (requests, actions) = mpsc::unbounded_channel();
-    let mut transcript = Transcript::new(&chat.cwd, events, chat.settings.clone());
+    let mut transcript = Transcript::new(&chat.cwd, data_dir, events, chat.settings.clone());
     transcript.capabilities.modes = Agent::Opencode.modes().iter().map(|mode| Choice::mode(mode)).collect();
     let mut live = Live {
-        data_dir: data_dir.to_owned(), env: env.clone(), session: chat.agent_session.clone(), connection: None, catalog: Catalog::default(),
+        data_dir: data_dir.to_owned(), env: env.clone(), tools: Tools::new(data_dir, chat), session: chat.agent_session.clone(), connection: None, catalog: Catalog::default(),
         working: false, inbox: HashSet::new(), interrupting: false, transcript,
     };
     if chat.agent_session.is_none() && chat.duty.is_none() {
@@ -369,7 +395,7 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
         tokio::spawn(live.boot(actions));
         return Ok((Opencode { requests }, received));
     }
-    match establish(data_dir.to_owned(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone(), chat.agent_session.clone()).await {
+    match establish(data_dir.to_owned(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone(), chat.agent_session.clone(), live.tools.clone()).await {
         Ok(established) => {
             live.attach(established);
             if chat.agent_session.is_some() && let Err(error) = live.history().await { live.transcript.error(error.to_string()); }
@@ -397,6 +423,7 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
 struct Live {
     data_dir: PathBuf,
     env: BTreeMap<String, String>,
+    tools: Tools,
     session: Option<String>,
     connection: Option<Connection>,
     catalog: Catalog,
@@ -428,7 +455,7 @@ impl Live {
         let mut queued = Vec::new();
         loop {
             let connecting = establish(
-                self.data_dir.clone(), self.transcript.cwd.clone(), self.env.clone(), self.transcript.settings.chosen.clone(), self.session.clone(),
+                self.data_dir.clone(), self.transcript.cwd.clone(), self.env.clone(), self.transcript.settings.chosen.clone(), self.session.clone(), self.tools.clone(),
             );
             tokio::pin!(connecting);
             let established = loop {
@@ -470,7 +497,7 @@ impl Live {
                 self.transcript.push(Item::interrupted());
                 self.transcript.finish();
             },
-            Some(Action::Delegated(item)) => { self.transcript.push(item); }
+            Some(Action::Delegated(item)) => self.transcript.delegated(item),
             // The Session opening now takes these once it's ready, and a later one opens with them.
             Some(Action::Run(builtin)) => {
                 if self.choose(&builtin).is_ok() { self.transcript.report_settings(); }
@@ -532,7 +559,7 @@ impl Live {
     async fn connect(&mut self) -> io::Result<()> {
         if self.connection.is_some() { return Ok(()); }
         let established = establish(
-            self.data_dir.clone(), self.transcript.cwd.clone(), self.env.clone(), self.transcript.settings.chosen.clone(), self.session.clone(),
+            self.data_dir.clone(), self.transcript.cwd.clone(), self.env.clone(), self.transcript.settings.chosen.clone(), self.session.clone(), self.tools.clone(),
         ).await?;
         self.attach(established);
         Ok(())
@@ -592,7 +619,7 @@ impl Live {
                 _ => break,
             }
         }
-        self.transcript.history(&messages);
+        self.transcript.history(&messages, self.session.as_deref().unwrap_or_default());
         if let Some(tokens) = messages.iter().rev().find(|message| message["type"] == "assistant" && message["tokens"].is_object()).map(|message| message["tokens"].clone()) {
             self.context(&tokens);
         }
@@ -635,7 +662,7 @@ impl Live {
             },
             Action::Interrupt => self.interrupt().await,
             Action::Run(builtin) => self.run(builtin).await,
-            Action::Delegated(item) => { self.transcript.push(item); Ok(()) }
+            Action::Delegated(item) => { self.transcript.delegated(item); Ok(()) }
             Action::Shell => Err(io::Error::other("OpenCode Chats can't run `!` commands yet.")),
             Action::Close => Ok(()),
         }
@@ -651,6 +678,9 @@ impl Live {
 
     /// Enqueues a prompt, steering a turn already running; OpenCode's acceptance doesn't mean the turn is done.
     async fn prompt(&mut self, text: String, images: Vec<Image>) -> io::Result<()> {
+        if let Some(connection) = &self.connection && let Err(error) = mcp::register(&connection.lease.daemon, &self.transcript.cwd).await {
+            eprintln!("cannot give OpenCode Stampede's tools: {error}");
+        }
         let id = message_id();
         let files: Vec<Value> = images.iter().map(|image| json!({ "uri": format!("data:{};base64,{}", image.media_type, image.data) })).collect();
         let body = json!({ "id": id, "text": text, "files": files, "delivery": "steer" });
@@ -735,7 +765,7 @@ impl Live {
         match builtin {
             Builtin::Mode(mode) => {
                 self.call(Method::POST, "/agent", Some(json!({ "agent": primary(&mode) }))).await?;
-                self.call(Method::PATCH, "", Some(json!({ "permissions": permissions(&mode, &self.data_dir, &self.env) }))).await?;
+                self.call(Method::PATCH, "", Some(json!({ "permissions": permissions(&mode, &self.data_dir, &self.env, &self.tools) }))).await?;
             }
             _ => if let Some(model) = self.catalog.reference(&self.transcript.settings.chosen) {
                 self.call(Method::POST, "/model", Some(json!({ "model": model }))).await?;

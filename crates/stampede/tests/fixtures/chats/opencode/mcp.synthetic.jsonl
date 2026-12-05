@@ -1,0 +1,5 @@
+{"text": ["Asking."]}
+{"mcp": "ask_questions", "input": {"questions": [{"id": "who", "header": "Who", "question": "{session}", "type": "text"}]}}
+{"mcp": "ask_questions", "input": {"questions": [{"id": "who", "header": "Who", "question": "{session}", "type": "text"}]}, "child": true}
+{"mcp": "render_html", "input": {"title": "Flow", "html": "<svg></svg>"}}
+{"text": ["done"]}

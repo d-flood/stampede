@@ -9,7 +9,9 @@ import queue
 import sys
 import threading
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
+import urllib.request
 import uuid
 
 VERSION = os.environ.get('STAMPEDE_FAKE_OPENCODE_VERSION', 'opencode v2.4.4')
@@ -32,7 +34,9 @@ clients = []
 sessions = {}
 messages = {}
 running = {}
+mcps = {}
 counter = [0]
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MODELS = [
     {'id': 'big-pickle', 'providerID': 'opencode', 'name': 'Big Pickle', 'variants': [], 'limit': {'context': 200000, 'output': 32000}},
@@ -89,8 +93,63 @@ def steps(session, text):
     if text == 'Hold':
         return [{'text': ['Holding.']}, {'tool': 'shell', 'input': {'command': 'sleep 60'}, 'hold': True}]
     cwd = session['location']['directory']
-    lines = (FIXTURES / f'{fixture}.synthetic.jsonl').read_text().replace('{cwd}', cwd.replace('\\', '\\\\')).splitlines()
+    path = Path(fixture) if os.path.isabs(fixture) else FIXTURES / f'{fixture}.synthetic.jsonl'
+    lines = path.read_text().replace('{cwd}', cwd.replace('\\', '\\\\')).splitlines()
     return [json.loads(line) for line in lines if line.strip()]
+
+
+def post(config, message):
+    """Sends one JSON-RPC message to a remote MCP server the way OpenCode's Streamable HTTP client does."""
+    headers = {**config.get('headers', {}), 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+    request = urllib.request.Request(config['url'], data=json.dumps(message).encode(), headers=headers, method='POST')
+    with direct.open(request, timeout=300) as response:
+        body = response.read()
+    return json.loads(body) if body else None
+
+
+def request(config, method, params=None):
+    counter[0] += 1
+    message = {'jsonrpc': '2.0', 'id': counter[0], 'method': method}
+    if params is not None:
+        message['params'] = params
+    return post(config, message)['result']
+
+
+def connect(directory, server, config):
+    """Like OpenCode, connects to a server as it's registered and lists its tools."""
+    entry = {'config': config, 'status': 'failed'}
+    mcps.setdefault(directory, {})[server] = entry
+    try:
+        initialized = request(config, 'initialize', {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'opencode', 'version': VERSION}})
+        post(config, {'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+        tools = request(config, 'tools/list')['tools']
+        entry['status'] = 'connected'
+        record('mcp.jsonl', {'pid': os.getpid(), 'directory': directory, 'server': server, 'config': config, 'initialized': initialized, 'tools': tools})
+    except (HTTPError, URLError, OSError, KeyError) as error:
+        record('mcp.jsonl', {'pid': os.getpid(), 'directory': directory, 'server': server, 'config': config, 'error': str(error)})
+
+
+def call_tool(session_id, name, arguments):
+    """Calls a stampede_chat tool for a Session, sending its id in _meta as OpenCode does."""
+    session = sessions[session_id]
+    entry = mcps.get(session['location']['directory'], {}).get('stampede_chat')
+    if not entry or entry['status'] != 'connected':
+        result = {'content': [{'type': 'text', 'text': 'stampede_chat is not connected'}], 'isError': True}
+    else:
+        try:
+            result = request(entry['config'], 'tools/call', {'name': name, 'arguments': arguments, '_meta': {'ai.opencode/sessionID': session_id}})
+        except (HTTPError, URLError, OSError) as error:
+            result = {'content': [{'type': 'text', 'text': str(error)}], 'isError': True}
+    record('calls.jsonl', {'pid': os.getpid(), 'session': session_id, 'parent': session.get('parentID'), 'name': name, 'arguments': arguments, 'result': result})
+    return result
+
+
+def subagent(parent_id):
+    session_id = 'ses_' + uuid.uuid4().hex
+    parent = sessions[parent_id]
+    sessions[session_id] = {**parent, 'id': session_id, 'parentID': parent_id, 'title': 'Subagent'}
+    messages[session_id] = []
+    return session_id
 
 
 def turn(session_id, user):
@@ -127,6 +186,31 @@ def turn(session_id, user):
                 say('session.text.delta', {'assistantMessageID': message_id, 'ordinal': 0, 'delta': delta})
                 pause()
             say('session.text.ended', {'assistantMessageID': message_id, 'ordinal': 0, 'text': part['text']})
+        elif 'mcp' in step:
+            caller = subagent(session_id) if step.get('child') else session_id
+            arguments = json.loads(json.dumps(step['input']).replace('{session}', caller))
+            if caller != session_id:
+                call_tool(caller, step['mcp'], arguments)
+                continue
+            call = ident('call')
+            name = f"stampede_chat_{step['mcp']}"
+            part = {'type': 'tool', 'id': call, 'name': name, 'time': {'created': now()}, 'state': {'status': 'running', 'input': arguments, 'metadata': {}}}
+            assistant['content'].append(part)
+            say('session.tool.input.started', {'assistantMessageID': message_id, 'id': call, 'name': name})
+            say('session.tool.input.ended', {'assistantMessageID': message_id, 'id': call, 'text': json.dumps(arguments)})
+            say('session.tool.called', {'assistantMessageID': message_id, 'id': call, 'input': arguments, 'executed': True})
+            result = call_tool(session_id, step['mcp'], arguments)
+            if step.get('save'):
+                Path(session['location']['directory'], step['save']).write_text(json.dumps(result))
+            content = [block for block in result['content'] if block.get('type') == 'text']
+            if result.get('isError'):
+                error = {'type': 'mcp', 'message': content[0]['text'] if content else 'failed'}
+                part['state'] = {'status': 'error', 'input': arguments, 'error': error, 'content': content, 'metadata': {}}
+                say('session.tool.failed', {'assistantMessageID': message_id, 'id': call, 'error': error, 'content': content, 'metadata': {}, 'executed': True})
+            else:
+                part['state'] = {'status': 'completed', 'input': arguments, 'content': content, 'metadata': {}}
+                say('session.tool.success', {'assistantMessageID': message_id, 'id': call, 'content': content, 'metadata': {}, 'executed': True})
+            part['time']['completed'] = now()
         elif 'tool' in step:
             call = ident('call')
             part = {'type': 'tool', 'id': call, 'name': step['tool'], 'time': {'created': now()}, 'state': {'status': 'streaming', 'input': ''}}
@@ -220,6 +304,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {'location': location, 'data': PROVIDERS if ready() else []})
         if url.path == '/api/agent':
             return self.reply(200, {'location': location, 'data': AGENTS if ready() else []})
+        if url.path == '/api/mcp':
+            servers = mcps.get(location['directory'], {})
+            return self.reply(200, {'location': location, 'data': [{'name': name, 'status': {'status': entry['status']}} for name, entry in servers.items()]})
+        if parts[:3] == ['api', 'experimental', 'mcp'] and len(parts) == 4 and method == 'PUT':
+            connect(location['directory'], parts[3], body['config'])
+            return self.reply(204)
+        if parts[:3] == ['api', 'experimental', 'session'] and parts[4:6] == ['instructions', 'entries'] and method == 'PUT':
+            session = sessions.get(parts[3])
+            if session is None:
+                return self.missing(parts[3])
+            session.setdefault('instructions', {})[parts[6]] = body['value']
+            return self.reply(204)
         if url.path == '/api/session/active':
             with lock:
                 return self.reply(200, {'data': {session: {'type': 'running'} for session in running}})

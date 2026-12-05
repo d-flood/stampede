@@ -1,7 +1,7 @@
 //! Stampede's own detached `opencode serve` daemons, one per Rig environment, shared by every Chat and request on it.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -50,6 +50,8 @@ struct Slot {
 }
 
 static SLOTS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Mutex::default);
+/// Every daemon started or reattached, which the MCP route finds by its token.
+static DAEMONS: LazyLock<Mutex<Vec<Weak<Daemon>>>> = LazyLock::new(Mutex::default);
 /// OpenCode migrates an empty database under an in-process lock only, so daemons sharing a store start one at a time.
 static STORES: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
@@ -146,6 +148,15 @@ fn secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
+/// The running daemon whose MCP token is `token`, compared in constant time.
+pub(super) fn by_token(token: &str) -> Option<Arc<Daemon>> {
+    let same = |a: &[u8], b: &[u8]| a.len() == b.len() && a.iter().zip(b).fold(0, |difference, (a, b)| difference | (a ^ b)) == 0;
+    let mut daemons = DAEMONS.lock().unwrap();
+    daemons.retain(|daemon| daemon.strong_count() > 0);
+    daemons.iter().filter_map(Weak::upgrade).filter(|daemon| !daemon.lost())
+        .fold(None, |found, daemon| if same(daemon.mcp_token.as_bytes(), token.as_bytes()) { Some(daemon) } else { found })
+}
+
 pub(super) struct Daemon {
     url: Url,
     password: String,
@@ -156,6 +167,12 @@ pub(super) struct Daemon {
     client: reqwest::Client,
     child: Mutex<Option<Child>>,
     sessions: Mutex<HashMap<String, UnboundedSender<Arc<Value>>>>,
+    /// The Chat each subscribed Session belongs to.
+    owners: Mutex<HashMap<String, String>>,
+    /// The Session that started each Subagent Session asked about.
+    parents: Mutex<HashMap<String, String>>,
+    /// The Project directories whose Location has Stampede's MCP server.
+    pub(super) registered: tokio::sync::Mutex<HashSet<String>>,
     catalog: watch::Sender<u64>,
     connected: watch::Sender<bool>,
     lost: watch::Sender<bool>,
@@ -170,7 +187,10 @@ pub(super) struct Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        if let Some(daemon) = self.daemon.upgrade() { daemon.sessions.lock().unwrap().remove(&self.session); }
+        let Some(daemon) = self.daemon.upgrade() else { return };
+        daemon.sessions.lock().unwrap().remove(&self.session);
+        daemon.owners.lock().unwrap().remove(&self.session);
+        daemon.parents.lock().unwrap().retain(|_, parent| *parent != self.session);
     }
 }
 
@@ -179,7 +199,7 @@ impl Daemon {
         Ok(Self {
             url, password, pid: 0, version: String::new(), mcp_token, record,
             client: reqwest::Client::builder().no_proxy().build().map_err(io::Error::other)?,
-            child: Mutex::default(), sessions: Mutex::default(),
+            child: Mutex::default(), sessions: Mutex::default(), owners: Mutex::default(), parents: Mutex::default(), registered: Default::default(),
             catalog: watch::Sender::new(0), connected: watch::Sender::new(false), lost: watch::Sender::new(false),
         })
     }
@@ -248,6 +268,7 @@ impl Daemon {
 
     fn start(self) -> Arc<Self> {
         let daemon = Arc::new(self);
+        DAEMONS.lock().unwrap().push(Arc::downgrade(&daemon));
         tokio::spawn(listen(Arc::downgrade(&daemon)));
         daemon
     }
@@ -288,11 +309,32 @@ impl Daemon {
         Ok(self.client.request(method, url).basic_auth(USER, Some(&self.password)))
     }
 
-    /// Routes the Session's events to the returned Subscription.
-    pub(super) fn subscribe(self: &Arc<Self>, session: &str) -> Subscription {
+    /// Routes the Session's events to the returned Subscription, and its Stampede tool calls to `chat`.
+    pub(super) fn subscribe(self: &Arc<Self>, session: &str, chat: &str) -> Subscription {
         let (sender, events) = mpsc::unbounded_channel();
         self.sessions.lock().unwrap().insert(session.to_owned(), sender);
+        self.owners.lock().unwrap().insert(session.to_owned(), chat.to_owned());
         Subscription { daemon: Arc::downgrade(self), session: session.to_owned(), events }
+    }
+
+    /// The Chat whose Session `session` is, or whose Session started it as a Subagent.
+    pub(super) async fn owner(&self, session: &str) -> Option<String> {
+        let mut session = session.to_owned();
+        for _ in 0..16 {
+            if let Some(chat) = self.owners.lock().unwrap().get(&session) { return Some(chat.clone()); }
+            let known = self.parents.lock().unwrap().get(&session).cloned();
+            let parent = match known {
+                Some(parent) => parent,
+                None => {
+                    let info = self.call(Method::GET, &format!("/api/session/{session}"), &[], None).await.ok()?;
+                    let parent = info["data"]["parentID"].as_str()?.to_owned();
+                    self.parents.lock().unwrap().insert(session, parent.clone());
+                    parent
+                }
+            };
+            session = parent;
+        }
+        None
     }
 
     /// Changes whenever OpenCode reports its models, providers or agents changed.

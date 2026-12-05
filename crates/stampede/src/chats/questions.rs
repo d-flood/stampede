@@ -2,11 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{io::{AsyncReadExt, BufReader}, sync::oneshot};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Change, Chats, ChoiceDescription, Item, Question, Request, RequestKind, Status};
-use crate::ipc::OwnedReadHalf;
 
 pub const TOOL: &str = "ask_questions";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__ask_questions";
@@ -199,7 +198,7 @@ fn error(message: impl ToString) -> Value {
     json!({ "content": [{ "type": "text", "text": message.to_string() }], "isError": true })
 }
 
-pub async fn ask(chats: &Chats, chat_id: Option<String>, arguments: Value, reader: &mut BufReader<OwnedReadHalf>) -> Value {
+pub async fn ask(chats: &Chats, chat_id: Option<String>, arguments: Value, disconnected: impl Future<Output = ()>) -> Value {
     let Some(chat_id) = chat_id else { return error("Questions require a calling Stampede chat.") };
     let Some(entry) = chats.get(&chat_id) else { return error("The calling chat is no longer open.") };
     let questions = match parse(arguments).and_then(|input| prompts(chats, input)) {
@@ -218,13 +217,12 @@ pub async fn ask(chats: &Chats, chat_id: Option<String>, arguments: Value, reade
         let _ = chats.changed.send(Change::Request { chat_id: chat_id.clone(), seq: transcript.seq, request });
         chats.settle(&entry, &transcript);
     }
-    let mut disconnected = [0];
     let result = tokio::select! {
         response = receiver => match response {
             Ok(reply) => reply,
             Err(_) => Reply::cancelled(),
         },
-        _ = reader.read(&mut disconnected) => Reply::cancelled(),
+        () = disconnected => Reply::cancelled(),
     };
     {
         let mut transcript = entry.transcript.lock().unwrap();
