@@ -133,7 +133,7 @@ pub async fn delete(State(state): State<AppState>, Json(name): Json<String>) -> 
 
 /// Asks a Rig one question with no tools, MCP servers, settings or instruction files, so it reads only the prompt.
 /// Codex offers no way to skip its AGENTS.md files.
-pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
+pub async fn ask(data_dir: &Path, cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
     let answer = match rig.agent {
         Agent::ClaudeCode => claude::ask(cwd, &rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
         Agent::Codex => {
@@ -157,7 +157,7 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
             once(command, &rig.env, cwd, prompt).await
         }
         Agent::Antigravity => antigravity::ask(&rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
-        Agent::Opencode => Err(io::Error::other("OpenCode can't draft commit messages yet")),
+        Agent::Opencode => opencode::ask(data_dir, cwd, &rig.env, &rig.settings(), prompt).await,
     }.map_err(|error| io::Error::other(format!("{} failed: {error}", rig.name)))?;
     if answer.is_empty() {
         return Err(io::Error::other(format!("{} ended without an answer.", rig.name)));

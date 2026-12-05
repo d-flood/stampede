@@ -22,7 +22,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Notice, Outcome, Request, RequestKind, Status, Tokens, html, questions};
-use crate::config::{Agent, AgentSettings};
+use crate::{config::{Agent, AgentSettings}, usage::{Group, Reading, Window}};
 use transcript::Transcript;
 
 pub const PATH_VARIABLE: &str = "OPENCODE_CLI_PATH";
@@ -389,6 +389,145 @@ pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str
     forked["data"]["id"].as_str().map(str::to_owned).ok_or_else(|| io::Error::other("OpenCode forked no Session"))
 }
 
+/// A Session's messages, oldest first.
+async fn messages(daemon: &pool::Daemon, session: &str) -> io::Result<Vec<Value>> {
+    let mut messages = Vec::new();
+    let mut cursors = HashSet::new();
+    let limit = PAGE.to_string();
+    let mut query = vec![("order".to_owned(), "asc".to_owned())];
+    loop {
+        let pairs: Vec<(&str, &str)> = query.iter().map(|(key, value)| (key.as_str(), value.as_str())).chain([("limit", limit.as_str())]).collect();
+        let mut page = daemon.call(Method::GET, &format!("/api/session/{session}/message"), &pairs, None).await?;
+        let listed = page["data"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        let full = listed.len() >= PAGE;
+        messages.extend(listed);
+        match page["cursor"]["next"].as_str() {
+            Some(cursor) if full && cursors.insert(cursor.to_owned()) => query = vec![("cursor".to_owned(), cursor.to_owned())],
+            _ => break,
+        }
+    }
+    Ok(messages)
+}
+
+/// The Sessions in a Rig's history, read from its pool's daemon, which also has those OpenCode's TUI made.
+pub(super) struct Catalogue(pool::Lease);
+
+impl Catalogue {
+    pub(super) async fn open(data_dir: &Path, env: &BTreeMap<String, String>) -> io::Result<Self> {
+        Ok(Self(pool::acquire(data_dir, env).await?))
+    }
+
+    /// The titled Sessions in each of `directories`, forks included, without the Sessions Subagents ran in.
+    pub(super) async fn list(&self, directories: &HashSet<String>) -> io::Result<Vec<super::NativeSession>> {
+        let mut sessions = Vec::new();
+        let limit = PAGE.to_string();
+        for directory in directories {
+            let mut query = vec![("directory".to_owned(), directory.clone())];
+            let mut cursors = HashSet::new();
+            loop {
+                let pairs: Vec<(&str, &str)> = query.iter().map(|(key, value)| (key.as_str(), value.as_str())).chain([("limit", limit.as_str())]).collect();
+                let page = self.0.daemon.call(Method::GET, "/api/session", &pairs, None).await?;
+                let listed = page["data"].as_array().ok_or_else(|| io::Error::other("OpenCode listed no Sessions"))?;
+                for info in listed {
+                    // A fork names the Session it came from as its parent too.
+                    if !info["parentID"].is_null() && info["fork"].is_null() { continue; }
+                    let Some(title) = info["title"].as_str().filter(|title| !title.trim().is_empty()) else { continue };
+                    let (Some(id), Some(updated)) = (info["id"].as_str(), info["time"]["updated"].as_u64()) else {
+                        return Err(io::Error::other("Incomplete OpenCode Session metadata"));
+                    };
+                    sessions.push(super::NativeSession::new(info["location"]["directory"].as_str().unwrap_or(directory), id, title, updated));
+                }
+                // OpenCode names a next page even after the last.
+                match page["cursor"]["next"].as_str() {
+                    Some(cursor) if !listed.is_empty() && cursors.insert(cursor.to_owned()) => query = vec![("cursor".to_owned(), cursor.to_owned())],
+                    _ => break,
+                }
+            }
+        }
+        Ok(sessions)
+    }
+
+    /// The Session as a Dormant Chat shows it, read without resuming it.
+    pub(super) async fn snapshot(&self, session: &str, cwd: &Path, data: &Path) -> io::Result<Vec<Item>> {
+        let messages = messages(&self.0.daemon, session).await?;
+        let (events, received) = mpsc::unbounded_channel();
+        drop(received);
+        let mut transcript = Transcript::new(cwd, data, events, super::Settings::default());
+        transcript.history(&messages, session);
+        transcript.stop_commands();
+        transcript.finish();
+        for item in &mut transcript.items {
+            super::transform_item(data, cwd, item);
+            item.trim_snapshot();
+        }
+        Ok(transcript.items)
+    }
+}
+
+/// How long OpenCode may take to generate text.
+const GENERATING: Duration = Duration::from_secs(300);
+
+/// Answers `prompt` alone: OpenCode's text generation opens no Session and gives the model no tools or instructions.
+pub async fn ask(data_dir: &Path, cwd: &Path, env: &BTreeMap<String, String>, chosen: &AgentSettings, prompt: &str) -> io::Result<String> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let catalog = Catalog::load(&lease.daemon, cwd, CATALOG).await?;
+    let body = json!({ "prompt": prompt, "model": catalog.reference(chosen) });
+    let answer = lease.daemon.call_within(GENERATING, Method::POST, "/api/experimental/generate/text", &[], Some(body)).await?;
+    Ok(answer["data"]["text"].as_str().unwrap_or_default().trim().to_owned())
+}
+
+/// The OpenCode Go allowance and Console budgets of the workspace a Rig is signed in to, read from its pool's daemon only
+/// while that runs, since reading every few minutes would otherwise keep it from ever idling.
+pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
+    let Some(daemon) = pool::running(env) else { return Ok(Vec::new()) };
+    let limits = daemon.call(Method::GET, "/api/experimental/usage/limits", &[], None).await?;
+    Ok(readings(&limits["data"]))
+}
+
+fn readings(limits: &Value) -> Vec<Reading> {
+    let reading = |window: Window, spent: Option<f64>, limit: f64, resets_at: &Value| {
+        Some(Reading::new(Agent::Opencode, window, spent? / limit, resets_at.as_f64().map(|at| at as u64)))
+    };
+    let go = [("rolling", Window::FiveHour), ("weekly", Window::Weekly), ("monthly", Window::Monthly)].into_iter()
+        .filter_map(|(meter, window)| reading(window, limits["go"][meter]["percent"].as_f64(), 100.0, &limits["go"][meter]["resetsAt"]));
+    let workspace = limits["workspace"]["name"].as_str();
+    let budgets = limits["budgets"].as_array().into_iter().flatten().flat_map(|budget| {
+        let audience = if budget["scope"] == "each" { "Only you".to_owned() }
+            else if budget["shared"] == true { format!("Everyone in {}", workspace.unwrap_or("the workspace")) }
+            else { "You and others".to_owned() };
+        let limit = budget["limit"].as_f64().filter(|limit| *limit > 0.0);
+        // A budget per model caps each model's spending on its own.
+        let spending: Vec<(String, Option<f64>)> = if budget["per"] == "model" {
+            budget["models"].as_array().into_iter().flatten().filter_map(|model| Some((model["name"].as_str()?.to_owned(), Some(model["spent"].as_f64().unwrap_or_default())))).collect()
+        } else {
+            vec![(coverage(budget), budget["spent"].as_f64())]
+        };
+        spending.into_iter().filter_map(move |(covered, spent)| {
+            let mut reading = reading(Window::Monthly, spent, limit?, &budget["resetsAt"])?;
+            let name = format!("{audience} · {covered}");
+            reading.group = Some(Group { short: covered, name });
+            Some(reading)
+        })
+    });
+    go.chain(budgets).collect()
+}
+
+/// The models a Console budget covers, as OpenCode's TUI names them.
+fn coverage(budget: &Value) -> String {
+    if budget["coverage"] == "all" { return "All models".to_owned(); }
+    let vendors: Vec<&str> = budget["vendors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let vendors = (!vendors.is_empty()).then(|| vendors.join(", "));
+    let price = budget["inputPriceAtLeast"].as_f64().map(|price| format!("${price} per 1M"));
+    match (vendors, price) {
+        (Some(vendors), Some(price)) => format!("{vendors} models over {price}"),
+        (Some(vendors), None) => format!("All {vendors} models"),
+        (None, Some(price)) => format!("Models over {price}"),
+        (None, None) => {
+            let names: Vec<&str> = budget["models"].as_array().into_iter().flatten().filter_map(|model| model["name"].as_str()).collect();
+            if names.len() > 3 { format!("{} +{} more", names[..3].join(", "), names.len() - 3) } else { names.join(", ") }
+        }
+    }
+}
 
 /// Opens the Chat's conversation: a Run's or a past one before returning, and a fresh one in the background.
 pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Opencode, UnboundedReceiver<Event>)> {
@@ -668,25 +807,9 @@ impl Live {
         }
     }
 
-    /// A Session's messages, oldest first.
     async fn messages(&self, session: &str) -> io::Result<Vec<Value>> {
-        let mut messages = Vec::new();
-        let mut cursors = HashSet::new();
-        let limit = PAGE.to_string();
-        let mut query = vec![("order".to_owned(), "asc".to_owned())];
-        loop {
-            let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
-            let pairs: Vec<(&str, &str)> = query.iter().map(|(key, value)| (key.as_str(), value.as_str())).chain([("limit", limit.as_str())]).collect();
-            let mut page = connection.lease.daemon.call(Method::GET, &format!("/api/session/{session}/message"), &pairs, None).await?;
-            let listed = page["data"].as_array_mut().map(std::mem::take).unwrap_or_default();
-            let full = listed.len() >= PAGE;
-            messages.extend(listed);
-            match page["cursor"]["next"].as_str() {
-                Some(cursor) if full && cursors.insert(cursor.to_owned()) => query = vec![("cursor".to_owned(), cursor.to_owned())],
-                _ => break,
-            }
-        }
-        Ok(messages)
+        let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
+        messages(&connection.lease.daemon, session).await
     }
 
     /// Loads the Session's messages, title and token counts, and its Subagents'.
