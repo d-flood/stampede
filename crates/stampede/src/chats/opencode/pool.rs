@@ -356,9 +356,11 @@ impl Daemon {
         Subscription { daemon: Arc::downgrade(self), session: session.to_owned(), events }
     }
 
-    /// Routes `child`'s events along with those of `parent`, if `parent` is routed.
+    /// Routes `child`'s events along with those of `parent`, if `parent` is routed and `child` isn't a Chat's own Session,
+    /// as a fork may already be.
     pub(super) fn adopt(&self, child: &str, parent: &str) {
         let mut sessions = self.sessions.lock().unwrap();
+        if sessions.get(child).is_some_and(|(_, main)| main == child) { return; }
         let Some(route) = sessions.get(parent).cloned() else { return };
         sessions.insert(child.to_owned(), route);
         drop(sessions);
@@ -367,10 +369,15 @@ impl Daemon {
         self.parents.lock().unwrap().insert(child.to_owned(), parent.to_owned());
     }
 
-    /// Stops routing a Session adopted with its parent, as when it turns out to be a fork rather than a Subagent.
+    /// Stops routing a Session adopted with its parent, as when it turns out to be a fork rather than a Subagent, keeping
+    /// the route of the Chat that has since opened it.
     pub(super) fn forget(&self, child: &str) {
-        let removed = self.sessions.lock().unwrap().remove(child);
-        if removed.is_some() { self.owners.lock().unwrap().remove(child); }
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.get(child).is_some_and(|(_, main)| main != child) {
+            sessions.remove(child);
+            self.owners.lock().unwrap().remove(child);
+        }
+        self.parents.lock().unwrap().remove(child);
     }
 
     /// The Chat whose Session `session` is, or whose Session started it as a Subagent.
@@ -383,6 +390,8 @@ impl Daemon {
                 Some(parent) => parent,
                 None => {
                     let info = self.call(Method::GET, &format!("/api/session/{session}"), &[], None).await.ok()?;
+                    // A fork names the Session it came from as its parent, but that Session's Chat doesn't own it.
+                    if !info["data"]["fork"].is_null() { return None; }
                     let parent = info["data"]["parentID"].as_str()?.to_owned();
                     self.parents.lock().unwrap().insert(session, parent.clone());
                     parent

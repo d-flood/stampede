@@ -426,13 +426,14 @@ async fn an_opencode_ticket_chat_takes_only_its_dutys_epic_actions() {
     assert!(instructions.ends_with(&format!("Your `epic` tool's actions: {}", include_str!("../src/templates/tools/epic_ticket.md").trim_end())), "{instructions}");
 }
 
-/// A Chat's statuses, items, requests and meters as a Device sees them.
+/// A Chat's statuses, items, requests, meters and capabilities as a Device sees them.
 #[derive(Default)]
 struct View {
     statuses: Vec<Value>,
     items: Vec<Value>,
     requests: Vec<Value>,
     meters: Vec<(Value, usize)>,
+    capabilities: Value,
 }
 
 impl View {
@@ -452,6 +453,8 @@ impl View {
                     Some("chat.status") => self.statuses.push(message["status"].clone()),
                     Some("chat.meters") => self.meters.push((message["context"].clone(), self.statuses.len())),
                     Some("chat.item" | "chat.append") => apply(&mut self.items, &message),
+                    Some("chat.items") => self.items = message["items"].as_array().unwrap().clone(),
+                    Some("chat.capabilities") => self.capabilities = message["capabilities"].clone(),
                     _ => {}
                 }
             }
@@ -641,5 +644,83 @@ async fn a_restarted_server_picks_opencode_turns_back_up_from_the_running_daemon
     assert_eq!(replayed["query"]["follow"], "false");
     assert!(calls(&server, &session, "/interrupt").is_empty());
     assert!(lines(&gates.join("calls.jsonl")).iter().all(|call| call["result"]["isError"] == false));
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+/// What the Chats' daemon answers at `path`.
+async fn stored(server: &Server, path: &str) -> Value {
+    let record = records(server).pop().unwrap();
+    let request = reqwest::Client::new().get(format!("{}{path}", record["url"].as_str().unwrap())).basic_auth("opencode", record["password"].as_str());
+    serde_json::from_str(&request.send().await.unwrap().text().await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn forking_an_opencode_chat_copies_its_session_before_the_message_with_the_forks_own_tools() {
+    let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    let mut view = View { items, ..View::default() };
+    turn(&mut socket, id, &mut view.items, "One", json!([])).await;
+    control(&mut socket, json!({ "type": "chat.shell", "chatId": id, "command": "echo hi" })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| view.items.len() > 2).await;
+    assert_eq!((&view.items[2]["status"], view.items[2]["startedAt"].is_u64()), (&json!("running"), true), "{:?}", view.items);
+    view.follow(&mut socket, id, |_, _| None, |view| view.items[2]["status"] == "ok").await;
+    turn(&mut socket, id, &mut view.items, "Two", json!([])).await;
+    let reply = json!({ "kind": "text", "text": "Welcome—**glad** you’re here.", "streaming": false, "phase": "final" });
+    let shell = json!({ "kind": "shell", "command": "echo hi", "status": "ok", "output": "hi\n" });
+    assert_eq!(view.items[..3], [json!({ "kind": "user", "text": "One", "images": 0 }), reply.clone(), shell.clone()]);
+    let source = session(&server, &chat);
+    assert_eq!(calls(&server, &source, "/shell")[0]["body"], json!({ "command": "echo hi" }));
+
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": id, "index": 3 })).await;
+    let fork = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the fork never opened")["chat"].clone();
+    let fork_id = fork["id"].as_str().unwrap();
+    assert_eq!((&fork["forkedFrom"], &fork["draft"]), (&json!(id), &json!("Two")));
+    let second = calls(&server, &source, "/prompt")[1]["body"]["id"].clone();
+    assert_eq!(calls(&server, &source, "/fork")[0]["body"], json!({ "before": second }));
+    let forked = session(&server, &fork);
+    let info = &stored(&server, &format!("/api/session/{forked}")).await["data"];
+    assert_eq!((&info["parentID"], &info["fork"]["boundary"]), (&json!(source), &json!({ "type": "before", "messageID": second })));
+    let instructions = info["instructions"]["stampede"].as_str().unwrap();
+    assert!(instructions.contains(fork_id) && !instructions.contains(id), "{instructions}");
+    assert!(calls(&server, &forked, "").iter().any(|call| call["method"] == "PATCH" && call["body"]["permissions"].is_array()));
+    assert_eq!(stored(&server, &format!("/api/session/{source}/message")).await["data"].as_array().unwrap().len(), 5);
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": fork_id })).await;
+    let mut branch = View::default();
+    branch.follow(&mut socket, fork_id, |_, _| None, |view| view.items.len() == 3).await;
+    assert_eq!(branch.items, [json!({ "kind": "user", "text": "One", "images": 0 }), reply.clone(), shell]);
+    turn(&mut socket, fork_id, &mut branch.items, "Three", json!([])).await;
+    assert_eq!(branch.items[3..], [json!({ "kind": "user", "text": "Three", "images": 0 }), reply]);
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| !view.capabilities.is_null()).await;
+    assert_eq!(view.items.len(), 5, "{:?}", view.items);
+    assert!(view.items.iter().all(|item| item["kind"] != "subagent"), "{:?}", view.items);
+    close_chat(&mut socket, server.root.path(), fork_id).await;
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[tokio::test]
+async fn rewinding_an_opencode_chat_reverts_its_session_and_files_before_the_message() {
+    let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    let mut view = View { items, ..View::default() };
+    for text in ["One", "Two"] { turn(&mut socket, id, &mut view.items, text, json!([])).await; }
+    control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "rewind", "value": 2 })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| view.items.last().is_some_and(|item| item["notice"] == "rewound") && !view.capabilities.is_null()).await;
+    let session = session(&server, &chat);
+    let second = calls(&server, &session, "/prompt")[1]["body"]["id"].clone();
+    assert_eq!(calls(&server, &session, "/revert/stage")[0]["body"], json!({ "messageID": second, "files": true }));
+    assert_eq!(calls(&server, &session, "/revert/commit").len(), 1);
+    assert_eq!((&view.capabilities["rewinds"], &view.capabilities["rewindsFiles"]), (&json!(true), &json!(true)));
+    let reply = json!({ "kind": "text", "text": "Welcome—**glad** you’re here.", "streaming": false, "phase": "final" });
+    assert_eq!(view.items[..2], [json!({ "kind": "user", "text": "One", "images": 0 }), reply.clone()]);
+    assert_eq!((view.items.len(), &view.items[2]["kind"]), (3, &json!("notice")));
+
+    turn(&mut socket, id, &mut view.items, "Again", json!([])).await;
+    assert_eq!(view.items[3..], [json!({ "kind": "user", "text": "Again", "images": 0 }), reply]);
+    let kept: Vec<Value> = stored(&server, &format!("/api/session/{session}/message")).await["data"].as_array().unwrap().iter().map(|message| message["type"].clone()).collect();
+    assert_eq!(kept, ["user", "assistant", "user", "assistant"]);
     close_chat(&mut socket, server.root.path(), id).await;
 }

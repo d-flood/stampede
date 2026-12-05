@@ -27,6 +27,7 @@ fn parts(message: &Value, cwd: &Path, data_dir: &Path, open: &HashSet<usize>) ->
             parts.extend(failure(&message["error"]).map(|item| (ERROR, vec![item])));
             parts
         }
+        Some("shell") => vec![(0, vec![shell(message)])],
         Some("compaction") => match message["status"].as_str() {
             Some("completed") => vec![(0, vec![Item::compacted()])],
             Some("failed") => failure(&message["error"]).map(|item| (0, vec![item])).into_iter().collect(),
@@ -42,6 +43,23 @@ fn user(message: &Value) -> Item {
         .filter_map(|file| Some(format!("data:{};base64,{}", file["mime"].as_str()?, file["data"].as_str()?)))
         .collect();
     Item::User { text: message["text"].as_str().unwrap_or_default().to_owned(), images: images.len(), image_urls: images, template: None, rewind_from: None }
+}
+
+/// A `!` command, from its `Session.Message.Shell` record or one rebuilt from its events.
+fn shell(message: &Value) -> Item {
+    let status = match message["status"].as_str() {
+        Some("running") => CommandStatus::Running,
+        Some("exited") if message["exit"].as_f64() == Some(0.0) => CommandStatus::Ok,
+        _ => CommandStatus::Failed,
+    };
+    let started_at = (status == CommandStatus::Running).then(|| message["time"]["created"].as_u64()).flatten();
+    let (command, output) = (message["command"].as_str().unwrap_or_default(), message["output"]["output"].as_str().unwrap_or_default());
+    Item::Shell { elided: false, command: command.to_owned(), status, output: output.to_owned(), pending: false, started_at }
+}
+
+/// What a message's Items are placed by: a `!` command's shell id, which its live events name, or the message's own id.
+fn key(message: &Value) -> Option<&str> {
+    message["shellID"].as_str().or(message["id"].as_str())
 }
 
 fn failure(error: &Value) -> Option<Item> {
@@ -209,6 +227,8 @@ pub(super) struct Transcript {
     children: HashMap<String, (Subagent, Transcript)>,
     /// The Item of the call that started each Subagent Session, with the call's input.
     spawns: HashMap<String, (usize, Value)>,
+    /// The OpenCode message id of each user Item, by the Item's index.
+    pub(super) checkpoints: HashMap<usize, String>,
 }
 
 impl Transcript {
@@ -216,6 +236,7 @@ impl Transcript {
         Self {
             cwd: cwd.to_owned(), data_dir: data_dir.to_owned(), delegations: None, events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), open: HashMap::new(),
             settings, capabilities: Capabilities::default(), status: Status::Done, last_input: None, children: HashMap::new(), spawns: HashMap::new(),
+            checkpoints: HashMap::new(),
         }
     }
 
@@ -241,16 +262,26 @@ impl Transcript {
         let _ = self.events.send(Event::Capabilities(self.capabilities.clone()));
     }
 
-    pub(super) fn user(&mut self, text: &str, images: &[Image]) {
+    pub(super) fn user(&mut self, text: &str, images: &[Image]) -> usize {
         let image_urls = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None });
+        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None })
+    }
+
+    /// Drops the Item at `index` and every later one, as a rewind before it does.
+    pub(super) fn truncate(&mut self, index: usize) {
+        self.items.truncate(index);
+        self.checkpoints.retain(|at, _| *at < index);
+        self.slots.retain(|_, slots| { slots.retain(|at| *at < index); !slots.is_empty() });
+        self.children.retain(|_, (subagent, _)| subagent.index < index);
+        self.spawns.retain(|_, (at, _)| *at < index);
+        let _ = self.events.send(Event::Truncate(index));
     }
 
     /// Shows a Session's history, each turn's last reply addressed to the user.
     pub(super) fn history(&mut self, messages: &[Value], session: &str) {
         for message in messages {
             if message["type"] == "user" { self.conclude(); }
-            let Some(id) = message["id"].as_str() else { continue };
+            let Some(id) = key(message) else { continue };
             for (index, mut items) in parts(message, &self.cwd, &self.data_dir, &HashSet::new()) {
                 if let Some(part) = message["content"].get(index) {
                     if presenting(part) { self.presented(); }
@@ -258,6 +289,9 @@ impl Transcript {
                 }
                 self.place(id, vec![(index, items)]);
                 if let Some(part) = message["content"].get(index) { self.spawn(id, index, part); }
+            }
+            if message["type"] == "user" && let Some(&index) = self.slots.get(&(id.to_owned(), 0)).and_then(|slots| slots.first()) {
+                self.checkpoints.insert(index, id.to_owned());
             }
             // A step still running continues with the events that follow.
             if message["type"] == "assistant" && message["time"]["completed"].is_null() {
@@ -390,6 +424,12 @@ impl Transcript {
     /// Applies a streamed event to its assistant message, as OpenCode's own clients rebuild it, and shows the part it changed.
     pub(super) fn event(&mut self, event: &Value) {
         let data = &event["data"];
+        if matches!(event["type"].as_str(), Some("session.shell.started" | "session.shell.ended")) {
+            let info = &data["shell"];
+            let Some(id) = info["id"].as_str() else { return };
+            let message = json!({ "command": info["command"], "status": info["status"], "exit": info["exit"], "output": data["output"], "time": { "created": info["time"]["started"] } });
+            return self.place(id, vec![(0, vec![shell(&message)])]);
+        }
         let (Some(kind), Some(id)) = (event["type"].as_str(), data["assistantMessageID"].as_str()) else { return };
         let created = event["created"].clone();
         let message = self.messages.entry(id.to_owned()).or_insert_with(|| json!({ "id": id, "type": "assistant", "content": [], "time": { "created": data["started"] } }));
