@@ -1328,7 +1328,7 @@ impl Chats {
     }
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
-        let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot);
+        let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
         let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false };
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -1780,7 +1780,7 @@ impl Chats {
             Agent::Codex => chat.agent_session = codex::fork(&self.data_dir, &chat, &storage.env, &session, &checkpoint).await?,
             Agent::Copilot => chat.agent_session = Some(copilot::fork(&chat.cwd, &storage.env, &session, &checkpoint).await?),
             Agent::Antigravity => return Err(io::Error::other("Google Antigravity can't fork Chats.")),
-            Agent::Opencode => return Err(io::Error::other("OpenCode Chats can't fork yet.")),
+            Agent::Opencode => chat.agent_session = Some(opencode::fork(&self.data_dir, &storage.env, &session, &checkpoint).await?),
         }
         self.open(chat, storage).await
     }

@@ -80,7 +80,8 @@ DURABLE = {
     'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed',
     'session.text.started', 'session.text.ended', 'session.reasoning.started', 'session.reasoning.ended', 'session.tool.input.started',
     'session.tool.input.ended', 'session.tool.called', 'session.tool.success', 'session.tool.failed', 'session.compaction.started',
-    'session.compaction.ended', 'session.compaction.failed',
+    'session.compaction.ended', 'session.compaction.failed', 'session.forked', 'session.revert.staged', 'session.revert.committed',
+    'session.shell.started', 'session.shell.ended',
 }
 
 
@@ -224,6 +225,44 @@ def compact(session_id, compaction):
         running.pop(session_id, None)
     say('session.execution.succeeded', {})
     say('session.idle', {})
+
+
+def fork(session_id, before):
+    """Copies a Session's messages before `before` into a new one, as OpenCode does, naming the source as its parent too."""
+    source = sessions[session_id]
+    with lock:
+        listed = messages[session_id]
+        cut = next((index for index, message in enumerate(listed) if message['id'] == before), None) if before else len(listed)
+        if cut is None:
+            return None
+        boundary = {'type': 'before', 'messageID': before} if before else {'type': 'through', 'messageID': listed[-1]['id']}
+        fork_id = 'ses_' + uuid.uuid4().hex
+        copied = json.loads(json.dumps(source))
+        copied.pop('title', None)
+        sessions[fork_id] = {**copied, 'id': fork_id, 'parentID': session_id, 'fork': {'sessionID': session_id, 'boundary': boundary},
+                             'tokens': tokens({}), 'time': {'created': now(), 'updated': now()}}
+        messages[fork_id] = [{**json.loads(json.dumps(message)), 'id': ident('msg')} for message in listed[:cut]]
+    emit('session.created', {'sessionID': fork_id, 'parentID': session_id, 'projectID': 'project', 'location': source['location'], 'slug': fork_id, 'version': VERSION})
+    emit('session.forked', {'sessionID': fork_id, 'parentID': session_id, 'boundary': boundary})
+    return sessions[fork_id]
+
+
+def shell(session_id, command):
+    """Runs a `!` command for a Session as OpenCode's session shell does, echoing what follows `echo`."""
+    session = sessions[session_id]
+    say = lambda kind, data: emit(kind, {'sessionID': session_id, **data}, session['location']['directory'])
+    info = {'id': ident('sh'), 'status': 'running', 'command': command, 'cwd': session['location']['directory'], 'shell': '/bin/sh', 'file': '',
+            'metadata': {'sessionID': session_id, 'background': True}, 'time': {'started': now()}}
+    message = {'id': ident('msg'), 'type': 'shell', 'shellID': info['id'], 'command': command, 'status': 'running', 'metadata': {'background': True},
+               'time': {'created': info['time']['started']}}
+    messages[session_id].append(message)
+    say('session.shell.started', {'shell': dict(info)})
+    time.sleep(0.05)
+    text = command.removeprefix('echo ') + '\n'
+    output = {'output': text, 'cursor': len(text), 'size': len(text), 'truncated': False}
+    info.update(status='exited', exit=0, time={**info['time'], 'completed': now()})
+    message.update(status='exited', exit=0, output=output, time={**message['time'], 'completed': now()})
+    say('session.shell.ended', {'shell': info, 'output': output})
 
 
 def turn(session_id, user, script=None):
@@ -535,6 +574,34 @@ class Handler(BaseHTTPRequestHandler):
             emit('session.inbox.enqueued', {'sessionID': session_id, 'inboxID': compaction['id'], 'item': compaction})
             threading.Thread(target=compact, args=(session_id, compaction), daemon=True).start()
             return
+        if action == 'fork':
+            if not messages[session_id]:
+                return self.reply(400, {'_tag': 'InvalidRequestError', 'message': f'Cannot fork empty session: {session_id}', 'kind': 'empty_session'})
+            forked = fork(session_id, (body or {}).get('before'))
+            if forked is None:
+                return self.reply(404, {'_tag': 'MessageNotFoundError', 'message': f"Message not found: {body['before']}"})
+            return self.reply(200, {'data': forked})
+        if action == 'revert/stage':
+            with lock:
+                if session_id in running:
+                    return self.reply(409, {'_tag': 'SessionBusyError', 'message': 'busy'})
+                if not any(message['id'] == body['messageID'] for message in messages[session_id]):
+                    return self.reply(404, {'_tag': 'MessageNotFoundError', 'message': f"Message not found: {body['messageID']}"})
+                session['revert'] = {'messageID': body['messageID'], 'files': []}
+            emit('session.revert.staged', {'sessionID': session_id, 'revert': session['revert']})
+            return self.reply(200, {'data': session['revert']})
+        if action == 'revert/commit':
+            with lock:
+                revert = session.pop('revert', None)
+                if revert:
+                    listed = messages[session_id]
+                    del listed[next(index for index, message in enumerate(listed) if message['id'] == revert['messageID']):]
+            if revert:
+                emit('session.revert.committed', {'sessionID': session_id, 'to': revert['messageID']})
+            return self.reply(204)
+        if action == 'shell':
+            threading.Thread(target=shell, args=(session_id, body['command']), daemon=True).start()
+            return self.reply(204)
         if action == 'interrupt':
             with lock:
                 stop = running.get(session_id)

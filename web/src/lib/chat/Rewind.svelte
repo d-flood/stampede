@@ -21,7 +21,7 @@
 	const first = $derived(messages.find(({ index }) => index === boundary));
 	const number = $derived(messages.findIndex(({ index }) => index === boundary) + 1);
 	const selectedNumber = $derived(messages.findIndex(({ index }) => index === target) + 1);
-	const restores = $derived(chat.agent === 'claude-code' && capabilities.rewindsFiles);
+	const restores = $derived(capabilities.rewindsFiles);
 	const title = $derived(target === undefined ? 'Choose where to rewind' : selected && first ? `Rewind before message ${number}?` : 'Rewind unavailable');
 
 	function confirm() {

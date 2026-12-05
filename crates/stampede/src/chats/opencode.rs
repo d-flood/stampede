@@ -21,7 +21,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Outcome, Request, RequestKind, Status, Tokens, html, questions};
+use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Notice, Outcome, Request, RequestKind, Status, Tokens, html, questions};
 use crate::config::{Agent, AgentSettings};
 use transcript::Transcript;
 
@@ -305,12 +305,14 @@ enum Action {
     Answer(String, Answer),
     Run(Builtin),
     Delegated(Item),
-    Shell,
+    Shell(String),
+    Checkpoint(usize, oneshot::Sender<Option<String>>),
     Close,
 }
 
 enum Pending {
-    Prompt(String, Vec<Image>),
+    /// A prompt with the index of its user Item.
+    Prompt(usize, String, Vec<Image>),
     Action(Action),
 }
 
@@ -328,8 +330,8 @@ impl Driver for Opencode {
     fn run(&self, builtin: Builtin) { let _ = self.requests.send(Action::Run(builtin)); }
     fn close(&self) { let _ = self.requests.send(Action::Close); }
     fn delegated(&self, item: Item) { let _ = self.requests.send(Action::Delegated(item)); }
-    fn shell(&self, _command: &str, _setting: Option<Vec<String>>) { let _ = self.requests.send(Action::Shell); }
-    fn checkpoint(&self, _index: usize, reply: oneshot::Sender<Option<String>>) { let _ = reply.send(None); }
+    fn shell(&self, command: &str, _setting: Option<Vec<String>>) { let _ = self.requests.send(Action::Shell(command.to_owned())); }
+    fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) { let _ = self.requests.send(Action::Checkpoint(index, reply)); }
 }
 
 struct Connection {
@@ -380,6 +382,13 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
     Ok(Established { connection: Connection { lease, subscription, catalog: changes }, catalog, session: info, default })
 }
 
+/// Copies `session` before its message `before` into a new Session, which takes its Chat's own tools and instructions as it opens.
+pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str, before: &str) -> io::Result<String> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let forked = lease.daemon.call(Method::POST, &format!("/api/session/{session}/fork"), &[], Some(json!({ "before": before }))).await?;
+    forked["data"]["id"].as_str().map(str::to_owned).ok_or_else(|| io::Error::other("OpenCode forked no Session"))
+}
+
 
 /// Opens the Chat's conversation: a Run's or a past one before returning, and a fresh one in the background.
 pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Opencode, UnboundedReceiver<Event>)> {
@@ -388,6 +397,7 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     let mut transcript = Transcript::new(&chat.cwd, data_dir, events, chat.settings.clone());
     transcript.capabilities.modes = Agent::Opencode.modes().iter().map(|mode| Choice::mode(mode)).collect();
     transcript.capabilities.compacts = true;
+    (transcript.capabilities.forks, transcript.capabilities.rewinds, transcript.capabilities.rewinds_files) = (true, true, true);
     let mut live = Live {
         data_dir: data_dir.to_owned(), env: env.clone(), tools: Tools::new(data_dir, chat), session: chat.agent_session.clone(), connection: None, catalog: Catalog::default(),
         working: false, inbox: HashSet::new(), interrupting: false, asked: HashMap::new(), parents: HashMap::new(), owed: HashSet::new(), overdue: None,
@@ -543,6 +553,7 @@ impl Live {
                 self.transcript.finish();
             },
             Some(Action::Delegated(item)) => self.transcript.delegated(item),
+            Some(Action::Checkpoint(index, reply)) => { let _ = reply.send(self.transcript.checkpoints.get(&index).cloned()); }
             // The Session opening now takes these once it's ready, and a later one opens with them.
             Some(Action::Run(builtin)) => {
                 if self.choose(&builtin).is_ok() { self.transcript.report_settings(); }
@@ -554,15 +565,15 @@ impl Live {
     }
 
     fn queue(&mut self, queued: &mut Vec<Pending>, text: String, images: Vec<Image>) {
-        self.record(&text, &images);
+        let index = self.record(&text, &images);
         let _ = self.transcript.events.send(Event::Activity(Some("Starting…".to_owned())));
-        queued.push(Pending::Prompt(text, images));
+        queued.push(Pending::Prompt(index, text, images));
     }
 
     async fn drive(mut self, mut actions: UnboundedReceiver<Action>, queued: Vec<Pending>) {
         for item in queued {
             let result = match item {
-                Pending::Prompt(text, images) => self.prompt(text, images).await,
+                Pending::Prompt(index, text, images) => self.prompt(index, text, images).await,
                 Pending::Action(action) => self.act(action).await,
             };
             if let Err(error) = result { self.fail(error.to_string()); }
@@ -837,15 +848,15 @@ impl Live {
     async fn act(&mut self, action: Action) -> io::Result<()> {
         match action {
             Action::Send(text, images) => {
-                self.record(&text, &images);
+                let index = self.record(&text, &images);
                 self.connect().await?;
-                self.prompt(text, images).await
+                self.prompt(index, text, images).await
             }
             Action::Retry => match self.transcript.last_input.clone() {
                 Some((text, images)) => {
-                    self.record(&text, &images);
+                    let index = self.record(&text, &images);
                     self.connect().await?;
-                    self.prompt(text, images).await
+                    self.prompt(index, text, images).await
                 }
                 None => Ok(()),
             },
@@ -853,21 +864,28 @@ impl Live {
             Action::Answer(id, answer) => self.reply(id, answer).await,
             Action::Run(builtin) => self.run(builtin).await,
             Action::Delegated(item) => { self.transcript.delegated(item); Ok(()) }
-            Action::Shell => Err(io::Error::other("OpenCode Chats can't run `!` commands yet.")),
+            Action::Shell(command) => {
+                self.connect().await?;
+                self.call(Method::POST, "/shell", Some(json!({ "command": command }))).await.map(drop)
+            }
+            Action::Checkpoint(index, reply) => { let _ = reply.send(self.transcript.checkpoints.get(&index).cloned()); Ok(()) }
             Action::Close => Ok(()),
         }
     }
 
-    fn record(&mut self, text: &str, images: &[Image]) {
+    /// Shows a prompt as the Chat's next user Item, giving the Item's index.
+    fn record(&mut self, text: &str, images: &[Image]) -> usize {
         self.transcript.close();
         if std::mem::take(&mut self.interrupting) { self.transcript.push(Item::interrupted()); }
-        self.transcript.user(text, images);
+        let index = self.transcript.user(text, images);
         self.transcript.last_input = Some((text.to_owned(), images.to_vec()));
         if self.transcript.status != Status::Working { self.transcript.status(Status::Working); }
+        index
     }
 
-    /// Enqueues a prompt, steering a turn already running; OpenCode's acceptance doesn't mean the turn is done.
-    async fn prompt(&mut self, text: String, images: Vec<Image>) -> io::Result<()> {
+    /// Enqueues the prompt of the user Item at `index`, steering a turn already running; OpenCode's acceptance doesn't mean
+    /// the turn is done.
+    async fn prompt(&mut self, index: usize, text: String, images: Vec<Image>) -> io::Result<()> {
         if let Some(connection) = &self.connection && let Err(error) = mcp::register(&connection.lease.daemon, &self.transcript.cwd).await {
             eprintln!("cannot give OpenCode Stampede's tools: {error}");
         }
@@ -882,10 +900,15 @@ impl Live {
         }
         match sent {
             Ok(enqueued) => {
-                if let Some(enqueued) = enqueued["data"]["id"].as_str().filter(|enqueued| *enqueued != id) {
-                    self.inbox.remove(&id);
-                    self.inbox.insert(enqueued.to_owned());
-                }
+                let id = match enqueued["data"]["id"].as_str().filter(|enqueued| *enqueued != id) {
+                    Some(enqueued) => {
+                        self.inbox.remove(&id);
+                        self.inbox.insert(enqueued.to_owned());
+                        enqueued.to_owned()
+                    }
+                    None => id,
+                };
+                self.transcript.checkpoints.insert(index, id);
                 Ok(())
             }
             Err(error) => {
@@ -1055,7 +1078,11 @@ impl Live {
     }
 
     async fn run(&mut self, builtin: Builtin) -> io::Result<()> {
-        if matches!(builtin, Builtin::Compact) { return self.compact().await; }
+        match builtin {
+            Builtin::Compact => return self.compact().await,
+            Builtin::Rewind(index) => return self.rewind(index).await,
+            _ => {}
+        }
         self.choose(&builtin)?;
         self.transcript.report_settings();
         if self.connection.is_none() { return Ok(()); }
@@ -1078,6 +1105,26 @@ impl Live {
         let enqueued = self.call(Method::POST, "/compact", Some(json!({}))).await?;
         if let Some(id) = enqueued["data"]["id"].as_str() { self.inbox.insert(id.to_owned()); }
         Ok(())
+    }
+
+    /// Removes the user message at `index` and everything after it, restoring the file edits OpenCode checkpointed since.
+    async fn rewind(&mut self, index: usize) -> io::Result<()> {
+        let message = self.transcript.checkpoints.get(&index).cloned()
+            .ok_or_else(|| io::Error::other("This message has no rewind checkpoint. Choose another user message."))?;
+        self.connect().await?;
+        self.transcript.status(Status::Working);
+        let reverted = match self.call(Method::POST, "/revert/stage", Some(json!({ "messageID": message, "files": true }))).await {
+            Ok(_) => self.call(Method::POST, "/revert/commit", None).await,
+            Err(error) => Err(error),
+        };
+        if reverted.is_ok() {
+            self.transcript.truncate(index);
+            let _ = self.transcript.events.send(Event::QuestionsTruncated(index));
+            let text = "Selected message and everything after it removed; checkpointed file edits restored. Changes OpenCode didn't checkpoint may remain. External actions are not undone.";
+            self.transcript.push(Item::Notice { notice: Notice::Rewound, text: text.to_owned() });
+        }
+        self.transcript.status(Status::Done);
+        reverted.map(drop)
     }
 
     /// How much of its context window the Session fills right after compacting, by the messages that remain.
