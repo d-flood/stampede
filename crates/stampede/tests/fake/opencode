@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""A fake OpenCode 2 daemon speaking the V2 HTTP API and its event stream."""
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+import uuid
+
+VERSION = os.environ.get('STAMPEDE_FAKE_OPENCODE_VERSION', 'opencode v2.4.4')
+if sys.argv[1:] in (['--version'], ['-v']):
+    print(VERSION)
+    sys.exit(0)
+if sys.argv[1:2] != ['serve']:
+    sys.exit(f'fake opencode: unsupported arguments {sys.argv[1:]}')
+
+root = Path(os.environ.get('STAMPEDE_TEST_ROOT', os.environ.get('STAMPEDE_E2E_ROOT', '/tmp')))
+state = root / 'opencode'
+state.mkdir(parents=True, exist_ok=True)
+FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures/chats/opencode'
+fixture = os.environ.get('STAMPEDE_FAKE_FIXTURE', 'simple-turn')
+password = os.environ.pop('OPENCODE_PASSWORD', '')
+os.environ.pop('OPENCODE_SERVER_PASSWORD', None)
+started = time.time()
+lock = threading.RLock()
+clients = []
+sessions = {}
+messages = {}
+running = {}
+counter = [0]
+
+MODELS = [
+    {'id': 'big-pickle', 'providerID': 'opencode', 'name': 'Big Pickle', 'variants': [], 'limit': {'context': 200000, 'output': 32000}},
+    {'id': 'claude-sonnet', 'providerID': 'anthropic', 'name': 'Claude Sonnet', 'variants': [{'id': 'low'}, {'id': 'high'}], 'limit': {'context': 1000000, 'output': 64000}},
+    {'id': 'claude-sonnet-fast', 'providerID': 'anthropic', 'name': 'Claude Sonnet Fast', 'variants': [{'id': 'low'}, {'id': 'high'}],
+     'experimental': {'speed': {'base': 'claude-sonnet', 'id': 'fast', 'faster': True}}, 'limit': {'context': 1000000, 'output': 64000}},
+    {'id': 'anthropic/claude-sonnet', 'providerID': 'openrouter', 'name': 'Claude Sonnet', 'variants': [], 'limit': {'context': 200000, 'output': 64000}},
+    {'id': 'retired', 'providerID': 'opencode', 'name': 'Retired', 'variants': [], 'enabled': False, 'limit': {'context': 1, 'output': 1}},
+]
+PROVIDERS = [{'id': 'opencode', 'name': 'OpenCode'}, {'id': 'anthropic', 'name': 'Anthropic'}, {'id': 'openrouter', 'name': 'OpenRouter'}]
+AGENTS = [{'id': 'build', 'name': 'Build', 'mode': 'primary'}, {'id': 'plan', 'name': 'Plan', 'mode': 'primary'}]
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+def ident(prefix):
+    counter[0] += 1
+    return f'{prefix}_{now():012x}{counter[0]:04d}{uuid.uuid4().hex[:10]}'
+
+
+def record(name, value):
+    with lock, (state / name).open('a') as log:
+        log.write(json.dumps(value) + '\n')
+
+
+def ready():
+    """Like OpenCode since 2.2.7, list no models until provider plugins load."""
+    return time.time() - started > 0.3
+
+
+def emit(kind, data, location=None):
+    event = {'id': ident('evt'), 'created': now(), 'type': kind, 'data': data}
+    if location:
+        event['location'] = {'directory': location}
+    with lock:
+        for client in clients:
+            client.put(event)
+
+
+def announce():
+    time.sleep(0.35)
+    for kind in ('provider.updated', 'model.updated', 'agent.updated'):
+        emit(kind, {})
+
+
+def tokens(total):
+    return {'input': total.get('input', 0), 'output': total.get('output', 0), 'reasoning': total.get('reasoning', 0),
+            'cache': total.get('cache', {'read': 0, 'write': 0})}
+
+
+def steps(session, text):
+    if text == 'Hold':
+        return [{'text': ['Holding.']}, {'tool': 'shell', 'input': {'command': 'sleep 60'}, 'hold': True}]
+    cwd = session['location']['directory']
+    lines = (FIXTURES / f'{fixture}.synthetic.jsonl').read_text().replace('{cwd}', cwd.replace('\\', '\\\\')).splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def turn(session_id, user):
+    session = sessions[session_id]
+    stop = running[session_id]
+    message_id = ident('msg')
+    say = lambda kind, data: emit(kind, {'sessionID': session_id, **data}, session['location']['directory'])
+    pause = lambda: time.sleep(0.02)
+    assistant = {'id': message_id, 'type': 'assistant', 'agent': session['agent'], 'model': session.get('model'), 'content': [], 'time': {'created': now()}}
+    messages[session_id].append(assistant)
+    say('session.execution.started', {})
+    say('session.step.started', {'assistantMessageID': message_id, 'agent': session['agent'], 'model': session.get('model'), 'started': now()})
+    interrupted = False
+    usage = None
+    for step in steps(session, user['text']):
+        pause()
+        if 'title' in step:
+            session['title'] = step['title']
+            say('session.renamed', {'title': step['title']})
+        elif 'reasoning' in step:
+            part = {'type': 'reasoning', 'text': '', 'time': {'created': now()}}
+            assistant['content'].append(part)
+            say('session.reasoning.started', {'assistantMessageID': message_id, 'ordinal': 0})
+            say('session.reasoning.delta', {'assistantMessageID': message_id, 'ordinal': 0, 'delta': step['reasoning']})
+            time.sleep(0.05)
+            part.update(text=step['reasoning'], time={'created': part['time']['created'], 'completed': now()})
+            say('session.reasoning.ended', {'assistantMessageID': message_id, 'ordinal': 0, 'text': step['reasoning']})
+        elif 'text' in step:
+            part = {'type': 'text', 'text': ''}
+            assistant['content'].append(part)
+            say('session.text.started', {'assistantMessageID': message_id, 'ordinal': 0})
+            for delta in step['text']:
+                part['text'] += delta
+                say('session.text.delta', {'assistantMessageID': message_id, 'ordinal': 0, 'delta': delta})
+                pause()
+            say('session.text.ended', {'assistantMessageID': message_id, 'ordinal': 0, 'text': part['text']})
+        elif 'tool' in step:
+            call = ident('call')
+            part = {'type': 'tool', 'id': call, 'name': step['tool'], 'time': {'created': now()}, 'state': {'status': 'streaming', 'input': ''}}
+            assistant['content'].append(part)
+            raw = json.dumps(step['input'])
+            say('session.tool.input.started', {'assistantMessageID': message_id, 'id': call, 'name': step['tool']})
+            say('session.tool.input.delta', {'assistantMessageID': message_id, 'id': call, 'delta': raw[:5]})
+            say('session.tool.input.ended', {'assistantMessageID': message_id, 'id': call, 'text': raw})
+            part['state'] = {'status': 'running', 'input': step['input'], 'metadata': {}}
+            part['time']['ran'] = now()
+            say('session.tool.called', {'assistantMessageID': message_id, 'id': call, 'input': step['input'], 'executed': True})
+            if step.get('hold'):
+                stop.wait(30)
+                error = {'type': 'tool.interrupted', 'message': 'Interrupted'}
+                part['state'] = {'status': 'error', 'input': step['input'], 'error': error}
+                say('session.tool.failed', {'assistantMessageID': message_id, 'id': call, 'error': error, 'executed': True})
+                interrupted = True
+                break
+            content = [{'type': 'text', 'text': step.get('content', '')}]
+            metadata = step.get('metadata', {})
+            part['state'] = {'status': 'completed', 'input': step['input'], 'content': content, 'metadata': metadata}
+            part['time']['completed'] = now()
+            say('session.tool.success', {'assistantMessageID': message_id, 'id': call, 'content': content, 'metadata': metadata, 'executed': True})
+        elif 'usage' in step:
+            usage = tokens(step['usage'])
+    if interrupted:
+        error = {'type': 'aborted', 'message': 'Aborted'}
+        assistant['error'] = error
+        say('session.step.failed', {'assistantMessageID': message_id, 'error': error})
+    else:
+        usage = usage or tokens({'input': 100, 'output': 10})
+        assistant.update(tokens=usage, finish='stop')
+        say('session.step.ended', {'assistantMessageID': message_id, 'finish': 'stop', 'cost': 0, 'tokens': usage})
+        total = session['tokens']
+        for key in ('input', 'output', 'reasoning'):
+            total[key] += usage[key]
+        for key in ('read', 'write'):
+            total['cache'][key] += usage['cache'][key]
+        say('session.usage.updated', {'cost': 0, 'tokens': total})
+    assistant['time']['completed'] = now()
+    with lock:
+        running.pop(session_id, None)
+    if interrupted:
+        say('session.execution.interrupted', {'reason': 'user'})
+    else:
+        say('session.execution.succeeded', {})
+    say('session.idle', {})
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value=None):
+        body = b'' if value is None else json.dumps(value).encode()
+        self.send_response(status)
+        if value is not None:
+            self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def missing(self, session_id):
+        self.reply(404, {'_tag': 'SessionNotFoundError', 'sessionID': session_id, 'message': f'Session not found: {session_id}'})
+
+    def authorized(self):
+        expected = 'Basic ' + base64.b64encode(f'opencode:{password}'.encode()).decode()
+        return bool(password) and self.headers.get('Authorization') == expected
+
+    def handle_any(self, method):
+        url = urlparse(self.path)
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        length = int(self.headers.get('Content-Length') or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        record('received.jsonl', {'pid': os.getpid(), 'method': method, 'path': url.path, 'query': query, 'body': body})
+        if not self.authorized():
+            return self.reply(401, {'_tag': 'UnauthorizedError'})
+        parts = url.path.strip('/').split('/')
+        if url.path == '/api/info':
+            return self.reply(200, {'version': VERSION.split()[-1].lstrip('v'), 'pid': os.getpid(), 'hostname': 'fake', 'urls': [], 'paths': {}, 'capabilities': {}})
+        if url.path == '/api/event':
+            return self.stream()
+        location = {'directory': query.get('location[directory]', '')}
+        if url.path == '/api/model':
+            return self.reply(200, {'location': location, 'data': MODELS if ready() else []})
+        if url.path == '/api/model/default':
+            return self.reply(200, {'location': location, 'data': MODELS[0]})
+        if url.path == '/api/provider':
+            return self.reply(200, {'location': location, 'data': PROVIDERS if ready() else []})
+        if url.path == '/api/agent':
+            return self.reply(200, {'location': location, 'data': AGENTS if ready() else []})
+        if url.path == '/api/session/active':
+            with lock:
+                return self.reply(200, {'data': {session: {'type': 'running'} for session in running}})
+        if url.path == '/api/session' and method == 'GET':
+            return self.reply(200, {'data': list(sessions.values())[:int(query.get('limit', 50))], 'cursor': {}})
+        if url.path == '/api/session' and method == 'POST':
+            session_id = 'ses_' + uuid.uuid4().hex
+            session = {'id': session_id, 'projectID': 'project', 'agent': body.get('agent') or 'build', 'cost': 0,
+                       'tokens': tokens({}), 'time': {'created': now(), 'updated': now()}, 'location': body['location'],
+                       'permissions': body.get('permissions') or []}
+            if body.get('model'):
+                session['model'] = body['model']
+            sessions[session_id] = session
+            messages[session_id] = []
+            emit('session.created', {'sessionID': session_id})
+            return self.reply(200, {'data': session})
+        if parts[:2] != ['api', 'session'] or len(parts) < 3:
+            return self.reply(404, {'_tag': 'NotFound', 'message': f'No route {method} {url.path}'})
+        session_id = parts[2]
+        session = sessions.get(session_id)
+        if session is None:
+            return self.missing(session_id)
+        action = '/'.join(parts[3:])
+        if action == '' and method == 'GET':
+            return self.reply(200, {'data': session})
+        if action == '' and method == 'PATCH':
+            if body.get('permissions') is not None:
+                session['permissions'] = body['permissions']
+                emit('session.permissions', {'sessionID': session_id, 'permissions': body['permissions']})
+            return self.reply(204)
+        if action == 'environment':
+            session['environment'] = body['variables']
+            return self.reply(204)
+        if action == 'agent':
+            previous, session['agent'] = session['agent'], body['agent']
+            emit('session.agent.selected', {'sessionID': session_id, 'agent': body['agent'], 'previous': previous})
+            return self.reply(204)
+        if action == 'model':
+            session['model'] = body['model']
+            emit('session.model.selected', {'sessionID': session_id, 'model': body['model']})
+            return self.reply(204)
+        if action == 'message':
+            return self.reply(200, {'data': messages[session_id], 'cursor': {'previous': 'p', 'next': 'n'}})
+        if action == 'interrupt':
+            with lock:
+                stop = running.get(session_id)
+            if stop:
+                stop.set()
+            return self.reply(200, {'interrupted': bool(stop)})
+        if action == 'prompt':
+            files = [{'data': file['uri'].split(',', 1)[1], 'mime': file['uri'][5:].split(';', 1)[0], 'source': {'type': 'inline'}}
+                     for file in body.get('files', []) if file['uri'].startswith('data:')]
+            user = {'id': body.get('id') or ident('msg'), 'type': 'user', 'text': body['text'], 'files': files, 'time': {'created': now()}}
+            inbox = {'id': user['id'], 'sessionID': session_id, 'time': {'created': now()}, 'type': 'user',
+                     'payload': {'text': body['text'], 'files': files}, 'delivery': body.get('delivery') or 'steer'}
+            self.reply(200, {'data': inbox})
+            emit('session.inbox.enqueued', {'sessionID': session_id, 'inboxID': user['id'], 'item': inbox})
+            messages[session_id].append(user)
+            emit('session.inbox.delivered', {'sessionID': session_id, 'inboxID': user['id']})
+            with lock:
+                if session_id in running:
+                    return
+                running[session_id] = threading.Event()
+            threading.Thread(target=turn, args=(session_id, user), daemon=True).start()
+            return
+        if action.startswith('permission/') or action.startswith('form/'):
+            return self.reply(204)
+        return self.reply(404, {'_tag': 'NotFound', 'message': f'No route {method} {url.path}'})
+
+    def stream(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        events = queue.Queue()
+        with lock:
+            clients.append(events)
+        try:
+            self.wfile.write(f'data: {json.dumps({"id": ident("evt"), "type": "server.connected", "data": {}})}\n\n'.encode())
+            self.wfile.flush()
+            while True:
+                try:
+                    event = events.get(timeout=5)
+                    self.wfile.write(f'data: {json.dumps(event)}\n\n'.encode())
+                except queue.Empty:
+                    self.wfile.write(b': heartbeat\n\n')
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            with lock:
+                clients.remove(events)
+
+    def do_GET(self):
+        self.handle_any('GET')
+
+    def do_POST(self):
+        self.handle_any('POST')
+
+    def do_PUT(self):
+        self.handle_any('PUT')
+
+    def do_PATCH(self):
+        self.handle_any('PATCH')
+
+    def do_DELETE(self):
+        self.handle_any('DELETE')
+
+
+arguments = sys.argv[2:]
+host = arguments[arguments.index('--hostname') + 1] if '--hostname' in arguments else '127.0.0.1'
+port = int(arguments[arguments.index('--port') + 1]) if '--port' in arguments else 4096
+server = ThreadingHTTPServer((host, port), Handler)
+server.daemon_threads = True
+record('daemons.jsonl', {
+    'pid': os.getpid(), 'port': server.server_address[1], 'arguments': arguments, 'password': bool(password),
+    'environment': {name: os.environ.get(name) for name in ('OPENCODE_DISABLE_FILEWATCHER', 'OPENCODE_PASSWORD', 'STAMPEDE_SCRATCH', 'OPENCODE_TEST_KEY')},
+})
+print(f'Server listening on http://{host}:{server.server_address[1]}', flush=True)
+threading.Thread(target=announce, daemon=True).start()
+server.serve_forever()

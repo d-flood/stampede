@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command};
 
-use crate::{AppState, chats::{Choice, antigravity, claude, codex, copilot}, config::{self, Agent, AgentSettings, Rig}, files::Failure};
+use crate::{AppState, chats::{Choice, antigravity, claude, codex, copilot, opencode}, config::{self, Agent, AgentSettings, Rig}, files::Failure};
 
 #[derive(Deserialize)]
 pub struct Selection {
@@ -28,6 +28,7 @@ pub async fn options(State(state): State<AppState>, Query(selection): Query<Sele
             Agent::Codex => codex::options(&cwd, &env, &settings).await,
             Agent::Copilot => copilot::options(&cwd, &env, &settings).await,
             Agent::Antigravity => antigravity::options(&cwd, &env, &settings).await,
+            Agent::Opencode => opencode::options(state.chats.data_dir(), &cwd, &env, &settings).await,
         }
     }).await.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Provider took too long to list models. Try again.".to_owned()))?
         .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
@@ -61,6 +62,7 @@ pub async fn options(State(state): State<AppState>, Query(selection): Query<Sele
                 model["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
                 Vec::new(),
             ),
+            Agent::Opencode => (opencode::model_choice(model)?, opencode::efforts(model), opencode::speeds(model)),
         };
         let ultracode = selection.agent == Agent::ClaudeCode && efforts.contains(&"xhigh");
         Some(ModelOption { choice, efforts, speeds, ultracode })
@@ -155,6 +157,7 @@ pub async fn ask(cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
             once(command, &rig.env, cwd, prompt).await
         }
         Agent::Antigravity => antigravity::ask(&rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
+        Agent::Opencode => Err(io::Error::other("OpenCode can't draft commit messages yet")),
     }.map_err(|error| io::Error::other(format!("{} failed: {error}", rig.name)))?;
     if answer.is_empty() {
         return Err(io::Error::other(format!("{} ended without an answer.", rig.name)));

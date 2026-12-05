@@ -49,7 +49,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 				const bin = join(template, 'fake-bin');
 				mkdirSync(bin);
 				const launcher = join(dirname(process.env.STAMPEDE_E2E_BINARY!), 'examples/fake_agent.exe');
-				for (const name of ['claude', 'codex', 'copilot', 'agy', 'gh', 'schtasks', 'tailscale']) {
+				for (const name of ['claude', 'codex', 'copilot', 'agy', 'opencode', 'gh', 'schtasks', 'tailscale']) {
 					cpSync(launcher, join(bin, name + '.exe'));
 				}
 			}
@@ -82,6 +82,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			], { env: {
 				...process.env,
 				CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: undefined,
+				...Object.fromEntries(['OPENCODE_CLI_PATH', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_DB', 'OPENCODE_PASSWORD', 'OPENCODE_SERVER_PASSWORD'].map((name) => [name, undefined])),
 				SHELL: windowsHost ? undefined : process.env.STAMPEDE_E2E_SHELL ?? shell,
 				CODEX_HOME: join(root, 'codex'),
 				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),

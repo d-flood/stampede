@@ -1,0 +1,446 @@
+//! Stampede's own detached `opencode serve` daemons, one per Rig environment, shared by every Chat and request on it.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use reqwest::{Method, Url, header::CONTENT_TYPE};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::{
+    process::{Child, Command},
+    sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, watch},
+    time::{Instant, sleep, timeout},
+};
+use uuid::Uuid;
+
+use crate::config::Agent;
+
+const USER: &str = "opencode";
+const IDLE: Duration = Duration::from_secs(600);
+const STARTING: Duration = Duration::from_secs(20);
+const REQUEST: Duration = Duration::from_secs(30);
+const STOPPING: Duration = Duration::from_secs(5);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    pool_hash: String,
+    pid: u32,
+    url: String,
+    password: String,
+    mcp_token: String,
+    mcp_port: Option<u16>,
+    version: String,
+}
+
+#[derive(Default)]
+struct Slot {
+    daemon: tokio::sync::Mutex<Option<Arc<Daemon>>>,
+    leases: AtomicUsize,
+    /// Changes whenever the Slot is claimed or released, so an idle timer armed earlier stands down.
+    epoch: AtomicU64,
+}
+
+static SLOTS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Mutex::default);
+/// OpenCode migrates an empty database under an in-process lock only, so daemons sharing a store start one at a time.
+static STORES: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+struct Claim(Arc<Slot>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let slot = &self.0;
+        if slot.leases.fetch_sub(1, SeqCst) != 1 { return; }
+        let epoch = slot.epoch.fetch_add(1, SeqCst) + 1;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(idle(Arc::clone(slot), epoch));
+        }
+    }
+}
+
+/// Keeps its daemon running: a Chat or request holds one for as long as it uses the daemon.
+pub(super) struct Lease {
+    pub(super) daemon: Arc<Daemon>,
+    _claim: Claim,
+}
+
+/// The daemon for `env`, started or reattached if none is running.
+pub(super) async fn acquire(data_dir: &Path, env: &BTreeMap<String, String>) -> io::Result<Lease> {
+    let shared = shared(env);
+    let key = hash(&shared);
+    let slot = Arc::clone(SLOTS.lock().unwrap().entry(key.clone()).or_default());
+    slot.leases.fetch_add(1, SeqCst);
+    slot.epoch.fetch_add(1, SeqCst);
+    let claim = Claim(slot);
+    let mut held = claim.0.daemon.lock().await;
+    let daemon = match held.as_ref().filter(|daemon| !daemon.lost()) {
+        Some(daemon) => Arc::clone(daemon),
+        None => {
+            let daemon = match Daemon::reattach(data_dir, &key).await {
+                Some(daemon) => daemon,
+                None => Daemon::spawn(data_dir, &key, env, &shared).await?,
+            };
+            *held = Some(Arc::clone(&daemon));
+            daemon
+        }
+    };
+    drop(held);
+    Ok(Lease { daemon, _claim: claim })
+}
+
+async fn idle(slot: Arc<Slot>, epoch: u64) {
+    loop {
+        sleep(grace()).await;
+        if slot.epoch.load(SeqCst) != epoch { return; }
+        let mut held = slot.daemon.lock().await;
+        if slot.epoch.load(SeqCst) != epoch || slot.leases.load(SeqCst) > 0 { return; }
+        let Some(daemon) = held.clone() else { return };
+        if daemon.busy().await { continue; }
+        *held = None;
+        drop(held);
+        daemon.stop().await;
+        return;
+    }
+}
+
+fn grace() -> Duration {
+    std::env::var("STAMPEDE_OPENCODE_IDLE_MS").ok().and_then(|ms| ms.parse().ok()).map_or(IDLE, Duration::from_millis)
+}
+
+/// The Rig's environment without what differs per Chat, which each Session gets of its own instead.
+fn shared(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut shared: BTreeMap<String, String> = env.iter()
+        .filter(|(name, _)| !crate::storage::ENVIRONMENT.contains(&name.as_str()) && *name != "PATH")
+        .map(|(name, value)| (name.clone(), value.clone())).collect();
+    if let Some(path) = env.get("PATH").map(|path| without_stampede(path)) && std::env::var("PATH").ok().as_ref() != Some(&path) {
+        shared.insert("PATH".to_owned(), path);
+    }
+    shared
+}
+
+/// A Chat's PATH leads with Stampede's own directory, which only its Session's shells need.
+fn without_stampede(path: &str) -> String {
+    let mut parts: Vec<PathBuf> = std::env::split_paths(path).collect();
+    if parts.first().is_some_and(|first| Some(first.as_path()) == crate::program_path().parent()) { parts.remove(0); }
+    std::env::join_paths(parts).map_or_else(|_| path.to_owned(), |joined| joined.to_string_lossy().into_owned())
+}
+
+/// What a Session's tools see of its Chat's own storage and PATH.
+pub(super) fn per_session(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    crate::storage::ENVIRONMENT.into_iter().chain(["PATH"]).filter_map(|name| Some((name.to_owned(), env.get(name)?.clone()))).collect()
+}
+
+fn hash(shared: &BTreeMap<String, String>) -> String {
+    Sha256::digest(serde_json::to_vec(shared).unwrap()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+pub(super) struct Daemon {
+    url: Url,
+    password: String,
+    pub(super) pid: u32,
+    pub(super) version: String,
+    pub(super) mcp_token: String,
+    record: PathBuf,
+    client: reqwest::Client,
+    child: Mutex<Option<Child>>,
+    sessions: Mutex<HashMap<String, UnboundedSender<Arc<Value>>>>,
+    catalog: watch::Sender<u64>,
+    connected: watch::Sender<bool>,
+    lost: watch::Sender<bool>,
+}
+
+/// One Session's share of its daemon's event stream, which ends if the daemon stops.
+pub(super) struct Subscription {
+    daemon: Weak<Daemon>,
+    session: String,
+    pub(super) events: UnboundedReceiver<Arc<Value>>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(daemon) = self.daemon.upgrade() { daemon.sessions.lock().unwrap().remove(&self.session); }
+    }
+}
+
+impl Daemon {
+    fn new(url: Url, password: String, mcp_token: String, record: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            url, password, pid: 0, version: String::new(), mcp_token, record,
+            client: reqwest::Client::builder().no_proxy().build().map_err(io::Error::other)?,
+            child: Mutex::default(), sessions: Mutex::default(),
+            catalog: watch::Sender::new(0), connected: watch::Sender::new(false), lost: watch::Sender::new(false),
+        })
+    }
+
+    /// Takes over the daemon an earlier Stampede left running for this pool, if it still answers as itself.
+    async fn reattach(data_dir: &Path, key: &str) -> Option<Arc<Self>> {
+        let path = record_path(data_dir, key);
+        let record: Record = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let reattached = async {
+            let mut daemon = Self::new(Url::parse(&record.url).ok()?, record.password, record.mcp_token, path.clone()).ok()?;
+            let info = timeout(Duration::from_secs(2), daemon.call(Method::GET, "/api/info", &[], None)).await.ok()?.ok()?;
+            (info["pid"].as_u64() == Some(u64::from(record.pid))).then_some(())?;
+            (daemon.pid, daemon.version) = (record.pid, record.version);
+            Some(daemon.start())
+        }.await;
+        if reattached.is_none() { let _ = fs::remove_file(&path); }
+        reattached
+    }
+
+    async fn spawn(data_dir: &Path, key: &str, env: &BTreeMap<String, String>, shared: &BTreeMap<String, String>) -> io::Result<Arc<Self>> {
+        let program = super::program(env);
+        super::check_version(&program, shared).await?;
+        let store = crate::chats::sessions::store(Agent::Opencode, env);
+        let gate = Arc::clone(STORES.lock().unwrap().entry(store).or_default());
+        let _starting = gate.lock().await;
+        let dir = data_dir.join("opencode");
+        fs::create_dir_all(&dir)?;
+        let log = dir.join(format!("{key}.log"));
+        let output = fs::File::create(&log)?;
+        let (password, mcp_token) = (secret(), secret());
+        let mut command = Command::new(&program);
+        command.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]).current_dir(crate::home());
+        for name in crate::storage::ENVIRONMENT { command.env_remove(name); }
+        command.envs(shared)
+            .env("OPENCODE_DISABLE_FILEWATCHER", "1")
+            .env("OPENCODE_PASSWORD", &password)
+            .stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
+        detach(&mut command);
+        let mut child = command.spawn().map_err(super::spawn_error)?;
+        let url = match listening(&log, &mut child).await {
+            Ok(url) => url,
+            Err(error) => { let _ = child.start_kill(); return Err(error); }
+        };
+        let mut daemon = Self::new(url, password, mcp_token, record_path(data_dir, key))?;
+        let deadline = Instant::now() + STARTING;
+        let info = loop {
+            match daemon.call(Method::GET, "/api/info", &[], None).await {
+                Ok(info) => break info,
+                Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(100)).await,
+                Err(error) => { let _ = child.start_kill(); return Err(error); }
+            }
+        };
+        daemon.pid = info["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).or(child.id()).unwrap_or_default();
+        daemon.version = info["version"].as_str().unwrap_or_default().to_owned();
+        *daemon.child.get_mut().unwrap() = Some(child);
+        let daemon = daemon.start();
+        if let Err(error) = super::supported(&daemon.version) {
+            daemon.stop().await;
+            return Err(error);
+        }
+        // Touching the database migrates it before the store's next daemon may start.
+        let _ = daemon.call(Method::GET, "/api/session", &[("limit", "1")], None).await;
+        daemon.persist(key)?;
+        Ok(daemon)
+    }
+
+    fn start(self) -> Arc<Self> {
+        let daemon = Arc::new(self);
+        tokio::spawn(listen(Arc::downgrade(&daemon)));
+        daemon
+    }
+
+    fn persist(&self, key: &str) -> io::Result<()> {
+        let record = Record {
+            pool_hash: key.to_owned(), pid: self.pid, url: self.url.as_str().trim_end_matches('/').to_owned(),
+            password: self.password.clone(), mcp_token: self.mcp_token.clone(), mcp_port: None, version: self.version.clone(),
+        };
+        let temporary = self.record.with_extension("json.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        io::Write::write_all(&mut options.open(&temporary)?, &serde_json::to_vec(&record)?)?;
+        fs::rename(temporary, &self.record)
+    }
+
+    pub(super) async fn call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> io::Result<Value> {
+        let mut request = self.request(method, path, query)?.timeout(REQUEST);
+        if let Some(body) = body {
+            request = request.header(CONTENT_TYPE, "application/json").body(body.to_string());
+        }
+        let response = request.send().await.map_err(|error| io::Error::other(format!("OpenCode didn't answer: {error}")))?;
+        let status = response.status();
+        let text = response.text().await.map_err(io::Error::other)?;
+        if !status.is_success() {
+            let message = serde_json::from_str::<Value>(&text).ok().and_then(|error| error["message"].as_str().map(str::to_owned)).unwrap_or(text);
+            let kind = if status == reqwest::StatusCode::NOT_FOUND { io::ErrorKind::NotFound } else { io::ErrorKind::Other };
+            return Err(io::Error::new(kind, format!("OpenCode: {message}")));
+        }
+        if text.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(io::Error::other) }
+    }
+
+    fn request(&self, method: Method, path: &str, query: &[(&str, &str)]) -> io::Result<reqwest::RequestBuilder> {
+        let mut url = self.url.join(path).map_err(io::Error::other)?;
+        if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
+        Ok(self.client.request(method, url).basic_auth(USER, Some(&self.password)))
+    }
+
+    /// Routes the Session's events to the returned Subscription.
+    pub(super) fn subscribe(self: &Arc<Self>, session: &str) -> Subscription {
+        let (sender, events) = mpsc::unbounded_channel();
+        self.sessions.lock().unwrap().insert(session.to_owned(), sender);
+        Subscription { daemon: Arc::downgrade(self), session: session.to_owned(), events }
+    }
+
+    /// Changes whenever OpenCode reports its models, providers or agents changed.
+    pub(super) fn catalog(&self) -> watch::Receiver<u64> {
+        self.catalog.subscribe()
+    }
+
+    pub(super) async fn connected(&self, wait: Duration) {
+        let mut connected = self.connected.subscribe();
+        let _ = timeout(wait, connected.wait_for(|connected| *connected)).await;
+    }
+
+    fn lost(&self) -> bool {
+        *self.lost.borrow()
+    }
+
+    fn lose(&self) {
+        self.lost.send_replace(true);
+        self.sessions.lock().unwrap().clear();
+        let _ = fs::remove_file(&self.record);
+    }
+
+    async fn busy(&self) -> bool {
+        self.call(Method::GET, "/api/session/active", &[], None).await
+            .is_ok_and(|active| active["data"].as_object().is_some_and(|sessions| !sessions.is_empty()))
+    }
+
+    async fn stop(&self) {
+        self.lose();
+        let child = self.child.lock().unwrap().take();
+        terminate(self.pid, child).await;
+    }
+
+    fn dispatch(&self, event: Value) {
+        match event["type"].as_str() {
+            Some("server.connected") => { self.connected.send_replace(true); }
+            Some("model.updated" | "provider.updated" | "agent.updated") => self.catalog.send_modify(|generation| *generation += 1),
+            _ => {}
+        }
+        if let Some(session) = event["data"]["sessionID"].as_str().or(event["data"]["form"]["sessionID"].as_str())
+            && let Some(sender) = self.sessions.lock().unwrap().get(session)
+        {
+            let _ = sender.send(Arc::new(event));
+        }
+    }
+}
+
+fn record_path(data_dir: &Path, key: &str) -> PathBuf {
+    data_dir.join("opencode").join(format!("{key}.json"))
+}
+
+/// Reads the daemon's one event stream, reconnecting after a drop until its process is gone.
+async fn listen(daemon: Weak<Daemon>) {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        let Some(strong) = daemon.upgrade() else { return };
+        if strong.lost() { return; }
+        let response = match strong.request(Method::GET, "/api/event", &[]) {
+            Ok(request) => request.send().await.ok().filter(|response| response.status().is_success()),
+            Err(_) => None,
+        };
+        drop(strong);
+        if let Some(response) = response {
+            delay = Duration::from_millis(100);
+            let mut stream = response.bytes_stream();
+            let mut buffer = Vec::new();
+            let mut data = String::new();
+            while let Some(Ok(chunk)) = stream.next().await {
+                buffer.extend_from_slice(&chunk);
+                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                    let line = String::from_utf8_lossy(&buffer[..end]).trim_end_matches('\r').to_owned();
+                    buffer.drain(..=end);
+                    if let Some(rest) = line.strip_prefix("data:") {
+                        data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+                    } else if line.is_empty() && !data.is_empty() {
+                        let Some(strong) = daemon.upgrade() else { return };
+                        if let Ok(event) = serde_json::from_str(&std::mem::take(&mut data)) { strong.dispatch(event); }
+                    }
+                }
+            }
+        }
+        let Some(strong) = daemon.upgrade() else { return };
+        strong.connected.send_replace(false);
+        if strong.lost() { return; }
+        if crate::processes::started(strong.pid).is_none() {
+            strong.lose();
+            return;
+        }
+        drop(strong);
+        sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+}
+
+async fn listening(log: &Path, child: &mut Child) -> io::Result<Url> {
+    let deadline = Instant::now() + STARTING;
+    loop {
+        let text = super::plain(&fs::read_to_string(log).unwrap_or_default());
+        let found = text.lines().filter(|line| line.contains("listening on"))
+            .find_map(|line| line.split_whitespace().find(|word| word.starts_with("http://")).and_then(|url| Url::parse(url).ok()));
+        if let Some(url) = found { return Ok(url); }
+        if let Ok(Some(status)) = child.try_wait() {
+            let said = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().to_owned();
+            return Err(io::Error::other(format!("OpenCode stopped while starting ({status}){}", if said.is_empty() { String::new() } else { format!(": {said}") })));
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "OpenCode took too long to start"));
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Starts the daemon in a process group of its own, so it outlives Stampede and an interrupt typed at Stampede.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+}
+
+#[cfg(unix)]
+async fn terminate(pid: u32, child: Option<Child>) {
+    use nix::{sys::signal::{Signal, kill}, unistd::Pid};
+    if pid == 0 { return; }
+    let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+    let gone = async {
+        match child {
+            Some(mut child) => { let _ = child.wait().await; }
+            None => while crate::processes::started(pid).is_some() { sleep(Duration::from_millis(50)).await },
+        }
+    };
+    if timeout(STOPPING, gone).await.is_err() { let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL); }
+}
+
+#[cfg(windows)]
+async fn terminate(pid: u32, child: Option<Child>) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+    if pid == 0 { return; }
+    let _ = tokio::task::spawn_blocking(move || unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() { return; }
+        let handle = OwnedHandle::from_raw_handle(handle);
+        TerminateProcess(handle.as_raw_handle(), 1);
+        WaitForSingleObject(handle.as_raw_handle(), STOPPING.as_millis() as u32);
+    }).await;
+    if let Some(mut child) = child { let _ = timeout(STOPPING, child.wait()).await; }
+}
