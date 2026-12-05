@@ -33,16 +33,24 @@ fn parts(message: &Value, cwd: &Path, data_dir: &Path, open: &HashSet<usize>) ->
             Some("failed") => failure(&message["error"]).map(|item| (0, vec![item])).into_iter().collect(),
             _ => Vec::new(),
         },
+        Some("idle") if message["outcome"] == "failed" => failure(&message["error"]).map(|item| (0, vec![item])).into_iter().collect(),
         _ => Vec::new(),
     }
 }
 
+/// A user message's text and images, as sending it again would.
+fn prompt(message: &Value) -> (String, Vec<Image>) {
+    let images = message["files"].as_array().into_iter().flatten().filter_map(|file| Some(Image {
+        media_type: file["mime"].as_str().filter(|mime| mime.starts_with("image/"))?.to_owned(),
+        data: file["data"].as_str()?.to_owned(),
+    })).collect();
+    (message["text"].as_str().unwrap_or_default().to_owned(), images)
+}
+
 fn user(message: &Value) -> Item {
-    let images: Vec<String> = message["files"].as_array().into_iter().flatten()
-        .filter(|file| file["mime"].as_str().is_some_and(|mime| mime.starts_with("image/")))
-        .filter_map(|file| Some(format!("data:{};base64,{}", file["mime"].as_str()?, file["data"].as_str()?)))
-        .collect();
-    Item::User { text: message["text"].as_str().unwrap_or_default().to_owned(), images: images.len(), image_urls: images, template: None, rewind_from: None }
+    let (text, images) = prompt(message);
+    let image_urls: Vec<String> = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
+    Item::User { text, images: image_urls.len(), image_urls, template: None, rewind_from: None }
 }
 
 /// A `!` command, from its `Session.Message.Shell` record or one rebuilt from its events.
@@ -218,6 +226,8 @@ pub(super) struct Transcript {
     slots: HashMap<(String, usize), Vec<usize>>,
     /// The assistant messages streaming in, rebuilt from their events.
     messages: HashMap<String, Value>,
+    /// The assistant messages history showed finished, whose events can only repeat them.
+    completed: HashSet<String>,
     open: HashMap<String, HashSet<usize>>,
     pub(super) settings: Settings,
     pub(super) capabilities: Capabilities,
@@ -234,7 +244,7 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn new(cwd: &Path, data_dir: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
         Self {
-            cwd: cwd.to_owned(), data_dir: data_dir.to_owned(), delegations: None, events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), open: HashMap::new(),
+            cwd: cwd.to_owned(), data_dir: data_dir.to_owned(), delegations: None, events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), completed: HashSet::new(), open: HashMap::new(),
             settings, capabilities: Capabilities::default(), status: Status::Done, last_input: None, children: HashMap::new(), spawns: HashMap::new(),
             checkpoints: HashMap::new(),
         }
@@ -280,9 +290,14 @@ impl Transcript {
     /// Shows a Session's history, each turn's last reply addressed to the user.
     pub(super) fn history(&mut self, messages: &[Value], session: &str) {
         for message in messages {
-            if message["type"] == "user" { self.conclude(); }
+            if message["type"] == "user" {
+                self.conclude();
+                self.last_input = Some(prompt(message));
+            }
             let Some(id) = key(message) else { continue };
             for (index, mut items) in parts(message, &self.cwd, &self.data_dir, &HashSet::new()) {
+                // A failed turn's outcome repeats the error its failed step already shows.
+                if message["type"] == "idle" && items.first() == self.items.last() { continue; }
                 if let Some(part) = message["content"].get(index) {
                     if presenting(part) { self.presented(); }
                     if let Some(item) = self.recover(part, &items, session) { items = vec![item]; }
@@ -300,6 +315,8 @@ impl Transcript {
                 if let Some(last) = content.len().checked_sub(1).filter(|&last| matches!(content[last]["type"].as_str(), Some("text" | "reasoning"))) {
                     self.open.entry(id.to_owned()).or_default().insert(last);
                 }
+            } else if message["type"] == "assistant" {
+                self.completed.insert(id.to_owned());
             }
         }
         if self.messages.is_empty() { self.conclude(); }
@@ -348,21 +365,27 @@ impl Transcript {
         self.spawns.entry(child.to_owned()).or_insert_with(|| (index, input(&content["state"])));
     }
 
-    /// The latest `subagent` call whose Session OpenCode has yet to name, with its input.
-    fn unnamed(&self) -> Option<(usize, Value)> {
-        let calls = self.messages.iter().flat_map(|(message, info)| {
-            info["content"].as_array().into_iter().flatten().enumerate()
-                .filter(|(_, part)| part["type"] == "tool" && part["name"] == "subagent" && spawned(part).is_none())
+    /// The `subagent` call that started Subagent Session `info` before OpenCode names it, with its input: the call its
+    /// title describes, or else the earliest.
+    fn unnamed(&self, info: &Value) -> Option<(usize, Value)> {
+        let calls = self.messages.iter().flat_map(|(message, streamed)| {
+            streamed["content"].as_array().into_iter().flatten().enumerate()
+                .filter(|(_, part)| part["type"] == "tool" && part["name"] == "subagent" && part["state"]["status"] != "error" && spawned(part).is_none())
                 .filter_map(|(part, content)| Some((*self.slots.get(&(message.clone(), part))?.first()?, input(&content["state"]))))
         });
-        calls.filter(|(index, _)| !self.spawns.values().any(|(bound, _)| bound == index)).max_by_key(|(index, _)| *index)
+        calls.filter(|(index, _)| !self.spawns.values().any(|(bound, _)| bound == index)).min_by_key(|(index, input)| (input["description"] != info["title"], *index))
+    }
+
+    /// Whether a call this Session still shows started Subagent Session `session`.
+    pub(super) fn started(&self, session: &str) -> bool {
+        self.spawns.contains_key(session)
     }
 
     /// Shows a Subagent Session this Session started, in place of the call that started it, giving false if it was
     /// shown already.
     pub(super) fn adopt(&mut self, id: &str, info: &Value) -> bool {
         if self.children.contains_key(id) { return false; }
-        let call = self.spawns.get(id).cloned().or_else(|| self.unnamed());
+        let call = self.spawns.get(id).cloned().or_else(|| self.unnamed(info));
         let input = call.as_ref().map(|(_, input)| input.clone()).unwrap_or_default();
         let task = input["description"].as_str().or(info["title"].as_str()).filter(|task| !task.is_empty()).unwrap_or("Subagent").to_owned();
         let (mut subagent, events) = Subagent::new(id, task, info["time"]["created"].as_u64().unwrap_or_else(super::super::now));
@@ -431,6 +454,7 @@ impl Transcript {
             return self.place(id, vec![(0, vec![shell(&message)])]);
         }
         let (Some(kind), Some(id)) = (event["type"].as_str(), data["assistantMessageID"].as_str()) else { return };
+        if self.completed.contains(id) { return; }
         let created = event["created"].clone();
         let message = self.messages.entry(id.to_owned()).or_insert_with(|| json!({ "id": id, "type": "assistant", "content": [], "time": { "created": data["started"] } }));
         let open = self.open.entry(id.to_owned()).or_default();
@@ -570,6 +594,13 @@ impl Transcript {
         }
     }
 
+    /// Notes the turn as interrupted, before it finishes.
+    pub(super) fn interrupted(&mut self) {
+        self.close();
+        self.conclude();
+        self.push(Item::interrupted());
+    }
+
     pub(super) fn finish(&mut self) {
         self.close();
         self.messages.clear();
@@ -581,12 +612,14 @@ impl Transcript {
 
     pub(super) fn stop_commands(&mut self) {
         for index in 0..self.items.len() {
-            if let Item::Command { status, started_at, .. } = &mut self.items[index] && *status == CommandStatus::Running {
+            if let Item::Command { status, started_at, .. } | Item::Shell { status, started_at, .. } = &mut self.items[index] && *status == CommandStatus::Running {
                 *status = CommandStatus::Failed;
                 *started_at = None;
                 let _ = self.events.send(Event::Item(index, self.items[index].clone()));
             }
         }
+        for (_, transcript) in self.children.values_mut() { transcript.stop_commands(); }
+        self.refresh();
     }
 }
 

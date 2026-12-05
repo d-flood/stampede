@@ -129,6 +129,10 @@ impl Usage {
             if agent == Agent::Codex {
                 current.codex_resets = snapshot.codex_resets;
             }
+            // OpenCode's windows come only from this reading, so one it no longer lists is gone.
+            if agent == Agent::Opencode {
+                current.readings.retain(|reading| reading.agent != Agent::Opencode);
+            }
             current.record(snapshot.readings);
         });
     }
@@ -214,7 +218,8 @@ fn read(usage: &Arc<Usage>, config: &watch::Receiver<Arc<Config>>) {
         let usage = Arc::clone(usage);
         tokio::spawn(async move {
             match timeout(READING, chats::usage(&rig)).await.unwrap_or_else(|elapsed| Err(elapsed.into())) {
-                Ok(snapshot) => usage.record_snapshot(agent, snapshot),
+                Ok(Some(snapshot)) => usage.record_snapshot(agent, snapshot),
+                Ok(None) => {}
                 Err(error) => eprintln!("cannot read {} usage: {error}", agent.name()),
             }
         });

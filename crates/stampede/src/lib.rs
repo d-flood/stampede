@@ -347,6 +347,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         let _ = stream.set_nodelay(true);
     });
     chats::opencode::mcp::listening(port);
+    chats::opencode::resume(&args.data_dir);
     axum::serve(listener, router(state, addresses)).with_graceful_shutdown(async {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }

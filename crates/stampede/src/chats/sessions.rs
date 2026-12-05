@@ -281,10 +281,9 @@ pub(super) fn store(agent: Agent, env: &BTreeMap<String, String>) -> String {
     let path = if agent == Agent::ClaudeCode {
         claude::config_dir(env).unwrap_or_else(|| crate::home().join(".claude"))
     } else if agent == Agent::Opencode {
-        // OpenCode keeps its database under the XDG data directory on every OS.
-        variable("OPENCODE_DB").unwrap_or_else(|| {
-            variable("XDG_DATA_HOME").unwrap_or_else(|| env.get(profile_variable()).map(PathBuf::from).unwrap_or_else(crate::home).join(".local/share")).join("opencode")
-        })
+        // OpenCode resolves OPENCODE_DB against its directory under the XDG data directory on every OS.
+        let data = variable("XDG_DATA_HOME").unwrap_or_else(|| env.get(profile_variable()).map(PathBuf::from).unwrap_or_else(crate::home).join(".local/share"));
+        data.join("opencode").join(variable("OPENCODE_DB").unwrap_or_else(|| PathBuf::from("opencode.db")))
     } else {
         store_variable(agent).and_then(|variable| env.get(variable).map(PathBuf::from)
             .or_else(|| std::env::var_os(variable).map(PathBuf::from)))
@@ -319,10 +318,7 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
     if let Some(variable) = store_variable(agent) {
         env.insert(variable.to_owned(), path.to_owned());
     } else if agent == Agent::Opencode {
-        match Path::new(path).parent().filter(|_| Path::new(path).file_name().is_some_and(|name| name == "opencode")) {
-            Some(data) => env.insert("XDG_DATA_HOME".to_owned(), data.to_string_lossy().into_owned()),
-            None => env.insert("OPENCODE_DB".to_owned(), path.to_owned()),
-        };
+        env.insert("OPENCODE_DB".to_owned(), path.to_owned());
     } else if let Some(home) = Path::new(path).parent().and_then(Path::parent).filter(|home| home.join(".gemini/antigravity-cli") == Path::new(path)) {
         env.insert(profile_variable().to_owned(), home.to_string_lossy().into_owned());
     }

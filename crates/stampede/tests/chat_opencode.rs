@@ -626,7 +626,8 @@ async fn a_restarted_server_picks_opencode_turns_back_up_from_the_running_daemon
     }).await;
     let url = |port: u16| json!(format!("http://127.0.0.1:{port}/mcp/opencode"));
     assert_eq!((&registered[0]["config"]["url"], &registered[1]["config"]["url"]), (&url(before), &url(server.port)));
-    eventually("the daemon's record naming the new port", || (records(&server)[0]["mcpPort"] == server.port).then_some(())).await;
+    let directory = registered[1]["directory"].as_str().unwrap();
+    eventually("the daemon's record naming the new port", || (records(&server)[0]["mcpPorts"][directory] == server.port).then_some(())).await;
 
     control(&mut socket, json!({ "type": "chat.answer", "chatId": id, "requestId": view.requests[0]["id"], "answer": { "allow": true } })).await;
     view.follow(&mut socket, id, |_, _| None, |view| view.statuses.last() == Some(&json!("done"))).await;

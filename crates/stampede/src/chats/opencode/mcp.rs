@@ -42,14 +42,10 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
     let location = [("location[directory]", directory.as_ref())];
     let mut registered = daemon.registered.lock().await;
     // An earlier Stampede on another port left OpenCode dialing a route nobody serves.
-    let current = registered.get(directory.as_ref()).map_or(daemon.mcp_port() == Some(port), |registered| *registered == port);
-    if current {
+    if registered.get(directory.as_ref()) == Some(&port) {
         let servers = daemon.call(Method::GET, "/api/mcp", &location, None).await?;
         let connected = servers["data"].as_array().into_iter().flatten().any(|server| server["name"] == html::SERVER && server["status"]["status"] == "connected");
-        if connected {
-            registered.insert(directory.into_owned(), port);
-            return Ok(());
-        }
+        if connected { return Ok(()); }
     }
     let config = json!({ "config": {
         "type": "remote",
@@ -62,8 +58,7 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
     } });
     daemon.call(Method::PUT, &format!("/api/experimental/mcp/{}", html::SERVER), &location, Some(config)).await?;
     registered.insert(directory.into_owned(), port);
-    if daemon.mcp_port() != Some(port) { daemon.set_mcp_port(port)?; }
-    Ok(())
+    daemon.persist(&registered)
 }
 
 fn error(message: impl ToString) -> Value {

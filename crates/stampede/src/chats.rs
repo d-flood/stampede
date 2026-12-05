@@ -2563,15 +2563,18 @@ impl Chats {
     }
 }
 
-/// The Agent's Usage windows, read without a model call.
-pub async fn usage(rig: &Rig) -> io::Result<Snapshot> {
-    match rig.agent {
-        Agent::ClaudeCode => Ok(Snapshot { readings: claude::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Codex => codex::usage(&rig.env).await,
-        Agent::Copilot => Ok(Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Antigravity => Ok(Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Opencode => Ok(Snapshot { readings: opencode::usage(&rig.env).await?, ..Snapshot::default() }),
-    }
+/// The Agent's Usage windows, read without a model call, or none if they can't be read now.
+pub async fn usage(rig: &Rig) -> io::Result<Option<Snapshot>> {
+    Ok(Some(match rig.agent {
+        Agent::ClaudeCode => Snapshot { readings: claude::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Codex => codex::usage(&rig.env).await?,
+        Agent::Copilot => Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Antigravity => Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Opencode => match opencode::usage(&rig.env).await? {
+            Some(readings) => Snapshot { readings, ..Snapshot::default() },
+            None => return Ok(None),
+        },
+    }))
 }
 
 impl Chat {

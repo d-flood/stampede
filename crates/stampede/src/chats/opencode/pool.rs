@@ -37,7 +37,8 @@ struct Record {
     url: String,
     password: String,
     mcp_token: String,
-    mcp_port: Option<u16>,
+    #[serde(default)]
+    mcp_ports: BTreeMap<String, u16>,
     version: String,
 }
 
@@ -112,11 +113,31 @@ async fn idle(slot: Arc<Slot>, epoch: u64) {
         let mut held = slot.daemon.lock().await;
         if slot.epoch.load(SeqCst) != epoch || slot.leases.load(SeqCst) > 0 { return; }
         let Some(daemon) = held.clone() else { return };
+        if daemon.lost() { *held = None; return; }
         if daemon.busy().await { continue; }
+        if slot.epoch.load(SeqCst) != epoch || slot.leases.load(SeqCst) > 0 { return; }
         *held = None;
-        drop(held);
+        // Stops while still holding the Slot, so a waiting acquire can't reattach to the daemon going away.
         daemon.stop().await;
         return;
+    }
+}
+
+/// Arms the idle timer of each daemon an earlier Stampede left running, unless a Chat or request claims it first.
+pub(crate) fn resume(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(data_dir.join("opencode")) else { return };
+    for entry in entries.flatten() {
+        let Some(key) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".json")).map(str::to_owned) else { continue };
+        let slot = Arc::clone(SLOTS.lock().unwrap().entry(key.clone()).or_default());
+        // A claim meanwhile changes the epoch, so this timer stands down.
+        let epoch = slot.epoch.load(SeqCst);
+        let data_dir = data_dir.to_owned();
+        tokio::spawn(async move {
+            let mut held = slot.daemon.lock().await;
+            if held.is_none() { *held = Daemon::reattach(&data_dir, &key).await; }
+            drop(held);
+            if slot.leases.load(SeqCst) == 0 { idle(slot, epoch).await; }
+        });
     }
 }
 
@@ -129,7 +150,10 @@ fn shared(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut shared: BTreeMap<String, String> = env.iter()
         .filter(|(name, _)| !crate::storage::ENVIRONMENT.contains(&name.as_str()) && *name != "PATH")
         .map(|(name, value)| (name.clone(), value.clone())).collect();
-    if let Some(path) = env.get("PATH").map(|path| without_stampede(path)) && std::env::var("PATH").ok().as_ref() != Some(&path) {
+    // Splitting and joining drops a Windows PATH's quotes, so only differing entries make PATH differ.
+    if let Some(path) = env.get("PATH").map(|path| without_stampede(path))
+        && std::env::var_os("PATH").is_none_or(|host| !std::env::split_paths(&host).eq(std::env::split_paths(&path)))
+    {
         shared.insert("PATH".to_owned(), path);
     }
     shared
@@ -172,8 +196,6 @@ pub(super) struct Daemon {
     pub(super) mcp_token: String,
     /// Whether an earlier Stampede started the daemon, which may still be running turns it began.
     pub(super) reattached: bool,
-    /// The Stampede port OpenCode dials for Stampede's MCP server.
-    mcp_port: Mutex<Option<u16>>,
     key: String,
     record: PathBuf,
     client: reqwest::Client,
@@ -185,7 +207,7 @@ pub(super) struct Daemon {
     /// The Session that started each Subagent Session asked about.
     parents: Mutex<HashMap<String, String>>,
     /// The Stampede port each Project directory's Location has Stampede's MCP server on.
-    pub(super) registered: tokio::sync::Mutex<HashMap<String, u16>>,
+    pub(super) registered: tokio::sync::Mutex<BTreeMap<String, u16>>,
     catalog: watch::Sender<u64>,
     connected: watch::Sender<bool>,
     /// Whether the event stream has connected before, so a later connection may have missed events.
@@ -217,7 +239,7 @@ impl Drop for Subscription {
 impl Daemon {
     fn new(url: Url, password: String, mcp_token: String, key: &str, record: PathBuf) -> io::Result<Self> {
         Ok(Self {
-            url, password, pid: 0, version: String::new(), mcp_token, reattached: false, mcp_port: Mutex::default(), key: key.to_owned(), record,
+            url, password, pid: 0, version: String::new(), mcp_token, reattached: false, key: key.to_owned(), record,
             client: reqwest::Client::builder().no_proxy().build().map_err(io::Error::other)?,
             child: Mutex::default(), sessions: Mutex::default(), owners: Mutex::default(), parents: Mutex::default(), registered: Default::default(),
             catalog: watch::Sender::new(0), connected: watch::Sender::new(false), reconnecting: Default::default(), lost: watch::Sender::new(false),
@@ -233,7 +255,7 @@ impl Daemon {
             let info = timeout(Duration::from_secs(2), daemon.call(Method::GET, "/api/info", &[], None)).await.ok()?.ok()?;
             (info["pid"].as_u64() == Some(u64::from(record.pid))).then_some(())?;
             (daemon.pid, daemon.version, daemon.reattached) = (record.pid, record.version, true);
-            *daemon.mcp_port.get_mut().unwrap() = record.mcp_port;
+            *daemon.registered.get_mut() = record.mcp_ports;
             Some(daemon.start())
         }.await;
         if reattached.is_none() { let _ = fs::remove_file(&path); }
@@ -253,29 +275,29 @@ impl Daemon {
         let (password, mcp_token) = (secret(), secret());
         let mut command = Command::new(&program);
         command.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]).current_dir(crate::home());
-        for name in crate::storage::ENVIRONMENT { command.env_remove(name); }
+        // A Stampede started from a Chat inherited that Chat's storage, which the daemon may outlive.
+        if std::env::var_os("STAMPEDE_SCRATCH").is_some() {
+            for name in crate::storage::ENVIRONMENT { command.env_remove(name); }
+        }
         command.envs(shared)
             .env("OPENCODE_DISABLE_FILEWATCHER", "1")
             .env("OPENCODE_PASSWORD", &password)
             .stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
         detach(&mut command);
-        let mut child = command.spawn().map_err(super::spawn_error)?;
-        let url = match listening(&log, &mut child).await {
-            Ok(url) => url,
-            Err(error) => { let _ = child.start_kill(); return Err(error); }
-        };
+        let mut starting = Starting(None);
+        let child = starting.0.insert(command.spawn().map_err(super::spawn_error)?);
+        let url = listening(&log, child).await?;
         let mut daemon = Self::new(url, password, mcp_token, key, record_path(data_dir, key))?;
         let deadline = Instant::now() + STARTING;
         let info = loop {
             match daemon.call(Method::GET, "/api/info", &[], None).await {
                 Ok(info) => break info,
                 Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(100)).await,
-                Err(error) => { let _ = child.start_kill(); return Err(error); }
+                Err(error) => return Err(error),
             }
         };
         daemon.pid = info["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).or(child.id()).unwrap_or_default();
         daemon.version = info["version"].as_str().unwrap_or_default().to_owned();
-        *daemon.child.get_mut().unwrap() = Some(child);
         let daemon = daemon.start();
         if let Err(error) = super::supported(&daemon.version) {
             daemon.stop().await;
@@ -283,7 +305,11 @@ impl Daemon {
         }
         // Touching the database migrates it before the store's next daemon may start.
         let _ = daemon.call(Method::GET, "/api/session", &[("limit", "1")], None).await;
-        daemon.persist()?;
+        if let Err(error) = daemon.persist(&BTreeMap::new()) {
+            daemon.stop().await;
+            return Err(error);
+        }
+        *daemon.child.lock().unwrap() = starting.0.take();
         Ok(daemon)
     }
 
@@ -294,10 +320,12 @@ impl Daemon {
         daemon
     }
 
-    fn persist(&self) -> io::Result<()> {
+    /// Records the daemon, with the Stampede port each Project directory's Location dials, for a later Stampede to take over.
+    pub(super) fn persist(&self, mcp_ports: &BTreeMap<String, u16>) -> io::Result<()> {
+        if self.lost() { return Ok(()); }
         let record = Record {
             pool_hash: self.key.clone(), pid: self.pid, url: self.url.as_str().trim_end_matches('/').to_owned(),
-            password: self.password.clone(), mcp_token: self.mcp_token.clone(), mcp_port: *self.mcp_port.lock().unwrap(), version: self.version.clone(),
+            password: self.password.clone(), mcp_token: self.mcp_token.clone(), mcp_ports: mcp_ports.clone(), version: self.version.clone(),
         };
         let temporary = self.record.with_extension("json.tmp");
         let mut options = fs::OpenOptions::new();
@@ -329,10 +357,10 @@ impl Daemon {
         if text.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(io::Error::other) }
     }
 
-    /// The durable events OpenCode recorded for `session` after its event numbered `after`.
-    pub(super) async fn log(&self, session: &str, after: u64) -> io::Result<Vec<Value>> {
-        let after = after.to_string();
-        let query = [("after", after.as_str()), ("follow", "false")];
+    /// The durable events OpenCode recorded for `session` after its event numbered `after`, or all of them.
+    pub(super) async fn log(&self, session: &str, after: Option<u64>) -> io::Result<Vec<Value>> {
+        let after = after.map(|after| after.to_string());
+        let query: Vec<(&str, &str)> = after.as_deref().map(|after| ("after", after)).into_iter().chain([("follow", "false")]).collect();
         let response = self.request(Method::GET, &format!("/api/experimental/session/{session}/log"), &query)?.timeout(REQUEST).send().await
             .map_err(|error| io::Error::other(format!("OpenCode didn't answer: {error}")))?;
         if !response.status().is_success() { return Err(io::Error::other(format!("OpenCode: {}", response.status()))); }
@@ -347,16 +375,6 @@ impl Daemon {
         let mut url = self.url.join(path).map_err(io::Error::other)?;
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         Ok(self.client.request(method, url).basic_auth(USER, Some(&self.password)))
-    }
-
-    pub(super) fn mcp_port(&self) -> Option<u16> {
-        *self.mcp_port.lock().unwrap()
-    }
-
-    /// Records that OpenCode now dials Stampede's MCP server on `port`, for a later Stampede to compare its own with.
-    pub(super) fn set_mcp_port(&self, port: u16) -> io::Result<()> {
-        *self.mcp_port.lock().unwrap() = Some(port);
-        if self.lost() { Ok(()) } else { self.persist() }
     }
 
     /// Routes the Session's events, and its Subagent Sessions', to the returned Subscription, and their Stampede tool
@@ -434,9 +452,10 @@ impl Daemon {
         let _ = fs::remove_file(&self.record);
     }
 
+    /// Whether the daemon may be running a turn, as it may when it can't say.
     async fn busy(&self) -> bool {
-        self.call(Method::GET, "/api/session/active", &[], None).await
-            .is_ok_and(|active| active["data"].as_object().is_some_and(|sessions| !sessions.is_empty()))
+        !self.call(Method::GET, "/api/session/active", &[], None).await
+            .is_ok_and(|active| active["data"].as_object().is_some_and(serde_json::Map::is_empty))
     }
 
     async fn stop(&self) {
@@ -474,6 +493,15 @@ impl Daemon {
 
 fn record_path(data_dir: &Path, key: &str) -> PathBuf {
     data_dir.join("opencode").join(format!("{key}.json"))
+}
+
+/// Kills a daemon that fails or is abandoned while starting.
+struct Starting(Option<Child>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 { let _ = child.start_kill(); }
+    }
 }
 
 /// Reads the daemon's one event stream, reconnecting after a drop until its process is gone.
