@@ -6,6 +6,7 @@ mod delegation;
 mod terminal_tools;
 pub(crate) mod holder;
 mod html;
+pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
 mod shell;
@@ -1149,19 +1150,23 @@ impl Chats {
         chat.dormant.then(|| (chat.clone(), transcript.items.clone()))
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn list(&self) -> Vec<Chat> {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
     /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's Unix daemon carry a turn
-    /// across one, while Copilot's and Antigravity's processes end with the server, as do delegated Chats, which
-    /// restoration closes.
+    /// across one, while Copilot's and Antigravity's processes end with the server, OpenCode's turns stop when the server
+    /// reopens their Chats, and delegated Chats close on restoration.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
         let chats: Vec<Chat> = self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).collect();
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
         let delegating = |id: &str| chats.iter().any(|child| child.parent.as_deref() == Some(id) && active(child));
         let interrupted = |chat: &&Chat| {
-            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
+            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity | Agent::Opencode) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
         chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
@@ -1294,6 +1299,9 @@ impl Chats {
                 .await
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Antigravity => Ok(antigravity::start(&self.data_dir, &chat, &storage.env).await)
+                .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
+            Agent::Opencode => opencode::start(&self.data_dir, &chat, &storage.env)
+                .await
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
         };
         let (driver, events) = started.inspect_err(|_| {
@@ -1634,6 +1642,9 @@ impl Chats {
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Antigravity => Ok(antigravity::start(&self.data_dir, chat, env).await)
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
+            Agent::Opencode => opencode::start(&self.data_dir, chat, env)
+                .await
+                .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
         }
     }
 
@@ -1769,6 +1780,7 @@ impl Chats {
             Agent::Codex => chat.agent_session = codex::fork(&self.data_dir, &chat, &storage.env, &session, &checkpoint).await?,
             Agent::Copilot => chat.agent_session = Some(copilot::fork(&chat.cwd, &storage.env, &session, &checkpoint).await?),
             Agent::Antigravity => return Err(io::Error::other("Google Antigravity can't fork Chats.")),
+            Agent::Opencode => return Err(io::Error::other("OpenCode Chats can't fork yet.")),
         }
         self.open(chat, storage).await
     }
@@ -2558,6 +2570,7 @@ pub async fn usage(rig: &Rig) -> io::Result<Snapshot> {
         Agent::Codex => codex::usage(&rig.env).await,
         Agent::Copilot => Ok(Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() }),
         Agent::Antigravity => Ok(Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() }),
+        Agent::Opencode => Ok(Snapshot::default()),
     }
 }
 

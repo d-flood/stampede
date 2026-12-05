@@ -201,6 +201,12 @@ fn toolkit_report() {
             println!("Missing: {name} ({command})");
         }
     }
+    let opencode = env::var(crate::chats::opencode::PATH_VARIABLE).unwrap_or_else(|_| "opencode".to_owned());
+    if !available(&opencode) {
+        println!("Missing: OpenCode (opencode); install with: {}", crate::chats::opencode::INSTALL);
+    } else if let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&opencode, None)) {
+        println!("{problem}");
+    }
     if !available("gh") {
         println!("Missing: GitHub CLI (gh)");
     } else if !succeeds(&["gh", "auth", "status"]) {

@@ -1,0 +1,9 @@
+{"title": "Shell Command Execution Test"}
+{"reasoning": "Run the probe, then edit the file."}
+{"text": ["Running the ", "probe first."]}
+{"tool": "shell", "input": {"command": "echo stampede-probe", "description": "Probe"}, "content": "stampede-probe\n", "metadata": {"exit": 0}}
+{"tool": "edit", "input": {"path": "{cwd}/file.txt", "oldString": "old", "newString": "new"}, "content": "Edited file.txt", "metadata": {"files": [{"file": "file.txt", "patch": "Index: file.txt\n===================================================================\n--- file.txt\n+++ file.txt\n@@ -1 +1 @@\n-old\n+new\n", "additions": 1, "deletions": 1, "status": "modified"}]}}
+{"tool": "read", "input": {"path": "{cwd}/README.md"}, "content": "# Readme"}
+{"tool": "todowrite", "input": {"todos": [{"content": "Probe", "status": "completed"}, {"content": "Report", "status": "in_progress"}]}, "content": "Updated todos"}
+{"text": ["done"]}
+{"usage": {"input": 9000, "output": 120, "reasoning": 3, "cache": {"read": 123, "write": 0}}}

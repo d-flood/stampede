@@ -1,0 +1,3 @@
+{"title": "Greeting the reader"}
+{"text": ["Welcome—**", "glad** you’re here."]}
+{"usage": {"input": 22000, "output": 300, "reasoning": 20, "cache": {"read": 272, "write": 0}}}

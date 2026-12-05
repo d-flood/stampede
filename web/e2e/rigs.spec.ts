@@ -437,3 +437,36 @@ test('Antigravity rigs use agy choices and hide unsupported actions', { tag: '@d
 	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Actions for message 1', exact: true })).toHaveCount(0);
 });
+
+test('OpenCode rigs use daemon models and open a chat', { tag: '@desktop' }, async ({ page, request }) => {
+	await openProject(page, 'alpha');
+	await openSettings(page, 'Rigs');
+	const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
+	await dialog.getByRole('button', { name: 'New Rig', exact: true }).click();
+	await dialog.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('opencode');
+	const model = dialog.getByRole('combobox', { name: 'Model', exact: true });
+	await expect(model).toBeEnabled();
+	await expect(model.getByRole('option')).toHaveText(['Provider default (Big Pickle)', 'Big Pickle (OpenCode)', 'Claude Sonnet (Anthropic)', 'Claude Sonnet (OpenRouter)']);
+	await model.selectOption('anthropic/claude-sonnet');
+	const effort = dialog.getByRole('combobox', { name: 'Effort level', exact: true });
+	await expect(effort).toBeEnabled();
+	await effort.selectOption('high');
+	await dialog.getByRole('combobox', { name: 'Speed', exact: true }).selectOption('fast');
+	const mode = dialog.getByRole('combobox', { name: 'Permission mode', exact: true });
+	await expect(mode).toHaveValue('default');
+	await expect(mode.getByRole('option')).toHaveText(['default', 'plan', 'full access']);
+	await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('OpenCode');
+	await dialog.getByRole('button', { name: 'Save rig', exact: true }).click();
+	await expect(dialog.getByRole('status')).toHaveText('Rig saved.');
+	const rigs = await (await request.get('/api/rigs')).json();
+	expect(rigs.find((rig: { name: string }) => rig.name === 'OpenCode')).toMatchObject({ agent: 'opencode', model: 'anthropic/claude-sonnet', effort: 'high', speed: 'fast', mode: 'default' });
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await newTab(page, 'OpenCode');
+	await expect(page.getByRole('tab', { name: /^OpenCode/ }).getByTitle('done')).toBeVisible();
+	const composer = page.getByRole('textbox', { name: 'Composer', exact: true });
+	await composer.fill('Hello');
+	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
+	await expect(page.getByRole('tab', { name: /^Greeting the reader/ }).getByTitle('done')).toBeVisible();
+	await expect(page.getByRole('tabpanel').filter({ has: composer }).getByRole('button', { name: 'Model: Claude Sonnet (Anthropic) high fast', exact: true })).toBeVisible();
+});

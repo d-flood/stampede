@@ -161,7 +161,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
         let fake = root.join("fake-bin");
         fs::create_dir_all(&fake).unwrap();
         let launcher = Path::new(env!("CARGO_BIN_EXE_stampede")).parent().unwrap().join("examples/fake_agent.exe");
-        for name in ["claude", "codex", "copilot", "agy", "gh"] {
+        for name in ["claude", "codex", "copilot", "agy", "opencode", "gh"] {
             let target = fake.join(format!("{name}.exe"));
             if !target.exists() { fs::copy(&launcher, target).unwrap(); }
         }
@@ -177,6 +177,13 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("COPILOT_HOME")
+        .env_remove("OPENCODE_CLI_PATH")
+        .env_remove("OPENCODE_CONFIG")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("OPENCODE_DB")
+        .env_remove("OPENCODE_PASSWORD")
+        .env_remove("OPENCODE_SERVER_PASSWORD")
         .env_remove("STAMPEDE_SCRATCH")
         .env_remove("STAMPEDE_CACHE")
         .env_remove("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING")
@@ -466,7 +473,7 @@ fn chat_leftovers(root: &Path, chat_id: &str) -> Vec<String> {
 
 /// Every process but the server that names the test's root in its command line or runs inside it.
 pub fn leftovers(root: &Path) -> Vec<String> {
-    processes(root).into_iter().map(|(_, cmdline)| cmdline).collect()
+    processes(root, false).into_iter().map(|(_, cmdline)| cmdline).collect()
 }
 
 pub fn without_storage(params: &Value) -> Value {
@@ -481,7 +488,7 @@ pub fn without_storage(params: &Value) -> Value {
 
 #[cfg(unix)]
 pub fn reboot(root: &Path) {
-    let mut found = processes(root);
+    let mut found = processes(root, true);
     // Kill holders before their children so a dying agent cannot let its holder exit cleanly and remove its socket.
     found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
     for (pid, _) in found {
@@ -491,7 +498,7 @@ pub fn reboot(root: &Path) {
 
 #[cfg(windows)]
 pub fn reboot(root: &Path) {
-    let mut found = processes(root);
+    let mut found = processes(root, true);
     found.sort_by_key(|(_, cmdline)| !cmdline.contains(" hold"));
     for (pid, cmdline) in found {
         let mut command = std::process::Command::new("taskkill");
@@ -501,12 +508,13 @@ pub fn reboot(root: &Path) {
     }
 }
 
+/// The processes `root`'s server started, with OpenCode's shared daemons only when `daemons`, since they outlive their Chats.
 #[cfg(windows)]
-fn processes(root: &Path) -> Vec<(i32, String)> {
+fn processes(root: &Path, daemons: bool) -> Vec<(i32, String)> {
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command",
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'gh.exe', 'python.exe') -and $_.CommandLine -notmatch ' serve ' } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
-        .env("STAMPEDE_REBOOT_ROOT", root).output().unwrap();
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:STAMPEDE_REBOOT_ROOT, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -in @('stampede.exe', 'claude.exe', 'codex.exe', 'copilot.exe', 'agy.exe', 'opencode.exe', 'gh.exe', 'python.exe') -and ($_.CommandLine -notmatch ' serve ' -or ($env:STAMPEDE_REBOOT_DAEMONS -and $_.CommandLine -like '*opencode* serve *')) } | Select-Object ProcessId,CommandLine) | ForEach-Object { $_ } | ConvertTo-Json -Compress"])
+        .env("STAMPEDE_REBOOT_ROOT", root).env("STAMPEDE_REBOOT_DAEMONS", if daemons { "1" } else { "" }).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let values = match serde_json::from_slice::<Value>(&output.stdout) {
         Ok(Value::Array(values)) => values,
@@ -517,8 +525,9 @@ fn processes(root: &Path) -> Vec<(i32, String)> {
     values.into_iter().filter_map(|value| Some((value["ProcessId"].as_i64()? as i32, value["CommandLine"].as_str()?.to_owned()))).collect()
 }
 
+/// The processes `root`'s server started, with OpenCode's shared daemons only when `daemons`, since they outlive their Chats.
 #[cfg(unix)]
-fn processes(root: &Path) -> Vec<(i32, String)> {
+fn processes(root: &Path, daemons: bool) -> Vec<(i32, String)> {
     let canonical = fs::canonicalize(root).unwrap();
     let root = root.to_str().unwrap();
     stampede::processes::pids()
@@ -526,7 +535,8 @@ fn processes(root: &Path) -> Vec<(i32, String)> {
         .filter_map(|pid| {
             let cmdline = stampede::processes::command(pid)?;
             let inside = stampede::processes::cwd(pid).is_some_and(|cwd| cwd.starts_with(&canonical));
-            ((cmdline.contains(root) || inside) && !cmdline.contains(" serve ")).then_some((pid as i32, cmdline))
+            let daemon = daemons && cmdline.contains("opencode serve ");
+            ((cmdline.contains(root) || inside) && (!cmdline.contains(" serve ") || daemon)).then_some((pid as i32, cmdline))
         })
         .collect()
 }

@@ -19,6 +19,7 @@ mod chat_input;
 mod chat_media;
 mod chat_meters;
 mod chat_move;
+mod chat_opencode;
 mod chat_questions;
 mod chat_reboot;
 mod chat_requests;

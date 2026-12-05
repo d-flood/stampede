@@ -19,7 +19,8 @@
 		{ agent: 'claude-code', label: 'Claude', Logo: logos['claude-code'] },
 		{ agent: 'codex', label: 'Codex', Logo: logos.codex },
 		{ agent: 'antigravity', label: 'Google Antigravity', Logo: logos.antigravity },
-		{ agent: 'copilot', label: 'Copilot', Logo: logos.copilot }
+		{ agent: 'copilot', label: 'Copilot', Logo: logos.copilot },
+		{ agent: 'opencode', label: 'OpenCode', Logo: logos.opencode }
 	] as const;
 	const high = 80;
 
@@ -348,7 +349,8 @@
 		--brand: var(--agent-brand);
 	}
 
-	.copilot {
+	.copilot,
+	.opencode {
 		--agent-brand: var(--color-fg);
 		--brand: var(--agent-brand);
 	}

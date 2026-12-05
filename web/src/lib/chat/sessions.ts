@@ -4,9 +4,10 @@ import Claude from '~icons/simple-icons/claude';
 import OpenAI from '~icons/simple-icons/openai';
 import Copilot from '~icons/simple-icons/githubcopilot';
 import Gemini from '~icons/simple-icons/googlegemini';
+import OpenCode from '~icons/simple-icons/opencode';
 
-export const logos: Record<Agent, Component> = { 'claude-code': Claude, codex: OpenAI, copilot: Copilot, antigravity: Gemini };
-export const agentNames: Record<Agent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot', antigravity: 'Google Antigravity' };
+export const logos: Record<Agent, Component> = { 'claude-code': Claude, codex: OpenAI, copilot: Copilot, antigravity: Gemini, opencode: OpenCode };
+export const agentNames: Record<Agent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot', antigravity: 'Google Antigravity', opencode: 'OpenCode' };
 
 const units: [Intl.RelativeTimeFormatUnit, number][] = [
 	['year', 31_536_000],
