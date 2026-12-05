@@ -1,0 +1,9 @@
+{"text": ["Before."]}
+{"wait": "stopped"}
+{"text": ["During."]}
+{"tool": "shell", "input": {"command": "make deploy"}, "permission": {"signal": "asked"}, "content": "deployed\n", "metadata": {"exit": 0}}
+{"mcp": "render_html", "input": {"title": "Deploy", "html": "<p>ok</p>"}}
+{"drop": 1.0}
+{"text": ["Missed."]}
+{"reconnect": true}
+{"text": ["After."]}

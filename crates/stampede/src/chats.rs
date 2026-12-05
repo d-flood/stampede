@@ -1158,15 +1158,15 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
-    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's Unix daemon carry a turn
-    /// across one, while Copilot's and Antigravity's processes end with the server, OpenCode's turns stop when the server
-    /// reopens their Chats, and delegated Chats close on restoration.
+    /// The working Chats a server restart would interrupt: Claude Code's holders, Codex's Unix daemon and OpenCode's
+    /// detached daemon carry a turn across one, while Copilot's and Antigravity's processes end with the server, and
+    /// delegated Chats close on restoration.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
         let chats: Vec<Chat> = self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).collect();
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
         let delegating = |id: &str| chats.iter().any(|child| child.parent.as_deref() == Some(id) && active(child));
         let interrupted = |chat: &&Chat| {
-            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity | Agent::Opencode) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
+            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
         chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
