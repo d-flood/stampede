@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{ffi::OsString, fs, path::Path, time::Duration};
 
-use common::{Server, apply, close_chat, control, next, next_control};
+use common::{Cli, Server, apply, close_chat, control, next, next_control};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -236,7 +236,9 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     assert_eq!(created["location"]["directory"], chat["cwd"]);
     assert_eq!((&created["agent"], &created["model"]), (&json!("build"), &json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" })));
     let readable: Vec<(&str, &str)> = created["permissions"].as_array().unwrap().iter().map(|rule| (rule["action"].as_str().unwrap(), rule["effect"].as_str().unwrap())).collect();
-    assert_eq!(readable, [("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow")]);
+    assert_eq!(readable, [
+        ("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow"), ("question", "deny"), ("stampede_chat_epic", "deny"),
+    ]);
     assert!(created["permissions"][2]["resource"].as_str().unwrap().contains("media"));
     let prompt = &calls(&server, &session, "/prompt")[0]["body"];
     assert_eq!((&prompt["text"], &prompt["delivery"]), (&json!("Run the probe"), &json!("steer")));
@@ -246,7 +248,11 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     let run = |command: &str, value: &str| json!({ "type": "chat.run", "chatId": id, "command": command, "value": value });
     let switches = [
         (run("mode", "plan"), "/agent", json!({ "agent": "plan" })),
-        (run("mode", "full-access"), "", json!({ "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }] })),
+        (run("mode", "full-access"), "", json!({ "permissions": [
+            { "action": "*", "resource": "*", "effect": "allow" },
+            { "action": "question", "resource": "*", "effect": "deny" },
+            { "action": "stampede_chat_epic", "resource": "*", "effect": "deny" },
+        ] })),
         (run("speed", "fast"), "/model", json!({ "model": { "providerID": "anthropic", "id": "claude-sonnet-fast", "variant": "high" } })),
         (run("effort", "low"), "/model", json!({ "model": { "providerID": "anthropic", "id": "claude-sonnet-fast", "variant": "low" } })),
         (run("model", "opencode/big-pickle"), "/model", json!({ "model": { "providerID": "opencode", "id": "big-pickle" } })),
@@ -288,4 +294,134 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     ]);
     close_chat(&mut socket, server.root.path(), id).await;
     assert!(received(&server).iter().all(|call| call["method"] != "DELETE"));
+}
+
+fn calls_of(server: &Server, name: &str) -> Vec<Value> {
+    lines(&server.root.path().join("opencode/calls.jsonl")).into_iter().filter(|call| call["name"] == name).collect()
+}
+
+fn refusal(call: &Value) -> (&str, bool) {
+    (call["result"]["content"][0]["text"].as_str().unwrap(), call["result"]["isError"] == true)
+}
+
+/// The rules a Session was created with, as action and effect.
+fn rules(server: &Server, pid: Option<&Value>) -> Vec<(String, String)> {
+    let created = received(server).into_iter().find(|call| call["method"] == "POST" && call["path"] == "/api/session" && pid.is_none_or(|pid| call["pid"] == *pid)).unwrap();
+    created["body"]["permissions"].as_array().unwrap().iter().map(|rule| (rule["action"].as_str().unwrap().to_owned(), rule["effect"].as_str().unwrap().to_owned())).collect()
+}
+
+fn instructions(server: &Server, session: &str) -> String {
+    let path = format!("/api/experimental/session/{session}/instructions/entries/stampede");
+    let entry = received(server).into_iter().find(|call| call["method"] == "PUT" && call["path"] == path).expect("the Session has no Stampede instructions");
+    entry["body"]["value"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
+    let (server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'mcp' }\n"), Vec::new()).await;
+    let mut chats = Vec::new();
+    for _ in 0..2 { chats.push(open(&mut socket, &project, "OpenCode").await); }
+    for (chat, _) in &chats { control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Go" })).await; }
+    let ids: Vec<Value> = chats.iter().map(|(chat, _)| chat["id"].clone()).collect();
+    let mut items: Vec<Vec<Value>> = chats.iter().map(|(_, items)| items.clone()).collect();
+    let (mut asked, mut statuses) = (vec![Vec::new(); 2], vec![Vec::new(); 2]);
+    let ended = |statuses: &[Vec<Value>]| statuses.iter().all(|seen| seen.contains(&json!("working")) && seen.last() == Some(&json!("done")));
+    timeout(Duration::from_secs(20), async {
+        while !ended(&statuses) {
+            let message = next(&mut socket).await;
+            let Some(index) = ids.iter().position(|id| *id == message["chatId"]) else { continue };
+            match message["type"].as_str() {
+                Some("chat.request") => {
+                    let request = &message["request"];
+                    asked[index].push(request["questions"][0]["question"].as_str().unwrap().to_owned());
+                    let responses = json!({ "who": { "selected": [], "text": "me", "skipped": false } });
+                    control(&mut socket, json!({ "type": "chat.answer", "chatId": ids[index], "requestId": request["id"], "answer": { "responses": responses } })).await;
+                }
+                Some("chat.status") => statuses[index].push(message["status"].clone()),
+                Some("chat.item" | "chat.append") => apply(&mut items[index], &message),
+                _ => {}
+            }
+        }
+    }).await.unwrap_or_else(|_| panic!("the turns never ended: {statuses:?} {asked:?}"));
+    let questions = calls_of(&server, "ask_questions");
+    for (index, (chat, _)) in chats.iter().enumerate() {
+        let session = session(&server, chat);
+        let subagent = questions.iter().find(|call| call["parent"] == session.as_str()).expect("no Subagent asked")["session"].as_str().unwrap().to_owned();
+        assert_eq!(asked[index], [session, subagent]);
+        assert_eq!(items[index], [
+            json!({ "kind": "user", "text": "Go", "images": 0 }),
+            json!({ "kind": "text", "text": "Asking.", "streaming": false, "phase": "final" }),
+            json!({ "kind": "html", "title": "Flow", "html": "<svg></svg>" }),
+            json!({ "kind": "text", "text": "done", "streaming": false, "phase": "final" }),
+        ]);
+    }
+    assert!(questions.iter().chain(&calls_of(&server, "render_html")).all(|call| call["result"]["isError"] == false), "{questions:?}");
+
+    let record = records(&server).pop().unwrap();
+    let token = record["mcpToken"].as_str().unwrap();
+    let url = format!("http://127.0.0.1:{}/mcp/opencode", server.port);
+    let registered = lines(&server.root.path().join("opencode/mcp.jsonl"));
+    assert_eq!(registered.len(), 1, "{registered:?}");
+    assert_eq!(registered[0]["config"], json!({
+        "type": "remote", "url": url, "headers": { "Authorization": format!("Bearer {token}") }, "oauth": false, "codemode": false, "protocol": "legacy",
+        "timeout": { "execution": 86_400_000 },
+    }));
+    let tools: Vec<&str> = registered[0]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "render_html", "render_media", "pr_review", "epic"]);
+    let client = reqwest::Client::new();
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
+    for authorization in [None, Some("Bearer wrong".to_owned()), Some(format!("Basic {token}"))] {
+        let request = client.post(&url).header("Content-Type", "application/json").body(initialize.clone());
+        let request = match &authorization { Some(value) => request.header("Authorization", value), None => request };
+        assert_eq!(request.send().await.unwrap().status(), 401, "{authorization:?}");
+    }
+    let answered = client.post(&url).bearer_auth(token).header("Content-Type", "application/json").body(initialize).send().await.unwrap();
+    let answered: Value = serde_json::from_str(&answered.text().await.unwrap()).unwrap();
+    assert_eq!((&answered["result"]["serverInfo"]["name"], &answered["result"]["protocolVersion"]), (&json!("stampede_chat"), &json!("2025-11-25")));
+    for (chat, _) in &chats { close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await; }
+}
+
+#[tokio::test]
+async fn opencode_hides_and_refuses_the_stampede_tools_a_chat_may_not_use() {
+    let config = rig("Limited", "disabled_tools = ['render_html', 'delegate_to_rig']\nenv = { STAMPEDE_FAKE_FIXTURE = 'refused' }\n");
+    let (server, mut socket, project) = start(&config, Vec::new()).await;
+    let (chat, mut items) = open(&mut socket, &project, "Limited").await;
+    turn(&mut socket, chat["id"].as_str().unwrap(), &mut items, "Go", json!([])).await;
+    let denied: Vec<String> = rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect();
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_render_html", "stampede_chat_epic"]);
+    assert_eq!(refusal(&calls_of(&server, "render_html")[0]), ("This tool is turned off for this Rig.", true));
+    assert_eq!(refusal(&calls_of(&server, "list_rigs")[0]), ("This tool is turned off for this Rig.", true));
+    assert_eq!(refusal(&calls_of(&server, "epic")[0]), ("this Chat has no part in a Run", true));
+    let instructions = instructions(&server, &session(&server, &chat));
+    assert!(instructions.contains("render_media") && !instructions.contains("render_html"), "{instructions}");
+    assert!(instructions.contains(chat["id"].as_str().unwrap()), "{instructions}");
+    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn an_opencode_ticket_chat_takes_only_its_dutys_epic_actions() {
+    let server = Server::with_config("opencode-epic", &rig("Worker", "env = { STAMPEDE_FAKE_FIXTURE = 'epic' }\n")).await;
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
+    let repo = common::init(&root, "repo");
+    fs::write(repo.join("README"), "zero\n").unwrap();
+    common::git(&repo, &["add", "README"]);
+    common::git(&repo, &["commit", "-q", "-m", "Initial commit"]);
+    let mut socket = device(server.port).await;
+    control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let cli = Cli { data_dir: root.join("data") };
+    cli.ok(&repo, &["epic", "add", "work", "--title", "Work", "--brief", "-"], "# Work\n\nThe Brief.\n");
+    cli.ok(&repo, &["ticket", "add", "work", "1", "--title", "Moot", "--body", "-"], "Already there.\n");
+    cli.ok(&repo, &["epic", "set-setup", "work", ""], "");
+    control(&mut socket, json!({ "type": "ticket.start", "projectId": project, "epic": "work", "ticket": 1, "rig": "Worker" })).await;
+    timeout(Duration::from_secs(20), next_control(&mut socket, "ticket.started")).await.expect("the Ticket never started");
+    let epic = eventually("the epic calls", || Some(calls_of(&server, "epic")).filter(|calls| calls.len() == 3)).await;
+    assert_eq!(refusal(&epic[0]), ("Added a Note to work/1.", false));
+    assert_eq!(refusal(&epic[1]), ("`reviewed` is not an action of this Chat", true));
+    assert_eq!(refusal(&epic[2]), ("Recorded the Verdict: work/1 is skipped.", false));
+    let ticket = cli.ok(&repo, &["ticket", "work/1"], "");
+    assert!(ticket.contains("Status: skipped") && ticket.contains("Chose the shorter path."), "{ticket}");
+    assert_eq!(rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect::<Vec<_>>(), ["question"]);
+    let instructions = instructions(&server, epic[0]["session"].as_str().unwrap());
+    assert!(instructions.ends_with(&format!("Your `epic` tool's actions: {}", include_str!("../src/templates/tools/epic_ticket.md").trim_end())), "{instructions}");
 }

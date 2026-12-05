@@ -250,6 +250,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/manifest.webmanifest", get(manifest))
         .route("/ws", get(device::upgrade))
         .route("/api/home-link", get(cloud_link::upgrade))
+        .route("/mcp/opencode", axum::routing::any(chats::opencode::mcp::serve))
         .route("/cloud/{id}/", axum::routing::any(cloud_hosts::proxy))
         .route("/cloud/{id}/{*rest}", axum::routing::any(cloud_hosts::proxy))
         .fallback(spa)
@@ -345,6 +346,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let listener = listener.tap_io(|stream| {
         let _ = stream.set_nodelay(true);
     });
+    chats::opencode::mcp::listening(port);
     axum::serve(listener, router(state, addresses)).with_graceful_shutdown(async {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }

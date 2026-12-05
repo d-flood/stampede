@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::super::{
-    Capabilities, CommandStatus, Event, Image, Item, Notice, Phase, Settings, Status, Todo, TodoStatus, ToolCall, ToolKind, relative, seconds, unified,
+    Capabilities, CommandStatus, Event, Image, Item, Notice, Phase, Settings, Status, Todo, TodoStatus, ToolCall, ToolKind, delegation, html, presents, questions,
+    relative, seconds, unified,
 };
 
 /// Where a message's error shows among its parts.
@@ -17,12 +18,12 @@ const ERROR: usize = usize::MAX;
 
 /// Each part of an OpenCode `Session.Message.Info` with the Items it shows, keyed by its place in the message; `open` parts are
 /// still streaming.
-fn parts(message: &Value, cwd: &Path, open: &HashSet<usize>) -> Vec<(usize, Vec<Item>)> {
+fn parts(message: &Value, cwd: &Path, data_dir: &Path, open: &HashSet<usize>) -> Vec<(usize, Vec<Item>)> {
     match message["type"].as_str() {
         Some("user") => vec![(0, vec![user(message)])],
         Some("assistant") => {
             let content = message["content"].as_array().into_iter().flatten();
-            let mut parts: Vec<_> = content.enumerate().map(|(index, part)| (index, part_items(part, cwd, open.contains(&index)))).collect();
+            let mut parts: Vec<_> = content.enumerate().map(|(index, part)| (index, part_items(part, cwd, data_dir, open.contains(&index)))).collect();
             parts.extend(failure(&message["error"]).map(|item| (ERROR, vec![item])));
             parts
         }
@@ -45,7 +46,17 @@ fn failure(error: &Value) -> Option<Item> {
     Some(Item::Notice { notice: Notice::Error, text: message.to_owned() })
 }
 
-fn part_items(part: &Value, cwd: &Path, streaming: bool) -> Vec<Item> {
+/// The Stampede tool an OpenCode tool calls, if it calls one.
+fn stampede(name: &str) -> Option<&str> {
+    name.strip_prefix(html::SERVER)?.strip_prefix('_')
+}
+
+/// Whether the part calls a tool that shows the user something, which addresses them the text before it.
+fn presenting(part: &Value) -> bool {
+    part["type"] == "tool" && part["name"].as_str().and_then(stampede).is_some_and(|tool| presents(html::SERVER, tool))
+}
+
+fn part_items(part: &Value, cwd: &Path, data_dir: &Path, streaming: bool) -> Vec<Item> {
     let text = part["text"].as_str().unwrap_or_default();
     match part["type"].as_str() {
         Some("text") if !text.is_empty() => vec![Item::Text { text: text.to_owned(), streaming, phase: Phase::Commentary }],
@@ -54,7 +65,7 @@ fn part_items(part: &Value, cwd: &Path, streaming: bool) -> Vec<Item> {
             let took = time["completed"].as_u64().zip(time["created"].as_u64()).map_or(0, |(end, start)| end.saturating_sub(start));
             vec![Item::Thinking { elided: false, seconds: seconds(took), text: Some(text.to_owned()) }]
         }
-        Some("tool") => tool(part, cwd),
+        Some("tool") => tool(part, cwd, data_dir),
         _ => Vec::new(),
     }
 }
@@ -73,12 +84,21 @@ fn output(state: &Value) -> String {
     state["metadata"]["output"].as_str().or(state["error"]["message"].as_str()).unwrap_or_default().to_owned()
 }
 
-fn tool(part: &Value, cwd: &Path) -> Vec<Item> {
+fn tool(part: &Value, cwd: &Path, data_dir: &Path) -> Vec<Item> {
     let name = part["name"].as_str().unwrap_or("tool");
     let state = &part["state"];
     let status = state["status"].as_str();
     let input = input(state);
     let path = input["path"].as_str().map(|path| relative(cwd, path));
+    let result = || json!({ "content": state["content"], "isError": status == Some("error") });
+    let shown = match stampede(name) {
+        Some(questions::TOOL) => return Vec::new(),
+        Some(html::TOOL) if status == Some("completed") => html::item(&input),
+        Some(crate::media::TOOL) if status == Some("completed") => crate::media::item(&result()),
+        Some(delegation::TOOL) if matches!(status, Some("completed" | "error")) => delegation::item(&result(), Some(data_dir)),
+        _ => None,
+    };
+    if let Some(item) = shown { return vec![item]; }
     match name {
         "shell" | "bash" => {
             let exit = state["metadata"]["exit"].as_i64().or(state["metadata"]["exitCode"].as_i64());
@@ -116,7 +136,7 @@ fn tool(part: &Value, cwd: &Path) -> Vec<Item> {
         "webfetch" => (ToolKind::Fetch, text("url").unwrap_or_default()),
         "websearch" => (ToolKind::Web, text("query").unwrap_or_default()),
         "edit" | "write" | "patch" | "apply_patch" => (ToolKind::Other, path.unwrap_or_default()),
-        _ => (ToolKind::Other, if input.is_null() { String::new() } else { input.to_string() }),
+        _ => (if stampede(name).is_some() { ToolKind::Mcp } else { ToolKind::Other }, if input.is_null() { String::new() } else { input.to_string() }),
     };
     vec![Item::Tools { calls: vec![ToolCall::new(kind, name, detail)] }]
 }
@@ -140,6 +160,8 @@ fn todos(part: &Value) -> Option<Vec<Todo>> {
 
 pub(super) struct Transcript {
     pub(super) cwd: PathBuf,
+    data_dir: PathBuf,
+    delegations: Option<delegation::Replay>,
     pub(super) events: UnboundedSender<Event>,
     pub(super) items: Vec<Item>,
     /// The Items each part of each message shows, by message id and the part's place.
@@ -154,9 +176,9 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    pub(super) fn new(cwd: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
+    pub(super) fn new(cwd: &Path, data_dir: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
         Self {
-            cwd: cwd.to_owned(), events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), open: HashMap::new(),
+            cwd: cwd.to_owned(), data_dir: data_dir.to_owned(), delegations: None, events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), open: HashMap::new(),
             settings, capabilities: Capabilities::default(), status: Status::Done, last_input: None,
         }
     }
@@ -189,12 +211,17 @@ impl Transcript {
     }
 
     /// Shows a Session's history, each turn's last reply addressed to the user.
-    pub(super) fn history(&mut self, messages: &[Value]) {
+    pub(super) fn history(&mut self, messages: &[Value], session: &str) {
         for message in messages {
             if message["type"] == "user" { self.conclude(); }
             let Some(id) = message["id"].as_str() else { continue };
-            let parts = parts(message, &self.cwd, &HashSet::new());
-            self.place(id, parts);
+            for (index, mut items) in parts(message, &self.cwd, &self.data_dir, &HashSet::new()) {
+                if let Some(part) = message["content"].get(index) {
+                    if presenting(part) { self.presented(); }
+                    if let Some(item) = self.recover(part, &items, session) { items = vec![item]; }
+                }
+                self.place(id, vec![(index, items)]);
+            }
         }
         self.conclude();
         let todos = messages.iter().rev().flat_map(|message| message["content"].as_array().into_iter().flatten().rev()).find_map(todos);
@@ -206,7 +233,8 @@ impl Transcript {
             let slots = self.slots.entry((message.to_owned(), part)).or_default();
             for (position, item) in items.into_iter().enumerate() {
                 match slots.get(position) {
-                    Some(&index) if self.items[index] == item => {}
+                    // A delegation shows its live Subagent until its result replaces it.
+                    Some(&index) if self.items[index] == item || matches!(self.items[index], Item::Subagent { .. }) && !matches!(item, Item::Subagent { .. }) => {}
                     Some(&index) => {
                         self.items[index] = item.clone();
                         let _ = self.events.send(Event::Item(index, item));
@@ -227,7 +255,7 @@ impl Transcript {
             ERROR => failure(&info["error"]).into_iter().collect(),
             part => {
                 let streaming = self.open.get(message).is_some_and(|open| open.contains(&part));
-                info["content"].get(part).map(|content| part_items(content, &self.cwd, streaming)).unwrap_or_default()
+                info["content"].get(part).map(|content| part_items(content, &self.cwd, &self.data_dir, streaming)).unwrap_or_default()
             }
         };
         self.place(message, vec![(part, items)]);
@@ -242,6 +270,7 @@ impl Transcript {
         let open = self.open.entry(id.to_owned()).or_default();
         let content = message["content"].as_array_mut().unwrap();
         let last = |content: &[Value], kind: &str| content.iter().rposition(|part| part["type"] == kind);
+        let mut started = false;
         let tool = |content: &[Value]| content.iter().position(|part| part["type"] == "tool" && part["id"] == data["id"]);
         let part = match kind {
             "session.text.started" | "session.reasoning.started" => {
@@ -261,6 +290,7 @@ impl Transcript {
             }),
             "session.tool.input.started" => {
                 content.push(json!({ "type": "tool", "id": data["id"], "name": data["name"], "time": { "created": created }, "state": { "status": "streaming", "input": "" } }));
+                started = true;
                 Some(content.len() - 1)
             }
             "session.tool.input.delta" | "session.tool.input.ended" => tool(content).inspect(|&index| {
@@ -274,6 +304,7 @@ impl Transcript {
             "session.tool.called" => {
                 let index = tool(content).unwrap_or_else(|| {
                     content.push(json!({ "type": "tool", "id": data["id"], "name": data["name"], "time": { "created": created } }));
+                    started = true;
                     content.len() - 1
                 });
                 content[index]["time"]["ran"] = created.clone();
@@ -301,7 +332,50 @@ impl Transcript {
         };
         let Some(part) = part else { return };
         if let Some(todos) = self.messages[id]["content"].get(part).and_then(todos) { let _ = self.events.send(Event::Todos(todos)); }
+        if started && self.messages[id]["content"].get(part).is_some_and(presenting) { self.presented(); }
         self.show(id, part);
+    }
+
+    /// Addresses the user the text just before a tool that shows them something.
+    fn presented(&mut self) {
+        for index in (0..self.items.len()).rev() {
+            match &mut self.items[index] {
+                Item::Text { phase, .. } => *phase = Phase::Final,
+                Item::Thinking { .. } => continue,
+                _ => break,
+            }
+            let _ = self.events.send(Event::Item(index, self.items[index].clone()));
+        }
+    }
+
+    /// A delegation's Subagent from its saved report, when Stampede stopped before the call could return it.
+    fn recover(&mut self, part: &Value, items: &[Item], session: &str) -> Option<Item> {
+        let failed = part["name"].as_str().and_then(stampede) == Some(delegation::TOOL) && part["state"]["status"] == "error";
+        if !failed || items.iter().any(|item| matches!(item, Item::Subagent { .. })) { return None; }
+        let replay = self.delegations.get_or_insert_with(|| delegation::Replay::load(&self.data_dir, session));
+        replay.recover(&input(&part["state"]), &self.items)
+    }
+
+    /// Shows a delegation's Subagent in place of its call, or updates the one shown.
+    pub(super) fn delegated(&mut self, item: Item) {
+        let Item::Subagent { id, name, prompt, .. } = &item else { return };
+        let index = self.items.iter().position(|shown| matches!(shown, Item::Subagent { id: other, .. } if other == id)).or_else(|| {
+            self.messages.iter().find_map(|(message, info)| {
+                info["content"].as_array()?.iter().enumerate().find_map(|(part, content)| {
+                    let input = input(&content["state"]);
+                    let calling = content["type"] == "tool" && content["name"].as_str().and_then(stampede) == Some(delegation::TOOL)
+                        && name.as_deref().is_some_and(|name| input["rig"] == name) && prompt.as_deref().is_some_and(|prompt| input["task"] == prompt);
+                    calling.then(|| self.slots.get(&(message.clone(), part))?.first().copied()).flatten()
+                })
+            })
+        });
+        match index {
+            Some(index) => {
+                self.items[index] = item.clone();
+                let _ = self.events.send(Event::Item(index, item));
+            }
+            None => { self.push(item); }
+        }
     }
 
     /// Ends whatever is still streaming.

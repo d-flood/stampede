@@ -1,0 +1,4 @@
+{"mcp": "epic", "input": {"action": "note", "text": "Chose the shorter path."}}
+{"mcp": "epic", "input": {"action": "reviewed"}}
+{"mcp": "epic", "input": {"action": "skip", "text": "The codebase already has it."}}
+{"text": ["done"]}

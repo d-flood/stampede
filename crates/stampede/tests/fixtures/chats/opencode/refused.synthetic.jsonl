@@ -1,0 +1,4 @@
+{"mcp": "render_html", "input": {"title": "Flow", "html": "<svg></svg>"}}
+{"mcp": "list_rigs", "input": {}}
+{"mcp": "epic", "input": {"action": "brief"}}
+{"text": ["done"]}

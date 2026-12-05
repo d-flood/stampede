@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::{broadcast, watch}};
 
 use super::{ChatToolsArgs, Chats, Entry, Item, Notice, Outcome, Phase, RequestKind, Status, ToolKind, Totals};
-use crate::{config::Config, ipc::{self, Listener, OwnedReadHalf}};
+use crate::{config::Config, ipc::{self, Listener}};
 
 pub const LIST: &str = "list_rigs";
 pub const TOOL: &str = "delegate_to_rig";
@@ -181,36 +181,11 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
                         let mut line = String::new();
                         if (&mut reader).take(1024 * 1024).read_line(&mut line).await.is_err() { return; }
                         let result = match serde_json::from_str::<Request>(&line) {
-                            Ok(request) if request.name == LIST => {
-                                let rigs: Vec<_> = config.borrow().rigs.iter().map(|rig| json!({
-                                    "name": rig.name, "agent": rig.agent, "model": rig.model, "effort": rig.effort,
-                                })).collect();
-                                json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rigs).unwrap() }], "isError": false })
+                            Ok(request) => {
+                                let disconnected = async move { let _ = reader.read(&mut [0]).await; };
+                                dispatch(&chats, &terminals, &config, request.chat_id, &request.name, request.arguments, disconnected).await
                             }
-                            Ok(request) if request.name == super::questions::TOOL => {
-                                super::questions::ask(&chats, request.chat_id, request.arguments, &mut reader).await
-                            }
-                            Ok(request) if matches!(request.name.as_str(), super::terminal_tools::STAGE | super::terminal_tools::READ) => {
-                                let scrollback = config.borrow().scrollback;
-                                super::terminal_tools::call(&chats, &terminals, request.chat_id, &request.name, request.arguments, scrollback).await
-                            }
-                            Ok(request) if request.name == TOOL => match serde_json::from_value::<Task>(request.arguments) {
-                                Ok(task) if !task.rig.trim().is_empty() && !task.task.trim().is_empty() && task.task.len() <= 65536 => {
-                                    let rig = config.borrow().rigs.iter().find(|rig| rig.name == task.rig).cloned();
-                                    match (request.chat_id, rig) {
-                                        (Some(parent), Some(rig)) => {
-                                            match chats.delegate(&parent, &rig, task.task, &mut reader).await {
-                                                Ok(report) => report.reply(&chats.data_dir, &parent).unwrap_or_else(|cause| error(format!("Could not save delegation report: {cause}"))),
-                                                Err(cause) => error(cause),
-                                            }
-                                        }
-                                        (None, _) => error("Delegation requires a calling Stampede chat."),
-                                        (_, None) => error("That rig is no longer configured. Use list_rigs to choose a rig."),
-                                    }
-                                }
-                                _ => error("Provide only a rig name and a nonempty task up to 64 KiB."),
-                            },
-                            _ => error("Unknown delegation request."),
+                            Err(_) => error("Unknown delegation request."),
                         };
                         let _ = writer.write_all(format!("{result}\n").as_bytes()).await;
                     });
@@ -221,8 +196,43 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
     });
 }
 
+/// Answers a call to a tool that needs the running server, stopping a long call once `disconnected` finishes.
+pub async fn dispatch(
+    chats: &Arc<Chats>, terminals: &Arc<crate::terminals::Terminals>, config: &watch::Receiver<Arc<Config>>,
+    chat_id: Option<String>, name: &str, arguments: Value, disconnected: impl Future<Output = ()>,
+) -> Value {
+    match name {
+        LIST => {
+            let rigs: Vec<_> = config.borrow().rigs.iter().map(|rig| json!({
+                "name": rig.name, "agent": rig.agent, "model": rig.model, "effort": rig.effort,
+            })).collect();
+            json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rigs).unwrap() }], "isError": false })
+        }
+        super::questions::TOOL => super::questions::ask(chats, chat_id, arguments, disconnected).await,
+        super::terminal_tools::STAGE | super::terminal_tools::READ => {
+            let scrollback = config.borrow().scrollback;
+            super::terminal_tools::call(chats, terminals, chat_id, name, arguments, scrollback).await
+        }
+        TOOL => match serde_json::from_value::<Task>(arguments) {
+            Ok(task) if !task.rig.trim().is_empty() && !task.task.trim().is_empty() && task.task.len() <= 65536 => {
+                let rig = config.borrow().rigs.iter().find(|rig| rig.name == task.rig).cloned();
+                match (chat_id, rig) {
+                    (Some(parent), Some(rig)) => match chats.delegate(&parent, &rig, task.task, disconnected).await {
+                        Ok(report) => report.reply(&chats.data_dir, &parent).unwrap_or_else(|cause| error(format!("Could not save delegation report: {cause}"))),
+                        Err(cause) => error(cause),
+                    },
+                    (None, _) => error("Delegation requires a calling Stampede chat."),
+                    (_, None) => error("That rig is no longer configured. Use list_rigs to choose a rig."),
+                }
+            }
+            _ => error("Provide only a rig name and a nonempty task up to 64 KiB."),
+        },
+        _ => error("Unknown delegation request."),
+    }
+}
+
 impl Chats {
-    async fn delegate(self: &Arc<Self>, parent_id: &str, rig: &crate::config::Rig, task: String, reader: &mut BufReader<OwnedReadHalf>) -> io::Result<Report> {
+    async fn delegate(self: &Arc<Self>, parent_id: &str, rig: &crate::config::Rig, task: String, disconnected: impl Future<Output = ()>) -> io::Result<Report> {
         let parent = self.get(parent_id).ok_or_else(|| io::Error::other("The calling chat is no longer open."))?;
         let source = parent.chat.lock().unwrap().clone();
         if source.parent.is_some() {
@@ -234,7 +244,7 @@ impl Chats {
         let mut report = Report { id: child.id.clone(), parent_session: source.agent_session.clone(), rig: child.rig.clone(), agent: Some(rig.agent), task, model: child.settings.chosen.model.clone(),
             started_at: super::now(), outcome: None, report: None, totals: Totals { duration_ms: 0, tools: 0, tokens: None } };
         self.send(&child.id, &report.task, false, &[]);
-        let mut disconnected = [0];
+        tokio::pin!(disconnected);
         loop {
             let (status, activity, items, finished) = {
                 let transcript = entry.transcript.lock().unwrap();
@@ -282,7 +292,7 @@ impl Chats {
                         }
                     }
                 } => stopped,
-                _ = reader.read(&mut disconnected) => true,
+                () = &mut disconnected => true,
             };
             if stopped {
                 report.outcome = Some(Outcome::Stopped);
