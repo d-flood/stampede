@@ -1,5 +1,6 @@
 pub(crate) mod mcp;
 mod pool;
+mod requests;
 mod transcript;
 
 use std::{
@@ -16,11 +17,11 @@ use serde_json::{Value, json};
 use tokio::{
     process::Command,
     sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot, watch},
-    time::{Instant, sleep, timeout, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
 
-use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Status, Tokens, html, questions};
+use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Outcome, Request, RequestKind, Status, Tokens, html, questions};
 use crate::config::{Agent, AgentSettings};
 use transcript::Transcript;
 
@@ -301,6 +302,7 @@ enum Action {
     Send(String, Vec<Image>),
     Retry,
     Interrupt,
+    Answer(String, Answer),
     Run(Builtin),
     Delegated(Item),
     Shell,
@@ -322,7 +324,7 @@ impl Driver for Opencode {
     fn send(&self, text: &str, images: &[Image]) { let _ = self.requests.send(Action::Send(text.to_owned(), images.to_vec())); }
     fn retry(&self) { let _ = self.requests.send(Action::Retry); }
     fn interrupt(&self) { let _ = self.requests.send(Action::Interrupt); }
-    fn answer(&self, _request_id: &str, _answer: Answer) {}
+    fn answer(&self, request_id: &str, answer: Answer) { let _ = self.requests.send(Action::Answer(request_id.to_owned(), answer)); }
     fn run(&self, builtin: Builtin) { let _ = self.requests.send(Action::Run(builtin)); }
     fn close(&self) { let _ = self.requests.send(Action::Close); }
     fn delegated(&self, item: Item) { let _ = self.requests.send(Action::Delegated(item)); }
@@ -378,15 +380,18 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
     Ok(Established { connection: Connection { lease, subscription, catalog: changes }, catalog, session: info, default })
 }
 
+
 /// Opens the Chat's conversation: a Run's or a past one before returning, and a fresh one in the background.
 pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Opencode, UnboundedReceiver<Event>)> {
     let (events, received) = mpsc::unbounded_channel();
     let (requests, actions) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(&chat.cwd, data_dir, events, chat.settings.clone());
     transcript.capabilities.modes = Agent::Opencode.modes().iter().map(|mode| Choice::mode(mode)).collect();
+    transcript.capabilities.compacts = true;
     let mut live = Live {
         data_dir: data_dir.to_owned(), env: env.clone(), tools: Tools::new(data_dir, chat), session: chat.agent_session.clone(), connection: None, catalog: Catalog::default(),
-        working: false, inbox: HashSet::new(), interrupting: false, transcript,
+        working: false, inbox: HashSet::new(), interrupting: false, asked: HashMap::new(), parents: HashMap::new(), owed: HashSet::new(), overdue: None,
+        seen: HashMap::new(), filled: None, totals: None, compacting: false, transcript,
     };
     if chat.agent_session.is_none() && chat.duty.is_none() {
         // A restored Chat that was still starting lost its early prompts.
@@ -404,21 +409,37 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
         Err(error) => live.transcript.error(error.to_string()),
     }
     let unfinished = chat.status != Status::Done;
-    // The detached daemon may still be running the turn this restart lost track of.
-    if unfinished && let Some(connection) = &live.connection {
-        let _ = connection.lease.daemon.call(Method::POST, &format!("/api/session/{}/interrupt", live.session.as_deref().unwrap_or_default()), &[], None).await;
-    }
     live.transcript.capabilities.ready = true;
-    live.transcript.stop_commands();
-    live.transcript.finish();
-    if unfinished {
-        live.transcript.push(Item::interrupted());
-        let _ = live.transcript.events.send(Event::Recoverable);
+    // A daemon an earlier Stampede started carries on with the turns it was running.
+    if !(unfinished && live.reconnect().await) {
+        live.transcript.stop_commands();
+        live.transcript.finish();
+        if unfinished && !live.reattached() {
+            live.transcript.push(Item::interrupted());
+            let _ = live.transcript.events.send(Event::Recoverable);
+        }
     }
     live.transcript.report_settings();
     tokio::spawn(live.drive(actions, Vec::new()));
     Ok((Opencode { requests }, received))
 }
+
+/// A request OpenCode waits on the user for, with the Session that made it.
+enum Asked {
+    Permission(String),
+    Form(String, Value),
+}
+
+impl Asked {
+    fn session(&self) -> &str {
+        match self {
+            Self::Permission(session) | Self::Form(session, _) => session,
+        }
+    }
+}
+
+/// How long a Session a finished Subagent should wake may take to start before Stampede checks it's still due to.
+const WAKE: Duration = Duration::from_secs(3);
 
 struct Live {
     data_dir: PathBuf,
@@ -432,6 +453,21 @@ struct Live {
     /// The prompts sent that OpenCode has yet to deliver to the Session, which keep its turn going.
     inbox: HashSet<String>,
     interrupting: bool,
+    /// The permission prompts and forms awaiting the user, by request id.
+    asked: HashMap<String, Asked>,
+    /// The Session that started each Subagent Session.
+    parents: HashMap<String, String>,
+    /// The Sessions that finished Subagents have yet to wake with their results.
+    owed: HashSet<String>,
+    /// When to stop waiting for those wakes.
+    overdue: Option<Instant>,
+    /// The number of the last durable event applied for each Session.
+    seen: HashMap<String, u64>,
+    /// How much of its context window the Session fills.
+    filled: Option<u64>,
+    /// The Session's token counts so far.
+    totals: Option<Tokens>,
+    compacting: bool,
     transcript: Transcript,
 }
 
@@ -447,6 +483,15 @@ async fn incoming(connection: &mut Option<Connection>) -> Incoming {
         event = connection.subscription.events.recv() => event.map_or(Incoming::Lost, Incoming::Event),
         Ok(()) = connection.catalog.changed() => Incoming::Catalog,
     }
+}
+
+/// A Session's token counts so far, from OpenCode's.
+fn totals(tokens: &Value) -> Option<Tokens> {
+    let count = |value: &Value| value.as_u64().unwrap_or_default();
+    tokens.is_object().then(|| Tokens {
+        input: count(&tokens["input"]) + count(&tokens["cache"]["read"]) + count(&tokens["cache"]["write"]),
+        output: count(&tokens["output"]) + count(&tokens["reasoning"]),
+    })
 }
 
 impl Live {
@@ -523,25 +568,30 @@ impl Live {
             if let Err(error) = result { self.fail(error.to_string()); }
         }
         loop {
+            let overdue = self.overdue;
             tokio::select! {
                 action = actions.recv() => match action {
                     Some(Action::Close) | None => break,
                     Some(action) => if let Err(error) = self.act(action).await { self.fail(error.to_string()) },
                 },
                 incoming = incoming(&mut self.connection) => match incoming {
+                    Incoming::Event(event) if event["type"] == "server.connected" => self.resync().await,
                     Incoming::Event(event) => self.handle(&event).await,
                     Incoming::Catalog => self.refresh().await,
                     Incoming::Lost => {
                         self.connection = None;
                         (self.working, self.inbox) = (false, HashSet::new());
-                        self.transcript.stop_commands();
+                        self.abandon();
                         self.fail("OpenCode stopped unexpectedly.".to_owned());
                     }
                 },
+                () = sleep_until(overdue.unwrap_or_else(Instant::now)), if overdue.is_some() => self.overdue().await,
             }
         }
         if self.transcript.status != Status::Done && let Some(connection) = &self.connection {
-            let _ = timeout(CLOSING, connection.lease.daemon.call(Method::POST, &self.path("/interrupt"), &[], None)).await;
+            for session in self.transcript.running().into_iter().chain(self.session.clone()) {
+                let _ = timeout(CLOSING, connection.lease.daemon.call(Method::POST, &format!("/api/session/{session}/interrupt"), &[], None)).await;
+            }
         }
         self.transcript.stop_commands();
         self.transcript.finish();
@@ -554,6 +604,12 @@ impl Live {
     async fn call(&self, method: Method, rest: &str, body: Option<Value>) -> io::Result<Value> {
         let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
         connection.lease.daemon.call(method, &self.path(rest), &[], body).await
+    }
+
+    /// Calls OpenCode about `session`, the Chat's own or one of its Subagents'.
+    async fn on(&self, session: &str, method: Method, rest: &str, body: Option<Value>) -> io::Result<Value> {
+        let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
+        connection.lease.daemon.call(method, &format!("/api/session/{session}{rest}"), &[], body).await
     }
 
     async fn connect(&mut self) -> io::Result<()> {
@@ -601,8 +657,8 @@ impl Live {
         }
     }
 
-    /// Loads the Session's messages, title and token counts.
-    async fn history(&mut self) -> io::Result<()> {
+    /// A Session's messages, oldest first.
+    async fn messages(&self, session: &str) -> io::Result<Vec<Value>> {
         let mut messages = Vec::new();
         let mut cursors = HashSet::new();
         let limit = PAGE.to_string();
@@ -610,7 +666,7 @@ impl Live {
         loop {
             let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
             let pairs: Vec<(&str, &str)> = query.iter().map(|(key, value)| (key.as_str(), value.as_str())).chain([("limit", limit.as_str())]).collect();
-            let mut page = connection.lease.daemon.call(Method::GET, &self.path("/message"), &pairs, None).await?;
+            let mut page = connection.lease.daemon.call(Method::GET, &format!("/api/session/{session}/message"), &pairs, None).await?;
             let listed = page["data"].as_array_mut().map(std::mem::take).unwrap_or_default();
             let full = listed.len() >= PAGE;
             messages.extend(listed);
@@ -619,30 +675,163 @@ impl Live {
                 _ => break,
             }
         }
-        self.transcript.history(&messages, self.session.as_deref().unwrap_or_default());
-        if let Some(tokens) = messages.iter().rev().find(|message| message["type"] == "assistant" && message["tokens"].is_object()).map(|message| message["tokens"].clone()) {
-            self.context(&tokens);
-        }
+        Ok(messages)
+    }
+
+    /// Loads the Session's messages, title and token counts, and its Subagents'.
+    async fn history(&mut self) -> io::Result<()> {
+        let session = self.session.clone().unwrap_or_default();
+        let messages = self.messages(&session).await?;
+        self.transcript.history(&messages, &session);
+        self.compacting = messages.last().is_some_and(|message| message["type"] == "compaction" && message["status"] == "running");
+        self.filled = transcript::filled(&messages);
         let info = self.call(Method::GET, "", None).await?;
-        self.usage(&info["data"]["tokens"]);
+        self.totals = totals(&info["data"]["tokens"]);
+        self.meters();
+        let active = self.active().await.unwrap_or_default();
+        self.discover(&active).await;
         Ok(())
     }
 
-    fn context(&self, tokens: &Value) {
-        let Some(window) = self.catalog.find(self.transcript.settings.chosen.model.as_deref()).map(|model| model.context).filter(|window| *window > 0) else { return };
-        let count = |value: &Value| value.as_u64().unwrap_or_default();
-        let used = count(&tokens["input"]) + count(&tokens["output"]) + count(&tokens["cache"]["read"]) + count(&tokens["cache"]["write"]);
-        let _ = self.transcript.events.send(Event::Meters(Some(Context { used, window, cache: None }), None));
+    fn meters(&self) {
+        let window = self.catalog.find(self.transcript.settings.chosen.model.as_deref()).map(|model| model.context).filter(|window| *window > 0);
+        let context = self.filled.zip(window).map(|(used, window)| Context { used, window, cache: None });
+        if context.is_some() || self.totals.is_some() { let _ = self.transcript.events.send(Event::Meters(context, self.totals)); }
     }
 
-    fn usage(&self, tokens: &Value) {
-        if !tokens.is_object() { return; }
-        let count = |value: &Value| value.as_u64().unwrap_or_default();
-        let tokens = Tokens {
-            input: count(&tokens["input"]) + count(&tokens["cache"]["read"]) + count(&tokens["cache"]["write"]),
-            output: count(&tokens["output"]) + count(&tokens["reasoning"]),
-        };
-        let _ = self.transcript.events.send(Event::Meters(None, Some(tokens)));
+    /// The Sessions OpenCode is running now.
+    async fn active(&self) -> io::Result<HashSet<String>> {
+        let connection = self.connection.as_ref().ok_or_else(|| io::Error::other("OpenCode isn't connected"))?;
+        let active = connection.lease.daemon.call(Method::GET, "/api/session/active", &[], None).await?;
+        Ok(active["data"].as_object().map(|sessions| sessions.keys().cloned().collect()).unwrap_or_default())
+    }
+
+    /// The Chat's Session and every Subagent Session under it.
+    fn family(&self) -> Vec<String> {
+        self.session.iter().chain(self.parents.keys()).cloned().collect()
+    }
+
+    /// The transcript that shows `session`: the Chat's own, or a Subagent's.
+    fn holder(&mut self, session: &str) -> Option<&mut Transcript> {
+        if self.session.as_deref() == Some(session) { Some(&mut self.transcript) } else { self.transcript.find(session) }
+    }
+
+    /// Tracks a Subagent Session `parent` started, giving false if it's tracked already or `parent` isn't.
+    fn adopt(&mut self, child: &str, parent: &str, info: &Value) -> bool {
+        if !self.holder(parent).is_some_and(|holder| holder.adopt(child, info)) { return false; }
+        self.parents.insert(child.to_owned(), parent.to_owned());
+        if let Some(connection) = &self.connection { connection.lease.daemon.adopt(child, parent); }
+        true
+    }
+
+    /// Finds the Subagent Sessions under the Chat's, with their messages, that it doesn't track yet.
+    async fn discover(&mut self, active: &HashSet<String>) {
+        let mut parents = self.session.clone().into_iter().collect::<Vec<_>>();
+        while let Some(parent) = parents.pop() {
+            let Some(connection) = &self.connection else { return };
+            let query = [("parentID", parent.as_str()), ("limit", "200")];
+            let Ok(listed) = connection.lease.daemon.call(Method::GET, "/api/session", &query, None).await else { continue };
+            for info in listed["data"].as_array().into_iter().flatten() {
+                let Some(child) = info["id"].as_str() else { continue };
+                // A fork names the Session it came from as its parent too.
+                if info["parentID"] != parent.as_str() || !info["fork"].is_null() { continue; }
+                if self.adopt(child, &parent, info) {
+                    let messages = self.messages(child).await.unwrap_or_default();
+                    if let Some(transcript) = self.transcript.find(child) {
+                        transcript.history(&messages, child);
+                        if active.contains(child) { transcript.status(Status::Working); } else { transcript.finish(); }
+                    }
+                    self.transcript.refresh();
+                    if !active.contains(child) {
+                        let outcome = match info["outcome"].as_str() {
+                            Some("failed") => Some(Outcome::Failed),
+                            Some("interrupted") => Some(Outcome::Stopped),
+                            Some(_) => Some(Outcome::Completed),
+                            None => None,
+                        };
+                        if let Some(holder) = self.holder(&parent) { holder.ended(child, info["time"]["updated"].as_u64(), outcome); }
+                    }
+                }
+                parents.push(child.to_owned());
+            }
+        }
+        self.transcript.refresh();
+    }
+
+    /// Matches whether each Session is running to what OpenCode reports.
+    fn reconcile(&mut self, active: &HashSet<String>) {
+        self.working = self.session.as_ref().is_some_and(|session| active.contains(session));
+        for child in self.parents.keys().cloned().collect::<Vec<_>>() {
+            let Some(transcript) = self.transcript.find(&child) else { continue };
+            if active.contains(&child) {
+                if transcript.status == Status::Done { transcript.status(Status::Working); }
+            } else if transcript.status != Status::Done {
+                transcript.stop_commands();
+                transcript.finish();
+            }
+        }
+        self.transcript.refresh();
+    }
+
+    /// Shows the permission prompts and forms still awaiting the user, and resolves those that no longer are.
+    async fn pending(&mut self) {
+        let mut current = HashSet::new();
+        let mut answered = HashSet::new();
+        for session in self.family() {
+            let (Ok(permissions), Ok(forms)) = (self.on(&session, Method::GET, "/permission", None).await, self.on(&session, Method::GET, "/form", None).await) else { continue };
+            answered.insert(session);
+            for request in permissions["data"].as_array().into_iter().flatten() {
+                current.extend(request["id"].as_str().map(str::to_owned));
+                self.permission(request);
+            }
+            for form in forms["data"].as_array().into_iter().flatten() {
+                current.extend(form["id"].as_str().map(str::to_owned));
+                self.form(form);
+            }
+        }
+        let gone: Vec<String> = self.asked.iter().filter(|(id, asked)| answered.contains(asked.session()) && !current.contains(*id)).map(|(id, _)| id.clone()).collect();
+        for id in gone { self.resolved(&id); }
+    }
+
+    fn reattached(&self) -> bool {
+        self.connection.as_ref().is_some_and(|connection| connection.lease.daemon.reattached)
+    }
+
+    /// Picks a restored Chat's turn back up from the daemon still running it, giving false if none is running.
+    async fn reconnect(&mut self) -> bool {
+        if !self.reattached() { return false; }
+        self.register();
+        let Ok(active) = self.active().await else { return false };
+        self.reconcile(&active);
+        self.pending().await;
+        let busy = self.busy();
+        if busy { self.transcript.status(Status::Working); }
+        busy
+    }
+
+    /// Repairs what the Chat missed while the daemon's event stream was down.
+    async fn resync(&mut self) {
+        let sessions: Vec<(String, u64)> = self.family().into_iter().filter_map(|session| Some((session.clone(), *self.seen.get(&session)?))).collect();
+        for (session, after) in sessions {
+            let Some(connection) = &self.connection else { return };
+            let Ok(events) = connection.lease.daemon.log(&session, after).await else { continue };
+            for event in events { self.handle(&event).await; }
+        }
+        if let Ok(active) = self.active().await {
+            self.discover(&active).await;
+            self.reconcile(&active);
+        }
+        self.pending().await;
+        self.settle(false);
+    }
+
+    /// Gives the Project's Location Stampede's MCP server in the background, since Stampede may not serve yet.
+    fn register(&self) {
+        let Some(connection) = &self.connection else { return };
+        let (daemon, cwd) = (Arc::clone(&connection.lease.daemon), self.transcript.cwd.clone());
+        tokio::spawn(async move {
+            if let Err(error) = mcp::register(&daemon, &cwd).await { eprintln!("cannot give OpenCode Stampede's tools: {error}"); }
+        });
     }
 
     async fn act(&mut self, action: Action) -> io::Result<()> {
@@ -661,6 +850,7 @@ impl Live {
                 None => Ok(()),
             },
             Action::Interrupt => self.interrupt().await,
+            Action::Answer(id, answer) => self.reply(id, answer).await,
             Action::Run(builtin) => self.run(builtin).await,
             Action::Delegated(item) => { self.transcript.delegated(item); Ok(()) }
             Action::Shell => Err(io::Error::other("OpenCode Chats can't run `!` commands yet.")),
@@ -708,6 +898,8 @@ impl Live {
     async fn interrupt(&mut self) -> io::Result<()> {
         if self.transcript.status == Status::Done { return Ok(()); }
         self.inbox.clear();
+        self.owed.clear();
+        for child in self.transcript.running() { let _ = self.on(&child, Method::POST, "/interrupt", None).await; }
         let interrupted = match self.connection {
             Some(_) => self.call(Method::POST, "/interrupt", None).await?["interrupted"] == true,
             None => false,
@@ -721,22 +913,126 @@ impl Live {
         Ok(())
     }
 
+    /// Answers a permission prompt or form for the Session that asked.
+    async fn reply(&mut self, id: String, answer: Answer) -> io::Result<()> {
+        let Some(asked) = self.asked.remove(&id) else { return Ok(()) };
+        let session = asked.session().to_owned();
+        self.unwait(&session);
+        match asked {
+            Asked::Permission(_) => {
+                let mut body = json!({ "decision": if answer == Answer::Allow { "once" } else { "reject" } });
+                if let Answer::Deny { instead: Some(message) } = answer { body["message"] = json!(message); }
+                self.on(&session, Method::POST, &format!("/permission/{id}/reply"), Some(body)).await.map(drop)
+            }
+            Asked::Form(_, form) => {
+                let Answer::Answers(answers) = answer else {
+                    return self.on(&session, Method::DELETE, &format!("/form/{id}"), None).await.map(drop);
+                };
+                let reply = json!({ "answer": requests::answer(&form, &answers) });
+                match self.on(&session, Method::POST, &format!("/form/{id}/reply"), Some(reply)).await {
+                    Ok(_) => Ok(()),
+                    Err(error) => {
+                        // Asks again, so the user can correct the answer OpenCode refused.
+                        if let Some(kind) = requests::form(&form) { self.ask(kind, Asked::Form(session, form)); }
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+
+    fn permission(&mut self, request: &Value) {
+        let Some(session) = request["sessionID"].as_str() else { return };
+        if request["id"].as_str().is_none_or(|id| self.asked.contains_key(id)) { return; }
+        if let Some(kind) = requests::permission(request, &self.transcript.cwd) { self.ask(kind, Asked::Permission(session.to_owned())); }
+    }
+
+    fn form(&mut self, form: &Value) {
+        let Some(session) = form["sessionID"].as_str() else { return };
+        if form["id"].as_str().is_none_or(|id| self.asked.contains_key(id)) { return; }
+        if let Some(kind) = requests::form(form) { self.ask(kind, Asked::Form(session.to_owned(), form.clone())); }
+    }
+
+    fn ask(&mut self, kind: RequestKind, asked: Asked) {
+        let session = asked.session().to_owned();
+        let subagent = (self.session.as_deref() != Some(session.as_str())).then_some(session);
+        if let Some(child) = &subagent && let Some(transcript) = self.transcript.find(child) {
+            transcript.status(Status::Waiting);
+            self.transcript.refresh();
+        }
+        self.asked.insert(kind.id().to_owned(), asked);
+        let _ = self.transcript.events.send(Event::Request(Request { kind, subagent }));
+    }
+
+    fn resolved(&mut self, id: &str) {
+        let Some(asked) = self.asked.remove(id) else { return };
+        let _ = self.transcript.events.send(Event::Resolved(id.to_owned()));
+        self.unwait(asked.session());
+    }
+
+    /// Shows a Subagent working again once nothing it asked awaits the user.
+    fn unwait(&mut self, session: &str) {
+        if self.asked.values().any(|other| other.session() == session) { return; }
+        if let Some(transcript) = self.transcript.find(session) && transcript.status == Status::Waiting {
+            transcript.status(Status::Working);
+            self.transcript.refresh();
+        }
+    }
+
+    /// Whether the Chat's Session, or any Subagent under it, is still running or waiting on the user.
+    fn busy(&self) -> bool {
+        self.working || !self.inbox.is_empty() || !self.asked.is_empty() || self.transcript.busy()
+    }
+
     fn fail(&mut self, text: String) {
         self.transcript.error(text);
-        if !self.working && self.inbox.is_empty() && self.transcript.status != Status::Done { self.end_turn(false); }
+        if !self.busy() && self.transcript.status != Status::Done { self.end_turn(false); }
+    }
+
+    /// Stops tracking what the daemon was running, once it's gone.
+    fn abandon(&mut self) {
+        for child in self.transcript.running() {
+            if let Some(transcript) = self.transcript.find(&child) {
+                transcript.stop_commands();
+                transcript.finish();
+            }
+        }
+        self.transcript.refresh();
+        for id in self.asked.keys().cloned().collect::<Vec<_>>() { self.resolved(&id); }
+        self.owed.clear();
     }
 
     fn end_turn(&mut self, interrupted: bool) {
-        self.interrupting = false;
+        let interrupted = interrupted || std::mem::take(&mut self.interrupting);
+        self.owed.clear();
+        self.overdue = None;
+        for (id, _) in self.asked.drain() { let _ = self.transcript.events.send(Event::Resolved(id)); }
         self.transcript.stop_commands();
         self.transcript.finish();
         if interrupted { self.transcript.push(Item::interrupted()); }
     }
 
-    /// Ends the turn once OpenCode has stopped and holds none of its prompts.
+    /// Ends the turn once OpenCode has stopped the Session and every Subagent under it, and holds none of its prompts.
     fn settle(&mut self, interrupted: bool) {
-        if self.working || !self.inbox.is_empty() || self.transcript.status == Status::Done { return; }
+        if self.transcript.status == Status::Done || self.busy() { return; }
+        if !self.owed.is_empty() {
+            self.overdue.get_or_insert_with(|| Instant::now() + WAKE);
+            return;
+        }
         self.end_turn(interrupted);
+    }
+
+    /// Settles the turn if no Session a Subagent was due to wake has started running.
+    async fn overdue(&mut self) {
+        self.overdue = None;
+        let family = self.family();
+        match self.active().await {
+            Ok(active) if family.iter().any(|session| active.contains(session)) => self.overdue = Some(Instant::now() + WAKE),
+            _ => {
+                self.owed.clear();
+                self.settle(false);
+            }
+        }
     }
 
     /// Updates the Chat's settings for `builtin`, before OpenCode applies them.
@@ -759,6 +1055,7 @@ impl Live {
     }
 
     async fn run(&mut self, builtin: Builtin) -> io::Result<()> {
+        if matches!(builtin, Builtin::Compact) { return self.compact().await; }
         self.choose(&builtin)?;
         self.transcript.report_settings();
         if self.connection.is_none() { return Ok(()); }
@@ -774,13 +1071,51 @@ impl Live {
         Ok(())
     }
 
+    /// Asks OpenCode to compact the Session, which it runs as a turn of its own.
+    async fn compact(&mut self) -> io::Result<()> {
+        self.connect().await?;
+        if self.transcript.status != Status::Working { self.transcript.status(Status::Working); }
+        let enqueued = self.call(Method::POST, "/compact", Some(json!({}))).await?;
+        if let Some(id) = enqueued["data"]["id"].as_str() { self.inbox.insert(id.to_owned()); }
+        Ok(())
+    }
+
+    /// How much of its context window the Session fills right after compacting, by the messages that remain.
+    async fn compacted(&self) -> Option<u64> {
+        let context = self.call(Method::GET, "/context", None).await.ok()?;
+        transcript::filled(context["data"].as_array()?)
+    }
+
     async fn handle(&mut self, event: &Value) {
         let data = &event["data"];
+        let Some(session) = data["sessionID"].as_str().or(data["form"]["sessionID"].as_str()).map(str::to_owned) else { return };
+        // Live events and those replayed from the log share their numbers, so neither applies twice.
+        if let Some(seq) = event["durable"]["seq"].as_u64() {
+            if self.seen.get(&session).is_some_and(|seen| seq <= *seen) { return; }
+            self.seen.insert(session.clone(), seq);
+        }
+        match event["type"].as_str().unwrap_or_default() {
+            "permission.asked" => self.permission(data),
+            "permission.replied" => if let Some(id) = data["requestID"].as_str() { self.resolved(id) },
+            "form.created" => self.form(&data["form"]),
+            "form.replied" | "form.cancelled" => if let Some(id) = data["id"].as_str() { self.resolved(id) },
+            _ if self.session.as_deref() == Some(session.as_str()) => self.main(event).await,
+            _ => self.child(&session, event).await,
+        }
+    }
+
+    /// Applies an event of the Chat's own Session.
+    async fn main(&mut self, event: &Value) {
+        let data = &event["data"];
+        let session = self.session.clone().unwrap_or_default();
         match event["type"].as_str().unwrap_or_default() {
             "session.execution.started" => {
                 self.working = true;
+                self.owed.remove(&session);
                 if self.transcript.status == Status::Done { self.transcript.status(Status::Working); }
             }
+            // A finished Subagent's result wakes the Session that started it.
+            "session.synthetic" => { self.owed.remove(&session); }
             "session.execution.succeeded" | "session.idle" => {
                 self.working = false;
                 self.settle(false);
@@ -805,20 +1140,92 @@ impl Live {
             "session.renamed" => if let Some(title) = data["title"].as_str().filter(|title| !title.is_empty()) {
                 let _ = self.transcript.events.send(Event::Title(title.to_owned()));
             },
-            "session.usage.updated" => self.usage(&data["tokens"]),
-            "session.step.ended" => self.context(&data["tokens"]),
-            "permission.asked" => {
-                let id = data["id"].as_str().unwrap_or_default();
-                let _ = self.call(Method::POST, &format!("/permission/{id}/reply"), Some(json!({ "decision": "reject" }))).await;
-                let action = data["action"].as_str().unwrap_or("act");
-                self.transcript.error(format!("OpenCode asked permission to {action}; Stampede declined because it can't show OpenCode's permission prompts yet."));
+            "session.usage.updated" => {
+                self.totals = totals(&data["tokens"]);
+                self.meters();
             }
-            "form.created" => {
-                let id = data["form"]["id"].as_str().unwrap_or_default();
-                let _ = self.call(Method::DELETE, &format!("/form/{id}"), None).await;
-                self.transcript.error("OpenCode asked a question Stampede can't show yet, so Stampede dismissed it.".to_owned());
+            "session.step.ended" => {
+                self.filled = Some(transcript::used(&data["tokens"]));
+                self.meters();
+            }
+            "session.compaction.started" => {
+                self.compacting = true;
+                let _ = self.transcript.events.send(Event::Activity(Some("Compacting conversation…".to_owned())));
+            }
+            "session.compaction.ended" => {
+                if std::mem::take(&mut self.compacting) { self.transcript.push(Item::compacted()); }
+                let _ = self.transcript.events.send(Event::Activity(None));
+                // What remains of the conversation is its summary, until the next step reports the context it sends.
+                self.filled = match data["tokens"]["output"].as_u64().filter(|tokens| *tokens > 0) {
+                    Some(summary) => Some(summary),
+                    None => self.compacted().await.or(self.filled),
+                };
+                self.meters();
+            }
+            "session.compaction.failed" => {
+                self.compacting = false;
+                let _ = self.transcript.events.send(Event::Activity(None));
+                if let Some(message) = data["error"]["message"].as_str() { self.transcript.error(message.to_owned()); }
             }
             _ => self.transcript.event(event),
         }
+    }
+
+    /// Applies an event of a Subagent Session under the Chat's.
+    async fn child(&mut self, session: &str, event: &Value) {
+        let data = &event["data"];
+        let kind = event["type"].as_str().unwrap_or_default();
+        if kind == "session.created" { return self.created(data).await; }
+        if matches!(kind, "session.execution.started" | "session.synthetic") { self.owed.remove(session); }
+        let Some(parent) = self.parents.get(session).cloned() else { return };
+        let parent_running = if self.session.as_deref() == Some(parent.as_str()) { self.working } else { self.transcript.find(&parent).is_some_and(|parent| parent.status != Status::Done) };
+        let Some(transcript) = self.transcript.find(session) else { return };
+        let outcome = match kind {
+            "session.execution.started" => {
+                if transcript.status == Status::Done { transcript.status(Status::Working); }
+                None
+            }
+            "session.execution.succeeded" | "session.idle" => Some(Outcome::Completed),
+            "session.execution.failed" => {
+                if let Some(message) = data["error"]["message"].as_str() { transcript.error(message.to_owned()); }
+                Some(Outcome::Failed)
+            }
+            "session.execution.interrupted" if data["reason"] != "superseded" => {
+                transcript.stop_commands();
+                Some(Outcome::Stopped)
+            }
+            "session.usage.updated" => {
+                let _ = transcript.events.send(Event::Meters(None, totals(&data["tokens"])));
+                None
+            }
+            _ => {
+                transcript.event(event);
+                None
+            }
+        };
+        if let Some(outcome) = outcome && transcript.status != Status::Done {
+            transcript.finish();
+            self.transcript.refresh();
+            if let Some(holder) = self.holder(&parent) { holder.ended(session, event["created"].as_u64(), Some(outcome)); }
+            // OpenCode wakes the Session that started a Subagent with its result.
+            if !parent_running && self.transcript.status != Status::Done { self.owed.insert(parent); }
+        }
+        self.transcript.refresh();
+        self.settle(false);
+    }
+
+    /// Tracks a Session OpenCode started under one the Chat tracks, if it's a Subagent rather than a fork.
+    async fn created(&mut self, data: &Value) {
+        let (Some(child), Some(parent)) = (data["sessionID"].as_str(), data["parentID"].as_str()) else { return };
+        if self.session.as_deref() != Some(parent) && !self.parents.contains_key(parent) { return; }
+        let info = self.on(child, Method::GET, "", None).await.map_or_else(|_| data.clone(), |mut info| info["data"].take());
+        if !info["fork"].is_null() {
+            if let Some(connection) = &self.connection { connection.lease.daemon.forget(child); }
+            return;
+        }
+        if self.adopt(child, parent, &info) && let Some(transcript) = self.transcript.find(child) {
+            transcript.status(Status::Working);
+        }
+        self.transcript.refresh();
     }
 }

@@ -1,11 +1,11 @@
 //! Stampede's own detached `opencode serve` daemons, one per Rig environment, shared by every Chat and request on it.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}},
+    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst}},
     time::Duration,
 };
 
@@ -163,18 +163,26 @@ pub(super) struct Daemon {
     pub(super) pid: u32,
     pub(super) version: String,
     pub(super) mcp_token: String,
+    /// Whether an earlier Stampede started the daemon, which may still be running turns it began.
+    pub(super) reattached: bool,
+    /// The Stampede port OpenCode dials for Stampede's MCP server.
+    mcp_port: Mutex<Option<u16>>,
+    key: String,
     record: PathBuf,
     client: reqwest::Client,
     child: Mutex<Option<Child>>,
-    sessions: Mutex<HashMap<String, UnboundedSender<Arc<Value>>>>,
+    /// Where each subscribed Session's events go, with its Subagent Sessions', by the subscribed Session.
+    sessions: Mutex<HashMap<String, (UnboundedSender<Arc<Value>>, String)>>,
     /// The Chat each subscribed Session belongs to.
     owners: Mutex<HashMap<String, String>>,
     /// The Session that started each Subagent Session asked about.
     parents: Mutex<HashMap<String, String>>,
-    /// The Project directories whose Location has Stampede's MCP server.
-    pub(super) registered: tokio::sync::Mutex<HashSet<String>>,
+    /// The Stampede port each Project directory's Location has Stampede's MCP server on.
+    pub(super) registered: tokio::sync::Mutex<HashMap<String, u16>>,
     catalog: watch::Sender<u64>,
     connected: watch::Sender<bool>,
+    /// Whether the event stream has connected before, so a later connection may have missed events.
+    reconnecting: AtomicBool,
     lost: watch::Sender<bool>,
 }
 
@@ -188,19 +196,24 @@ pub(super) struct Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         let Some(daemon) = self.daemon.upgrade() else { return };
-        daemon.sessions.lock().unwrap().remove(&self.session);
-        daemon.owners.lock().unwrap().remove(&self.session);
-        daemon.parents.lock().unwrap().retain(|_, parent| *parent != self.session);
+        let mut sessions = daemon.sessions.lock().unwrap();
+        let family: Vec<String> = sessions.iter().filter(|(_, (_, main))| *main == self.session).map(|(session, _)| session.clone()).collect();
+        let mut owners = daemon.owners.lock().unwrap();
+        for session in &family {
+            sessions.remove(session);
+            owners.remove(session);
+        }
+        daemon.parents.lock().unwrap().retain(|child, parent| !family.contains(child) && *parent != self.session);
     }
 }
 
 impl Daemon {
-    fn new(url: Url, password: String, mcp_token: String, record: PathBuf) -> io::Result<Self> {
+    fn new(url: Url, password: String, mcp_token: String, key: &str, record: PathBuf) -> io::Result<Self> {
         Ok(Self {
-            url, password, pid: 0, version: String::new(), mcp_token, record,
+            url, password, pid: 0, version: String::new(), mcp_token, reattached: false, mcp_port: Mutex::default(), key: key.to_owned(), record,
             client: reqwest::Client::builder().no_proxy().build().map_err(io::Error::other)?,
             child: Mutex::default(), sessions: Mutex::default(), owners: Mutex::default(), parents: Mutex::default(), registered: Default::default(),
-            catalog: watch::Sender::new(0), connected: watch::Sender::new(false), lost: watch::Sender::new(false),
+            catalog: watch::Sender::new(0), connected: watch::Sender::new(false), reconnecting: Default::default(), lost: watch::Sender::new(false),
         })
     }
 
@@ -209,10 +222,11 @@ impl Daemon {
         let path = record_path(data_dir, key);
         let record: Record = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         let reattached = async {
-            let mut daemon = Self::new(Url::parse(&record.url).ok()?, record.password, record.mcp_token, path.clone()).ok()?;
+            let mut daemon = Self::new(Url::parse(&record.url).ok()?, record.password, record.mcp_token, key, path.clone()).ok()?;
             let info = timeout(Duration::from_secs(2), daemon.call(Method::GET, "/api/info", &[], None)).await.ok()?.ok()?;
             (info["pid"].as_u64() == Some(u64::from(record.pid))).then_some(())?;
-            (daemon.pid, daemon.version) = (record.pid, record.version);
+            (daemon.pid, daemon.version, daemon.reattached) = (record.pid, record.version, true);
+            *daemon.mcp_port.get_mut().unwrap() = record.mcp_port;
             Some(daemon.start())
         }.await;
         if reattached.is_none() { let _ = fs::remove_file(&path); }
@@ -243,7 +257,7 @@ impl Daemon {
             Ok(url) => url,
             Err(error) => { let _ = child.start_kill(); return Err(error); }
         };
-        let mut daemon = Self::new(url, password, mcp_token, record_path(data_dir, key))?;
+        let mut daemon = Self::new(url, password, mcp_token, key, record_path(data_dir, key))?;
         let deadline = Instant::now() + STARTING;
         let info = loop {
             match daemon.call(Method::GET, "/api/info", &[], None).await {
@@ -262,7 +276,7 @@ impl Daemon {
         }
         // Touching the database migrates it before the store's next daemon may start.
         let _ = daemon.call(Method::GET, "/api/session", &[("limit", "1")], None).await;
-        daemon.persist(key)?;
+        daemon.persist()?;
         Ok(daemon)
     }
 
@@ -273,10 +287,10 @@ impl Daemon {
         daemon
     }
 
-    fn persist(&self, key: &str) -> io::Result<()> {
+    fn persist(&self) -> io::Result<()> {
         let record = Record {
-            pool_hash: key.to_owned(), pid: self.pid, url: self.url.as_str().trim_end_matches('/').to_owned(),
-            password: self.password.clone(), mcp_token: self.mcp_token.clone(), mcp_port: None, version: self.version.clone(),
+            pool_hash: self.key.clone(), pid: self.pid, url: self.url.as_str().trim_end_matches('/').to_owned(),
+            password: self.password.clone(), mcp_token: self.mcp_token.clone(), mcp_port: *self.mcp_port.lock().unwrap(), version: self.version.clone(),
         };
         let temporary = self.record.with_extension("json.tmp");
         let mut options = fs::OpenOptions::new();
@@ -303,18 +317,60 @@ impl Daemon {
         if text.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(&text).map_err(io::Error::other) }
     }
 
+    /// The durable events OpenCode recorded for `session` after its event numbered `after`.
+    pub(super) async fn log(&self, session: &str, after: u64) -> io::Result<Vec<Value>> {
+        let after = after.to_string();
+        let query = [("after", after.as_str()), ("follow", "false")];
+        let response = self.request(Method::GET, &format!("/api/experimental/session/{session}/log"), &query)?.timeout(REQUEST).send().await
+            .map_err(|error| io::Error::other(format!("OpenCode didn't answer: {error}")))?;
+        if !response.status().is_success() { return Err(io::Error::other(format!("OpenCode: {}", response.status()))); }
+        let text = response.text().await.map_err(io::Error::other)?;
+        Ok(text.split("\n\n").filter_map(|block| {
+            let data: String = block.lines().filter_map(|line| line.strip_prefix("data:")).map(|data| data.strip_prefix(' ').unwrap_or(data)).collect();
+            serde_json::from_str::<Value>(&data).ok()
+        }).filter(|event| event["type"] != "log.synced").collect())
+    }
+
     fn request(&self, method: Method, path: &str, query: &[(&str, &str)]) -> io::Result<reqwest::RequestBuilder> {
         let mut url = self.url.join(path).map_err(io::Error::other)?;
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         Ok(self.client.request(method, url).basic_auth(USER, Some(&self.password)))
     }
 
-    /// Routes the Session's events to the returned Subscription, and its Stampede tool calls to `chat`.
+    pub(super) fn mcp_port(&self) -> Option<u16> {
+        *self.mcp_port.lock().unwrap()
+    }
+
+    /// Records that OpenCode now dials Stampede's MCP server on `port`, for a later Stampede to compare its own with.
+    pub(super) fn set_mcp_port(&self, port: u16) -> io::Result<()> {
+        *self.mcp_port.lock().unwrap() = Some(port);
+        if self.lost() { Ok(()) } else { self.persist() }
+    }
+
+    /// Routes the Session's events, and its Subagent Sessions', to the returned Subscription, and their Stampede tool
+    /// calls to `chat`.
     pub(super) fn subscribe(self: &Arc<Self>, session: &str, chat: &str) -> Subscription {
         let (sender, events) = mpsc::unbounded_channel();
-        self.sessions.lock().unwrap().insert(session.to_owned(), sender);
+        self.sessions.lock().unwrap().insert(session.to_owned(), (sender, session.to_owned()));
         self.owners.lock().unwrap().insert(session.to_owned(), chat.to_owned());
         Subscription { daemon: Arc::downgrade(self), session: session.to_owned(), events }
+    }
+
+    /// Routes `child`'s events along with those of `parent`, if `parent` is routed.
+    pub(super) fn adopt(&self, child: &str, parent: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(route) = sessions.get(parent).cloned() else { return };
+        sessions.insert(child.to_owned(), route);
+        drop(sessions);
+        let owner = self.owners.lock().unwrap().get(parent).cloned();
+        if let Some(owner) = owner { self.owners.lock().unwrap().insert(child.to_owned(), owner); }
+        self.parents.lock().unwrap().insert(child.to_owned(), parent.to_owned());
+    }
+
+    /// Stops routing a Session adopted with its parent, as when it turns out to be a fork rather than a Subagent.
+    pub(super) fn forget(&self, child: &str) {
+        let removed = self.sessions.lock().unwrap().remove(child);
+        if removed.is_some() { self.owners.lock().unwrap().remove(child); }
     }
 
     /// The Chat whose Session `session` is, or whose Session started it as a Subagent.
@@ -352,7 +408,7 @@ impl Daemon {
     }
 
     fn lose(&self) {
-        self.lost.send_replace(true);
+        if self.lost.send_replace(true) { return; }
         self.sessions.lock().unwrap().clear();
         let _ = fs::remove_file(&self.record);
     }
@@ -370,12 +426,25 @@ impl Daemon {
 
     fn dispatch(&self, event: Value) {
         match event["type"].as_str() {
-            Some("server.connected") => { self.connected.send_replace(true); }
+            Some("server.connected") => {
+                self.connected.send_replace(true);
+                // Events published while the stream was down never arrive, so each Chat repairs what it missed.
+                if self.reconnecting.swap(true, SeqCst) {
+                    let event = Arc::new(event);
+                    for (session, (sender, main)) in self.sessions.lock().unwrap().iter() {
+                        if session == main { let _ = sender.send(Arc::clone(&event)); }
+                    }
+                }
+                return;
+            }
             Some("model.updated" | "provider.updated" | "agent.updated") => self.catalog.send_modify(|generation| *generation += 1),
+            Some("session.created") => if let (Some(child), Some(parent)) = (event["data"]["sessionID"].as_str(), event["data"]["parentID"].as_str()) {
+                self.adopt(child, parent);
+            },
             _ => {}
         }
         if let Some(session) = event["data"]["sessionID"].as_str().or(event["data"]["form"]["sessionID"].as_str())
-            && let Some(sender) = self.sessions.lock().unwrap().get(session)
+            && let Some((sender, _)) = self.sessions.lock().unwrap().get(session)
         {
             let _ = sender.send(Arc::new(event));
         }

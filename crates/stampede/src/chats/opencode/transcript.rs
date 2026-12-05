@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::super::{
-    Capabilities, CommandStatus, Event, Image, Item, Notice, Phase, Settings, Status, Todo, TodoStatus, ToolCall, ToolKind, delegation, html, presents, questions,
-    relative, seconds, unified,
+    Capabilities, CommandStatus, Event, Image, Item, Notice, Outcome, Phase, Settings, Status, Subagent, Todo, TodoStatus, ToolCall, ToolKind, delegation, html, presents,
+    questions, relative, seconds, unified,
 };
 
 /// Where a message's error shows among its parts.
@@ -27,6 +27,11 @@ fn parts(message: &Value, cwd: &Path, data_dir: &Path, open: &HashSet<usize>) ->
             parts.extend(failure(&message["error"]).map(|item| (ERROR, vec![item])));
             parts
         }
+        Some("compaction") => match message["status"].as_str() {
+            Some("completed") => vec![(0, vec![Item::compacted()])],
+            Some("failed") => failure(&message["error"]).map(|item| (0, vec![item])).into_iter().collect(),
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     }
 }
@@ -141,8 +146,35 @@ fn tool(part: &Value, cwd: &Path, data_dir: &Path) -> Vec<Item> {
     vec![Item::Tools { calls: vec![ToolCall::new(kind, name, detail)] }]
 }
 
+/// The Subagent Session a `subagent` call started, once OpenCode reports it.
+fn spawned(part: &Value) -> Option<&str> {
+    if part["type"] != "tool" || part["name"] != "subagent" { return None; }
+    let metadata = &part["state"]["metadata"];
+    metadata["sessionID"].as_str().or(metadata["sessionId"].as_str())
+}
+
+/// The context a Session's messages fill: its last step's, or the summary of a compaction no step has followed yet.
+pub(super) fn filled(messages: &[Value]) -> Option<u64> {
+    let compacted = messages.iter().rposition(|message| message["type"] == "compaction" && message["status"] == "completed");
+    let after = compacted.map_or(0, |index| index + 1);
+    let step = messages[after..].iter().rev().find(|message| message["type"] == "assistant" && message["tokens"].is_object());
+    step.map(|message| used(&message["tokens"])).or_else(|| compacted.map(|index| summarized(&messages[index])))
+}
+
+/// The tokens a step sent and received, which is how much of the context window it filled.
+pub(super) fn used(tokens: &Value) -> u64 {
+    let count = |value: &Value| value.as_u64().unwrap_or_default();
+    count(&tokens["input"]) + count(&tokens["output"]) + count(&tokens["cache"]["read"]) + count(&tokens["cache"]["write"])
+}
+
+/// The size of a compaction's summary, which is what remains of the conversation it compacted.
+fn summarized(compaction: &Value) -> u64 {
+    compaction["tokens"]["output"].as_u64().filter(|tokens| *tokens > 0)
+        .unwrap_or_else(|| (compaction["summary"].as_str().or(compaction["text"].as_str()).unwrap_or_default().len() / 4) as u64)
+}
+
 /// A patch's hunks, without the file headers before its first.
-fn hunks(patch: &str) -> String {
+pub(super) fn hunks(patch: &str) -> String {
     patch.split_inclusive('\n').skip_while(|line| !line.starts_with("@@")).collect()
 }
 
@@ -173,13 +205,17 @@ pub(super) struct Transcript {
     pub(super) capabilities: Capabilities,
     pub(super) status: Status,
     pub(super) last_input: Option<(String, Vec<Image>)>,
+    /// The Subagent Sessions this Session started, each shown as a Subagent with its own transcript.
+    children: HashMap<String, (Subagent, Transcript)>,
+    /// The Item of the call that started each Subagent Session, with the call's input.
+    spawns: HashMap<String, (usize, Value)>,
 }
 
 impl Transcript {
     pub(super) fn new(cwd: &Path, data_dir: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
         Self {
             cwd: cwd.to_owned(), data_dir: data_dir.to_owned(), delegations: None, events, items: Vec::new(), slots: HashMap::new(), messages: HashMap::new(), open: HashMap::new(),
-            settings, capabilities: Capabilities::default(), status: Status::Done, last_input: None,
+            settings, capabilities: Capabilities::default(), status: Status::Done, last_input: None, children: HashMap::new(), spawns: HashMap::new(),
         }
     }
 
@@ -221,9 +257,18 @@ impl Transcript {
                     if let Some(item) = self.recover(part, &items, session) { items = vec![item]; }
                 }
                 self.place(id, vec![(index, items)]);
+                if let Some(part) = message["content"].get(index) { self.spawn(id, index, part); }
+            }
+            // A step still running continues with the events that follow.
+            if message["type"] == "assistant" && message["time"]["completed"].is_null() {
+                self.messages.insert(id.to_owned(), message.clone());
+                let content = message["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                if let Some(last) = content.len().checked_sub(1).filter(|&last| matches!(content[last]["type"].as_str(), Some("text" | "reasoning"))) {
+                    self.open.entry(id.to_owned()).or_default().insert(last);
+                }
             }
         }
-        self.conclude();
+        if self.messages.is_empty() { self.conclude(); }
         let todos = messages.iter().rev().flat_map(|message| message["content"].as_array().into_iter().flatten().rev()).find_map(todos);
         if let Some(todos) = todos { let _ = self.events.send(Event::Todos(todos)); }
     }
@@ -259,6 +304,87 @@ impl Transcript {
             }
         };
         self.place(message, vec![(part, items)]);
+        if let Some(content) = self.messages.get(message).and_then(|info| info["content"].get(part)).cloned() { self.spawn(message, part, &content); }
+    }
+
+    /// Notes the Item of a `subagent` call once OpenCode names the Session it started.
+    fn spawn(&mut self, message: &str, part: usize, content: &Value) {
+        let Some(child) = spawned(content) else { return };
+        let Some(&index) = self.slots.get(&(message.to_owned(), part)).and_then(|slots| slots.first()) else { return };
+        self.spawns.entry(child.to_owned()).or_insert_with(|| (index, input(&content["state"])));
+    }
+
+    /// The latest `subagent` call whose Session OpenCode has yet to name, with its input.
+    fn unnamed(&self) -> Option<(usize, Value)> {
+        let calls = self.messages.iter().flat_map(|(message, info)| {
+            info["content"].as_array().into_iter().flatten().enumerate()
+                .filter(|(_, part)| part["type"] == "tool" && part["name"] == "subagent" && spawned(part).is_none())
+                .filter_map(|(part, content)| Some((*self.slots.get(&(message.clone(), part))?.first()?, input(&content["state"]))))
+        });
+        calls.filter(|(index, _)| !self.spawns.values().any(|(bound, _)| bound == index)).max_by_key(|(index, _)| *index)
+    }
+
+    /// Shows a Subagent Session this Session started, in place of the call that started it, giving false if it was
+    /// shown already.
+    pub(super) fn adopt(&mut self, id: &str, info: &Value) -> bool {
+        if self.children.contains_key(id) { return false; }
+        let call = self.spawns.get(id).cloned().or_else(|| self.unnamed());
+        let input = call.as_ref().map(|(_, input)| input.clone()).unwrap_or_default();
+        let task = input["description"].as_str().or(info["title"].as_str()).filter(|task| !task.is_empty()).unwrap_or("Subagent").to_owned();
+        let (mut subagent, events) = Subagent::new(id, task, info["time"]["created"].as_u64().unwrap_or_else(super::super::now));
+        subagent.name = input["agent"].as_str().or(info["agent"].as_str()).map(str::to_owned);
+        subagent.prompt = input["prompt"].as_str().map(str::to_owned);
+        subagent.model = info["model"]["id"].as_str().map(str::to_owned);
+        subagent.index = match call {
+            Some((index, _)) => {
+                self.spawns.insert(id.to_owned(), (index, input));
+                self.items[index] = subagent.item();
+                let _ = self.events.send(Event::Item(index, self.items[index].clone()));
+                index
+            }
+            None => self.push(subagent.item()),
+        };
+        let transcript = Self::new(&self.cwd, &self.data_dir, events, Settings::default());
+        self.children.insert(id.to_owned(), (subagent, transcript));
+        true
+    }
+
+    /// The transcript of a Subagent Session this Session started, or one of those started in turn.
+    pub(super) fn find(&mut self, session: &str) -> Option<&mut Self> {
+        if self.children.contains_key(session) { return self.children.get_mut(session).map(|(_, transcript)| transcript); }
+        self.children.values_mut().find_map(|(_, transcript)| transcript.find(session))
+    }
+
+    /// Shows a Subagent Session this Session started as finished at `time`, the way it ended.
+    pub(super) fn ended(&mut self, session: &str, time: Option<u64>, outcome: Option<Outcome>) {
+        let Some((subagent, _)) = self.children.get_mut(session) else { return };
+        subagent.update();
+        subagent.finish(outcome);
+        if let Some(time) = time { subagent.finished_at = time.max(subagent.started_at); }
+        self.items[subagent.index] = subagent.item();
+        let _ = self.events.send(Event::Item(subagent.index, self.items[subagent.index].clone()));
+    }
+
+    /// Whether any Subagent Session this Session started, or one of those started in turn, is still running.
+    pub(super) fn busy(&self) -> bool {
+        self.children.values().any(|(_, transcript)| transcript.status != Status::Done || transcript.busy())
+    }
+
+    /// The Subagent Sessions under this Session that are still running.
+    pub(super) fn running(&self) -> Vec<String> {
+        self.children.iter().flat_map(|(id, (_, transcript))| (transcript.status != Status::Done).then(|| id.clone()).into_iter().chain(transcript.running())).collect()
+    }
+
+    /// Shows what changed in each Subagent's transcript.
+    pub(super) fn refresh(&mut self) {
+        let Self { children, items, events, .. } = self;
+        for (subagent, transcript) in children.values_mut() {
+            transcript.refresh();
+            if subagent.update() {
+                items[subagent.index] = subagent.item();
+                let _ = events.send(Event::Item(subagent.index, items[subagent.index].clone()));
+            }
+        }
     }
 
     /// Applies a streamed event to its assistant message, as OpenCode's own clients rebuild it, and shows the part it changed.
@@ -269,26 +395,36 @@ impl Transcript {
         let message = self.messages.entry(id.to_owned()).or_insert_with(|| json!({ "id": id, "type": "assistant", "content": [], "time": { "created": data["started"] } }));
         let open = self.open.entry(id.to_owned()).or_default();
         let content = message["content"].as_array_mut().unwrap();
-        let last = |content: &[Value], kind: &str| content.iter().rposition(|part| part["type"] == kind);
+        // Each step numbers its text and its reasoning, so an event replayed over a message already shown changes nothing.
+        let nth = |content: &[Value], kind: &str| {
+            let mut parts = content.iter().enumerate().filter(|(_, part)| part["type"] == kind).map(|(index, _)| index);
+            match data["ordinal"].as_u64() {
+                Some(ordinal) => parts.nth(ordinal as usize),
+                None => parts.last(),
+            }
+        };
         let mut started = false;
         let tool = |content: &[Value]| content.iter().position(|part| part["type"] == "tool" && part["id"] == data["id"]);
         let part = match kind {
             "session.text.started" | "session.reasoning.started" => {
                 let kind = if kind == "session.text.started" { "text" } else { "reasoning" };
+                if data["ordinal"].is_u64() && nth(content, kind).is_some() { return; }
                 content.push(json!({ "type": kind, "text": "", "time": { "created": created } }));
                 open.insert(content.len() - 1);
                 Some(content.len() - 1)
             }
-            "session.text.delta" | "session.reasoning.delta" => last(content, if kind == "session.text.delta" { "text" } else { "reasoning" }).inspect(|&index| {
+            // A delta that arrives after its part ended is already in the part's text.
+            "session.text.delta" | "session.reasoning.delta" => nth(content, if kind == "session.text.delta" { "text" } else { "reasoning" }).filter(|index| open.contains(index)).inspect(|&index| {
                 let text = format!("{}{}", content[index]["text"].as_str().unwrap_or_default(), data["delta"].as_str().unwrap_or_default());
                 content[index]["text"] = json!(text);
             }),
-            "session.text.ended" | "session.reasoning.ended" => last(content, if kind == "session.text.ended" { "text" } else { "reasoning" }).inspect(|&index| {
+            "session.text.ended" | "session.reasoning.ended" => nth(content, if kind == "session.text.ended" { "text" } else { "reasoning" }).inspect(|&index| {
                 content[index]["text"] = data["text"].clone();
                 content[index]["time"]["completed"] = created.clone();
                 open.remove(&index);
             }),
             "session.tool.input.started" => {
+                if tool(content).is_some() { return; }
                 content.push(json!({ "type": "tool", "id": data["id"], "name": data["name"], "time": { "created": created }, "state": { "status": "streaming", "input": "" } }));
                 started = true;
                 Some(content.len() - 1)

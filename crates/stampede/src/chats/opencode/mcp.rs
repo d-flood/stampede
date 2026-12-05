@@ -29,7 +29,8 @@ pub(crate) fn listening(port: u16) {
     PORT.send_replace(Some(port));
 }
 
-/// Gives the Location of `directory` on `daemon` Stampede's MCP server, unless it's already connected there.
+/// Gives the Location of `directory` on `daemon` Stampede's MCP server, unless it's already connected there on
+/// Stampede's current port.
 pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()> {
     let mut ready = PORT.subscribe();
     // OpenCode dials the route before answering the PUT, which would hang until Stampede serves.
@@ -40,10 +41,15 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
     let directory = directory.to_string_lossy();
     let location = [("location[directory]", directory.as_ref())];
     let mut registered = daemon.registered.lock().await;
-    if registered.contains(directory.as_ref()) {
+    // An earlier Stampede on another port left OpenCode dialing a route nobody serves.
+    let current = registered.get(directory.as_ref()).map_or(daemon.mcp_port() == Some(port), |registered| *registered == port);
+    if current {
         let servers = daemon.call(Method::GET, "/api/mcp", &location, None).await?;
         let connected = servers["data"].as_array().into_iter().flatten().any(|server| server["name"] == html::SERVER && server["status"]["status"] == "connected");
-        if connected { return Ok(()); }
+        if connected {
+            registered.insert(directory.into_owned(), port);
+            return Ok(());
+        }
     }
     let config = json!({ "config": {
         "type": "remote",
@@ -55,7 +61,8 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
         "timeout": { "execution": EXECUTION },
     } });
     daemon.call(Method::PUT, &format!("/api/experimental/mcp/{}", html::SERVER), &location, Some(config)).await?;
-    registered.insert(directory.into_owned());
+    registered.insert(directory.into_owned(), port);
+    if daemon.mcp_port() != Some(port) { daemon.set_mcp_port(port)?; }
     Ok(())
 }
 

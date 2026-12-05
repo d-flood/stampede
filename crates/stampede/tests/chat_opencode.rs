@@ -425,3 +425,221 @@ async fn an_opencode_ticket_chat_takes_only_its_dutys_epic_actions() {
     let instructions = instructions(&server, epic[0]["session"].as_str().unwrap());
     assert!(instructions.ends_with(&format!("Your `epic` tool's actions: {}", include_str!("../src/templates/tools/epic_ticket.md").trim_end())), "{instructions}");
 }
+
+/// A Chat's statuses, items, requests and meters as a Device sees them.
+#[derive(Default)]
+struct View {
+    statuses: Vec<Value>,
+    items: Vec<Value>,
+    requests: Vec<Value>,
+    meters: Vec<(Value, usize)>,
+}
+
+impl View {
+    /// Follows the Chat until `until` holds, answering each request it raises with `answer`.
+    async fn follow(&mut self, socket: &mut Socket, id: &str, mut answer: impl FnMut(&Value, usize) -> Option<Value>, until: impl Fn(&Self) -> bool) {
+        timeout(Duration::from_secs(20), async {
+            while !until(self) {
+                let message = next(socket).await;
+                if message["chatId"] != id { continue; }
+                match message["type"].as_str() {
+                    Some("chat.request") => {
+                        self.requests.push(message["request"].clone());
+                        if let Some(answer) = answer(&message["request"], self.requests.len() - 1) {
+                            control(socket, json!({ "type": "chat.answer", "chatId": id, "requestId": message["request"]["id"], "answer": answer })).await;
+                        }
+                    }
+                    Some("chat.status") => self.statuses.push(message["status"].clone()),
+                    Some("chat.meters") => self.meters.push((message["context"].clone(), self.statuses.len())),
+                    Some("chat.item" | "chat.append") => apply(&mut self.items, &message),
+                    _ => {}
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("the Chat never got there: {:?} {:?} {:?}", self.statuses, self.requests, self.items));
+    }
+
+    fn done(&self) -> bool {
+        self.statuses.contains(&json!("working")) && self.statuses.last() == Some(&json!("done"))
+    }
+
+    /// Expands the Subagent at `index` so its items show.
+    async fn expand(&mut self, socket: &mut Socket, id: &str, index: usize) {
+        control(socket, json!({ "type": "chat.expand", "chatId": id, "index": index })).await;
+        self.follow(socket, id, |_, _| None, |view| view.items[index].get("elided").is_none() && view.items[index]["items"][0].is_object()).await;
+    }
+}
+
+/// Each reply a Session's daemon received to a permission prompt or form, by path.
+fn replies(server: &Server) -> Vec<(String, Value)> {
+    received(server).into_iter().filter(|call| call["path"].as_str().unwrap().ends_with("/reply")).map(|call| (call["path"].as_str().unwrap().to_owned(), call["body"].clone())).collect()
+}
+
+#[tokio::test]
+async fn opencode_permission_prompts_wait_for_the_user_in_the_chat_and_its_subagents() {
+    let (server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'permission' }\n"), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Go" })).await;
+    let mut view = View { items, ..View::default() };
+    let answer = |_: &Value, index: usize| Some(if index == 1 { json!({ "allow": false, "instead": "Leave .env alone." }) } else { json!({ "allow": true }) });
+    view.follow(&mut socket, id, answer, View::done).await;
+    assert_eq!(view.statuses.iter().filter(|status| **status == "waiting").count(), 3, "{:?}", view.statuses);
+
+    let requests = view.requests.clone();
+    let [command, edit, read] = &requests[..] else { panic!("{requests:?}") };
+    assert_eq!((&command["kind"], &command["allowRules"], &command["subagent"]), (&json!("command"), &json!(false), &Value::Null));
+    let words: Vec<&str> = command["words"].as_array().unwrap().iter().flat_map(|words| words.as_array().unwrap()).map(|word| word.as_str().unwrap()).collect();
+    assert_eq!(words.join(" "), "rm -rf build");
+    assert_eq!(edit, &json!({ "kind": "edit", "id": edit["id"], "path": ".env", "diff": "@@ -1 +1 @@\n-A=1\n+A=2\n" }));
+    let child = read["subagent"].as_str().expect("the Subagent's prompt names no Subagent");
+    assert_eq!(read, &json!({ "kind": "other", "id": read["id"], "title": "OpenCode asks permission for read", "detail": ".env", "subagent": child }));
+    let session = session(&server, &chat);
+    let reply = |session: &str, request: &Value| format!("/api/session/{session}/permission/{}/reply", request["id"].as_str().unwrap());
+    assert_eq!(replies(&server), [
+        (reply(&session, command), json!({ "decision": "once" })),
+        (reply(&session, edit), json!({ "decision": "reject", "message": "Leave .env alone." })),
+        (reply(child, read), json!({ "decision": "once" })),
+    ]);
+
+    let index = view.items.iter().position(|item| item["kind"] == "subagent").unwrap();
+    view.expand(&mut socket, id, index).await;
+    let subagent = &view.items[index];
+    assert_eq!((&subagent["id"], &subagent["origin"], &subagent["status"], &subagent["outcome"]), (&json!(child), &json!("harness"), &json!("done"), &json!("completed")));
+    assert_eq!(subagent["items"], json!([{ "kind": "tools", "calls": [{ "kind": "read", "name": "read", "detail": ".env" }] }]));
+    assert_eq!(subagent["report"], "It sets A.");
+    assert_eq!(view.items[..index], [
+        json!({ "kind": "user", "text": "Go", "images": 0 }),
+        json!({ "kind": "text", "text": "Checking.", "streaming": false, "phase": "commentary" }),
+        json!({ "kind": "command", "command": "rm -rf build", "status": "ok", "output": "removed" }),
+        json!({ "kind": "tools", "calls": [{ "kind": "other", "name": "edit", "detail": ".env" }] }),
+    ]);
+    assert_eq!(view.items[index + 1..], [json!({ "kind": "text", "text": "done", "streaming": false, "phase": "final" })]);
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[tokio::test]
+async fn an_opencode_form_asks_its_fields_as_questions() {
+    let (server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'form' }\n"), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Go" })).await;
+    let mut view = View { items, ..View::default() };
+    view.follow(&mut socket, id, |_, _| Some(json!({ "answers": [["Production"], ["3"], ["Yes"]] })), View::done).await;
+    assert!(view.statuses.contains(&json!("waiting")), "{:?}", view.statuses);
+    let [form] = &view.requests[..] else { panic!("{:?}", view.requests) };
+    let options = |labels: &[&str]| json!(labels.iter().map(|label| json!({ "label": label, "description": "" })).collect::<Vec<_>>());
+    assert_eq!(form["kind"], "question");
+    assert_eq!(form["questions"], json!([
+        { "id": "target", "header": "Target", "question": "Target", "options": options(&["Production", "Development"]), "multiSelect": false },
+        { "id": "replicas", "header": "Replicas", "question": "Replicas", "options": [], "multiSelect": false },
+        { "id": "confirm", "header": "Confirm", "question": "Confirm", "options": options(&["Yes", "No"]), "multiSelect": false },
+    ]));
+    let path = format!("/api/session/{}/form/{}/reply", session(&server, &chat), form["id"].as_str().unwrap());
+    assert_eq!(replies(&server), [(path, json!({ "answer": { "target": "prod", "replicas": 3, "confirm": true } }))]);
+    assert_eq!(view.items.last().unwrap(), &json!({ "kind": "text", "text": "Deploying.", "streaming": false, "phase": "final" }));
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[tokio::test]
+async fn an_opencode_chat_works_until_its_background_subagents_settle() {
+    let (server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'subagents' }\n"), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Go" })).await;
+    let mut view = View { items, ..View::default() };
+    let waiting = |view: &View| view.items.iter().any(|item| item["text"] == "Waiting on the survey." && item["streaming"] == false);
+    view.follow(&mut socket, id, |_, _| None, waiting).await;
+    let session = session(&server, &chat);
+    let _ = timeout(Duration::from_millis(500), view.follow(&mut socket, id, |_, _| None, |_| false)).await;
+    assert_eq!(view.statuses, ["working"]);
+    let index = view.items.iter().position(|item| item["kind"] == "subagent").unwrap();
+    assert_eq!(view.items[index]["status"], "working");
+
+    fs::write(server.root.path().join("opencode/release"), "").unwrap();
+    view.follow(&mut socket, id, |_, _| None, View::done).await;
+    assert_eq!(view.statuses, ["working", "done"]);
+    view.expand(&mut socket, id, index).await;
+    let subagent = &view.items[index];
+    let child = subagent["id"].as_str().unwrap();
+    assert_eq!((&subagent["origin"], &subagent["name"], &subagent["task"], &subagent["prompt"]), (&json!("harness"), &json!("explore"), &json!("Survey the code"), &json!("List the files.")));
+    assert_eq!((&subagent["status"], &subagent["outcome"], &subagent["report"]), (&json!("done"), &json!("completed"), &json!("Found 3 files.")));
+    assert_eq!(subagent["items"], json!([{ "kind": "tools", "calls": [{ "kind": "read", "name": "read", "detail": "README.md" }] }]));
+    assert_eq!(view.items.iter().filter(|item| item["kind"] == "text").map(|item| (&item["text"], &item["phase"])).collect::<Vec<_>>(), [
+        (&json!("Delegating."), &json!("commentary")), (&json!("Waiting on the survey."), &json!("commentary")), (&json!("The survey found 3 files."), &json!("final")),
+    ]);
+    assert_ne!(child, session);
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[tokio::test]
+async fn compacting_an_opencode_chat_notes_it_and_refreshes_the_context_meter_at_once() {
+    let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
+    let (chat, mut items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    turn(&mut socket, id, &mut items, "Hello", json!([])).await;
+    let record = || serde_json::from_slice::<Value>(&fs::read(server.root.path().join(format!("data/chats/{id}.json"))).unwrap()).unwrap();
+    assert_eq!(record()["context"], json!({ "used": 22572, "window": 200000 }));
+
+    control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "compact" })).await;
+    let mut view = View { items, ..View::default() };
+    view.follow(&mut socket, id, |_, _| None, View::done).await;
+    assert_eq!(view.items.last().unwrap(), &json!({ "kind": "notice", "notice": "compacted", "text": "Conversation compacted" }));
+    let (context, statuses) = view.meters.iter().find(|(context, _)| !context.is_null()).expect("compacting reported no context").clone();
+    assert_eq!(context, json!({ "used": 1200, "window": 200000 }));
+    assert!(statuses < view.statuses.len(), "the meter refreshed only once the turn ended: {:?}", view.meters);
+    assert_eq!(record()["context"], json!({ "used": 1200, "window": 200000 }));
+    assert_eq!(calls(&server, &session(&server, &chat), "/compact")[0]["body"], json!({}));
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restarted_server_picks_opencode_turns_back_up_from_the_running_daemon() {
+    let (mut server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'restart' }\n"), Vec::new()).await;
+    let (chat, items) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Go" })).await;
+    let mut view = View { items, ..View::default() };
+    view.follow(&mut socket, id, |_, _| None, |view| view.items.iter().any(|item| item["text"] == "Before.")).await;
+    let gates = server.root.path().join("opencode");
+    server.stop().await;
+    fs::write(gates.join("stopped"), "").unwrap();
+    eventually("the daemon asking permission", || gates.join("asked").exists().then_some(())).await;
+    let before = server.port;
+    server.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    server.restart().await;
+
+    let mut socket = device(server.port).await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    let items = loop {
+        let attached = next_control(&mut socket, "chat.items").await;
+        if attached["chatId"] == id { break attached["items"].as_array().unwrap().clone(); }
+    };
+    let mut view = View { items, ..View::default() };
+    view.follow(&mut socket, id, |_, _| None, |view| !view.requests.is_empty()).await;
+    assert_eq!(view.requests[0]["kind"], "command");
+    let registered = eventually("Stampede's tools moving to its new port", || {
+        Some(lines(&gates.join("mcp.jsonl"))).filter(|registered| registered.len() == 2 && registered[1]["tools"].is_array())
+    }).await;
+    let url = |port: u16| json!(format!("http://127.0.0.1:{port}/mcp/opencode"));
+    assert_eq!((&registered[0]["config"]["url"], &registered[1]["config"]["url"]), (&url(before), &url(server.port)));
+    eventually("the daemon's record naming the new port", || (records(&server)[0]["mcpPort"] == server.port).then_some(())).await;
+
+    control(&mut socket, json!({ "type": "chat.answer", "chatId": id, "requestId": view.requests[0]["id"], "answer": { "allow": true } })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| view.statuses.last() == Some(&json!("done"))).await;
+    assert_eq!(view.items, [
+        json!({ "kind": "user", "text": "Go", "images": 0 }),
+        json!({ "kind": "text", "text": "Before.", "streaming": false, "phase": "commentary" }),
+        json!({ "kind": "text", "text": "During.", "streaming": false, "phase": "commentary" }),
+        json!({ "kind": "command", "command": "make deploy", "status": "ok", "output": "deployed\n" }),
+        json!({ "kind": "html", "title": "Deploy", "html": "<p>ok</p>" }),
+        json!({ "kind": "text", "text": "Missed.", "streaming": false, "phase": "commentary" }),
+        json!({ "kind": "text", "text": "After.", "streaming": false, "phase": "final" }),
+    ]);
+    let session = session(&server, &chat);
+    let replayed = received(&server).into_iter().find(|call| call["path"] == format!("/api/experimental/session/{session}/log")).expect("the dropped event stream was never repaired");
+    assert_eq!(replayed["query"]["follow"], "false");
+    assert!(calls(&server, &session, "/interrupt").is_empty());
+    assert!(lines(&gates.join("calls.jsonl")).iter().all(|call| call["result"]["isError"] == false));
+    close_chat(&mut socket, server.root.path(), id).await;
+}
