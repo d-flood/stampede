@@ -98,6 +98,13 @@ pub(super) async fn acquire(data_dir: &Path, env: &BTreeMap<String, String>) -> 
     Ok(Lease { daemon, _claim: claim })
 }
 
+/// The daemon already running for `env`, if any, used without keeping it running.
+pub(super) fn running(env: &BTreeMap<String, String>) -> Option<Arc<Daemon>> {
+    let slot = SLOTS.lock().unwrap().get(&hash(&shared(env))).cloned()?;
+    let daemon = slot.daemon.try_lock().ok()?.clone()?;
+    (!daemon.lost()).then_some(daemon)
+}
+
 async fn idle(slot: Arc<Slot>, epoch: u64) {
     loop {
         sleep(grace()).await;
@@ -302,7 +309,12 @@ impl Daemon {
     }
 
     pub(super) async fn call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> io::Result<Value> {
-        let mut request = self.request(method, path, query)?.timeout(REQUEST);
+        self.call_within(REQUEST, method, path, query, body).await
+    }
+
+    /// Like `call`, for a request that waits on a model, such as generating text.
+    pub(super) async fn call_within(&self, wait: Duration, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>) -> io::Result<Value> {
+        let mut request = self.request(method, path, query)?.timeout(wait);
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body.to_string());
         }

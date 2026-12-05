@@ -40,6 +40,13 @@ forms = {}
 logs = {}
 dropped = [0.0]
 counter = [0]
+# A test may seed the store with Sessions another OpenCode made, such as its TUI.
+if (state / 'store.json').exists():
+    seeded = json.loads((state / 'store.json').read_text())
+    sessions.update({session['id']: session for session in seeded['sessions']})
+    messages.update(seeded['messages'])
+    for session_id in sessions:
+        messages.setdefault(session_id, [])
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MODELS = [
@@ -238,7 +245,8 @@ def fork(session_id, before):
         boundary = {'type': 'before', 'messageID': before} if before else {'type': 'through', 'messageID': listed[-1]['id']}
         fork_id = 'ses_' + uuid.uuid4().hex
         copied = json.loads(json.dumps(source))
-        copied.pop('title', None)
+        if copied.get('title'):
+            copied['title'] += ' (fork #1)'
         sessions[fork_id] = {**copied, 'id': fork_id, 'parentID': session_id, 'fork': {'sessionID': session_id, 'boundary': boundary},
                              'tokens': tokens({}), 'time': {'created': now(), 'updated': now()}}
         messages[fork_id] = [{**json.loads(json.dumps(message)), 'id': ident('msg')} for message in listed[:cut]]
@@ -494,8 +502,22 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 return self.reply(200, {'data': {session: {'type': 'running'} for session in running}})
         if url.path == '/api/session' and method == 'GET':
-            listed = [session for session in sessions.values() if 'parentID' not in query or session.get('parentID') == query['parentID']]
-            return self.reply(200, {'data': listed[:int(query.get('limit', 50))], 'cursor': {}})
+            # Like OpenCode, a cursor carries its page's filters, and every page names a next one.
+            filters = json.loads(base64.b64decode(query['cursor'])) if 'cursor' in query else {
+                key: query[key] for key in ('directory', 'parentID') if key in query} | {'offset': 0}
+            listed = sorted((session for session in sessions.values()
+                             if ('parentID' not in filters or session.get('parentID') == filters['parentID'])
+                             and ('directory' not in filters or session['location']['directory'] == filters['directory'])),
+                            key=lambda session: session['time']['updated'], reverse=True)
+            size = min(int(query.get('limit', 50)), int(os.environ.get('STAMPEDE_FAKE_OPENCODE_PAGE', 1000)))
+            page = listed[filters['offset']:filters['offset'] + size]
+            following = base64.b64encode(json.dumps({**filters, 'offset': filters['offset'] + len(page)}).encode()).decode()
+            return self.reply(200, {'data': page, 'cursor': {'previous': None, 'next': following}})
+        if url.path == '/api/experimental/generate/text' and method == 'POST':
+            return self.reply(200, {'data': {'text': '\nDrafted by OpenCode\n'}})
+        if url.path == '/api/experimental/usage/limits':
+            limits = state / 'limits.json'
+            return self.reply(200, {'location': location, 'data': json.loads(limits.read_text()) if limits.exists() else None})
         if parts[:3] == ['api', 'experimental', 'session'] and len(parts) == 5 and parts[4] == 'log':
             after = int(query.get('after', -1))
             with lock:

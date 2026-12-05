@@ -2570,7 +2570,7 @@ pub async fn usage(rig: &Rig) -> io::Result<Snapshot> {
         Agent::Codex => codex::usage(&rig.env).await,
         Agent::Copilot => Ok(Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() }),
         Agent::Antigravity => Ok(Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Opencode => Ok(Snapshot::default()),
+        Agent::Opencode => Ok(Snapshot { readings: opencode::usage(&rig.env).await?, ..Snapshot::default() }),
     }
 }
 

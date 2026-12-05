@@ -559,6 +559,12 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "simple-turn" }}
 name = "Writer"
 agent = "claude-code"
 env = {{ STAMPEDE_FAKE_FIXTURE = {}, STAMPEDE_FAKE_RECEIVED = {} }}
+
+[[rig]]
+name = "OpenCode"
+agent = "opencode"
+model = "anthropic/claude-sonnet"
+effort = "high"
 "#, json!(agy_log), json!(fixture), json!(log));
     let server = Server::with_config("git-draft", &config).await;
     let repo = repository(&server, "draft");
@@ -583,6 +589,18 @@ env = {{ STAMPEDE_FAKE_FIXTURE = {}, STAMPEDE_FAKE_RECEIVED = {} }}
     assert_eq!((&agy_settings["agentMode"], &agy_settings["toolPermission"]), (&json!(""), &json!("strict")));
     assert_ne!(agy_call["cwd"].as_str().unwrap(), repo.to_str().unwrap());
     assert!(agy_call["message"]["message"]["content"].as_str().unwrap().contains("a distinctive line"));
+
+    assert_eq!(choose("OpenCode").await.0, 200);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while get(server.port, "/api/commit-rig").await != "OpenCode" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+    }).await.unwrap();
+    let (code, body) = post(server.port, &draft, json!(null)).await;
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (200, json!("Drafted by OpenCode")));
+    let opencode: Vec<Value> = fs::read_to_string(server.root.path().join("opencode/received.jsonl")).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let changes: Vec<&Value> = opencode.iter().filter(|call| call["method"] != "GET").collect();
+    assert_eq!(changes.iter().map(|call| &call["path"]).collect::<Vec<_>>(), ["/api/experimental/generate/text"], "OpenCode opened a Session or took tools: {changes:?}");
+    assert_eq!(changes[0]["body"]["model"], json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" }));
+    assert!(changes[0]["body"]["prompt"].as_str().unwrap().contains("a distinctive line"));
 
     assert_eq!(choose("Nobody").await.0, 400);
     assert_eq!(choose("Writer").await.0, 200);

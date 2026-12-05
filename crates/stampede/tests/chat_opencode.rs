@@ -724,3 +724,153 @@ async fn rewinding_an_opencode_chat_reverts_its_session_and_files_before_the_mes
     assert_eq!(kept, ["user", "assistant", "user", "assistant"]);
     close_chat(&mut socket, server.root.path(), id).await;
 }
+
+/// The key of the first Session `sessions.search` finds for `query`.
+async fn search(socket: &mut Socket, project: &Value, query: &str) -> Value {
+    control(socket, json!({ "type": "sessions.search", "searchId": query, "projectId": project, "query": query })).await;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let found = next_control(socket, "sessions.found").await;
+            if found["searchId"] == query && !found["results"].as_array().unwrap().is_empty() { break found["results"][0]["key"].clone(); }
+        }
+    }).await.unwrap_or_else(|_| panic!("Session search never found {query:?}"))
+}
+
+/// Opens a listed Session as a Dormant Chat, returning its items.
+async fn dormant(socket: &mut Socket, project: &Value, key: &Value) -> Vec<Value> {
+    control(socket, json!({ "type": "chat.open", "projectId": project, "key": key })).await;
+    let chat = timeout(Duration::from_secs(20), next_control(socket, "chat.created")).await.expect("the Session never opened")["chat"].clone();
+    assert_eq!(chat["dormant"], true);
+    control(socket, json!({ "type": "chat.attach", "chatId": chat["id"] })).await;
+    loop {
+        let attached = next_control(socket, "chat.items").await;
+        if attached["chatId"] == chat["id"] { break attached["items"].as_array().unwrap().clone(); }
+    }
+}
+
+#[tokio::test]
+async fn opencode_sessions_from_chats_and_the_tui_are_listed_searched_and_opened_dormant() {
+    let config = rig("OpenCode", "env = { STAMPEDE_FAKE_OPENCODE_PAGE = '2' }\n");
+    let mut directory = String::new();
+    let server = Server::with_prepared_root("opencode", Vec::new(), |root| {
+        fs::write(root.join("config.toml"), &config).unwrap();
+        let home = stampede::paths::canonicalize(root.join("home")).unwrap();
+        directory = home.to_string_lossy().into_owned();
+        let session = |id: &str, title: &str, updated: u64| json!({
+            "id": id, "projectID": "project", "agent": "build", "cost": 0, "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+            "time": { "created": updated, "updated": updated }, "location": { "directory": directory }, "title": title,
+        });
+        let mut fork = session("ses_fork", "Tuning the narwhal parser (fork #1)", 1_795_000_300_000);
+        (fork["parentID"], fork["fork"]) = (json!("ses_tui"), json!({ "sessionID": "ses_tui", "boundary": { "type": "before", "messageID": "msg_reply" } }));
+        let mut subagent = session("ses_subagent", "Survey the narwhal parser", 1_795_000_200_000);
+        subagent["parentID"] = json!("ses_tui");
+        let question = json!({ "id": "msg_question", "type": "user", "text": "Why is the narwhal parser slow?", "files": [], "time": { "created": 1_795_000_000_000_u64 } });
+        let reply = json!({ "id": "msg_reply", "type": "assistant", "agent": "build", "finish": "stop", "time": { "created": 1_795_000_001_000_u64, "completed": 1_795_000_009_000_u64 }, "content": [
+            { "type": "tool", "id": "call_read", "name": "read", "state": { "status": "completed", "input": { "path": home.join("parser.rs") }, "content": [{ "type": "text", "text": "fn parse() {}" }] } },
+            { "type": "text", "text": "It backtracks on every token." },
+        ] });
+        fs::create_dir(root.join("opencode")).unwrap();
+        let store = json!({
+            "sessions": [session("ses_tui", "Tuning the narwhal parser", 1_795_000_100_000), fork, subagent],
+            "messages": { "ses_tui": [question, reply], "ses_fork": [question], "ses_subagent": [{ "id": "msg_survey", "type": "user", "text": "List the parser files.", "files": [], "time": { "created": 1_795_000_200_000_u64 } }] },
+        });
+        fs::write(root.join("opencode/store.json"), store.to_string()).unwrap();
+    }).await;
+    let mut socket = device(server.port).await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let (chat, mut live) = open(&mut socket, &project, "OpenCode").await;
+    let id = chat["id"].as_str().unwrap();
+    turn(&mut socket, id, &mut live, "Hello", json!([])).await;
+    let own = session(&server, &chat);
+    close_chat(&mut socket, server.root.path(), id).await;
+
+    control(&mut socket, json!({ "type": "sessions.list", "projectId": project })).await;
+    let listed = timeout(Duration::from_secs(15), async {
+        loop {
+            let sessions = next_control(&mut socket, "sessions.listed").await["sessions"].clone();
+            let listed: Vec<Value> = sessions.as_array().unwrap().iter().filter(|row| row["key"]["agent"] == "opencode").cloned().collect();
+            if listed.len() >= 3 { break listed; }
+        }
+    }).await.expect("the OpenCode Sessions were never listed");
+    assert_eq!(listed.iter().map(|row| (row["key"]["sessionId"].as_str().unwrap(), row["title"].as_str().unwrap())).collect::<Vec<_>>(), [
+        (own.as_str(), "Greeting the reader"), ("ses_fork", "Tuning the narwhal parser (fork #1)"), ("ses_tui", "Tuning the narwhal parser"),
+    ]);
+    let listings: Vec<Value> = received(&server).into_iter().filter(|call| call["method"] == "GET" && call["path"] == "/api/session" && call["query"]["parentID"].is_null()).collect();
+    assert!(listings.iter().any(|call| call["query"]["directory"] == directory.as_str()), "{listings:?}");
+    assert!(listings.iter().any(|call| call["query"]["cursor"].is_string()), "the listing never turned a page: {listings:?}");
+
+    assert_eq!(search(&mut socket, &project, "backtracks").await, listed[2]["key"]);
+    assert_eq!(search(&mut socket, &project, "glad").await, listed[0]["key"]);
+    assert_eq!(dormant(&mut socket, &project, &listed[0]["key"]).await, live);
+    assert_eq!(dormant(&mut socket, &project, &listed[2]["key"]).await, [
+        json!({ "kind": "user", "text": "Why is the narwhal parser slow?", "images": 0 }),
+        json!({ "kind": "tools", "calls": [{ "kind": "read", "name": "read", "detail": "parser.rs" }] }),
+        json!({ "kind": "text", "text": "It backtracks on every token.", "streaming": false, "phase": "final" }),
+    ]);
+    assert_eq!(received(&server).iter().filter(|call| call["method"] == "POST" && call["path"] == "/api/session").count(), 1, "the Catalogue started a Session");
+}
+
+/// The OpenCode Readings, without their read times, from the first `usage.changed` that has any.
+async fn opencode_readings(socket: &mut Socket) -> Value {
+    loop {
+        let message = next_control(socket, "usage.changed").await;
+        let mut readings: Vec<Value> = message["readings"].as_array().unwrap().iter().filter(|reading| reading["agent"] == "opencode").cloned().collect();
+        if !readings.is_empty() {
+            readings.iter_mut().for_each(|reading| { reading.as_object_mut().unwrap().remove("readAt"); });
+            return json!(readings);
+        }
+    }
+}
+
+#[tokio::test]
+async fn opencode_usage_shows_go_and_console_windows_only_when_signed_in() {
+    let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
+    let (chat, _) = open(&mut socket, &project, "OpenCode").await;
+    eventually("the daemon starting", || (!records(&server).is_empty()).then_some(())).await;
+    let asked = || received(&server).iter().filter(|call| call["path"] == "/api/experimental/usage/limits").count();
+    drop(socket);
+    // Usage is read again only when a Device connects after none were.
+    let mut watcher = timeout(Duration::from_secs(20), async {
+        loop {
+            sleep(Duration::from_millis(200)).await;
+            let watcher = device(server.port).await;
+            if timeout(Duration::from_secs(2), async { while asked() == 0 { sleep(Duration::from_millis(50)).await } }).await.is_ok() { break watcher; }
+        }
+    }).await.expect("usage was never read from the daemon");
+    sleep(Duration::from_millis(500)).await;
+    let mut late = device(server.port).await;
+    let snapshot = timeout(Duration::from_secs(5), next_control(&mut late, "usage.changed")).await.expect("no usage on hello");
+    assert!(snapshot["readings"].as_array().unwrap().iter().all(|reading| reading["agent"] != "opencode"), "{snapshot}");
+    drop(late);
+
+    let resets = (1_796_450_000_000_u64, 1_796_900_000_000_u64, 1_798_000_000_000_u64);
+    let meter = |percent: f64, resets_at: u64| json!({ "percent": percent, "limited": false, "resetsAt": resets_at });
+    fs::write(server.root.path().join("opencode/limits.json"), json!({
+        "workspace": { "id": "wrk_acme", "name": "Acme", "usageURL": "https://opencode.ai/workspace/wrk_acme/activity/overview" },
+        "go": { "rolling": meter(42.5, resets.0), "weekly": meter(10.0, resets.1), "monthly": meter(3.0, resets.2) },
+        "budgets": [
+            { "id": "bud_all", "limit": 50, "spent": 12.5, "scope": "combined", "per": "set", "coverage": "all", "models": [], "vendors": [], "picked": false, "shared": true, "resetsAt": resets.2 },
+            { "id": "bud_model", "limit": 20, "spent": 0, "scope": "each", "per": "model", "coverage": "models", "vendors": [], "picked": true, "shared": false, "resetsAt": resets.2,
+              "models": [{ "providerID": "anthropic", "modelID": "claude-sonnet", "name": "Claude Sonnet", "spent": 5 }] },
+        ],
+    }).to_string()).unwrap();
+    drop(watcher);
+    let readings = timeout(Duration::from_secs(20), async {
+        loop {
+            sleep(Duration::from_millis(200)).await;
+            let mut watcher = device(server.port).await;
+            if let Ok(readings) = timeout(Duration::from_secs(2), opencode_readings(&mut watcher)).await { break (readings, watcher); }
+        }
+    }).await.expect("the OpenCode windows never arrived");
+    let budget = |name: &str, short: &str| json!({ "agent": "opencode", "window": "monthly", "group": { "name": name, "short": short }, "used": 0.25, "resetsAt": resets.2 });
+    assert_eq!(readings.0, json!([
+        { "agent": "opencode", "window": "five-hour", "used": 0.425, "resetsAt": resets.0 },
+        { "agent": "opencode", "window": "weekly", "used": 0.1, "resetsAt": resets.1 },
+        { "agent": "opencode", "window": "monthly", "used": 0.03, "resetsAt": resets.2 },
+        budget("Everyone in Acme · All models", "All models"),
+        budget("Only you · Claude Sonnet", "Claude Sonnet"),
+    ]));
+    watcher = readings.1;
+    close_chat(&mut watcher, server.root.path(), chat["id"].as_str().unwrap()).await;
+}

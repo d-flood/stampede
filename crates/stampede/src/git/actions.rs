@@ -457,7 +457,7 @@ pub async fn draft(State(state): State<AppState>, Param(id): Param<String>) -> R
         recent.unwrap_or_default(),
         summary.unwrap_or_default(),
     );
-    let reply = rigs::ask(&dir, &rig, &prompt).await.map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+    let reply = rigs::ask(state.chats.data_dir(), &dir, &rig, &prompt).await.map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
     Ok(Json(unfenced(&reply)))
 }
 
