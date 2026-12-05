@@ -283,8 +283,10 @@ pub(super) fn toolkit_report() {
         ("Codex", "codex".to_owned(), "npm install -g @openai/codex"),
         ("GitHub Copilot", env::var("COPILOT_CLI_PATH").unwrap_or_else(|_| "copilot".into()), "winget install GitHub.Copilot"),
         ("Google Antigravity", env::var("AGY_CLI_PATH").unwrap_or_else(|_| "agy".into()), "irm https://antigravity.google/cli/install.ps1 | iex"),
+        ("OpenCode", env::var(crate::chats::opencode::PATH_VARIABLE).unwrap_or_else(|_| "opencode".into()), crate::chats::opencode::INSTALL),
     ] {
         if !available(&program) { println!("Missing: {name}; install with: {install}"); }
+        else if name == "OpenCode" && let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&program, None)) { println!("{problem}"); }
     }
     if !available("tailscale") {
         println!("Optional, for phones and other computers: install Tailscale ({TAILSCALE_URL}), then rerun stampede install");

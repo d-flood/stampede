@@ -1,0 +1,3 @@
+{"text": ["Delegating."]}
+{"subagent": {"description": "Survey the code", "agent": "explore", "prompt": "List the files.", "steps": [{"wait": "release"}, {"tool": "read", "input": {"path": "{cwd}/README.md"}, "content": "# Readme"}, {"text": ["Found 3 files."]}], "then": [{"text": ["The survey found 3 files."]}]}}
+{"text": ["Waiting on the survey."]}

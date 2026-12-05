@@ -363,6 +363,57 @@ async fn stopping_the_caller_stops_a_delegated_review() {
     fs::remove_file(server.root.path().join("home/review")).unwrap();
 }
 
+#[tokio::test]
+async fn opencode_delegates_to_opencode_whose_child_cannot_delegate_again() {
+    let config = "[[rig]]\nname = 'source'\nagent = 'opencode'\nenv = { STAMPEDE_FAKE_FIXTURE = 'delegate' }\n\
+        [[rig]]\nname = 'target'\nagent = 'opencode'\nenv = { STAMPEDE_FAKE_FIXTURE = 'delegated' }\n";
+    let server = Server::with_config("chat-delegation-opencode", config).await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "source" })).await;
+    let source = next_control(&mut socket, "chat.created").await["chat"].clone();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": source["id"] })).await;
+    let mut items = next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().clone();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": source["id"], "text": "Review this with the other rig." })).await;
+    let mut statuses = Vec::new();
+    timeout(Duration::from_secs(20), async {
+        while !statuses.contains(&json!("working")) || statuses.last() != Some(&json!("done")) {
+            let message = next(&mut socket).await;
+            if message["chatId"] != source["id"] { continue; }
+            match message["type"].as_str() {
+                Some("chat.status") => statuses.push(message["status"].clone()),
+                Some("chat.item" | "chat.append") => common::apply(&mut items, &message),
+                _ => {}
+            }
+        }
+    }).await.unwrap_or_else(|_| panic!("the delegating turn never ended: {statuses:?} {items:?}"));
+    let result: Value = serde_json::from_slice(&fs::read(server.root.path().join("home/delegation-result.json")).unwrap()).unwrap();
+    assert_eq!((&result["isError"], &result["structuredContent"]["outcome"], &result["structuredContent"]["report"]), (&json!(false), &json!("completed"), &json!(FINDING)));
+    let delegated = items.iter().find(|item| item["kind"] == "subagent").unwrap_or_else(|| panic!("no Subagent in {items:?}"));
+    assert_eq!((&delegated["origin"], &delegated["agent"], &delegated["name"]), (&json!("stampede"), &json!("opencode"), &json!("target")));
+    assert_eq!((&delegated["status"], &delegated["outcome"], &delegated["report"]), (&json!("done"), &json!("completed"), &json!(FINDING)));
+    assert_eq!(items.last().unwrap(), &json!({ "kind": "text", "text": "Review complete; fixed the issue.", "streaming": false, "phase": "final" }));
+
+    let lines = |name: &str| -> Vec<Value> {
+        fs::read_to_string(server.root.path().join("opencode").join(name)).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let calls = lines("calls.jsonl");
+    let delegated_session = &calls.iter().find(|call| call["name"] == "list_rigs").expect("the delegated Chat never called list_rigs")["session"];
+    let refused: Vec<_> = calls.iter().filter(|call| call["session"] == *delegated_session).collect();
+    assert_eq!(refused.iter().map(|call| call["name"].as_str().unwrap()).collect::<Vec<_>>(), ["list_rigs", "delegate_to_rig"]);
+    for call in &refused {
+        assert_eq!(call["result"]["isError"], true);
+        assert_eq!(call["result"]["content"][0]["text"], "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.");
+    }
+    let child = lines("received.jsonl").into_iter().find(|call| call["method"] == "POST" && call["path"] == "/api/session" && call["pid"] == refused[0]["pid"]).unwrap();
+    let denied: Vec<_> = child["body"]["permissions"].as_array().unwrap().iter().filter(|rule| rule["effect"] == "deny").map(|rule| rule["action"].as_str().unwrap()).collect();
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_epic"]);
+    close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
+}
+
 async fn launch(agent: &str, target: &str, delegates: bool) -> (Server, Socket, Value, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.jsonl");

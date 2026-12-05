@@ -107,7 +107,8 @@ async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
     use crate::common::{View, chat_turn, control, next_control};
     use tokio_tungstenite::connect_async;
 
-    let mut server = Server::with_env("cloud-worktree-", "", vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
+    let rigs = "[[rig]]\nname = 'Claude Code'\nagent = 'claude-code'\nmode = 'auto'\n\n[[rig]]\nname = 'Codex'\nagent = 'codex'\nmode = 'approve-for-me'\n\n[[rig]]\nname = 'OpenCode'\nagent = 'opencode'\n";
+    let mut server = Server::with_env("cloud-worktree-", rigs, vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
     let root = server.root.path().to_owned();
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
     let repo = init(&root, "repo with spaces");
@@ -318,6 +319,8 @@ server.serve_forever()
     assert!(!added.status.success() && String::from_utf8_lossy(&added.stderr).contains(refusal), "{added:?}");
 
     control(&mut cloud_socket, json!({ "type": "chat.open", "projectId": project, "key": { "agent": "antigravity", "store": "", "sessionId": "session" } })).await;
+    control(&mut cloud_socket, json!({ "type": "chat.open", "projectId": project, "key": { "agent": "opencode", "store": "", "sessionId": "ses_session" } })).await;
+    control(&mut cloud_socket, json!({ "type": "chat.create", "projectId": project, "rig": "OpenCode" })).await;
     control(&mut cloud_socket, json!({ "type": "chat.create", "projectId": project, "rig": "Claude Code" })).await;
     let chat = next_control(&mut cloud_socket, "chat.created").await["chat"].clone();
     assert_eq!(chat["agent"], "claude-code");

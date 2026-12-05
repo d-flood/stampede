@@ -1,0 +1,3 @@
+{"text": ["Asking."]}
+{"form": {"title": "Deploy settings", "fields": [{"key": "target", "type": "string", "title": "Target", "options": [{"value": "prod", "label": "Production"}, {"value": "dev", "label": "Development"}]}, {"key": "replicas", "type": "integer", "title": "Replicas"}, {"key": "confirm", "type": "boolean", "title": "Confirm"}]}}
+{"text": ["Deploying."]}

@@ -1,0 +1,3 @@
+{"mcp": "list_rigs", "input": {}}
+{"mcp": "delegate_to_rig", "input": {"rig": "target", "task": "Delegate again."}}
+{"text": ["reviewed.txt contains an incorrect value. Replace it with corrected value."]}

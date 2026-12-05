@@ -21,7 +21,7 @@
 	const first = $derived(messages.find(({ index }) => index === boundary));
 	const number = $derived(messages.findIndex(({ index }) => index === boundary) + 1);
 	const selectedNumber = $derived(messages.findIndex(({ index }) => index === target) + 1);
-	const restores = $derived(chat.agent === 'claude-code' && capabilities.rewindsFiles);
+	const restores = $derived(capabilities.rewindsFiles);
 	const title = $derived(target === undefined ? 'Choose where to rewind' : selected && first ? `Rewind before message ${number}?` : 'Rewind unavailable');
 
 	function confirm() {
@@ -49,7 +49,7 @@
 		<dl>
 			<div><dt>Keep</dt><dd>{number === 1 ? 'No earlier conversation. The chat will be empty.' : `Everything before message ${number}.`}</dd></div>
 			<div><dt>Remove</dt><dd>Message {number} and every later message, agent reply, and tool result.</dd></div>
-			<div><dt>Files · {agentNames[chat.agent]}</dt><dd>{restores ? `Restore checkpointed file edits to their state before message ${number}. Changes made through Bash or subagents may remain.` : 'Files are left unchanged, including edits made by the removed turns.'}</dd></div>
+			<div><dt>Files · {agentNames[chat.agent]}</dt><dd>{restores ? `Restore checkpointed file edits to their state before message ${number}. ${chat.agent === 'claude-code' ? 'Changes made through Bash or subagents may remain.' : `Changes ${agentNames[chat.agent]} didn't checkpoint may remain.`}` : 'Files are left unchanged, including edits made by the removed turns.'}</dd></div>
 		</dl>
 		<p>Commands, commits, and external actions are not undone.</p>
 		{#if unavailable}<p role="status">{unavailable}</p>{/if}

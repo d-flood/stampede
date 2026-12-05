@@ -13,13 +13,15 @@
 
 	const windows = [
 		{ window: 'five-hour', label: '5h', name: '5h', short: '5h' },
-		{ window: 'weekly', label: 'Weekly', name: 'week', short: 'wk' }
+		{ window: 'weekly', label: 'Weekly', name: 'week', short: 'wk' },
+		{ window: 'monthly', label: 'Monthly', name: 'month', short: 'mo' }
 	] as const;
 	const agents = [
 		{ agent: 'claude-code', label: 'Claude', Logo: logos['claude-code'] },
 		{ agent: 'codex', label: 'Codex', Logo: logos.codex },
 		{ agent: 'antigravity', label: 'Google Antigravity', Logo: logos.antigravity },
-		{ agent: 'copilot', label: 'Copilot', Logo: logos.copilot }
+		{ agent: 'copilot', label: 'Copilot', Logo: logos.copilot },
+		{ agent: 'opencode', label: 'OpenCode', Logo: logos.opencode }
 	] as const;
 	const high = 80;
 
@@ -108,10 +110,13 @@
 
 	function hottest(agent: string) {
 		const meters = measured(agent);
-		return windows.flatMap(({ window, name, short }) => {
+		const top = windows.flatMap(({ window, name, short }) => {
 			const shown = meters.filter((meter) => meter.window === window);
 			return shown.length ? [{ ...shown.reduce((top, meter) => (meter.percent > top.percent ? meter : top)), name, short }] : [];
 		});
+		// The row fits two windows, so a monthly one shows only when the Agent reports neither shorter window.
+		const shorter = top.filter((meter) => meter.window !== 'monthly');
+		return shorter.length ? shorter : top;
 	}
 </script>
 
@@ -325,7 +330,8 @@
 		align-items: baseline;
 	}
 
-	.five-hour {
+	.five-hour,
+	.monthly {
 		grid-column: 2 / span 4;
 	}
 
@@ -348,7 +354,8 @@
 		--brand: var(--agent-brand);
 	}
 
-	.copilot {
+	.copilot,
+	.opencode {
 		--agent-brand: var(--color-fg);
 		--brand: var(--agent-brand);
 	}

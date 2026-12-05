@@ -22,7 +22,7 @@ type Keybar = { extra: string[] };
 
 export type Appearance = { theme: ITheme; fontFamily: string; fontSize: number; scrollback: number };
 export type FontRole = 'ui' | 'chat' | 'code';
-export type Agent = 'claude-code' | 'codex' | 'copilot' | 'antigravity';
+export type Agent = 'claude-code' | 'codex' | 'copilot' | 'antigravity' | 'opencode';
 export { agentNames } from '#lib/chat/sessions.ts';
 export type Rig = { name: string; agent: Agent; shortcut?: string; model?: string; effort?: string; speed?: string; ultracode?: string; mode?: string; disabled_tools?: string[] };
 export type Template = { name: string; description: string };
@@ -438,7 +438,7 @@ export function modes(agent: Agent): Mode[] {
 }
 
 export function defaultMode(agent: Agent) {
-	return { 'claude-code': 'auto', codex: 'approve-for-me', copilot: 'default', antigravity: 'default' }[agent];
+	return { 'claude-code': 'auto', codex: 'approve-for-me', copilot: 'default', antigravity: 'default', opencode: 'default' }[agent];
 }
 
 /** What a Rig starts Chats with, e.g. "opus · high · Default mode". */

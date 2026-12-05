@@ -1,0 +1,1 @@
+Your part in an Epic Run. Use only the actions your Stampede instructions list for your part. brief: the Epic's Brief. ticket: Ticket `ticket` with its Notes. The rest record your work: `text` carries a Note, Verdict message, reason, or Finding body, `title` a Finding's one-line title, and `finding` the Finding you judge.

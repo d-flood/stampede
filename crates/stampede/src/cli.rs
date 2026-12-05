@@ -436,34 +436,33 @@ fn exchange(data_dir: &Path, request: &Request) -> Result<String, String> {
     }
 }
 
-/// The `epic` tool of a Chat a Run started, offering only the actions of its Duty. Its calls reach the server from
-/// the Chat's MCP server, so an Agent's command sandbox cannot block them as it blocks the CLI's socket.
-pub fn tool(duty: Duty) -> Value {
-    let text = json!({ "type": "string" });
-    let number = json!({ "type": "integer", "minimum": 1 });
-    let (description, actions, mut properties) = match duty {
-        Duty::Ticket => (
-            crate::templates::tools::EPIC_TICKET,
-            json!(["brief", "ticket", "note", "complete", "skip"]),
-            json!({ "ticket": number, "text": text }),
-        ),
-        Duty::Resolver => (
-            crate::templates::tools::EPIC_RESOLVER,
-            json!(["brief", "ticket", "note"]),
-            json!({ "ticket": number, "text": text }),
-        ),
-        Duty::Reviewer => (
-            crate::templates::tools::EPIC_REVIEWER,
-            json!(["brief", "ticket", "finding", "reviewed"]),
-            json!({ "ticket": number, "title": text, "text": text }),
-        ),
-        Duty::Remediator => (
-            crate::templates::tools::EPIC_REMEDIATOR,
-            json!(["brief", "ticket", "findings", "accept", "reject", "remediated"]),
-            json!({ "ticket": number, "finding": number, "text": text }),
-        ),
-    };
-    properties["action"] = json!({ "enum": actions });
+pub const NO_RUN: &str = "this Chat has no part in a Run";
+
+/// The `epic` actions of a Duty.
+pub fn actions(duty: Duty) -> &'static [&'static str] {
+    match duty {
+        Duty::Ticket => &["brief", "ticket", "note", "complete", "skip"],
+        Duty::Resolver => &["brief", "ticket", "note"],
+        Duty::Reviewer => &["brief", "ticket", "finding", "reviewed"],
+        Duty::Remediator => &["brief", "ticket", "findings", "accept", "reject", "remediated"],
+    }
+}
+
+/// What the `epic` tool's actions do for a Duty.
+pub fn description(duty: Duty) -> &'static str {
+    match duty {
+        Duty::Ticket => crate::templates::tools::EPIC_TICKET,
+        Duty::Resolver => crate::templates::tools::EPIC_RESOLVER,
+        Duty::Reviewer => crate::templates::tools::EPIC_REVIEWER,
+        Duty::Remediator => crate::templates::tools::EPIC_REMEDIATOR,
+    }
+}
+
+fn schema(description: &str, actions: &[&str], arguments: &[&str]) -> Value {
+    let mut properties = json!({ "action": { "enum": actions } });
+    for argument in arguments {
+        properties[*argument] = if matches!(*argument, "ticket" | "finding") { json!({ "type": "integer", "minimum": 1 }) } else { json!({ "type": "string" }) };
+    }
     json!({
         "name": TOOL,
         "description": description,
@@ -472,11 +471,31 @@ pub fn tool(duty: Duty) -> Value {
     })
 }
 
+/// The `epic` tool of a Chat a Run started, offering only the actions of its Duty. Its calls reach the server from
+/// the Chat's MCP server, so an Agent's command sandbox cannot block them as it blocks the CLI's socket.
+pub fn tool(duty: Duty) -> Value {
+    let arguments: &[&str] = match duty {
+        Duty::Ticket | Duty::Resolver => &["ticket", "text"],
+        Duty::Reviewer => &["ticket", "title", "text"],
+        Duty::Remediator => &["ticket", "finding", "text"],
+    };
+    schema(description(duty), actions(duty), arguments)
+}
+
+/// One `epic` tool offering every Duty's actions, for an MCP server that Chats of every Duty share.
+pub fn unified() -> Value {
+    let mut actions: Vec<&str> = Vec::new();
+    for duty in [Duty::Ticket, Duty::Resolver, Duty::Reviewer, Duty::Remediator] {
+        actions.extend(self::actions(duty).iter().filter(|action| !actions.contains(action)).collect::<Vec<_>>());
+    }
+    schema(crate::templates::tools::EPIC, &actions, &["ticket", "finding", "title", "text"])
+}
+
 /// Answers an `epic` tool call for `chat` with what the server replies.
 pub fn call(data_dir: &Path, chat: Option<&str>, arguments: Value) -> Value {
     replied(match chat {
         Some(chat) => exchange(data_dir, &Request::Tool { chat: chat.to_owned(), arguments }),
-        None => Err("this Chat has no part in a Run".to_owned()),
+        None => Err(NO_RUN.to_owned()),
     })
 }
 
@@ -486,6 +505,15 @@ pub fn review(data_dir: &Path, chat: Option<Chat>, arguments: Value) -> Value {
         Some(Chat { id, rig, cwd, .. }) => exchange(data_dir, &Request::PrReview { chat: id, rig, cwd, arguments }),
         None => Err("this is not a Chat Stampede runs".to_owned()),
     })
+}
+
+/// Answers `chat`'s `epic` or `pr_review` tool call in-process, as the CLI's socket would.
+pub async fn act(state: &crate::AppState, chat: &Chat, name: &str, arguments: Value) -> Value {
+    let request = match name {
+        TOOL => Request::Tool { chat: chat.id.clone(), arguments },
+        _ => Request::PrReview { chat: chat.id.clone(), rig: chat.rig.clone(), cwd: chat.cwd.clone(), arguments },
+    };
+    replied(handle(&state.epics, &state.runs, &state.pr_reviews, &state.cloud_setup, request).await)
 }
 
 fn replied(reply: Result<String, String>) -> Value {
@@ -699,7 +727,7 @@ struct Call {
 fn on_behalf(epics: &Epics, chat: &str, arguments: Value) -> Result<Request, String> {
     let call: Call = serde_json::from_value(arguments).map_err(|error| format!("cannot read the arguments: {error}"))?;
     let slug = epics.holding(chat).or_else(|| epics.resolving(chat)).or_else(|| epics.reviewing(chat));
-    let epic = epics.get(&slug.ok_or("this Chat has no part in a Run")?)?;
+    let epic = epics.get(&slug.ok_or(NO_RUN)?)?;
     let slug = epic.slug.clone();
     let held = epic.tickets.iter().find(|(_, ticket)| ticket.claim.as_ref().is_some_and(|claim| claim.chat == chat))
         .map(|(&number, ticket)| (number, ticket.worktree.clone().unwrap_or_default()));

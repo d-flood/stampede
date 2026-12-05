@@ -6,6 +6,7 @@ mod delegation;
 mod terminal_tools;
 pub(crate) mod holder;
 mod html;
+pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
 mod shell;
@@ -1149,13 +1150,17 @@ impl Chats {
         chat.dormant.then(|| (chat.clone(), transcript.items.clone()))
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn list(&self) -> Vec<Chat> {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
-    /// The working Chats a server restart would interrupt: Claude Code's holders and Codex's Unix daemon carry a turn
-    /// across one, while Copilot's and Antigravity's processes end with the server, as do delegated Chats, which
-    /// restoration closes.
+    /// The working Chats a server restart would interrupt: Claude Code's holders, Codex's Unix daemon and OpenCode's
+    /// detached daemon carry a turn across one, while Copilot's and Antigravity's processes end with the server, and
+    /// delegated Chats close on restoration.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
         let chats: Vec<Chat> = self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).collect();
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
@@ -1295,6 +1300,9 @@ impl Chats {
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Antigravity => Ok(antigravity::start(&self.data_dir, &chat, &storage.env).await)
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
+            Agent::Opencode => opencode::start(&self.data_dir, &chat, &storage.env)
+                .await
+                .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
         };
         let (driver, events) = started.inspect_err(|_| {
             let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
@@ -1320,7 +1328,7 @@ impl Chats {
     }
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
-        let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot);
+        let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
         let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false };
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -1634,6 +1642,9 @@ impl Chats {
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Antigravity => Ok(antigravity::start(&self.data_dir, chat, env).await)
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
+            Agent::Opencode => opencode::start(&self.data_dir, chat, env)
+                .await
+                .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
         }
     }
 
@@ -1769,6 +1780,7 @@ impl Chats {
             Agent::Codex => chat.agent_session = codex::fork(&self.data_dir, &chat, &storage.env, &session, &checkpoint).await?,
             Agent::Copilot => chat.agent_session = Some(copilot::fork(&chat.cwd, &storage.env, &session, &checkpoint).await?),
             Agent::Antigravity => return Err(io::Error::other("Google Antigravity can't fork Chats.")),
+            Agent::Opencode => chat.agent_session = Some(opencode::fork(&self.data_dir, &storage.env, &session, &checkpoint).await?),
         }
         self.open(chat, storage).await
     }
@@ -2551,14 +2563,18 @@ impl Chats {
     }
 }
 
-/// The Agent's Usage windows, read without a model call.
-pub async fn usage(rig: &Rig) -> io::Result<Snapshot> {
-    match rig.agent {
-        Agent::ClaudeCode => Ok(Snapshot { readings: claude::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Codex => codex::usage(&rig.env).await,
-        Agent::Copilot => Ok(Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() }),
-        Agent::Antigravity => Ok(Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() }),
-    }
+/// The Agent's Usage windows, read without a model call, or none if they can't be read now.
+pub async fn usage(rig: &Rig) -> io::Result<Option<Snapshot>> {
+    Ok(Some(match rig.agent {
+        Agent::ClaudeCode => Snapshot { readings: claude::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Codex => codex::usage(&rig.env).await?,
+        Agent::Copilot => Snapshot { readings: copilot::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Antigravity => Snapshot { readings: antigravity::usage(&rig.env).await?, ..Snapshot::default() },
+        Agent::Opencode => match opencode::usage(&rig.env).await? {
+            Some(readings) => Snapshot { readings, ..Snapshot::default() },
+            None => return Ok(None),
+        },
+    }))
 }
 
 impl Chat {

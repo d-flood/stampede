@@ -158,6 +158,7 @@ impl Rig {
             Agent::Codex => ("Codex", "approve-for-me"),
             Agent::Copilot => ("GitHub Copilot", "default"),
             Agent::Antigravity => ("Google Antigravity", "default"),
+            Agent::Opencode => ("OpenCode", "default"),
         };
         Self {
             name: name.to_owned(),
@@ -177,7 +178,7 @@ impl Rig {
         let mode = self.mode.clone().or_else(|| Some(match self.agent {
             Agent::ClaudeCode => "auto",
             Agent::Codex => "approve-for-me",
-            Agent::Copilot | Agent::Antigravity => "default",
+            Agent::Copilot | Agent::Antigravity | Agent::Opencode => "default",
         }.to_owned()));
         AgentSettings { model: self.model.clone(), effort: self.effort.clone(), speed: self.speed.clone(), ultracode: self.ultracode.clone(), mode }
     }
@@ -258,10 +259,11 @@ pub enum Agent {
     Codex,
     Copilot,
     Antigravity,
+    Opencode,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 4] = [Agent::ClaudeCode, Agent::Codex, Agent::Copilot, Agent::Antigravity];
+    pub const ALL: [Agent; 5] = [Agent::ClaudeCode, Agent::Codex, Agent::Copilot, Agent::Antigravity, Agent::Opencode];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -269,6 +271,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Copilot => "copilot",
             Agent::Antigravity => "antigravity",
+            Agent::Opencode => "opencode",
         }
     }
 
@@ -279,6 +282,7 @@ impl Agent {
             Agent::Codex => &["read-only", "default", "approve-for-me", "full-access"],
             Agent::Copilot => &["default", "full-access"],
             Agent::Antigravity => &["default", "accept-edits", "plan", "full-access"],
+            Agent::Opencode => &["default", "plan", "full-access"],
         }
     }
 

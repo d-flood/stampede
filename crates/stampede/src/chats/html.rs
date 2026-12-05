@@ -71,13 +71,79 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, disabled: &[String])
     text
 }
 
-fn can_delegate(args: &ChatToolsArgs) -> bool {
-    record(args).is_none_or(|chat| chat.parent.is_none())
+const OFF: &str = "This tool is turned off for this Rig.";
+const DELEGATED: &str = "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.";
+
+/// Why `chat` may not call `name` at all, if it may not.
+fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
+    if off(&chat.disabled_tools, name) {
+        Some(OFF)
+    } else if chat.parent.is_some() && matches!(name, super::delegation::LIST | super::delegation::TOOL) {
+        Some(DELEGATED)
+    } else if name == crate::cli::TOOL && chat.duty.is_none() {
+        Some(crate::cli::NO_RUN)
+    } else {
+        None
+    }
+}
+
+/// The tools `chat` may not call, in catalog order.
+pub fn denied(chat: &super::Chat) -> Vec<&'static str> {
+    [super::delegation::LIST].into_iter().chain(TOGGLEABLE).chain([crate::cli::TOOL]).filter(|name| unavailable(chat, name).is_some()).collect()
+}
+
+/// Why `chat` may not make this call, if it may not.
+pub fn refusal(chat: &super::Chat, name: &str, arguments: &Value) -> Option<String> {
+    if let Some(reason) = unavailable(chat, name) { return Some(reason.to_owned()); }
+    let duty = chat.duty.filter(|_| name == crate::cli::TOOL)?;
+    let action = arguments["action"].as_str().unwrap_or_default();
+    (!crate::cli::actions(duty).contains(&action)).then(|| format!("`{action}` is not an action of this Chat"))
+}
+
+/// Every Stampede chat tool but `epic`, whose actions depend on the Chat.
+pub fn tools() -> Vec<Value> {
+    vec![super::delegation::list_tool(), super::delegation::tool(), super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), json!({
+        "name": TOOL,
+        "description": crate::templates::tools::RENDER_HTML,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "html": { "type": "string", "minLength": 1, "maxLength": LIMIT },
+            },
+            "required": ["title", "html"],
+            "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
+    }), json!({
+        "name": crate::media::TOOL,
+        "description": crate::templates::tools::RENDER_MEDIA,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "path": { "type": "string", "minLength": 1 },
+            },
+            "required": ["title", "path"],
+            "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+    }), crate::pr_reviews::tool()]
+}
+
+/// Answers a `render_html` call, which the Agent's transcript then shows.
+pub fn rendered(arguments: &Value) -> Value {
+    let valid = item(arguments).is_some();
+    json!({
+        "content": [{ "type": "text", "text": if valid { "Rendered HTML in the chat." } else { "Provide a title (1–200 characters) and nonempty HTML (up to 256 KiB), with no other arguments." } }],
+        "isError": !valid,
+    })
 }
 
 fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
     let data_dir = &args.data_dir;
     let id = request.get("id")?;
+    let name = request["params"]["name"].as_str().unwrap_or_default();
     let result = match request["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion": "2025-11-25",
@@ -88,67 +154,27 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
         Some("ping") => json!({}),
         Some("tools/list") => {
             let chat = record(args);
-            let mut catalog = json!({ "tools": [super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), {
-                "name": TOOL,
-                "description": crate::templates::tools::RENDER_HTML,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                        "html": { "type": "string", "minLength": 1, "maxLength": LIMIT },
-                    },
-                    "required": ["title", "html"],
-                    "additionalProperties": false,
-                },
-                "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
-            }, {
-                "name": crate::media::TOOL,
-                "description": crate::templates::tools::RENDER_MEDIA,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                        "path": { "type": "string", "minLength": 1 },
-                    },
-                    "required": ["title", "path"],
-                    "additionalProperties": false,
-                },
-                "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
-            }] });
-            let tools = catalog["tools"].as_array_mut().unwrap();
-            if chat.as_ref().is_none_or(|chat| chat.parent.is_none()) {
-                tools.splice(0..0, [super::delegation::list_tool(), super::delegation::tool()]);
-            }
-            tools.push(crate::pr_reviews::tool());
+            let mut tools = tools();
             if let Some(chat) = &chat {
-                tools.retain(|tool| !off(&chat.disabled_tools, tool["name"].as_str().unwrap_or_default()));
+                tools.retain(|tool| unavailable(chat, tool["name"].as_str().unwrap_or_default()).is_none());
             }
             tools.extend(chat.and_then(|chat| chat.duty).map(crate::cli::tool));
-            catalog
+            json!({ "tools": tools })
         }
-        Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| record(args).is_some_and(|chat| off(&chat.disabled_tools, name))) => {
-            json!({ "content": [{ "type": "text", "text": "This tool is turned off for this Rig." }], "isError": true })
+        Some("tools/call") if let Some(reason) = record(args).and_then(|chat| refusal(&chat, name, &request["params"]["arguments"])) => {
+            json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
         }
-        Some("tools/call") if matches!(request["params"]["name"].as_str(), Some(super::delegation::LIST | super::delegation::TOOL)) && !can_delegate(args) => {
-            json!({ "content": [{ "type": "text", "text": "Delegation tools are unavailable in delegated chats. Return your result to the calling agent." }], "isError": true })
-        }
-        Some("tools/call") if matches!(request["params"]["name"].as_str(), Some(super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ)) => {
+        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ) => {
             super::delegation::call(args, request["params"].clone())
         }
-        Some("tools/call") if request["params"]["name"] == TOOL => {
-            let valid = item(&request["params"]["arguments"]).is_some();
-            json!({
-                "content": [{ "type": "text", "text": if valid { "Rendered HTML in the chat." } else { "Provide a title (1–200 characters) and nonempty HTML (up to 256 KiB), with no other arguments." } }],
-                "isError": !valid,
-            })
-        }
-        Some("tools/call") if request["params"]["name"] == crate::cli::TOOL => {
+        Some("tools/call") if name == TOOL => rendered(&request["params"]["arguments"]),
+        Some("tools/call") if name == crate::cli::TOOL => {
             crate::cli::call(data_dir, args.chat_id.as_deref(), request["params"]["arguments"].clone())
         }
-        Some("tools/call") if request["params"]["name"] == crate::pr_reviews::TOOL => {
+        Some("tools/call") if name == crate::pr_reviews::TOOL => {
             crate::cli::review(data_dir, record(args), request["params"]["arguments"].clone())
         }
-        Some("tools/call") if request["params"]["name"] == crate::media::TOOL => {
+        Some("tools/call") if name == crate::media::TOOL => {
             crate::media::call(data_dir, &request["params"]["arguments"])
         }
         _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })),
