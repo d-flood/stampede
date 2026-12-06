@@ -70,7 +70,7 @@ impl Runs {
         Ok(self.projects.nest(&path, worktree).id)
     }
 
-    pub async fn move_chat(&self, chat_id: &str, branch: &str) -> Result<Chat, String> {
+    pub async fn move_chat(&self, chat_id: &str, branch: &str, move_changes: bool) -> Result<Chat, String> {
         let source = self.chats.movable(chat_id).map_err(|error| error.to_string())?;
         if self.epics.holding(chat_id).or_else(|| self.epics.resolving(chat_id)).or_else(|| self.epics.reviewing(chat_id)).is_some() {
             return Err("An Epic's Run owns this Chat.".to_owned());
@@ -104,20 +104,23 @@ impl Runs {
             Err(_) => return abandon("The Chat did not stop.".to_owned()).await,
         }
         let rigs = self.config.borrow().rigs.clone();
-        let carried = match carry(checkout, Path::new(&path)).await {
-            Ok(carried) => carried,
-            Err(error) => {
-                if let Err(reopened) = self.chats.reopen(source, &rigs, continuation).await {
-                    eprintln!("cannot reopen chat {chat_id}: {reopened}");
+        let carried = if move_changes {
+            match carry(checkout, Path::new(&path)).await {
+                Ok(carried) => carried,
+                Err(error) => {
+                    if let Err(reopened) = self.chats.reopen(source, &rigs, continuation).await {
+                        eprintln!("cannot reopen chat {chat_id}: {reopened}");
+                    }
+                    return abandon(format!("The uncommitted changes could not move: {error}")).await;
                 }
-                return abandon(format!("The uncommitted changes could not move: {error}")).await;
             }
-        };
+        } else { false };
         let from = if base == "HEAD" { format!("`{short}`") } else { format!("`{base}` at `{short}`") };
         let changes = if carried { ", and the uncommitted changes moved with it" } else { "" };
+        let left_behind = if move_changes { "" } else { " Any uncommitted changes were left in the original checkout; do not assume earlier edits are present here." };
         let old = checkout.display();
         let note = format!(
-            "FYI: Stampede moved this Chat to a new git worktree. The working directory is now `{path}`, on the new branch `{branch}`, cut from {from}{changes}. \
+            "FYI: Stampede moved this Chat to a new git worktree. The working directory is now `{path}`, on the new branch `{branch}`, cut from {from}{changes}.{left_behind} \
              Paths earlier in this conversation under `{old}` are now under `{path}`. Read and edit files only here, not in the original checkout."
         );
         self.chats.relocate(&source, &id, Path::new(&path), &note, &rigs, continuation).await.map_err(|error| format!("The worktree {path} is ready, but the Chat could not resume there: {error}"))

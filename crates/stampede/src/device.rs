@@ -83,7 +83,7 @@ enum Control {
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
     #[serde(rename = "chat.move")]
-    MoveChat { chat_id: String, branch: String },
+    MoveChat { chat_id: String, branch: String, move_changes: Option<bool> },
     #[serde(rename = "chat.fork")]
     ForkChat { chat_id: String, index: usize },
     #[serde(rename = "chat.rig")]
@@ -627,11 +627,11 @@ impl Device {
             Control::MoveChat { chat_id, .. } if self.cloud.is_some() => {
                 send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": cloud::HOLDS_ONE_WORKTREE }));
             }
-            Control::MoveChat { chat_id, branch } => {
+            Control::MoveChat { chat_id, branch, move_changes } => {
                 let runs = Arc::clone(&self.runs);
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
-                    match runs.move_chat(&chat_id, branch.trim()).await {
+                    match runs.move_chat(&chat_id, branch.trim(), move_changes.unwrap_or(true)).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": error })),
                     }
