@@ -443,7 +443,8 @@ export function establish(host?: string): Device {
 	let patience = FIRST_PATIENCE;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let deadline: ReturnType<typeof setTimeout> | undefined;
-	let backlog: (string | ArrayBuffer)[] | undefined = [];
+	let greeted = false;
+	let backlog: (ServerMessage | ArrayBuffer)[] | undefined = [];
 	let flushing: ReturnType<typeof setTimeout> | undefined;
 	let off: (() => void)[] = [];
 
@@ -453,6 +454,7 @@ export function establish(host?: string): Device {
 			// A socket can outlive its network for minutes, so going offline drops it at once.
 			on(window, 'offline', drop),
 			on(window, 'online', wake),
+			on(window, 'pageshow', (event) => event.persisted && wake()),
 			on(document, 'visibilitychange', () => document.visibilityState === 'visible' && wake())
 		];
 		delay = FIRST_RETRY;
@@ -462,35 +464,38 @@ export function establish(host?: string): Device {
 
 	function dial() {
 		clearTimeout(retry);
+		greeted = false;
 		socket = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
 		socket.binaryType = 'arraybuffer';
 		socket.onopen = () => send({ type: 'hello', deviceId: id, browserId: browserId() });
 		awaitReply(patience);
-		socket.onmessage = ({ data }) => {
-			clearTimeout(deadline);
-			patience = FIRST_PATIENCE;
-			if (backlog) backlog.push(data);
-			else deliver(data);
+		socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+			const frame = typeof data === 'string' ? incoming(JSON.parse(data), host) : data;
+			if (frame && 'type' in frame && frame.type === 'hello') {
+				greeted = true;
+				connection = 'connected';
+				delay = FIRST_RETRY;
+				patience = FIRST_PATIENCE;
+			}
+			// The Host broadcasts before it answers hello, so only hello shows a new socket works.
+			if (greeted) clearTimeout(deadline);
+			if (!frame) return;
+			if (backlog) backlog.push(frame);
+			else deliver(frame);
 		};
 		socket.onclose = drop;
 	}
 
-	function deliver(data: string | ArrayBuffer) {
-		if (typeof data === 'string') {
-			const message = incoming(JSON.parse(data), host);
-			if (!message) return;
-			if (message.type === 'hello') {
-				if (message.host) rememberHost(host, message.host);
-				connection = 'connected';
-				delay = FIRST_RETRY;
-			}
-			if (message.type === 'config.changed') loadConfig();
-			for (const listener of listeners) listener.message?.(message);
+	function deliver(frame: ServerMessage | ArrayBuffer) {
+		if (!(frame instanceof ArrayBuffer)) {
+			if (frame.type === 'hello' && frame.host) rememberHost(host, frame.host);
+			if (frame.type === 'config.changed') loadConfig();
+			for (const listener of listeners) listener.message?.(frame);
 			return;
 		}
-		const view = new DataView(data);
+		const view = new DataView(frame);
 		if (view.getUint8(0) !== OUTPUT) return;
-		const bytes = new Uint8Array(data, 5);
+		const bytes = new Uint8Array(frame, 5);
 		for (const listener of listeners) listener.output?.(view.getUint32(1), bytes);
 	}
 
@@ -498,7 +503,7 @@ export function establish(host?: string): Device {
 	function awaitReply(within: number) {
 		clearTimeout(deadline);
 		deadline = setTimeout(() => {
-			patience = Math.min(patience * 2, LAST_PATIENCE);
+			if (!greeted) patience = Math.min(patience * 2, LAST_PATIENCE);
 			connection = 'reconnecting';
 			reopen();
 		}, within);
@@ -506,7 +511,8 @@ export function establish(host?: string): Device {
 
 	function hangUp() {
 		if (!socket) return;
-		socket.onclose = null;
+		// A closing socket still delivers frames, which would otherwise answer for its replacement.
+		socket.onopen = socket.onmessage = socket.onclose = null;
 		socket.close();
 	}
 
@@ -526,7 +532,8 @@ export function establish(host?: string): Device {
 
 	function wake() {
 		delay = FIRST_RETRY;
-		if (socket?.readyState !== WebSocket.OPEN) return reopen();
+		patience = FIRST_PATIENCE;
+		if (!greeted || socket?.readyState !== WebSocket.OPEN) return reopen();
 		send({ type: 'ping' });
 		awaitReply(PONG_WITHIN);
 	}

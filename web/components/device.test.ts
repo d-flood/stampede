@@ -1,0 +1,70 @@
+import { establish } from '#lib/device.svelte.ts';
+import { expect, test, vi } from 'vitest';
+
+class FakeSocket {
+	static readonly CONNECTING = 0;
+	static readonly OPEN = 1;
+	static readonly CLOSING = 2;
+	static readonly CLOSED = 3;
+	static dialed: FakeSocket[] = [];
+	readyState = FakeSocket.CONNECTING;
+	binaryType = 'blob';
+	sent: unknown[] = [];
+	onopen: (() => void) | null = null;
+	onmessage: ((event: { data: string }) => void) | null = null;
+	onclose: (() => void) | null = null;
+	constructor() {
+		FakeSocket.dialed.push(this);
+	}
+	send(data: string) {
+		this.sent.push(JSON.parse(data));
+	}
+	close() {
+		this.readyState = FakeSocket.CLOSING;
+	}
+	accept() {
+		this.readyState = FakeSocket.OPEN;
+		this.onopen?.();
+	}
+	say(message: object) {
+		this.onmessage?.({ data: JSON.stringify(message) });
+	}
+}
+
+test('a reconnecting Device waits only for hello and starts afresh on wake', () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	vi.stubGlobal('WebSocket', FakeSocket);
+	const device = establish('cloud');
+	const dials = () => FakeSocket.dialed.length;
+	const latest = () => FakeSocket.dialed.at(-1)!;
+	const wake = () => window.dispatchEvent(new Event('online'));
+	try {
+		device.open();
+		latest().accept();
+		latest().say({ type: 'chat.status', chatId: 'c', status: 'working' });
+		vi.advanceTimersByTime(3000);
+		expect(dials()).toBe(2);
+
+		vi.advanceTimersByTime(6000 + 12000);
+		expect(dials()).toBe(4);
+		latest().accept();
+		wake();
+		vi.advanceTimersByTime(3000);
+		expect(dials()).toBe(6);
+
+		latest().accept();
+		latest().say({ type: 'hello', terminals: [], chats: [], canvases: [] });
+		expect(device.connection).toBe('connected');
+		wake();
+		expect(latest().sent.at(-1)).toEqual({ type: 'ping' });
+		vi.advanceTimersByTime(1500);
+		expect(device.connection).toBe('reconnecting');
+		FakeSocket.dialed.at(-2)!.say({ type: 'hello', terminals: [], chats: [], canvases: [] });
+		expect(device.connection).toBe('reconnecting');
+		vi.advanceTimersByTime(3000);
+		expect(dials()).toBe(8);
+	} finally {
+		device.close();
+		vi.unstubAllGlobals();
+	}
+});
