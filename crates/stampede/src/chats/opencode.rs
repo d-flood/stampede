@@ -980,18 +980,26 @@ impl Live {
         if let Ok(info) = self.call(Method::GET, "", None).await && let Some(title) = info["data"]["title"].as_str().filter(|title| !title.is_empty()) {
             let _ = self.transcript.events.send(Event::Title(title.to_owned()));
         }
-        let sessions: Vec<(String, Option<u64>)> = self.family().into_iter().filter_map(|session| Some((session.clone(), *self.seen.get(&session)?))).collect();
-        for (session, after) in sessions {
-            let Some(connection) = &self.connection else { return };
-            let Ok(events) = connection.lease.daemon.log(&session, after).await else { continue };
-            for event in events { self.handle(&event).await; }
-        }
+        let sessions: Vec<String> = self.family().into_iter().filter(|session| self.seen.contains_key(session)).collect();
+        self.replay(&sessions).await;
         if let Ok(active) = self.active().await {
             self.discover(&active).await;
             self.reconcile(&active);
         }
+        // Replays again: a turn that ended after the first replay logged its last events before OpenCode reported it stopped.
+        self.replay(&sessions).await;
         self.pending().await;
         self.settle(false);
+    }
+
+    /// Applies what each of `sessions` logged after the last of its events the Chat saw.
+    async fn replay(&mut self, sessions: &[String]) {
+        for session in sessions {
+            let Some(&after) = self.seen.get(session) else { continue };
+            let Some(connection) = &self.connection else { return };
+            let Ok(events) = connection.lease.daemon.log(session, after).await else { continue };
+            for event in events { self.handle(&event).await; }
+        }
     }
 
     /// Gives the Project's Location Stampede's MCP server in the background, since Stampede may not serve yet.
