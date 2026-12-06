@@ -80,6 +80,15 @@ test('chat media survives source removal and reload, plays recordings, and fits 
 	const panel = page.getByRole('tabpanel').filter({ has: video });
 	await expect.poll(() => panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 	await expect(page.getByText('Couldn’t load this', { exact: false })).toHaveCount(0);
+	await page.evaluate(() => {
+		const native = matchMedia.bind(window);
+		window.matchMedia = (query) => native(query === '(display-mode: standalone)' ? 'all' : query);
+	});
+	await page.getByRole('link', { name: 'Open Application screenshot' }).click();
+	const viewer = page.getByRole('dialog', { name: 'Application screenshot' });
+	await expect(viewer.getByRole('img', { name: 'Application screenshot' })).toBeVisible();
+	await viewer.getByRole('button', { name: 'Close' }).click();
+	await expect(viewer).toHaveCount(0);
 	await page.reload();
 	await expect(image).toBeVisible();
 	await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
