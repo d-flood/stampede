@@ -2,7 +2,7 @@
 	import { agentNames } from '#lib/config.svelte.ts';
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
-	import { builtins, matchChoice, recognize } from '#lib/chat/commands.ts';
+	import { builtins, matchChoice, recognize, sideQuestion } from '#lib/chat/commands.ts';
 	import ContextBar from '#lib/chat/ContextBar.svelte';
 	import { count } from '#lib/chat/count.ts';
 	import FileMenu from '#lib/chat/FileMenu.svelte';
@@ -25,6 +25,7 @@
 	import ArrowBendUpRight from '~icons/ph/arrow-bend-up-right';
 	import At from '~icons/ph/at';
 	import BookmarkSimple from '~icons/ph/bookmark-simple';
+	import ChatCircleDots from '~icons/ph/chat-circle-dots';
 	import DotsThree from '~icons/ph/dots-three';
 	import ListPlus from '~icons/ph/list-plus';
 	import PaperPlaneRight from '~icons/ph/paper-plane-right';
@@ -35,7 +36,7 @@
 	import Terminal from '~icons/ph/terminal';
 	import X from '~icons/ph/x';
 
-	let { device, chat, live, request, capabilities, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
+	let { device, chat, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
 		device: Device;
 		chat: Chat;
 		live: boolean;
@@ -46,6 +47,7 @@
 		focused?: boolean;
 		request?: Request;
 		capabilities: Capabilities;
+		sidePending?: boolean;
 		settings: Settings;
 		ready: boolean;
 		choices: Record<Setting, Choice[]>;
@@ -139,6 +141,16 @@
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
+		const question = sideQuestion(text, capabilities);
+		if (question !== undefined) {
+			if (!question) return false;
+			if (images.length) { error = 'Remove images before asking a Side question.'; return false; }
+			if (sidePending) { error = 'Wait for the Side question to finish, or cancel it.'; return false; }
+			if (confirmsCold(text, queue, confirmed)) return false;
+			device.send({ type: 'chat.sideQuestion', chatId: chat.id, question });
+			error = '';
+			return true;
+		}
 		if (images.length > 20) { error = 'Attach up to 20 images.'; return false; }
 		if (images.reduce((size, image) => size + image.data.length * 3 / 4, 0) > 20 * 1024 * 1024) { error = 'Keep attachments under 20 MB per message.'; return false; }
 		if (oncontinue) {
@@ -178,15 +190,18 @@
 			onrun(command, choice.value);
 			return true;
 		}
-		const lapse = chat.context?.cache && warmth(chat.context.cache);
-		if (!confirmed && !working && cold(lapse) && chat.context!.used >= 100_000) {
-			confirming = { text, queue, probably: lapse === 'probably-cold' };
-			return false;
-		}
+		if (confirmsCold(text, queue, confirmed)) return false;
 		launching = !working && !prefersReducedMotion.current;
 		device.send({ type: 'chat.send', chatId: chat.id, text, queue, images: images.map(({ mediaType, data }) => ({ mediaType, data })) });
 		images = [];
 		error = '';
+		return true;
+	}
+
+	function confirmsCold(text: string, queue: boolean, confirmed: boolean) {
+		const lapse = chat.context?.cache && warmth(chat.context.cache);
+		if (confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
+		confirming = { text, queue, probably: lapse === 'probably-cold' };
 		return true;
 	}
 
@@ -323,7 +338,11 @@
 					</Button>
 					{#if phone}<span class="divider" aria-hidden="true"></span>{/if}
 				{/if}
-				{#if !continuing && text.trimStart().startsWith('!')}
+				{#if !continuing && sideQuestion(text, capabilities) !== undefined}
+					<Button variant="primary" disabled={!sideQuestion(text, capabilities) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+						<ChatCircleDots /> Ask
+					</Button>
+				{:else if !continuing && text.trimStart().startsWith('!')}
 					<Button variant="primary" disabled={!text.trim().slice(1).trim() || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Terminal /> Run
 					</Button>

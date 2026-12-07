@@ -29,7 +29,7 @@ use super::{
     html,
     protocol::{self, Message},
     shell,
-    Request, RequestKind, Image, Scope, AnsweredQuestions, Question, diff, seconds, unified, words, Lapse, HOUR, MINUTE,
+    Request, RequestKind, Image, Scope, AnsweredQuestions, Question, SideAsk, SideOutcome, SideProgress, diff, seconds, unified, words, Lapse, HOUR, MINUTE,
 };
 use crate::{
     config::{Agent, AgentSettings},
@@ -56,7 +56,7 @@ const DENIED: &str = "The user denied this request.";
 
 const MANAGEMENT: &[&str] = &[
     "mcp", "hooks", "memory", "permissions", "plugin", "plugins", "statusline", "theme", "export", "add-dir",
-    "agents", "login", "logout", "config", "heapdump", "fast", "clear",
+    "agents", "login", "logout", "config", "heapdump", "fast", "clear", "btw",
 ];
 
 pub fn model_choice(models: &[Value], model: &Value) -> Option<Choice> {
@@ -103,6 +103,7 @@ enum Command {
     Delegated(Item),
     Shell(String, Option<Vec<String>>),
     Checkpoint(usize, oneshot::Sender<Option<String>>),
+    SideQuestion(SideAsk),
 }
 
 impl Driver for Claude {
@@ -140,6 +141,10 @@ impl Driver for Claude {
 
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) {
         let _ = self.commands.send(Command::Checkpoint(index, reply));
+    }
+
+    fn side_question(&self, ask: SideAsk) {
+        let _ = self.commands.send(Command::SideQuestion(ask));
     }
 }
 
@@ -343,11 +348,18 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
     tokio::spawn(async move {
         let mut tails = tokio::time::interval(TAIL_INTERVAL);
         tails.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut side: Option<oneshot::Receiver<()>> = None;
         loop {
             tokio::select! {
                 _ = tails.tick(), if transcript.following() => {
                     transcript.follow();
                     transcript.end_waits();
+                }
+                _ = async { side.as_mut().unwrap().await }, if side.is_some() => {
+                    side = None;
+                    if let Some(cancel) = transcript.cancel_side() && writer.write_all(&cancel).await.is_err() {
+                        break;
+                    }
                 }
                 command = pending.recv() => match command {
                     Some(Command::Send(text, images)) => {
@@ -362,6 +374,19 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     Some(Command::Shell(command, setting)) => transcript.run_shell(command, setting.as_deref(), &progress),
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
+                    Some(Command::SideQuestion(SideAsk { question, history, progress, outcome, cancel })) => {
+                        let history: Vec<Value> = history.iter().map(|side| {
+                            let mut entry = json!({ "question": side.question, "response": side.answer.as_deref().unwrap_or_default() });
+                            if let Some(notice) = &side.notice { entry["fallback_notice"] = json!(notice); }
+                            entry
+                        }).collect();
+                        let request = json!({ "subtype": "side_question", "question": question, "history": history });
+                        let request = transcript.request(request, Asked::Side { progress, outcome });
+                        side = Some(cancel);
+                        if writer.write_all(&request).await.is_err() {
+                            break;
+                        }
+                    }
                     Some(Command::Retry) => {
                         if let Some(content) = transcript.last_input.clone() {
                             let message = json!({ "type": "user", "message": { "role": "user", "content": content },
@@ -1288,6 +1313,7 @@ enum Asked {
     Set(Setting, String),
     Ultracode,
     Context,
+    Side { progress: UnboundedSender<SideProgress>, outcome: oneshot::Sender<SideOutcome> },
 }
 
 impl Transcript {
@@ -1453,8 +1479,34 @@ impl Transcript {
                     self.meter(None);
                 }
             }
+            Asked::Side { outcome, .. } => {
+                let answered = match body["response"].as_str() {
+                    _ if !success => SideOutcome::Failed(response["error"].as_str().unwrap_or("Claude Code couldn't answer.").to_owned()),
+                    Some(text) => SideOutcome::Answered { text: text.to_owned(), synthetic: body["synthetic"] == true },
+                    None => SideOutcome::Failed("Claude Code had no answer. Try again, or ask in the main conversation.".to_owned()),
+                };
+                let _ = outcome.send(answered);
+            }
             _ => {}
         }
+    }
+
+    fn side_progress(&self, message: &Value) {
+        let Some(Asked::Side { progress, .. }) = message["request_id"].as_str().and_then(|id| self.asked.get(id)) else { return };
+        let _ = progress.send(match message["status"].as_str() {
+            Some("started") => SideProgress::Started,
+            Some("api_retry") => SideProgress::Retrying,
+            _ => return,
+        });
+    }
+
+    /// Cancels the Side question in flight, unless Claude has answered it.
+    fn cancel_side(&mut self) -> Option<Vec<u8>> {
+        let id = self.asked.iter().find_map(|(id, asked)| matches!(asked, Asked::Side { .. }).then(|| id.clone()))?;
+        if let Some(Asked::Side { outcome, .. }) = self.asked.remove(&id) {
+            let _ = outcome.send(SideOutcome::Cancelled);
+        }
+        Some(input(&json!({ "type": "control_cancel_request", "request_id": id })))
     }
 
     fn alias(&self, model: &str) -> String {
@@ -1520,6 +1572,7 @@ impl Transcript {
             ultracode: self.ultracode,
             modes: Agent::ClaudeCode.modes().iter().map(|mode| Choice::mode(mode)).collect(),
             commands: self.slash_commands.clone(),
+            ..Capabilities::default()
         };
         let _ = self.events.send(Event::Capabilities(capabilities));
     }
@@ -2149,6 +2202,7 @@ impl Transcript {
                     self.report(Status::Working);
                 }
             }
+            Some("system") if message["subtype"] == "control_request_progress" => self.side_progress(message),
             Some("system") if message["subtype"] == "compact_boundary" => {
                 self.push(Item::compacted());
                 self.stale = !self.replaying;

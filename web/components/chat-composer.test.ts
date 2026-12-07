@@ -1,5 +1,5 @@
 import ChatComposer from '#lib/chat/ChatComposer.svelte';
-import type { Capabilities, Chat, Device } from '#lib/device.svelte.ts';
+import type { Capabilities, Chat, Device, Request } from '#lib/device.svelte.ts';
 import { expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -7,9 +7,9 @@ import { render } from 'vitest-browser-svelte';
 const phone = matchMedia('(pointer: coarse) and (max-width: 767px)').matches;
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const pixels = () => Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
-const capabilities: Capabilities = { ready: false, rewindsFiles: false, forks: true, rewinds: true, compacts: true, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [] };
+const capabilities: Capabilities = { ready: false, rewindsFiles: false, forks: true, rewinds: true, compacts: true, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], sideQuestions: false };
 
-async function mount(overrides: Partial<Chat> = {}) {
+async function mount(overrides: Partial<Chat> = {}, props: { capabilities?: Capabilities } = {}) {
 	const send = vi.fn();
 	const chat: Chat = { id: crypto.randomUUID(), projectId: 'project', rig: 'Fake Claude', agent: 'claude-code', status: 'done', created: 0, context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}, ...overrides };
 	const view = await render(ChatComposer, {
@@ -23,7 +23,8 @@ async function mount(overrides: Partial<Chat> = {}) {
 		branches: [],
 		history: [],
 		shelling: false,
-		onrun: vi.fn()
+		onrun: vi.fn(),
+		...props
 	});
 	return {
 		view,
@@ -119,6 +120,25 @@ test('a cold prompt cache confirms before re-reading a large context', async () 
 	await expect.element(dialog).not.toBeInTheDocument();
 	await expect.element(composer).toHaveValue('');
 	expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'chat.send', chatId: chat.id, text: 'Anything else?', queue: false, images: [] });
+});
+
+test('a /btw draft asks a side question instead of steering, queueing or answering a request', async () => {
+	const { view, send, chat, composer } = await mount({ status: 'working' }, { capabilities: { ...capabilities, sideQuestions: true } });
+	const ask = view.getByRole('button', { name: 'Ask', exact: true });
+	await composer.fill('/btw what does that flag do?');
+	await expect.element(view.getByRole('button', { name: 'Steer', exact: true })).not.toBeInTheDocument();
+	await expect.element(view.getByRole('button', { name: 'Queue', exact: true })).not.toBeInTheDocument();
+	await ask.click();
+	await expect.element(composer).toHaveValue('');
+	const request: Request = { kind: 'command', id: 'approval', words: [['ls']], suggestion: [['ls']], sessionPrefixes: false };
+	await view.rerender({ chat: { ...chat, status: 'waiting' }, request });
+	await composer.fill('/btw and this?');
+	await ask.click();
+	await expect.element(composer).toHaveValue('');
+	expect(send.mock.calls).toEqual([
+		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'what does that flag do?' }],
+		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and this?' }]
+	]);
 });
 
 test('a recognized leading command is marked exactly over its text', async () => {

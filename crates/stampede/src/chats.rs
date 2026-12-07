@@ -705,6 +705,61 @@ pub trait Driver: Send + Sync {
     fn shell(&self, command: &str, setting: Option<Vec<String>>);
     /// Answers with the Agent's own id for the user message at `index`, before which a fork ends.
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>);
+    /// Answers a Side question from the conversation so far, without starting a turn.
+    fn side_question(&self, ask: SideAsk) {
+        let _ = ask.outcome.send(SideOutcome::Unsupported);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideQuestion {
+    pub question: String,
+    pub state: SideState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// The Agent's own fallback text, given instead of an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Answered from a text copy of the conversation.
+    #[serde(default)]
+    pub copy: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SideState {
+    Asking,
+    Answered,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SideProgress {
+    Started,
+    Retrying,
+}
+
+pub enum SideOutcome {
+    /// `synthetic` marks the Agent's fallback text rather than an answer.
+    Answered { text: String, synthetic: bool },
+    Failed(String),
+    Cancelled,
+    Unsupported,
+}
+
+pub struct SideAsk {
+    pub question: String,
+    /// The thread's earlier answered Side questions.
+    pub history: Vec<SideQuestion>,
+    pub progress: UnboundedSender<SideProgress>,
+    pub outcome: oneshot::Sender<SideOutcome>,
+    /// Resolves once the question is cancelled or no longer awaited.
+    pub cancel: oneshot::Receiver<()>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -722,6 +777,7 @@ pub struct Capabilities {
     pub ultracode: bool,
     pub modes: Vec<Choice>,
     pub commands: Vec<AgentCommand>,
+    pub side_questions: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -903,6 +959,8 @@ pub struct Chat {
     pub shell_context: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub side_questions: Vec<SideQuestion>,
 }
 
 /// Where a Chat opened from a search result lands.
@@ -999,6 +1057,7 @@ pub enum Change {
     Todos { chat_id: String, todos: Vec<Todo> },
     Settings(String, Settings),
     Capabilities(String, Capabilities),
+    SideQuestions { chat_id: String, thread: Vec<SideQuestion>, progress: Option<SideProgress> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,11 +1121,31 @@ struct Entry {
     storage: OnceLock<crate::storage::Session>,
     /// How a Dormant Chat's last start ended, once its Agent has replayed the Session or failed to launch.
     started: watch::Sender<Option<Result<(), String>>>,
+    side: Mutex<Side>,
 }
 
 impl Entry {
     fn driver(&self) -> &dyn Driver {
         self.driver.get().map_or(&Inert, |driver| driver.as_ref())
+    }
+}
+
+/// The Side question in flight.
+#[derive(Default)]
+struct Side {
+    /// Counts the questions given up, so a late outcome can't settle a newer one.
+    run: u64,
+    cancel: Option<oneshot::Sender<()>>,
+    progress: Option<SideProgress>,
+}
+
+impl Side {
+    /// Gives up the question in flight, which cancels its run, and numbers the next.
+    fn retire(&mut self) -> u64 {
+        self.cancel = None;
+        self.progress = None;
+        self.run += 1;
+        self.run
     }
 }
 
@@ -1338,6 +1417,7 @@ impl Chats {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
+            side: Mutex::default(),
         });
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         entry
@@ -1574,6 +1654,10 @@ impl Chats {
         }
         chats.sort_by_key(|chat| chat.created);
         for mut chat in chats {
+            if let Some(lost) = chat.side_questions.iter_mut().find(|side| side.state == SideState::Asking) {
+                (lost.state, lost.error) = (SideState::Failed, Some("Stampede restarted before the answer arrived".to_owned()));
+                if let Err(error) = write_record(&self.data_dir, &chat) { eprintln!("cannot save chat {}: {error}", chat.id); }
+            }
             if chat.dormant {
                 if chat.closing {
                     let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
@@ -1660,6 +1744,9 @@ impl Chats {
         }
         if chat.status != Status::Done || transcript.reported != Status::Done || !transcript.requests.is_empty() || !chat.queued.is_empty() || transcript.handoff.is_some() {
             return Err(io::Error::other("Wait for the Chat to finish before moving it."));
+        }
+        if chat.side_questions.iter().any(|side| side.state == SideState::Asking) {
+            return Err(io::Error::other("Wait for the Side question to finish before moving the Chat."));
         }
         Ok(chat.clone())
     }
@@ -1768,6 +1855,7 @@ impl Chats {
             draft: Some(text),
             draft_images: Vec::new(),
             shell_context: Vec::new(),
+            side_questions: Vec::new(),
             ..source
         };
         let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
@@ -1805,6 +1893,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
+            side: Mutex::default(),
         });
         let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -1985,7 +2074,8 @@ impl Chats {
                         self.retitle(&entry, typed, false);
                     }
                     let mut transcript = entry.transcript.lock().unwrap();
-                    if matches!(&item, Item::User { .. }) { transcript.recoverable = false; }
+                    let user = matches!(&item, Item::User { .. });
+                    if user { transcript.recoverable = false; }
                     let shells = matches!(&item, Item::Command { .. } | Item::Subagent { .. });
                     let appended = transcript.items.get(index).and_then(|existing| appended(existing, &item));
                     match transcript.items.get_mut(index) {
@@ -2005,6 +2095,7 @@ impl Chats {
                     };
                     let _ = self.changed.send(change);
                     if shells { self.background(&entry, &transcript); }
+                    if user { self.reoffer(&entry, &transcript); }
                 }
                 Event::Usage(readings) => self.usage.record(readings),
                 Event::Truncate(len) => {
@@ -2018,6 +2109,7 @@ impl Chats {
                     transcript.seq += 1;
                     let _ = self.changed.send(Change::Truncated(id.clone()));
                     self.background(&entry, &transcript);
+                    self.reoffer(&entry, &transcript);
                 }
                 Event::Reset => {
                     let mut chat = entry.chat.lock().unwrap();
@@ -2043,7 +2135,9 @@ impl Chats {
                     self.save(&entry, chat);
                     let _ = self.changed.send(Change::Settings(id.clone(), settings));
                 }
-                Event::Capabilities(capabilities) => {
+                Event::Capabilities(mut capabilities) => {
+                    let transcript = entry.transcript.lock().unwrap();
+                    capabilities.side_questions = Self::asks(&entry.chat.lock().unwrap(), &transcript);
                     *entry.capabilities.lock().unwrap() = capabilities.clone();
                     let _ = self.changed.send(Change::Capabilities(id.clone(), capabilities));
                 }
@@ -2319,6 +2413,119 @@ impl Chats {
     fn queued(&self, entry: &Entry, mut chat: MutexGuard<'_, Chat>) {
         chat.queue_revision += 1;
         let change = Change::Queued(chat.id.clone(), chat.queued.clone(), chat.queue_revision);
+        self.save(entry, chat);
+        let _ = self.changed.send(change);
+    }
+
+    /// Whether the Chat takes Side questions now: a live Claude Code Chat, once it has a user message.
+    fn asks(chat: &Chat, transcript: &Transcript) -> bool {
+        chat.agent == Agent::ClaudeCode && !chat.dormant && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
+    }
+
+    /// Offers Side questions once the Chat takes them, and withdraws them once it doesn't.
+    fn reoffer(&self, entry: &Entry, transcript: &Transcript) {
+        let (id, asks) = {
+            let chat = entry.chat.lock().unwrap();
+            (chat.id.clone(), Self::asks(&chat, transcript))
+        };
+        let mut capabilities = entry.capabilities.lock().unwrap();
+        if capabilities.side_questions == asks { return; }
+        capabilities.side_questions = asks;
+        let _ = self.changed.send(Change::Capabilities(id, capabilities.clone()));
+    }
+
+    /// Asks `question` beside Main, unless the Chat doesn't take Side questions or one is already pending.
+    pub fn ask_side_question(self: &Arc<Self>, id: &str, question: &str) {
+        let question = question.trim();
+        if question.is_empty() { return; }
+        let Some(entry) = self.get(id) else { return };
+        let transcript = entry.transcript.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
+        if !Self::asks(&chat, &transcript) || chat.side_questions.iter().any(|side| side.state == SideState::Asking) { return; }
+        drop(transcript);
+        let history = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: false });
+        let (cancel, cancelled) = oneshot::channel();
+        let run = {
+            let mut side = entry.side.lock().unwrap();
+            let run = side.retire();
+            side.cancel = Some(cancel);
+            run
+        };
+        self.side_questions_changed(&entry, chat);
+        let (progress, mut progressed) = mpsc::unbounded_channel();
+        let (outcome, mut answered) = oneshot::channel();
+        entry.driver().side_question(SideAsk { question: question.to_owned(), history, progress, outcome, cancel: cancelled });
+        let chats = Arc::clone(self);
+        tokio::spawn(async move {
+            let outcome = loop {
+                tokio::select! {
+                    Some(progress) = progressed.recv() => chats.side_progress(&entry, run, progress),
+                    outcome = &mut answered => break outcome.unwrap_or_else(|_| SideOutcome::Failed("The Agent stopped before answering.".to_owned())),
+                }
+            };
+            chats.side_settled(&entry, run, outcome);
+        });
+    }
+
+    pub fn cancel_side_question(&self, id: &str) {
+        let Some(entry) = self.get(id) else { return };
+        let mut chat = entry.chat.lock().unwrap();
+        let Some(asking) = chat.side_questions.iter_mut().find(|side| side.state == SideState::Asking) else { return };
+        asking.state = SideState::Cancelled;
+        entry.side.lock().unwrap().retire();
+        self.side_questions_changed(&entry, chat);
+    }
+
+    /// Discards the Chat's Side questions, cancelling any still pending.
+    pub fn dismiss_side_questions(&self, id: &str) {
+        let Some(entry) = self.get(id) else { return };
+        let mut chat = entry.chat.lock().unwrap();
+        entry.side.lock().unwrap().retire();
+        if chat.side_questions.is_empty() { return; }
+        chat.side_questions.clear();
+        self.side_questions_changed(&entry, chat);
+    }
+
+    pub fn side_questions(&self, id: &str) -> Option<(Vec<SideQuestion>, Option<SideProgress>)> {
+        let entry = self.get(id)?;
+        let chat = entry.chat.lock().unwrap();
+        let progress = entry.side.lock().unwrap().progress;
+        Some((chat.side_questions.clone(), progress))
+    }
+
+    fn side_progress(&self, entry: &Entry, run: u64, progress: SideProgress) {
+        let chat = entry.chat.lock().unwrap();
+        {
+            let mut side = entry.side.lock().unwrap();
+            if side.run != run || side.progress == Some(progress) { return; }
+            side.progress = Some(progress);
+        }
+        let _ = self.changed.send(Change::SideQuestions { chat_id: chat.id.clone(), thread: chat.side_questions.clone(), progress: Some(progress) });
+    }
+
+    fn side_settled(&self, entry: &Arc<Entry>, run: u64, outcome: SideOutcome) {
+        if !self.chats.lock().unwrap().iter().any(|other| Arc::ptr_eq(other, entry)) { return; }
+        let mut chat = entry.chat.lock().unwrap();
+        {
+            let mut side = entry.side.lock().unwrap();
+            if side.run != run { return; }
+            side.retire();
+        }
+        let Some(asking) = chat.side_questions.iter_mut().rfind(|side| side.state == SideState::Asking) else { return };
+        match outcome {
+            SideOutcome::Answered { text, synthetic: false } => (asking.state, asking.answer) = (SideState::Answered, Some(text)),
+            SideOutcome::Answered { text, synthetic: true } => (asking.state, asking.notice) = (SideState::Answered, Some(text)),
+            SideOutcome::Failed(error) => (asking.state, asking.error) = (SideState::Failed, Some(error)),
+            SideOutcome::Cancelled => asking.state = SideState::Cancelled,
+            SideOutcome::Unsupported => (asking.state, asking.error) = (SideState::Failed, Some("This Agent can't answer Side questions yet.".to_owned())),
+        }
+        self.side_questions_changed(entry, chat);
+    }
+
+    fn side_questions_changed(&self, entry: &Entry, chat: MutexGuard<'_, Chat>) {
+        let progress = entry.side.lock().unwrap().progress;
+        let change = Change::SideQuestions { chat_id: chat.id.clone(), thread: chat.side_questions.clone(), progress };
         self.save(entry, chat);
         let _ = self.changed.send(change);
     }
@@ -2622,6 +2829,7 @@ impl Chat {
             draft_images: Vec::new(),
             shell_context: Vec::new(),
             disabled_tools: rig.disabled_tools.clone(),
+            side_questions: Vec::new(),
         })
     }
 

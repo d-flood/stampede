@@ -39,6 +39,7 @@ struct View {
     statuses: Vec<Value>,
     items: Vec<Value>,
     requests: Vec<Value>,
+    thread: Value,
 }
 
 #[tokio::test]
@@ -133,6 +134,48 @@ async fn claude_built_ins_reach_the_agent_as_control_requests_and_user_text() {
             json!("/clear"),
         ]
     );
+    close_chat(&mut socket, server.root.path(), &chat_id).await;
+}
+
+#[tokio::test]
+async fn claude_side_questions_carry_their_thread_beside_main_and_across_a_restart() {
+    let fixture = format!("{}/tests/fixtures/chats/claude-code/side-question.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let (mut server, mut socket, chat_id, mut view) = launch_fixture("claude-code", Vec::new(), &fixture).await;
+    view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": "Keep this" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.capabilities["sideQuestions"] == true).await;
+    let (items, statuses) = (view.items.clone(), view.statuses.len());
+
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": chat_id, "question": "What was kept?" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.thread[0]["state"] == "answered").await;
+    let answered = json!({ "question": "What was kept?", "state": "answered", "answer": "First answer", "copy": false });
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": chat_id, "question": "Why?" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.thread[1]["state"] == "asking").await;
+    let log = server.root.path().join("home/.claude/fake-received.jsonl");
+    let asked = timeout(Duration::from_secs(10), async {
+        loop {
+            let log = fs::read_to_string(&log).unwrap_or_default();
+            let asked: Vec<Value> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["request"].clone())
+                .filter(|request| request["subtype"] == "side_question").collect();
+            if asked.len() == 2 { break asked; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the fake never heard both Side questions");
+    assert_eq!(asked[0], json!({ "subtype": "side_question", "question": "What was kept?", "history": [] }));
+    assert_eq!(asked[1], json!({ "subtype": "side_question", "question": "Why?", "history": [{ "question": "What was kept?", "response": "First answer" }] }));
+    assert_eq!(view.items, items, "Side questions stay out of the transcript");
+    assert_eq!(view.statuses.len(), statuses, "Side questions leave the Chat's status alone");
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let asking = json!({ "question": "Why?", "state": "asking", "copy": false });
+    assert_eq!(next_control(&mut socket, "chat.sideQuestions").await["thread"], json!([answered, asking]));
+
+    server.restart().await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let failed = json!({ "question": "Why?", "state": "failed", "error": "Stampede restarted before the answer arrived", "copy": false });
+    assert_eq!(next_control(&mut socket, "chat.sideQuestions").await["thread"], json!([answered, failed]));
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 }
 
@@ -518,6 +561,7 @@ impl View {
             "chat.capabilities" => self.capabilities = message["capabilities"].clone(),
             "chat.status" => self.statuses.push(message["status"].clone()),
             "chat.request" => self.requests.push(message["request"].clone()),
+            "chat.sideQuestions" => self.thread = message["thread"].clone(),
             "chat.items" => self.items = message["items"].as_array().unwrap().clone(),
             "chat.item" => {
                 let index = message["index"].as_u64().unwrap() as usize;
