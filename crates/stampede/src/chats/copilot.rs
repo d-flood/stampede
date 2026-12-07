@@ -486,10 +486,10 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     }
 }
 
-/// Copies `session`'s history before `event` into a new session.
-pub async fn fork(cwd: &Path, env: &BTreeMap<String, String>, session: &str, event: &str) -> io::Result<String> {
+/// Copies `session`'s history, or only what precedes `event`, into a new session.
+pub async fn fork(cwd: &Path, env: &BTreeMap<String, String>, session: &str, event: Option<&str>) -> io::Result<String> {
     let mut connection = Connection::open(cwd, env).await?;
-    let request = SessionsForkRequest { session_id: SessionId::new(session), to_event_id: Some(event.to_owned()), name: None };
+    let request = SessionsForkRequest { session_id: SessionId::new(session), to_event_id: event.map(str::to_owned), name: None };
     let forked = rpc(connection.client.rpc().sessions().fork(request)).await;
     connection.close().await;
     Ok(forked?.session_id.to_string())

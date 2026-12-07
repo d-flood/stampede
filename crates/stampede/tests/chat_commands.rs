@@ -494,8 +494,12 @@ command = "{agent}"
 env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
 "#
     );
+    launch_config(&config, env).await
+}
 
-    let server = Server::with_env("chat-commands", &config, env).await;
+/// Starts a Server with `config` and attaches to a new Chat on its Rig named "agent".
+async fn launch_config(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, String, View) {
+    let server = Server::with_env("chat-commands", config, env).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -627,8 +631,28 @@ async fn claude_rewind_removes_the_selected_prompt_and_retains_its_parent_chain_
 
 #[tokio::test]
 async fn claude_fork_resumes_a_copy_before_the_message_and_adopts_its_own_session_once_it_sends() {
-    let fixture = format!("{}/tests/fixtures/chats/claude-code/fork.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-    let (server, mut socket, source, mut view) = launch_fixture("claude-code", Vec::new(), &fixture).await;
+    let fixture = |name: &str| format!("{}/tests/fixtures/chats/claude-code/{name}.synthetic.jsonl", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+    let config = format!(
+        r#"
+[[rig]]
+name = "agent"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "other"
+agent = "claude-code"
+model = "opus"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "codex"
+agent = "codex"
+"#,
+        fixture("fork"),
+        fixture("fork-latest")
+    );
+    let (server, mut socket, source, mut view) = launch_config(&config, Vec::new()).await;
     view.turn(&mut socket, &source, json!({ "type": "chat.send", "chatId": source, "text": "Keep this" })).await;
     view.turn(&mut socket, &source, json!({ "type": "chat.send", "chatId": source, "text": "Fork here" })).await;
     control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "index": 2 })).await;
@@ -645,6 +669,20 @@ async fn claude_fork_resumes_a_copy_before_the_message_and_adopts_its_own_sessio
     assert_eq!(saved["agentSession"], "forked-session");
     assert!(saved.get("forking").is_none() && saved.get("resumeAt").is_none(), "{saved}");
     assert_eq!(record(&server, &source)["agentSession"], "source-session");
+    control(&mut socket, json!({ "type": "chat.close", "chatId": id })).await;
+
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "rig": "codex" })).await;
+    assert_eq!(next_control(&mut socket, "chat.fork.error").await["chatId"], json!(source));
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "rig": "other", "draft": "Next" })).await;
+    let latest = next_control(&mut socket, "chat.created").await["chat"].clone();
+    assert_eq!((&latest["rig"], &latest["draft"], &latest["settings"]["model"]), (&json!("other"), &json!("Next"), &json!("opus")));
+    assert!(latest.get("resumeAt").is_none(), "{latest}");
+    let id = latest["id"].as_str().unwrap().to_owned();
+    let mut copied = View::default();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    copied.follow(&mut socket, &id, |view| view.items.len() == 4).await;
+    let texts: Vec<_> = copied.items.iter().map(|item| item["text"].clone()).collect();
+    assert_eq!(texts, ["Keep this", "Kept reply", "Fork here", "Source reply"]);
     control(&mut socket, json!({ "type": "chat.close", "chatId": id })).await;
     close_chat(&mut socket, server.root.path(), &source).await;
 }
