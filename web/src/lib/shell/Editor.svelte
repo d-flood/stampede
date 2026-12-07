@@ -15,7 +15,7 @@
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
-	import { baseline, type Git } from '#lib/git.ts';
+	import { baseline, headOf, type Git } from '#lib/git.ts';
 	import type { MarkdownMode } from '#lib/layout.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import Conflict from '#lib/shell/Conflict.svelte';
@@ -63,7 +63,7 @@
 	const wrapKind = $derived<'none' | 'plain' | 'indented'>(!wrapped ? 'none' : markdown ? 'plain' : 'indented');
 	let appliedWrap: 'none' | 'plain' | 'indented' = 'none';
 	const original = $derived(git?.isRepo ? (git.changes.find((change) => change.path === file.path)?.from ?? file.path) : undefined);
-	const head = $derived(git?.head);
+	const head = $derived(git && headOf(git, file.path));
 	let rendered = $state(false);
 	let mode = $state<MarkdownMode>('source');
 	let content = $state<string>();

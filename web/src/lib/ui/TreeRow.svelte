@@ -2,12 +2,12 @@
 	import type { Kind } from '#lib/git.ts';
 	import Caret from '#lib/ui/Caret.svelte';
 	import FileIcon from '#lib/ui/FileIcon.svelte';
-	import type { Snippet } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
-	type Props = HTMLButtonAttributes & { name: string; depth?: number; open?: boolean; git?: Kind; letter?: string; muted?: boolean; faded?: boolean; children?: Snippet };
+	type Props = HTMLButtonAttributes & { name: string; depth?: number; open?: boolean; git?: Kind; icon?: Component; letter?: string; muted?: boolean; faded?: boolean; children?: Snippet };
 
-	let { name, depth = 0, open, git, letter, muted = false, faded = false, children, ...rest }: Props = $props();
+	let { name, depth = 0, open, git, icon: Icon, letter, muted = false, faded = false, children, ...rest }: Props = $props();
 </script>
 
 <button
@@ -21,7 +21,7 @@
 	aria-expanded={open}
 	{...rest}
 >
-	{#if open === undefined}<span class="icon" aria-hidden="true"><FileIcon path={name} /></span>{:else}<Caret />{/if}
+	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<FileIcon path={name} />{/if}</span>{:else}<Caret />{/if}
 	<span class="name" class:faded>{name}</span>
 	{@render children?.()}
 	{#if letter}<span class="letter" aria-hidden="true">{letter}</span>{/if}

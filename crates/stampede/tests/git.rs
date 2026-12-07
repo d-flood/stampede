@@ -118,6 +118,43 @@ async fn changes_are_staged_unstaged_discarded_committed_and_undone() {
 }
 
 #[tokio::test]
+async fn a_submodules_changes_show_beside_the_projects_and_change_through_it() {
+    let server = Server::start("git-submodule").await;
+    let library = repository(&server, "library");
+    fs::write(library.join("lib.txt"), "one\n").unwrap();
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-qm", "Start library"]);
+    let repo = repository(&server, "app");
+    git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", library.to_str().unwrap(), "lib"]);
+    git(&repo, &["commit", "-qm", "Add library"]);
+    let checkout = repo.join("lib");
+    for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
+        git(&checkout, &["config", key, value]);
+    }
+    let recorded = rev_parse(&checkout, "HEAD");
+    fs::write(checkout.join("lib.txt"), "two\n").unwrap();
+    git(&checkout, &["commit", "-qam", "Move library"]);
+    fs::write(checkout.join("lib.txt"), "three\n").unwrap();
+
+    let id = open(server.port, &repo).await;
+    let url = format!("/api/projects/{id}/git");
+    let status = get(server.port, &url).await;
+    assert_eq!(status["unstaged"], json!([{ "path": "lib", "kind": "modified" }]));
+    let submodule = &status["submodules"][0];
+    assert_eq!([&submodule["path"], &submodule["moved"], &submodule["head"]], [&json!("lib"), &json!(true), &json!(rev_parse(&checkout, "HEAD"))]);
+    assert_eq!(submodule["unstaged"], json!([{ "path": "lib/lib.txt", "kind": "modified" }]));
+
+    assert_eq!(post(server.port, &format!("{url}/stage"), json!({ "paths": ["lib/lib.txt"] })).await.0, 204);
+    assert_eq!(text(server.port, format!("{url}/index?path=lib/lib.txt")).await, "three\n");
+    assert_eq!(post(server.port, &format!("{url}/commit?repo=lib"), json!({ "message": "Edit library" })).await, (200, "{\"ok\":true}\n".to_owned()));
+    assert_eq!(log_message(&checkout, "HEAD"), "Edit library");
+    assert_eq!(get(server.port, &format!("{url}/commit/{}?repo=lib", rev_parse(&checkout, "HEAD"))).await, json!([{ "path": "lib/lib.txt", "kind": "modified" }]));
+
+    assert_eq!(post(server.port, &format!("{url}/discard"), json!({ "paths": ["lib"] })).await.0, 204);
+    assert_eq!(rev_parse(&checkout, "HEAD"), recorded);
+}
+
+#[tokio::test]
 async fn a_failing_hook_reports_what_it_printed() {
     let server = Server::start("git-hook").await;
     let repo = repository(&server, "hooked");

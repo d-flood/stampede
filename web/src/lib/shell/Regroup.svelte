@@ -13,10 +13,10 @@
 	import Warning from '~icons/ph/warning';
 	import X from '~icons/ph/x';
 
-	type Props = { projectId: string; data: Regroupable; onclose(): void };
+	type Props = { projectId: string; repo?: string; data: Regroupable; onclose(): void };
 	type Group = { key: string; start: number; end: number; color: string; unchanged: boolean };
 
-	let { projectId, data, onclose }: Props = $props();
+	let { projectId, repo, data, onclose }: Props = $props();
 
 	let joined = $state.raw(new Set<number>());
 	let messages = $state<Record<string, string>>({});
@@ -106,7 +106,7 @@
 		refusal = undefined;
 		try {
 			const chosen = groups.map((group) => ({ newest: commits[group.start].sha, message: group.start === group.end ? undefined : message(group) }));
-			await regroup(projectId, data.head, commits[last].sha, chosen, pushed);
+			await regroup(projectId, data.head, commits[last].sha, chosen, pushed, repo);
 			onclose();
 		} catch (error) {
 			refusal = error instanceof Error ? error.message : String(error);

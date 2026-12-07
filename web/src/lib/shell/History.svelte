@@ -23,9 +23,9 @@
 	import PencilSimple from '~icons/ph/pencil-simple';
 	import Stack from '~icons/ph/stack';
 
-	type Props = { projectId: string; device: Device; onopen(change: Change, commit: Commit): void };
+	type Props = { projectId: string; repo?: string; device: Device; onopen(change: Change, commit: Commit): void };
 
-	let { projectId, device, onopen }: Props = $props();
+	let { projectId, repo, device, onopen }: Props = $props();
 
 	let commits = $state.raw<Commit[]>();
 	let cursor = $state<string>();
@@ -56,7 +56,7 @@
 
 	async function refresh() {
 		const generation = ++refreshes;
-		const page = await log(projectId);
+		const page = await log(projectId, undefined, repo);
 		if (generation !== refreshes || (commits && page.commits[0]?.sha === commits[0]?.sha)) return;
 		commits = page.commits;
 		cursor = page.cursor;
@@ -66,7 +66,7 @@
 		const from = cursor;
 		if (!from || from === requested) return;
 		requested = from;
-		const page = await log(projectId, from);
+		const page = await log(projectId, from, repo);
 		if (cursor !== from || !commits) return;
 		commits = [...commits, ...page.commits];
 		cursor = page.cursor;
@@ -98,7 +98,7 @@
 	async function toggle(sha: string) {
 		if (expanded.delete(sha)) return;
 		expanded.add(sha);
-		files[sha] ??= await commitFiles(projectId, sha);
+		files[sha] ??= await commitFiles(projectId, sha, repo);
 	}
 
 	async function edit(range: Commit[]) {
@@ -107,7 +107,7 @@
 		refusal = undefined;
 		pushed = false;
 		try {
-			const messages = await Promise.all(range.toReversed().map(({ sha }) => message(projectId, sha)));
+			const messages = await Promise.all(range.toReversed().map(({ sha }) => message(projectId, sha, repo)));
 			const [summary, ...rest] = messages.join('\n\n').split('\n');
 			if (generation === edits && editing) editing = { commits: range, summary, description: rest.join('\n').replace(/^\n+/, ''), loaded: true };
 		} catch (error) {
@@ -128,8 +128,8 @@
 		saving = true;
 		refusal = undefined;
 		try {
-			if (range.length > 1) await squash(projectId, range.at(-1)!.sha, range[0].sha, text, pushed);
-			else await reword(projectId, range[0].sha, text);
+			if (range.length > 1) await squash(projectId, range.at(-1)!.sha, range[0].sha, text, pushed, repo);
+			else await reword(projectId, range[0].sha, text, repo);
 			editing = undefined;
 		} catch (error) {
 			refusal = error instanceof Error ? error.message : String(error);
@@ -142,7 +142,7 @@
 	async function regroupFrom(commit: Commit) {
 		failure = undefined;
 		try {
-			regrouping = await regroupable(projectId, commit.sha);
+			regrouping = await regroupable(projectId, commit.sha, repo);
 		} catch (error) {
 			failure = error instanceof Error ? error.message : String(error);
 		}
@@ -151,7 +151,7 @@
 	async function undoCommit() {
 		failure = undefined;
 		try {
-			restoreMessage(projectId, await undo(projectId));
+			restoreMessage(projectId, await undo(projectId, repo), repo);
 		} catch (error) {
 			failure = error instanceof Error ? error.message : String(error);
 		}
@@ -268,7 +268,7 @@
 
 <CopyMode bind:text={copying} />
 
-{#if regrouping}<Regroup {projectId} data={regrouping} onclose={() => (regrouping = undefined)} />{/if}
+{#if regrouping}<Regroup {projectId} {repo} data={regrouping} onclose={() => (regrouping = undefined)} />{/if}
 
 <Dialog
 	bind:open={() => !!editing, (open) => !open && (editing = undefined)}

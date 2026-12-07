@@ -16,7 +16,7 @@
 	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
-	import { baseline, index, indexUrl, show, showUrl, stage, unstage, type Git } from '#lib/git.ts';
+	import { baseline, headOf, index, indexUrl, show, showUrl, stage, unstage, type Git } from '#lib/git.ts';
 	import { acceptDraft, createDraft, deleteDraft, editDraft, hunks, setViewed, viewedState, type Hunks, type Placement, type PrReview, type Side } from '#lib/pr-reviews.ts';
 	import DraftBox from '#lib/shell/DraftBox.svelte';
 	import ImageDiff, { type ImageSide } from '#lib/shell/ImageDiff.svelte';
@@ -92,7 +92,7 @@
 	const versusHead = $derived(diff.against === 'HEAD' || diff.against === 'staged');
 	const loaded = $derived(!!git);
 	const from = $derived(git?.changes.find((change) => change.path === diff.path)?.from);
-	const head = $derived(git?.head);
+	const head = $derived(git && headOf(git, diff.path));
 	const compared = $derived(comparing(diff.against) ? comparison(diff.projectId, branches(diff.against)) : undefined);
 	const analyzed = $derived(editable || (!!head && head === compared?.result?.source));
 	const walk = $derived(compared?.result ? ordered(compared.result.files) : []);

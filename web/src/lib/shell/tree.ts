@@ -6,9 +6,9 @@ export type Row =
 	| { kind: 'folder'; key: string; folder: Folder; depth: number; changes: Change[]; open: boolean }
 	| { kind: 'file'; key: string; change: Change; depth: number };
 
-/** Changes as folder and file rows in display order, keyed under `prefix`, descending only into folders `open` allows. */
-export function treeRows(changes: Change[], prefix: string, open: (key: string, changes: Change[]) => boolean): Row[] {
-	return flatten(tree(changes), prefix, 0, open);
+/** Changes as folder and file rows in display order, keyed under `prefix`, descending only into folders `open` allows; folders start below `base`. */
+export function treeRows(changes: Change[], prefix: string, open: (key: string, changes: Change[]) => boolean, base = ''): Row[] {
+	return flatten(tree(changes, base), prefix, 0, open);
 }
 
 /** Every change in the order its tree shows it, with every folder open. */
@@ -16,11 +16,11 @@ export function ordered(changes: Change[]): Change[] {
 	return treeRows(changes, '', () => true).flatMap((row) => (row.kind === 'file' ? [row.change] : []));
 }
 
-function tree(changes: Change[]): Folder {
+function tree(changes: Change[], base: string): Folder {
 	const root: Folder = { name: '', path: '', folders: [], files: [] };
 	for (const change of changes) {
 		let folder = root;
-		for (const name of change.path.split('/').slice(0, -1)) {
+		for (const name of change.path.slice(base.length).split('/').slice(0, -1)) {
 			const path = folder.path ? `${folder.path}/${name}` : name;
 			let child = folder.folders.find((candidate) => candidate.path === path);
 			if (!child) folder.folders.push((child = { name, path, folders: [], files: [] }));

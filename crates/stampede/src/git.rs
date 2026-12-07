@@ -92,6 +92,27 @@ pub struct Status {
     staged: Vec<Change>,
     unstaged: Vec<Change>,
     conflicted: Vec<Change>,
+    /// Each submodule checked out in a Project at its repository's root, its paths named from the Project's root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    submodules: Vec<Submodule>,
+    #[serde(skip)]
+    moved: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submodule {
+    path: String,
+    /// Checked out at a commit other than the one the Project records.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    moved: bool,
+    #[serde(flatten)]
+    status: Status,
+}
+
+#[derive(Deserialize)]
+pub struct RepoQuery {
+    pub repo: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -230,8 +251,9 @@ pub async fn history(
     State(state): State<AppState>,
     Param(id): Param<String>,
     Query(query): Query<LogQuery>,
+    Query(repo): Query<RepoQuery>,
 ) -> Result<Json<Log>, Failure> {
-    let dir = root(&state, &id)?;
+    let dir = repository(&state, &id, repo.repo.as_deref())?;
     let cursor = query.cursor.as_deref().filter(|cursor| !cursor.is_empty());
     let cursor = cursor
         .map(|cursor| page(cursor).ok_or_else(|| (StatusCode::BAD_REQUEST, format!("{cursor} is not a cursor"))))
@@ -242,11 +264,15 @@ pub async fn history(
 pub async fn commit(
     State(state): State<AppState>,
     Param((id, commit)): Param<(String, String)>,
+    Query(repo): Query<RepoQuery>,
 ) -> Result<Json<Vec<Change>>, Failure> {
-    let dir = root(&state, &id)?;
+    let dir = repository(&state, &id, repo.repo.as_deref())?;
     let commit = sha(&commit).ok_or_else(|| (StatusCode::BAD_REQUEST, format!("{commit} is not a sha")))?;
-    let files = commit_files(&dir, commit).await;
-    files.map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, format!("No commit {commit}")))
+    let mut files = commit_files(&dir, commit).await.ok_or_else(|| (StatusCode::NOT_FOUND, format!("No commit {commit}")))?;
+    if let Some(repo) = repo.repo.as_deref().filter(|repo| !repo.is_empty()) {
+        files.iter_mut().for_each(|change| change.nest(repo));
+    }
+    Ok(Json(files))
 }
 
 pub async fn show(
@@ -259,7 +285,8 @@ pub async fn show(
     if sha(query.sha.strip_suffix('^').unwrap_or(&query.sha)).is_none() {
         return Err((StatusCode::BAD_REQUEST, format!("{} is not a sha", query.sha)));
     }
-    Ok(content_at(&dir, &query.sha, &query.path).await)
+    let (repo, path) = owner(&dir, &query.path);
+    Ok(content_at(&repo, &query.sha, &path).await)
 }
 
 pub async fn index(
@@ -269,11 +296,16 @@ pub async fn index(
 ) -> Result<Vec<u8>, Failure> {
     let dir = root(&state, &id)?;
     inside(&query.path)?;
-    Ok(content_at(&dir, "", &query.path).await)
+    let (repo, path) = owner(&dir, &query.path);
+    Ok(content_at(&repo, "", &path).await)
 }
 
-pub async fn message(State(state): State<AppState>, Param((id, commit)): Param<(String, String)>) -> Result<String, Failure> {
-    let dir = root(&state, &id)?;
+pub async fn message(
+    State(state): State<AppState>,
+    Param((id, commit)): Param<(String, String)>,
+    Query(repo): Query<RepoQuery>,
+) -> Result<String, Failure> {
+    let dir = repository(&state, &id, repo.repo.as_deref())?;
     let commit = sha(&commit).ok_or_else(|| (StatusCode::BAD_REQUEST, format!("{commit} is not a sha")))?;
     let output = git(&dir, &["log", "-1", "--format=%B", commit, "--"]).await;
     let message = output.ok_or_else(|| (StatusCode::NOT_FOUND, format!("No commit {commit}")))?;
@@ -284,16 +316,87 @@ pub async fn read(dir: &Path) -> Option<Status> {
     Repo::default().read(dir, true).await
 }
 
+/// The status of the repository at `dir` alone, leaving out its submodules'.
+pub async fn read_own(dir: &Path) -> Option<Status> {
+    Repo::default().own(dir, true).await
+}
+
+/// The Project's directory or, given `repo`, that of the submodule checked out at that path in it.
+pub fn repository(state: &AppState, id: &str, repo: Option<&str>) -> Result<PathBuf, Failure> {
+    let dir = root(state, id)?;
+    let Some(repo) = repo.filter(|repo| !repo.is_empty()) else { return Ok(dir) };
+    inside(repo)?;
+    let checkout = dir.join(crate::paths::from_wire(repo));
+    if !checkout.join(".git").exists() {
+        return Err((StatusCode::NOT_FOUND, format!("{repo} is not a checked-out submodule")));
+    }
+    Ok(checkout)
+}
+
+/// The repository holding `path`, named from the Project's root, and the path within it: the innermost submodule
+/// checked out around it, else the Project's own.
+pub fn owner(dir: &Path, path: &str) -> (PathBuf, String) {
+    let full = crate::paths::from_wire(path);
+    for ancestor in full.ancestors().skip(1).take_while(|ancestor| !ancestor.as_os_str().is_empty()) {
+        let checkout = dir.join(ancestor);
+        if checkout.join(".git").exists()
+            && let Some(rest) = full.strip_prefix(ancestor).ok().and_then(crate::paths::wire)
+        {
+            return (checkout, rest);
+        }
+    }
+    (dir.to_owned(), path.to_owned())
+}
+
+impl Change {
+    fn nest(&mut self, repo: &str) {
+        self.path = format!("{repo}/{}", self.path);
+        if let Some(from) = &mut self.from {
+            *from = format!("{repo}/{from}");
+        }
+    }
+}
+
 /// What a Project's status needs besides `git status`: where its repository is, found once, and whether it has an
-/// origin, read again only when its git directory or the repository's config changes.
+/// origin, read again only when its git directory or the repository's config changes; likewise for each submodule,
+/// listed again only when git changes.
 #[derive(Default)]
 struct Repo {
     located: Option<(PathBuf, PathBuf, PathBuf)>,
     origin: Option<(Option<SystemTime>, bool)>,
+    submodules: Option<Vec<(String, Repo)>>,
 }
 
 impl Repo {
     async fn read(&mut self, dir: &Path, git_changed: bool) -> Option<Status> {
+        let mut status = self.own(dir, git_changed).await?;
+        if !status.is_root || tokio::fs::metadata(dir.join(".gitmodules")).await.is_err() {
+            self.submodules = None;
+            return Some(status);
+        }
+        if git_changed || self.submodules.is_none() {
+            let mut known = self.submodules.take().unwrap_or_default();
+            let listed = crate::runs::checked_out(dir).await.unwrap_or_default().into_iter().map(|path| {
+                let repo = known.iter().position(|(known, _)| *known == path).map(|at| known.swap_remove(at).1);
+                (path, repo.unwrap_or_default())
+            });
+            self.submodules = Some(listed.collect());
+        }
+        let reads = self.submodules.iter_mut().flatten().map(|(path, repo)| async {
+            let checkout = dir.join(crate::paths::from_wire(path));
+            (path.clone(), repo.own(&checkout, git_changed).await)
+        });
+        for (path, read) in futures_util::future::join_all(reads).await {
+            let Some(mut nested) = read else { continue };
+            for change in nested.changes.iter_mut().chain(&mut nested.staged).chain(&mut nested.unstaged).chain(&mut nested.conflicted) {
+                change.nest(&path);
+            }
+            status.submodules.push(Submodule { moved: status.moved.contains(&path), path, status: nested });
+        }
+        Some(status)
+    }
+
+    async fn own(&mut self, dir: &Path, git_changed: bool) -> Option<Status> {
         if self.located.is_none() {
             self.located = locate(dir).await;
         }
@@ -511,8 +614,11 @@ fn parse(output: &[u8], prefix: &Path) -> Status {
                 continue;
             }
             Some(("1", _)) => {
-                let [_, xy, .., path] = fields(9)[..] else { continue };
+                let [_, xy, submodule, .., path] = fields(9)[..] else { continue };
                 let Some(path) = relative(path) else { continue };
+                if submodule.starts_with("SC") {
+                    status.moved.push(path.clone());
+                }
                 sides(&mut status, xy, &path, None);
                 match (xy.contains('A'), xy.contains('D')) {
                     (true, true) => continue,

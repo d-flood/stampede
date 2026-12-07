@@ -140,11 +140,26 @@ impl Ignores {
     }
 }
 
-/// The Git directories holding `root`'s HEAD, index, and refs: a worktree's own and the one it shares.
+/// The Git directories holding `root`'s HEAD, index, and refs: a worktree's own, the one it shares, and those of
+/// the submodules checked out in it.
 fn git_dirs(root: &Path) -> Vec<PathBuf> {
     let Some(dir) = git_dir(root) else { return Vec::new() };
     let common = fs::read_to_string(dir.join("commondir")).ok().map(|path| dir.join(path.trim()));
-    std::iter::once(dir).chain(common).filter_map(|dir| crate::paths::canonicalize(dir).ok()).collect()
+    let mut modules = Vec::new();
+    submodule_dirs(&dir.join("modules"), &mut modules);
+    std::iter::once(dir).chain(common).chain(modules).filter_map(|dir| crate::paths::canonicalize(dir).ok()).collect()
+}
+
+/// Submodule names may hold slashes, so each one's directory can sit several levels under `modules`.
+fn submodule_dirs(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+        let path = entry.path();
+        if path.join("HEAD").is_file() {
+            found.push(path);
+        } else {
+            submodule_dirs(&path, found);
+        }
+    }
 }
 
 fn git_dir(root: &Path) -> Option<PathBuf> {

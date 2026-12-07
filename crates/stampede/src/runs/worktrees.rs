@@ -81,7 +81,7 @@ impl Runs {
         if source.cwd != checkout {
             return Err("Only a Chat working in its Project's own checkout can move.".to_owned());
         }
-        let status = git::read(checkout).await.ok_or_else(|| format!("{} is not a git repository", project.path))?;
+        let status = git::read_own(checkout).await.ok_or_else(|| format!("{} is not a git repository", project.path))?;
         git::actions::settled(&status).map_err(|(_, reason)| reason)?;
         let base = git::run(checkout, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
         let commit = git::run(checkout, &["rev-parse", "HEAD"]).await?;

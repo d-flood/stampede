@@ -63,7 +63,7 @@ impl Tree {
         let mut git = false;
         let mut rescan = false;
         for real in batch.into_iter().filter(|event| !event.kind.is_access()).flat_map(|event| event.paths) {
-            if let Some(dir) = self.git.iter().find(|dir| real.starts_with(dir)) {
+            if let Some(dir) = self.git.iter().filter(|dir| real.starts_with(dir)).max_by_key(|dir| dir.as_os_str().len()) {
                 git |= git_changed(real.strip_prefix(dir).unwrap());
                 continue;
             }

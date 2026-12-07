@@ -22,7 +22,11 @@ export type Git = {
 	staged: Change[];
 	unstaged: Change[];
 	conflicted: Change[];
+	submodules?: Submodule[];
 };
+
+/** A submodule checked out in the Project, its paths named from the Project's root. */
+export type Submodule = Git & { path: string; moved?: boolean };
 
 export type Trunk = { branch: string; behind: number };
 
@@ -71,6 +75,17 @@ export async function status(projectId: string): Promise<Git> {
 	return json(await fetch(projectUrl(projectId, 'git')));
 }
 
+/** The commit `path` was last committed against: its submodule's HEAD when one holds it. */
+export function headOf(git: Git, path: string): string | undefined {
+	return git.submodules?.find((submodule) => path.startsWith(`${submodule.path}/`))?.head ?? git.head;
+}
+
+/** A git route of the Project or, given `repo`, of the submodule checked out there. */
+function scoped(action: string, repo?: string, query: Record<string, string> = {}): string {
+	const params = new URLSearchParams(repo ? { ...query, repo } : query).toString();
+	return `git/${action}${params ? `?${params}` : ''}`;
+}
+
 export function indexUrl(projectId: string, path: string): string {
 	return projectUrl(projectId, `git/index?${new URLSearchParams({ path })}`);
 }
@@ -79,8 +94,8 @@ export async function index(projectId: string, path: string): Promise<string> {
 	return text(await fetch(indexUrl(projectId, path)));
 }
 
-export async function message(projectId: string, sha: string): Promise<string> {
-	return text(await fetch(projectUrl(projectId, `git/commit/${sha}/message`)));
+export async function message(projectId: string, sha: string, repo?: string): Promise<string> {
+	return text(await fetch(projectUrl(projectId, scoped(`commit/${sha}/message`, repo))));
 }
 
 export async function stage(projectId: string, paths: string[]): Promise<void> {
@@ -96,8 +111,8 @@ export async function discard(projectId: string, paths: string[]): Promise<void>
 }
 
 /** Commits, handing over what git and its hooks have printed so far as each line arrives. */
-export async function commit(projectId: string, message: string, onoutput: (output: string) => void): Promise<void> {
-	const response = await post(projectId, 'commit', { message });
+export async function commit(projectId: string, message: string, onoutput: (output: string) => void, repo?: string): Promise<void> {
+	const response = await post(projectId, 'commit', { message }, repo);
 	const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let [buffered, output, ok] = ['', '', false];
 	for (let read = await reader.read(); !read.done; read = await reader.read()) {
@@ -112,32 +127,32 @@ export async function commit(projectId: string, message: string, onoutput: (outp
 	if (!ok) throw new RequestError(400, output.trim() || 'git commit failed');
 }
 
-export async function undo(projectId: string): Promise<string> {
-	return (await post(projectId, 'undo')).json();
+export async function undo(projectId: string, repo?: string): Promise<string> {
+	return (await post(projectId, 'undo', undefined, repo)).json();
 }
 
-export async function reword(projectId: string, sha: string, message: string): Promise<void> {
-	await post(projectId, 'reword', { sha, message });
+export async function reword(projectId: string, sha: string, message: string, repo?: string): Promise<void> {
+	await post(projectId, 'reword', { sha, message }, repo);
 }
 
-export async function squash(projectId: string, sha: string, head: string, message: string, force: boolean): Promise<void> {
-	await post(projectId, 'squash', { sha, head, message, force });
+export async function squash(projectId: string, sha: string, head: string, message: string, force: boolean, repo?: string): Promise<void> {
+	await post(projectId, 'squash', { sha, head, message, force }, repo);
 }
 
-export async function regroupable(projectId: string, sha: string): Promise<Regroupable> {
-	return json(await fetch(projectUrl(projectId, `git/regroup?${new URLSearchParams({ sha })}`)));
+export async function regroupable(projectId: string, sha: string, repo?: string): Promise<Regroupable> {
+	return json(await fetch(projectUrl(projectId, scoped('regroup', repo, { sha }))));
 }
 
-export async function regroup(projectId: string, head: string, oldest: string, groups: { newest: string; message?: string }[], force: boolean): Promise<void> {
-	await post(projectId, 'regroup', { head, oldest, groups, force });
+export async function regroup(projectId: string, head: string, oldest: string, groups: { newest: string; message?: string }[], force: boolean, repo?: string): Promise<void> {
+	await post(projectId, 'regroup', { head, oldest, groups, force }, repo);
 }
 
-export async function draft(projectId: string): Promise<string> {
-	return (await post(projectId, 'draft')).json();
+export async function draft(projectId: string, repo?: string): Promise<string> {
+	return (await post(projectId, 'draft', undefined, repo)).json();
 }
 
-export async function sync(projectId: string, action: 'fetch' | 'pull' | 'push' | 'publish'): Promise<void> {
-	await post(projectId, action);
+export async function sync(projectId: string, action: 'fetch' | 'pull' | 'push' | 'publish', repo?: string): Promise<void> {
+	await post(projectId, action, undefined, repo);
 }
 
 /** Fast-forwards the default branch to origin's without switching to it. */
@@ -153,32 +168,31 @@ export async function createBranch(projectId: string, branch: string): Promise<v
 	await post(projectId, 'branch', { branch });
 }
 
-export async function stashes(projectId: string): Promise<Stash[]> {
-	return json(await fetch(projectUrl(projectId, 'git/stashes')));
+export async function stashes(projectId: string, repo?: string): Promise<Stash[]> {
+	return json(await fetch(projectUrl(projectId, scoped('stashes', repo))));
 }
 
-export async function stash(projectId: string): Promise<void> {
-	await post(projectId, 'stashes');
+export async function stash(projectId: string, repo?: string): Promise<void> {
+	await post(projectId, 'stashes', undefined, repo);
 }
 
-export async function unstash(projectId: string, index: number, action: 'pop' | 'apply' | 'drop'): Promise<void> {
-	await post(projectId, `stashes/${index}/${action}`);
+export async function unstash(projectId: string, index: number, action: 'pop' | 'apply' | 'drop', repo?: string): Promise<void> {
+	await post(projectId, `stashes/${index}/${action}`, undefined, repo);
 }
 
-async function post(projectId: string, action: string, body?: unknown): Promise<Response> {
+async function post(projectId: string, action: string, body?: unknown, repo?: string): Promise<Response> {
 	const init = body === undefined ? { method: 'POST' } : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-	const response = await fetch(projectUrl(projectId, `git/${action}`), init);
+	const response = await fetch(projectUrl(projectId, scoped(action, repo)), init);
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 	return response;
 }
 
-export async function log(projectId: string, cursor?: string): Promise<Log> {
-	const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
-	return json(await fetch(projectUrl(projectId, `git/log${query}`)));
+export async function log(projectId: string, cursor?: string, repo?: string): Promise<Log> {
+	return json(await fetch(projectUrl(projectId, scoped('log', repo, cursor ? { cursor } : {}))));
 }
 
-export async function commitFiles(projectId: string, sha: string): Promise<Change[]> {
-	return json(await fetch(projectUrl(projectId, `git/commit/${sha}`)));
+export async function commitFiles(projectId: string, sha: string, repo?: string): Promise<Change[]> {
+	return json(await fetch(projectUrl(projectId, scoped(`commit/${sha}`, repo))));
 }
 
 export function showUrl(projectId: string, sha: string, path: string): string {

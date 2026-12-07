@@ -1,9 +1,16 @@
 <script lang="ts" module>
 	const messages = $state<Record<string, string>>({});
+	/** The submodule each Project's Git section shows, by path. */
+	const repos = $state<Record<string, string>>({});
+
+	function slot(projectId: string, repo?: string) {
+		return repo ? `${projectId}\n${repo}` : projectId;
+	}
 
 	/** Offers a commit message back to the commit box, unless one is already being written. */
-	export function restoreMessage(projectId: string, message: string) {
-		if (!messages[projectId]?.trim()) messages[projectId] = message;
+	export function restoreMessage(projectId: string, message: string, repo?: string) {
+		const key = slot(projectId, repo);
+		if (!messages[key]?.trim()) messages[key] = message;
 	}
 </script>
 
@@ -28,6 +35,7 @@
 		type Change,
 		type Git,
 		type Stash,
+		type Submodule,
 		type Trunk
 	} from '#lib/git.ts';
 	import { treeRows } from '#lib/shell/tree.ts';
@@ -52,6 +60,7 @@
 	import ArrowUUpLeft from '~icons/ph/arrow-u-up-left';
 	import ArrowUp from '~icons/ph/arrow-up';
 	import ArrowsClockwise from '~icons/ph/arrows-clockwise';
+	import CaretUpDown from '~icons/ph/caret-up-down';
 	import Check from '~icons/ph/check';
 	import CheckCircle from '~icons/ph/check-circle';
 	import CloudArrowUp from '~icons/ph/cloud-arrow-up';
@@ -59,6 +68,7 @@
 	import DotsThree from '~icons/ph/dots-three';
 	import GitDiff from '~icons/ph/git-diff';
 	import Minus from '~icons/ph/minus';
+	import Package from '~icons/ph/package';
 	import Plus from '~icons/ph/plus';
 	import Sparkle from '~icons/ph/sparkle';
 	import Trash from '~icons/ph/trash';
@@ -68,16 +78,17 @@
 	type Target = { section: Section; changes: Change[]; label: string; change?: Change };
 	type Props = {
 		projectId: string;
+		name: string;
 		git: Git;
 		trunk?: Trunk;
 		device: Device;
 		onopen(path: string): void;
 		ondiff(change: Change, against: 'index' | 'staged'): void;
 		onchanges(): void;
-		children: Snippet;
+		children: Snippet<[repo: string | undefined]>;
 	};
 
-	let { projectId, git, trunk, device, onopen, ondiff, onchanges, children }: Props = $props();
+	let { projectId, name, git: project, trunk, device, onopen, ondiff, onchanges, children }: Props = $props();
 
 	const LARGE = 200;
 	const collapsed = new SvelteSet<string>();
@@ -85,13 +96,20 @@
 	let drafting = $state(false);
 	let now = $state(Date.now());
 	let saved = $state.raw<Stash[]>([]);
-	let discarding = $state<{ label: string; changes: Change[]; untracked: number }>();
+	let discarding = $state<{ label: string; changes: Change[]; untracked: number; submodules: number }>();
 	let dropping = $state<number>();
 	let list = $state<HTMLDivElement>();
 	let box = $state<HTMLTextAreaElement>();
 	let cursor: number | undefined;
 	let loads = 0;
 
+	const submodules = $derived(project.submodules ?? []);
+	const repo = $derived(submodules.some(({ path }) => path === repos[projectId]) ? repos[projectId] : undefined);
+	const git = $derived<Git>(submodules.find(({ path }) => path === repo) ?? project);
+	const repoItems = $derived([
+		{ label: name, hint: counted(project), checked: !repo, onselect: () => choose(undefined) },
+		...submodules.map((submodule) => ({ label: submodule.path, hint: counted(submodule), checked: repo === submodule.path, onselect: () => choose(submodule.path) }))
+	]);
 	const groups = $derived(
 		(
 			[
@@ -101,7 +119,7 @@
 			] as const
 		)
 			.filter(({ changes }) => changes.length)
-			.map((group) => ({ ...group, rows: treeRows(group.changes, group.section, shown) }))
+			.map((group) => ({ ...group, rows: treeRows(group.changes, group.section, shown, repo && `${repo}/`) }))
 	);
 	const targets = $derived(
 		new Map<string, Target>(
@@ -122,7 +140,7 @@
 	const committing = $derived(running?.action === 'commit');
 	const elapsed = $derived(committing ? Math.floor((now - running!.since) / 1000) : 0);
 	const roll = $derived({ y: prefersReducedMotion.current ? 0 : -6, duration: 200 });
-	const message = $derived(messages[projectId] ?? '');
+	const message = $derived(messages[slot(projectId, repo)] ?? '');
 	const committable = $derived(
 		!busy && !!message.trim() && !git.conflicted.length && git.operation !== 'rebase' && (!!git.staged.length || !!git.operation)
 	);
@@ -159,8 +177,28 @@
 
 	async function load() {
 		const generation = ++loads;
-		const listed = await stashes(projectId).catch(() => undefined);
+		const listed = await stashes(projectId, repo).catch(() => undefined);
 		if (listed && generation === loads) saved = listed;
+	}
+
+	function choose(path: string | undefined) {
+		if (path) repos[projectId] = path;
+		else delete repos[projectId];
+		saved = [];
+		load();
+	}
+
+	function counted({ changes }: Git) {
+		return changes.length ? String(changes.length) : undefined;
+	}
+
+	function submoduleAt(path: string) {
+		return repo ? undefined : submodules.find((submodule) => submodule.path === path);
+	}
+
+	function summary(submodule: Submodule) {
+		const count = submodule.changes.length;
+		return [submodule.moved && 'new commits', count && `${count} ${count === 1 ? 'change' : 'changes'}`].filter(Boolean).join(' · ');
 	}
 
 	function shown(key: string, changes: Change[]) {
@@ -191,7 +229,7 @@
 
 	function askDiscard({ section, changes, label }: Target) {
 		if (section !== 'unstaged' || busy) return;
-		discarding = { label, changes, untracked: changes.filter(({ kind }) => kind === 'untracked').length };
+		discarding = { label, changes, untracked: changes.filter(({ kind }) => kind === 'untracked').length, submodules: changes.filter(({ path }) => submoduleAt(path)).length };
 	}
 
 	function confirmDiscard() {
@@ -202,29 +240,30 @@
 
 	function openRow({ section, change }: Target) {
 		if (!change) return;
-		if (section === 'conflicted') onopen(change.path);
+		if (submoduleAt(change.path)) choose(change.path);
+		else if (section === 'conflicted') onopen(change.path);
 		else ondiff(change, section === 'staged' ? 'staged' : 'index');
 	}
 
 	function commitStaged() {
 		if (!committable) return;
-		const id = projectId;
+		const [id, scope, key] = [projectId, repo, slot(projectId, repo)];
 		run(
 			'commit',
 			async (progress) => {
-				await commit(id, message, (output) => (progress.output = output));
-				messages[id] = '';
+				await commit(id, message, (output) => (progress.output = output), scope);
+				messages[key] = '';
 			},
 			git.staged
 		);
 	}
 
 	async function draftMessage() {
-		const id = projectId;
+		const [id, scope] = [projectId, repo];
 		drafting = true;
 		delete failures[id];
 		try {
-			messages[id] = await draft(id);
+			messages[slot(id, scope)] = await draft(id, scope);
 		} catch (error) {
 			failures[id] = { action: 'draft', text: error instanceof Error ? error.message : String(error) };
 		} finally {
@@ -233,12 +272,12 @@
 	}
 
 	function undoCommit() {
-		const id = projectId;
-		run('undo', async () => restoreMessage(id, await undo(id)));
+		const [id, scope] = [projectId, repo];
+		run('undo', async () => restoreMessage(id, await undo(id, scope), scope));
 	}
 
 	function remote(action: 'fetch' | 'pull' | 'push' | 'publish') {
-		run(action, () => sync(projectId, action));
+		run(action, () => sync(projectId, action, repo));
 	}
 
 	function push() {
@@ -249,7 +288,7 @@
 	function confirmDrop() {
 		const index = dropping;
 		dropping = undefined;
-		if (index !== undefined) run('unstash', () => unstash(projectId, index, 'drop'));
+		if (index !== undefined) run('unstash', () => unstash(projectId, index, 'drop', repo));
 	}
 
 	function move(from: HTMLElement | null, step: number) {
@@ -270,14 +309,14 @@
 					ArrowUp: () => move(row, -1),
 					' ': () => toggleStage(target),
 					d: () => askDiscard(target),
-					e: () => target.change && target.change.kind !== 'deleted' && onopen(target.change.path)
+					e: () => target.change && target.change.kind !== 'deleted' && !submoduleAt(target.change.path) && onopen(target.change.path)
 				}
 			: {};
 		const actions: Record<string, () => void> = {
 			...rowActions,
 			a: stageAll,
 			c: () => box?.focus(),
-			s: () => run('stash', () => stash(projectId)),
+			s: () => run('stash', () => stash(projectId, repo)),
 			z: undoCommit,
 			f: () => remote('fetch'),
 			p: () => git.upstream && remote('pull'),
@@ -328,6 +367,15 @@
 {/snippet}
 
 <section aria-label="Git">
+	{#if submodules.length}
+		<div class="repos">
+			<Menu items={repoItems}>
+				{#snippet trigger(props)}
+					<Chip {...props} variant="ghost" title="Repository" aria-label={`Repository: ${repo ?? name}`}><Package /><span>{repo ?? name}</span><CaretUpDown /></Chip>
+				{/snippet}
+			</Menu>
+		</div>
+	{/if}
 	<header>
 		{#if git.upstream}
 			<span class="upstream" title="Upstream branch">{git.upstream}</span>
@@ -346,7 +394,7 @@
 		{:else}
 			<span class="upstream">{git.detached ? 'Detached HEAD' : 'No remote'}</span>
 		{/if}
-		{#if trunk && trunk.branch !== git.branch}
+		{#if trunk && trunk.branch !== git.branch && !repo}
 			<Chip
 				variant="ghost"
 				aria-label="Pull {trunk.branch}"
@@ -358,10 +406,10 @@
 				{trunk.branch}{@render motion('trunk', ArrowDown)}{trunk.behind}
 			</Chip>
 		{/if}
-		{#if git.changes.length}<IconButton label="Review all changes" title="Review all changes" onclick={onchanges}><GitDiff /></IconButton>{/if}
+		{#if git.changes.length && !repo}<IconButton label="Review all changes" title="Review all changes" onclick={onchanges}><GitDiff /></IconButton>{/if}
 		<Menu
 			items={[
-				{ label: 'Stash All Changes', icon: Archive, shortcut: 's', disabled: busy || !git.changes.length, onselect: () => run('stash', () => stash(projectId)) },
+				{ label: 'Stash All Changes', icon: Archive, shortcut: 's', disabled: busy || !git.changes.length, onselect: () => run('stash', () => stash(projectId, repo)) },
 				{ label: 'Undo Last Commit', icon: ArrowUUpLeft, shortcut: 'z', disabled: busy, onselect: undoCommit }
 			]}
 		>
@@ -377,7 +425,7 @@
 			<div class="commit">
 				<TextArea
 					bind:ref={box}
-					bind:value={() => message, (value) => (messages[projectId] = value)}
+					bind:value={() => message, (value) => (messages[slot(projectId, repo)] = value)}
 					aria-label="Commit message"
 					placeholder="Commit message"
 					rows={1}
@@ -423,16 +471,18 @@
 									<TreeRow data-key={row.key} name={row.folder.name} depth={row.depth} open={row.open} muted title={row.folder.path} onclick={() => toggle(row.key, row.changes.length > LARGE ? opened : collapsed)} />
 								{:else}
 									{@const { change } = row}
+									{@const submodule = submoduleAt(change.path)}
 									<TreeRow
 										data-key={row.key}
 										name={split(change.path).name}
 										depth={row.depth}
 										git={change.kind}
+										icon={submodule && Package}
 										letter={waiting ? undefined : letters[change.kind]}
-										title={change.from ? `${change.from} → ${change.path}` : change.path}
+										title={submodule ? `Show ${change.path}’s changes` : change.from ? `${change.from} → ${change.path}` : change.path}
 										onclick={() => openRow(targets.get(row.key)!)}
 									>
-										{#if waiting}<span class="waiting"><LoadingMark /></span>{/if}
+										{#if waiting}<span class="waiting"><LoadingMark /></span>{:else if submodule}<span class="summary">{summary(submodule)}</span>{/if}
 									</TreeRow>
 								{/if}
 								{@render controls(targets.get(row.key))}
@@ -459,8 +509,8 @@
 								<span class="name">{message}</span>
 								<span class="date">{date}</span>
 								<span class="actions">
-									<IconButton label={`Pop ${message}`} title="Pop" disabled={busy} onclick={() => run('unstash', () => unstash(projectId, index, 'pop'))}><TrayArrowUp /></IconButton>
-									<IconButton label={`Apply ${message}`} title="Apply" disabled={busy} onclick={() => run('unstash', () => unstash(projectId, index, 'apply'))}><Copy /></IconButton>
+									<IconButton label={`Pop ${message}`} title="Pop" disabled={busy} onclick={() => run('unstash', () => unstash(projectId, index, 'pop', repo))}><TrayArrowUp /></IconButton>
+									<IconButton label={`Apply ${message}`} title="Apply" disabled={busy} onclick={() => run('unstash', () => unstash(projectId, index, 'apply', repo))}><Copy /></IconButton>
 									<IconButton label={`Drop ${message}`} title="Drop" disabled={busy} onclick={() => (dropping = index)}><Trash /></IconButton>
 								</span>
 							</li>
@@ -469,16 +519,18 @@
 				{/if}
 			{/if}
 		</div>
-		{@render children()}
+		{#key repo}{@render children(repo)}{/key}
 	</div>
 </section>
 
 <Dialog
 	bind:open={() => !!discarding, (open) => !open && (discarding = undefined)}
 	title="Discard changes?"
-	description={discarding
-		? `Discard changes to “${discarding.label}”?${discarding.untracked ? ` This deletes ${discarding.untracked} untracked ${discarding.untracked === 1 ? 'file' : 'files'}.` : ''} This cannot be undone.`
-		: ''}
+	description={discarding && discarding.submodules === discarding.changes.length
+		? `Check out “${discarding.label}” at the commit the Project records? Its branches keep their commits.`
+		: discarding
+			? `Discard changes to “${discarding.label}”?${discarding.untracked ? ` This deletes ${discarding.untracked} untracked ${discarding.untracked === 1 ? 'file' : 'files'}.` : ''}${discarding.submodules ? ` Submodules go back to the commits the Project records.` : ''} This cannot be undone.`
+			: ''}
 >
 	{#snippet actions()}
 		<Button onclick={() => (discarding = undefined)}>Cancel</Button>
@@ -778,6 +830,22 @@
 		.row:not(:hover, :focus-within) .actions {
 			opacity: 0;
 		}
+	}
+
+	.repos {
+		display: flex;
+		padding: var(--space-1) var(--space-2) 0;
+	}
+
+	.repos span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.summary {
+		flex: none;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
 	}
 
 	.stash {

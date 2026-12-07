@@ -20,7 +20,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use super::{Commit, Kind, Operation, Status, common_dir, inside, read, run_alone, sha, trunk};
+use super::{Commit, Kind, Operation, RepoQuery, Status, common_dir, inside, owner, read_own, repository, run_alone, sha, trunk};
 use crate::{
     AppState,
     cloud_logins::{self, Logins},
@@ -117,8 +117,8 @@ pub struct Stash {
 }
 
 pub async fn stage(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Paths>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
-    let paths = chosen(&request.paths)?;
+    let (dir, status, paths) = holding(&state, &id, &request.paths).await?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     for conflict in status.conflicted.iter().filter(|conflict| paths.contains(&conflict.path.as_str())) {
         if marked(&dir.join(&conflict.path)).await {
             return Err(refuse(format!("{} still has conflict markers. Resolve them before staging it.", conflict.path)));
@@ -128,8 +128,8 @@ pub async fn stage(State(state): State<AppState>, Param(id): Param<String>, Json
 }
 
 pub async fn unstage(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Paths>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
-    let paths = chosen(&request.paths)?;
+    let (dir, status, paths) = holding(&state, &id, &request.paths).await?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     unconflicted(&status, &paths)?;
     let unborn = exec(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_err();
     let command: &[&str] = if unborn {
@@ -141,17 +141,21 @@ pub async fn unstage(State(state): State<AppState>, Param(id): Param<String>, Js
 }
 
 pub async fn discard(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Paths>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
-    let paths = chosen(&request.paths)?;
+    let (dir, status, paths) = holding(&state, &id, &request.paths).await?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     unconflicted(&status, &paths)?;
     let (untracked, tracked): (Vec<_>, Vec<_>) = status.unstaged.iter()
         .filter(|change| paths.contains(&change.path.as_str()))
         .map(|change| (change.kind, change.path.as_str()))
         .partition(|(kind, _)| *kind == Kind::Untracked);
     let [untracked, tracked] = [untracked, tracked].map(|changes| changes.into_iter().map(|(_, path)| path).collect::<Vec<_>>());
+    let (submodules, files): (Vec<&str>, Vec<&str>) = tracked.into_iter().partition(|path| dir.join(crate::paths::from_wire(path)).join(".git").exists());
     let mut result = Ok(String::new());
-    if !tracked.is_empty() {
-        result = exec(&dir, &[&["--literal-pathspecs", "restore", "--worktree", "--"], &tracked[..]].concat()).await;
+    if !files.is_empty() {
+        result = exec(&dir, &[&["--literal-pathspecs", "restore", "--worktree", "--"], &files[..]].concat()).await;
+    }
+    if result.is_ok() && !submodules.is_empty() {
+        result = exec(&dir, &[&["submodule", "update", "--checkout", "-q", "--"], &submodules[..]].concat()).await;
     }
     if result.is_ok() && !untracked.is_empty() {
         result = exec(&dir, &[&["--literal-pathspecs", "clean", "-f", "-q", "--"], &untracked[..]].concat()).await;
@@ -161,8 +165,8 @@ pub async fn discard(State(state): State<AppState>, Param(id): Param<String>, Js
 }
 
 /// Commits, streaming what git and its hooks print as JSON lines that end with whether it succeeded.
-pub async fn commit(State(state): State<AppState>, Param(id): Param<String>, Json(Message { message }): Json<Message>) -> Result<Response, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn commit(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>, Json(Message { message }): Json<Message>) -> Result<Response, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     if message.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Write a commit message first.".to_owned()));
     }
@@ -181,8 +185,8 @@ pub async fn commit(State(state): State<AppState>, Param(id): Param<String>, Jso
 }
 
 /// Undoes the last commit, keeping its changes staged, and gives back its message.
-pub async fn undo(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<String>, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn undo(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<Json<String>, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     let head = exec(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).await.map_err(|_| refuse("There is no commit to undo."))?;
     unpushed(&dir, &head).await?;
@@ -196,8 +200,8 @@ pub async fn undo(State(state): State<AppState>, Param(id): Param<String>) -> Re
 
 /// Changes the message of a commit on this branch, recreating its descendants on top.
 /// Trees are untouched, so the index and working tree stay as they are.
-pub async fn reword(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Reword>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn reword(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>, Json(request): Json<Reword>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     let message = written(&request.message)?;
     let (commit, head) = on_branch(&dir, &request.sha).await?;
@@ -209,8 +213,8 @@ pub async fn reword(State(state): State<AppState>, Param(id): Param<String>, Jso
 
 /// Squashes a commit and every newer one on this branch, merges included, into one with its author, parents
 /// and the tip's tree, so merged-in history flattens and the index and working tree stay as they are.
-pub async fn squash(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Squash>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn squash(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>, Json(request): Json<Squash>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     let message = written(&request.message)?;
     let (commit, head) = on_branch(&dir, &request.sha).await?;
@@ -229,8 +233,8 @@ pub async fn squash(State(state): State<AppState>, Param(id): Param<String>, Jso
 }
 
 /// The commits from one on this branch to its tip along first parents, newest first, with what each merge brought in.
-pub async fn regroupable(State(state): State<AppState>, Param(id): Param<String>, Query(query): Query<RegroupQuery>) -> Result<Json<Regroupable>, Failure> {
-    let (dir, _) = open(&state, &id).await?;
+pub async fn regroupable(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>, Query(query): Query<RegroupQuery>) -> Result<Json<Regroupable>, Failure> {
+    let (dir, _) = open(&state, &id, repo.repo.as_deref()).await?;
     let (picked, head) = on_branch(&dir, &query.sha).await?;
     let format = "--format=%H%x00%h%x00%s%x00%an%x00%ar%x00%P%x00%B";
     let raw = output(&dir, &["log", "--first-parent", "-z", format, &format!("--max-count={}", REGROUP_LIMIT + 1), &head], None).await.map_err(bad)?;
@@ -265,8 +269,8 @@ pub async fn regroupable(State(state): State<AppState>, Param(id): Param<String>
 
 /// Rewrites the commits from `oldest` to the tip into the given runs of consecutive first-parent commits, newest first.
 /// A run of several becomes one commit with its newest tree, so nothing replays and the work is untouched; a lone commit keeps its parents.
-pub async fn regroup(State(state): State<AppState>, Param(id): Param<String>, Json(request): Json<Regroup>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn regroup(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>, Json(request): Json<Regroup>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     let (oldest, head) = on_branch(&dir, &request.oldest).await?;
     if head != request.head {
@@ -420,8 +424,8 @@ fn bad(output: String) -> Failure {
 }
 
 /// Asks the commit Rig to draft a message for the staged changes.
-pub async fn draft(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<String>, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn draft(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<Json<String>, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     if status.staged.is_empty() {
         return Err(refuse("Stage changes to draft a message for them."));
     }
@@ -461,8 +465,8 @@ pub async fn draft(State(state): State<AppState>, Param(id): Param<String>) -> R
     Ok(Json(unfenced(&reply)))
 }
 
-pub async fn stashes(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Vec<Stash>>, Failure> {
-    let dir = root(&state, &id)?;
+pub async fn stashes(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<Json<Vec<Stash>>, Failure> {
+    let dir = repository(&state, &id, repo.repo.as_deref())?;
     let output = output(&dir, &["stash", "list", "-z", "--format=%gs%x00%cr"], None).await.unwrap_or_default();
     let mut fields = output.split(|&byte| byte == 0).map(|field| String::from_utf8_lossy(field).into_owned());
     let mut stashes = Vec::new();
@@ -472,8 +476,8 @@ pub async fn stashes(State(state): State<AppState>, Param(id): Param<String>) ->
     Ok(Json(stashes))
 }
 
-pub async fn stash(State(state): State<AppState>, Param(id): Param<String>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn stash(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     change(&state, &id, &dir, &["stash", "push", "--include-untracked", "-q"]).await
 }
@@ -481,8 +485,9 @@ pub async fn stash(State(state): State<AppState>, Param(id): Param<String>) -> R
 pub async fn unstash(
     State(state): State<AppState>,
     Param((id, index, action)): Param<(String, usize, String)>,
+    Query(repo): Query<RepoQuery>,
 ) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     match action.as_str() {
         "pop" | "apply" => settled(&status)?,
         "drop" => {}
@@ -491,13 +496,13 @@ pub async fn unstash(
     change(&state, &id, &dir, &["stash", &action, "-q", &format!("stash@{{{index}}}")]).await
 }
 
-pub async fn fetch(State(state): State<AppState>, Param(id): Param<String>) -> Result<StatusCode, Failure> {
-    let (dir, _) = open(&state, &id).await?;
+pub async fn fetch(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<StatusCode, Failure> {
+    let (dir, _) = open(&state, &id, repo.repo.as_deref()).await?;
     change(&state, &id, &dir, &["fetch", "-q"]).await
 }
 
-pub async fn pull(State(state): State<AppState>, Param(id): Param<String>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn pull(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     settled(&status)?;
     if status.upstream.is_none() {
         return Err(refuse("This branch has no upstream to pull from."));
@@ -505,16 +510,16 @@ pub async fn pull(State(state): State<AppState>, Param(id): Param<String>) -> Re
     change(&state, &id, &dir, &["pull", "-q", "--no-rebase", "--ff-only"]).await
 }
 
-pub async fn push(State(state): State<AppState>, Param(id): Param<String>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn push(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     if status.upstream.is_none() {
         return Err(refuse("Publish this branch first."));
     }
     change(&state, &id, &dir, &["push", "-q"]).await
 }
 
-pub async fn publish(State(state): State<AppState>, Param(id): Param<String>) -> Result<StatusCode, Failure> {
-    let (dir, status) = open(&state, &id).await?;
+pub async fn publish(State(state): State<AppState>, Param(id): Param<String>, Query(repo): Query<RepoQuery>) -> Result<StatusCode, Failure> {
+    let (dir, status) = open(&state, &id, repo.repo.as_deref()).await?;
     let Some(branch) = status.branch.as_deref().filter(|_| !status.detached) else {
         return Err(refuse("Check out a branch to publish."));
     };
@@ -535,7 +540,7 @@ pub async fn pull_trunk(State(state): State<AppState>, Param(id): Param<String>)
     let result = match checkout {
         Some(checkout) => {
             let checkout = Path::new(checkout);
-            settled(&read(checkout).await.unwrap_or_default())?;
+            settled(&read_own(checkout).await.unwrap_or_default())?;
             exec(checkout, &["pull", "-q", "--no-rebase", "--ff-only", "origin", &branch]).await
         }
         None => exec(&dir, &["fetch", "-q", "origin", &format!("{branch}:{branch}")]).await,
@@ -578,15 +583,28 @@ async fn movable(state: &AppState, id: &str) -> Result<PathBuf, Failure> {
     if state.projects.list().iter().any(|project| project.id == id && project.worktree.is_some()) {
         return Err(refuse("A worktree stays on its own branch."));
     }
-    let (dir, status) = open(state, id).await?;
+    let (dir, status) = open(state, id, None).await?;
     settled(&status)?;
     Ok(dir)
 }
 
-async fn open(state: &AppState, id: &str) -> Result<(PathBuf, Status), Failure> {
-    let dir = root(state, id)?;
-    let status = read(&dir).await.ok_or_else(|| (StatusCode::BAD_REQUEST, "This Project is not a git repository.".to_owned()))?;
+async fn open(state: &AppState, id: &str, repo: Option<&str>) -> Result<(PathBuf, Status), Failure> {
+    let dir = repository(state, id, repo)?;
+    let status = read_own(&dir).await.ok_or_else(|| (StatusCode::BAD_REQUEST, "This Project is not a git repository.".to_owned()))?;
     Ok((dir, status))
+}
+
+/// The repository holding every one of `paths`, its status, and the paths within it.
+async fn holding(state: &AppState, id: &str, paths: &[String]) -> Result<(PathBuf, Status, Vec<String>), Failure> {
+    let project = root(state, id)?;
+    let owned: Vec<_> = chosen(paths)?.into_iter().map(|path| owner(&project, path)).collect();
+    let dir = owned[0].0.clone();
+    if owned.iter().any(|(other, _)| *other != dir) {
+        return Err(refuse("Those files are in different repositories. Change one repository's files at a time."));
+    }
+    let paths = owned.into_iter().map(|(_, path)| path).collect();
+    let status = read_own(&dir).await.ok_or_else(|| (StatusCode::BAD_REQUEST, "This Project is not a git repository.".to_owned()))?;
+    Ok((dir, status, paths))
 }
 
 fn changed(state: &AppState, id: &str) {
