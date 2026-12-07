@@ -1,3 +1,16 @@
+## 0.5.0
+
+- When moving a Chat to a new worktree, choose whether to move its uncommitted changes or leave them in the original Project.
+- Choose Copilot Fusion and its available effort levels in Rigs and Chats to let GitHub Copilot route and combine models for each task.
+- The Git section shows checked-out submodules: pick one to stage, commit, push and browse its History, and see each submodule's new commits and changes beside the Project's. Diffs of files inside a submodule now compare against the submodule's own commit.
+- Play and seek in audio and video files directly in Tabs, including MP3, MP4, and WebM. Media streams from the Host without loading the whole file into memory.
+- Opening chat media or attached images in the installed app now shows them in a closable viewer instead of trapping you on a full-screen page.
+- Reopening Stampede on a phone reconnects within seconds instead of sometimes staying on Reconnecting… until the app is restarted.
+- OpenCode Chats no longer end a turn early, missing its last message, when the event stream reconnects just as the turn finishes.
+- OpenCode 2 is now a full Stampede Agent: OpenCode Chats share one Stampede-managed daemon, use Stampede's tools, approvals and Subagents, participate in Epic Runs, fork, rewind conversations and file edits, run native `!` shell commands, refresh their context meters after compaction, and survive restarts. Their Sessions, including TUI ones, show in Session search, and OpenCode Rigs can draft commit messages and show Go and Console allowances in Usage.
+- Restore Antigravity's timed-out Subagents after a restart when Stampede still has their delegation reports.
+- Avoid Windows worktree removal failures caused by concurrent Git status reads.
+
 ## 0.4.1
 
 - Installing Stampede on Windows now registers its sign-in Scheduled Task, and `stampede uninstall` no longer fails with a missing batch file.
