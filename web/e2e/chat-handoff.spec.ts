@@ -40,6 +40,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await panel.getByRole('textbox', { name: 'Composer' }).fill('Keep this source draft');
 		await (await handoff()).click();
 		const dialog = page.getByRole('dialog', { name: 'New Chat from here' });
+		await dialog.getByRole('radio', { name: 'Handoff' }).click();
 		await expect(dialog.getByLabel('Rig', { exact: true })).toHaveValue('Handoff source');
 		await expect(dialog.getByLabel('Focus (optional)', { exact: true })).toHaveValue('');
 		await expect(dialog.getByLabel('Focus (optional)', { exact: true })).toBeFocused();

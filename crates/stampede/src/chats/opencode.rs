@@ -389,10 +389,11 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
     Ok(Established { connection: Connection { lease, subscription, catalog: changes }, catalog, session: info, default })
 }
 
-/// Copies `session` before its message `before` into a new Session, which takes its Chat's own tools and instructions as it opens.
-pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str, before: &str) -> io::Result<String> {
+/// Copies `session`, or only its messages before `before`, into a new Session, which takes its Chat's own tools and instructions as it opens.
+pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str, before: Option<&str>) -> io::Result<String> {
     let lease = pool::acquire(data_dir, env).await?;
-    let forked = lease.daemon.call(Method::POST, &format!("/api/session/{session}/fork"), &[], Some(json!({ "before": before }))).await?;
+    let body = before.map_or_else(|| json!({}), |before| json!({ "before": before }));
+    let forked = lease.daemon.call(Method::POST, &format!("/api/session/{session}/fork"), &[], Some(body)).await?;
     forked["data"]["id"].as_str().map(str::to_owned).ok_or_else(|| io::Error::other("OpenCode forked no Session"))
 }
 

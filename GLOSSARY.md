@@ -123,7 +123,7 @@ A Session whose native history is gone, such as when its Cloud Host was destroye
 _Avoid_: archived session, orphaned session, dead session
 
 **Fork**:
-A new Chat that continues an earlier conversation from before one of its user messages, which waits in the new Chat's Composer, or from an Ended Session's end; the original is unchanged. Where the Agent cannot continue it natively, the new Chat receives the earlier messages as context.
+A new Chat that continues an earlier conversation from before one of its user messages, which waits in the new Chat's Composer, or from a Chat's latest finished turn, or from an Ended Session's end; the original is unchanged. Where the Agent cannot continue it natively, the new Chat receives the earlier messages as context.
 _Avoid_: branch, clone, copy
 
 **Side question**:

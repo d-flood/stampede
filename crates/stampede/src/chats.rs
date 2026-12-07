@@ -1176,6 +1176,8 @@ struct Transcript {
     questions: HashMap<String, oneshot::Sender<questions::Reply>>,
     /// A Dormant Chat's Agent is launching.
     starting: bool,
+    /// How many items there were when the Agent last finished or was prompted while idle, where a running turn's own items begin.
+    settled: Option<usize>,
 }
 
 struct Handoff {
@@ -1408,7 +1410,7 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false };
+        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false, settled: None };
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
             writing: Mutex::default(),
@@ -1480,15 +1482,15 @@ impl Chats {
         Ok(())
     }
 
-    /// Starts a Dormant Chat to fork it from its user message at `index`, and gives that message's index once the Agent has replayed the Session.
-    async fn wake_to_fork(self: &Arc<Self>, entry: &Arc<Entry>, index: usize) -> io::Result<usize> {
+    /// Starts a Dormant Chat to fork it, from its user message at `index` or its end, and gives that message's index once the Agent has replayed the Session.
+    async fn wake_to_fork(self: &Arc<Self>, entry: &Arc<Entry>, index: Option<usize>) -> io::Result<Option<usize>> {
         let ordinal = {
             let mut transcript = entry.transcript.lock().unwrap();
             let chat = entry.chat.lock().unwrap();
             if !chat.dormant { return Ok(index); }
             if chat.ended.is_some() || chat.gone || chat.closing { return Err(io::Error::other("This Session can't resume.")); }
-            if !matches!(transcript.items.get(index), Some(Item::User { .. })) { return Err(io::Error::other("Choose a user message to fork from.")); }
-            let ordinal = transcript.items[..index].iter().filter(|item| matches!(item, Item::User { .. })).count();
+            if index.is_some_and(|index| !matches!(transcript.items.get(index), Some(Item::User { .. }))) { return Err(io::Error::other("Choose a user message to fork from.")); }
+            let ordinal = index.map(|index| transcript.items[..index].iter().filter(|item| matches!(item, Item::User { .. })).count());
             drop(chat);
             if Self::begin(entry, &mut transcript) {
                 drop(transcript);
@@ -1500,8 +1502,9 @@ impl Chats {
         let result = started.wait_for(Option::is_some).await.map_err(io::Error::other)?.clone();
         if let Some(Err(error)) = result { return Err(io::Error::other(format!("Couldn't resume this Session: {error}"))); }
         if entry.chat.lock().unwrap().closing { return Err(io::Error::other("The Chat is no longer open.")); }
+        let Some(ordinal) = ordinal else { return Ok(None) };
         let transcript = entry.transcript.lock().unwrap();
-        transcript.items.iter().enumerate().filter(|(_, item)| matches!(item, Item::User { .. })).nth(ordinal).map(|(index, _)| index)
+        transcript.items.iter().enumerate().filter(|(_, item)| matches!(item, Item::User { .. })).nth(ordinal).map(|(index, _)| Some(index))
             .ok_or_else(|| io::Error::other("That message is no longer in the Session."))
     }
 
@@ -1799,26 +1802,63 @@ impl Chats {
         self.open(chat, storage).await
     }
 
-    /// Starts a Chat that continues `id`'s conversation from before its user message at `index`, with that message in its Composer.
-    pub async fn fork(self: &Arc<Self>, id: &str, index: usize, rigs: &[Rig]) -> io::Result<Chat> {
+    /// Starts a Chat that continues `id`'s conversation, optionally on another `rig` of its Agent:
+    /// from before its user message at `index`, with that message in its Composer, or without `index` through its latest finished turn, with `draft`.
+    pub async fn fork(self: &Arc<Self>, id: &str, index: Option<usize>, rig: Option<&str>, draft: Option<String>, rigs: &[Rig]) -> io::Result<Chat> {
         let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
-        let index = self.wake_to_fork(&entry, index).await?;
-        let (index, text) = {
-            let transcript = entry.transcript.lock().unwrap();
-            let start = match transcript.items.get(index) {
-                Some(Item::User { rewind_from, .. }) => rewind_from.unwrap_or(index),
-                _ => return Err(io::Error::other("Choose a user message to fork from.")),
-            };
-            let Some(Item::User { text, .. }) = transcript.items.get(start) else { return Err(io::Error::other("Choose a user message to fork from.")) };
-            (start, text.clone())
+        let (agent, current) = { let chat = entry.chat.lock().unwrap(); (chat.agent, chat.rig.clone()) };
+        let target = match rig.filter(|name| *name != current) {
+            Some(name) => {
+                let rig = rigs.iter().find(|rig| rig.name == name).ok_or_else(|| io::Error::other("That Rig is no longer configured."))?;
+                if rig.agent != agent { return Err(io::Error::other("A Fork continues on the same Agent. Choose one of its Rigs.")); }
+                Some(rig.clone())
+            }
+            None => None,
         };
-        let (reply, answer) = oneshot::channel();
-        entry.driver().checkpoint(index, reply);
-        let checkpoint = answer.await.ok().flatten()
-            .ok_or_else(|| io::Error::other("This message has no checkpoint to fork from. Choose another user message."))?;
+        let index = self.wake_to_fork(&entry, index).await?;
+        let (cut, draft) = {
+            let transcript = entry.transcript.lock().unwrap();
+            match index {
+                Some(index) => {
+                    let start = match transcript.items.get(index) {
+                        Some(Item::User { rewind_from, .. }) => rewind_from.unwrap_or(index),
+                        _ => return Err(io::Error::other("Choose a user message to fork from.")),
+                    };
+                    let Some(Item::User { text, .. }) = transcript.items.get(start) else { return Err(io::Error::other("Choose a user message to fork from.")) };
+                    (Some(start), Some(text.clone()))
+                }
+                None => {
+                    let user = |(index, item): (usize, &Item)| match item {
+                        Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
+                        _ => None,
+                    };
+                    let items = transcript.items.iter().enumerate();
+                    let running = if transcript.reported == Status::Done {
+                        None
+                    } else if let Some(settled) = transcript.settled {
+                        items.skip(settled).find_map(user)
+                    } else {
+                        items.rev().find_map(user)
+                    };
+                    (running, draft.filter(|draft| !draft.is_empty()))
+                }
+            }
+        };
+        let checkpoint = match cut {
+            Some(cut) => {
+                let (reply, answer) = oneshot::channel();
+                entry.driver().checkpoint(cut, reply);
+                Some(answer.await.ok().flatten().ok_or_else(|| io::Error::other(match index {
+                    Some(_) => "This message has no checkpoint to fork from. Choose another user message.",
+                    None => "The running turn has no checkpoint to fork before yet. Try again in a moment.",
+                }))?)
+            }
+            None => None,
+        };
         let source = entry.chat.lock().unwrap().clone();
         let session = source.agent_session.clone().ok_or_else(|| io::Error::other("The Chat has no conversation to fork yet."))?;
-        let mut env = rigs.iter().find(|rig| rig.name == source.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+        let resume_at = source.resume_at.clone();
+        let mut env = target.as_ref().or_else(|| rigs.iter().find(|rig| rig.name == source.rig)).map(|rig| rig.env.clone()).unwrap_or_default();
         sessions::apply_store(source.agent, &source.session_store, &mut env);
         let mut chat = Chat {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
@@ -1840,7 +1880,7 @@ impl Chats {
             queued_images: Vec::new(),
             create_epic: None,
             todos: Vec::new(),
-            answered_questions: source.answered_questions.iter().filter(|record| record.after <= index).cloned().collect(),
+            answered_questions: source.answered_questions.iter().filter(|record| cut.is_none_or(|cut| record.after <= cut)).cloned().collect(),
             handoff_from: None,
             forked_from: Some(source.id.clone()),
             forking: false,
@@ -1852,23 +1892,31 @@ impl Chats {
             landing: None,
             parent: None,
             duty: None,
-            draft: Some(text),
+            draft,
             draft_images: Vec::new(),
             shell_context: Vec::new(),
             side_questions: Vec::new(),
             ..source
         };
+        if let Some(rig) = target {
+            chat.settings.chosen = rig.settings();
+            (chat.rig, chat.disabled_tools) = (rig.name, rig.disabled_tools);
+        }
         let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
         match chat.agent {
             Agent::ClaudeCode => {
-                if let Some(parent) = claude::parent(&storage.env, &session, &checkpoint).await? {
-                    (chat.agent_session, chat.resume_at, chat.forking) = (Some(session), Some(parent), true);
+                let at = match &checkpoint {
+                    Some(checkpoint) => claude::parent(&storage.env, &session, checkpoint).await?,
+                    None => resume_at,
+                };
+                if checkpoint.is_none() || at.is_some() {
+                    (chat.agent_session, chat.resume_at, chat.forking) = (Some(session), at, true);
                 }
             }
-            Agent::Codex => chat.agent_session = codex::fork(&self.data_dir, &chat, &storage.env, &session, &checkpoint).await?,
-            Agent::Copilot => chat.agent_session = Some(copilot::fork(&chat.cwd, &storage.env, &session, &checkpoint).await?),
+            Agent::Codex => chat.agent_session = codex::fork(&self.data_dir, &chat, &storage.env, &session, checkpoint.as_deref()).await?,
+            Agent::Copilot => chat.agent_session = Some(copilot::fork(&chat.cwd, &storage.env, &session, checkpoint.as_deref()).await?),
             Agent::Antigravity => return Err(io::Error::other("Google Antigravity can't fork Chats.")),
-            Agent::Opencode => chat.agent_session = Some(opencode::fork(&self.data_dir, &storage.env, &session, &checkpoint).await?),
+            Agent::Opencode => chat.agent_session = Some(opencode::fork(&self.data_dir, &storage.env, &session, checkpoint.as_deref()).await?),
         }
         self.open(chat, storage).await
     }
@@ -1884,7 +1932,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, handoff: None, questions: HashMap::new(), starting: false };
+        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, handoff: None, questions: HashMap::new(), starting: false, settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -1976,6 +2024,7 @@ impl Chats {
                 }
                 Event::Status(status) => {
                     let mut transcript = entry.transcript.lock().unwrap();
+                    if status == Status::Done { transcript.settled = Some(transcript.items.len()); }
                     let mut chat = entry.chat.lock().unwrap();
                     if status == Status::Done && let Some(after) = chat.create_epic.filter(|after| *after < transcript.items.len()) {
                         chat.create_epic = None;
@@ -2105,6 +2154,7 @@ impl Chats {
                     self.save(&entry, chat);
                     transcript.recoverable = false;
                     transcript.items.truncate(len);
+                    transcript.settled = transcript.settled.map(|settled| settled.min(len));
                     transcript.requests.clear();
                     transcript.seq += 1;
                     let _ = self.changed.send(Change::Truncated(id.clone()));
@@ -2361,6 +2411,7 @@ impl Chats {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
         self.save(entry, chat);
+        if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
         transcript.reported = Status::Working;
         transcript.recoverable = false;
         let expanded = templates::expand(text, &self.data_dir);

@@ -123,7 +123,7 @@
 	}
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(handoff?.enabled() ? () => handoff?.show() : undefined);
+	const onhandoff = $derived(handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
 	const branches = $derived([
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
@@ -439,7 +439,7 @@
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={chat.projectId} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} available={attached && !chat.dormant && items.some((item) => item.kind === 'user')} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && items.some((item) => item.kind === 'user')} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>

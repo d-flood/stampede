@@ -315,7 +315,7 @@ export type ClientMessage =
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
-	| { type: 'chat.fork'; chatId: string; index: number }
+	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }
 	| { type: 'chat.continue'; chatId: string; rig: string; index?: number; text?: string; images?: Image[] }
 	| { type: 'chat.open'; projectId: string; key: SessionKey; item?: number; query?: string }
