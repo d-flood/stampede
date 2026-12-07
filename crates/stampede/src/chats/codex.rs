@@ -29,7 +29,7 @@ use crate::processes::AgentChild as Child;
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Cache, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Item, Notice, Outcome, Phase, Setting,
     Settings, Subagent, Todo, TodoStatus, Tokens, ToolCall, ToolKind, Image, Question, Scope, diff, relative, seconds, unified, words,
-    html, HOUR, Lapse,
+    html, HOUR, Lapse, SideOutcome, side_run,
 };
 use crate::{
     config::{Agent, AgentSettings, codex_policy},
@@ -262,6 +262,37 @@ pub async fn fork(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, 
     let id = forked["thread"]["id"].as_str().ok_or_else(|| io::Error::other("thread/fork gave no thread"))?.to_owned();
     let _ = connection.call("thread/unsubscribe", json!({ "threadId": id })).await;
     Ok(Some(id))
+}
+
+pub async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
+    let fork = async {
+        let source = chat.agent_session.as_deref().ok_or_else(|| io::Error::other("the chat has no thread"))?;
+        let (mut connection, proxy) = connect(&chat.cwd, env).await?;
+        let mut params = thread(data_dir, &chat.id, &chat.cwd, &chat.settings.chosen, env);
+        params["threadId"] = json!(source);
+        params["ephemeral"] = json!(true);
+        params["excludeTurns"] = json!(true);
+        params["sandbox"] = json!("read-only");
+        params["approvalPolicy"] = json!("on-request");
+        params["approvalsReviewer"] = json!("user");
+        let forked = connection.call("thread/fork", params).await?;
+        let id = forked["thread"]["id"].as_str().ok_or_else(|| io::Error::other("thread/fork gave no thread"))?.to_owned();
+        Ok::<_, io::Error>((connection, proxy, id))
+    };
+    let (mut connection, _proxy, id) = match fork.await {
+        Ok(forked) => forked,
+        Err(_) => return SideOutcome::Unsupported,
+    };
+    let outcome = if matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+        match connection.side_turn(&id, prompt, cancel).await {
+            Ok(outcome) => outcome,
+            Err(error) => SideOutcome::Failed(error.to_string()),
+        }
+    } else {
+        SideOutcome::Cancelled
+    };
+    let _ = timeout(CLOSING, connection.call("thread/unsubscribe", json!({ "threadId": id }))).await;
+    outcome
 }
 
 async fn rejoin(
@@ -838,6 +869,87 @@ struct Connection {
 }
 
 impl Connection {
+    async fn side_turn(&mut self, thread: &str, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> io::Result<SideOutcome> {
+        let mut held = Vec::new();
+        let started = self.hold("turn/start", json!({ "threadId": thread, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] }), &mut held).await?;
+        let turn = started["turn"]["id"].as_str().ok_or_else(|| io::Error::other("turn/start gave no turn"))?;
+        let mut held = VecDeque::from(held);
+        let mut text = String::new();
+        let mut message_text = String::new();
+        let mut stopped = None;
+        let overdue = sleep(CLOSING);
+        tokio::pin!(overdue);
+        loop {
+            let message = if let Some(message) = held.pop_front() { Some(message) } else {
+                tokio::select! {
+                    biased;
+                    _ = &mut *cancel, if stopped.is_none() => {
+                        stopped = Some(SideOutcome::Cancelled);
+                        self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await?;
+                        overdue.as_mut().reset(Instant::now() + CLOSING);
+                        continue;
+                    }
+                    _ = &mut overdue, if stopped.is_some() => return Ok(stopped.unwrap()),
+                    message = self.next() => message,
+                }
+            };
+            let Some(message) = message else {
+                return stopped.ok_or_else(|| io::Error::other("Codex disconnected before answering."));
+            };
+            let params = &message["params"];
+            let item = &params["item"];
+            let method = message["method"].as_str().unwrap_or_default();
+            if params["threadId"].as_str().is_some_and(|id| id != thread) { continue; }
+            if message.get("id").is_some() && message.get("method").is_some() {
+                self.decline_side_request(&message).await?;
+            }
+            if params["threadId"] != thread || params["turnId"].as_str().is_some_and(|id| id != turn) { continue; }
+            if method == "turn/completed" && params["turn"]["id"] == turn {
+                if let Some(outcome) = stopped { return Ok(outcome); }
+                if params["turn"]["status"] != "completed" {
+                    return Ok(SideOutcome::Failed(params["turn"]["error"]["message"].as_str().unwrap_or("Codex did not finish answering.").to_owned()));
+                }
+                if !text.is_empty() && !message_text.is_empty() { text.push_str("\n\n"); }
+                text.push_str(&message_text);
+                return Ok(side_run::answered(text));
+            }
+            if stopped.is_some() { continue; }
+            match method {
+                "item/started" if item["type"] == "agentMessage" => {
+                    message_text = item["text"].as_str().unwrap_or_default().to_owned();
+                }
+                "item/agentMessage/delta" => message_text.push_str(params["delta"].as_str().unwrap_or_default()),
+                "item/completed" if item["type"] == "agentMessage" => {
+                    let message = item["text"].as_str().unwrap_or(&message_text);
+                    if !text.is_empty() && !message.is_empty() { text.push_str("\n\n"); }
+                    text.push_str(message);
+                    message_text.clear();
+                }
+                "item/started" | "item/tool/call" | "item/tool/requestUserInput" | "turn/plan/updated" if method != "item/started"
+                    || !matches!(item["type"].as_str(), Some("userMessage" | "hookPrompt" | "reasoning" | "agentMessage" | "plan" | "contextCompaction")) => {
+                    if !text.is_empty() && !message_text.is_empty() { text.push_str("\n\n"); }
+                    text.push_str(&message_text);
+                    stopped = Some(side_run::tool_stopped(std::mem::take(&mut text)));
+                    self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await?;
+                    overdue.as_mut().reset(Instant::now() + CLOSING);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn decline_side_request(&mut self, message: &Value) -> io::Result<()> {
+        let result = match message["method"].as_str().unwrap_or_default() {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({ "decision": "decline" }),
+            "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+            "item/tool/requestUserInput" => json!({ "answers": {} }),
+            "mcpServer/elicitation/request" => json!({ "action": "decline", "content": null }),
+            "item/tool/call" => json!({ "success": false, "contentItems": [] }),
+            _ => return self.write(json!({ "id": message["id"], "error": { "code": -32601, "message": side_run::NO_TOOLS } })).await,
+        };
+        self.write(json!({ "id": message["id"], "result": result })).await
+    }
+
     async fn shells(&mut self, transcript: &mut Transcript) -> io::Result<()> {
         let mut threads = Vec::new();
         transcript.shell_threads(&mut threads);

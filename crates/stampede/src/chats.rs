@@ -10,6 +10,7 @@ pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
 mod shell;
+mod side_run;
 pub(crate) mod sessions;
 
 use std::{
@@ -721,7 +722,7 @@ pub struct SideQuestion {
     pub state: SideState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
-    /// The Agent's own fallback text, given instead of an answer.
+    /// The Agent's fallback text or the no-tools notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -750,6 +751,7 @@ pub enum SideProgress {
 pub enum SideOutcome {
     /// `synthetic` marks the Agent's fallback text rather than an answer.
     Answered { text: String, synthetic: bool },
+    ToolStopped(String),
     Failed(String),
     Cancelled,
     Unsupported,
@@ -2505,9 +2507,10 @@ impl Chats {
         if !Self::asks(&chat, &transcript) || chat.side_questions.iter().any(|side| side.state == SideState::Asking) { return; }
         let source = chat.clone();
         let native = chat.agent == Agent::ClaudeCode && !chat.dormant;
-        let conversation = (!native).then(|| self.side_context(&source, &transcript));
+        let ephemeral = chat.agent == Agent::Codex;
+        let conversation = (!native && !ephemeral).then(|| self.side_context(&source, &transcript));
         let history: Vec<_> = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
-        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native });
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral });
         let (cancel, mut cancelled) = oneshot::channel();
         let run = {
             let mut side = entry.side.lock().unwrap();
@@ -2520,6 +2523,16 @@ impl Chats {
         let question = question.to_owned();
         let chats = Arc::clone(self);
         tokio::spawn(async move {
+            if ephemeral {
+                // An uncut Codex fork retains completed items from the running turn.
+                let prompt = side_run::prompt(&chats.data_dir, "", &history, &question);
+                let outcome = chats.codex_side_question(&entry, &source, &prompt, &mut cancelled).await;
+                if !matches!(outcome, SideOutcome::Unsupported) {
+                    chats.side_settled(&entry, run, outcome);
+                    return;
+                }
+                if !chats.side_copy(&entry, run) { return; }
+            }
             let answer = async {
                 if native {
                     let (progress, mut progressed) = mpsc::unbounded_channel();
@@ -2533,14 +2546,7 @@ impl Chats {
                         }
                     };
                     if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
-                    let mut chat = entry.chat.lock().unwrap();
-                    {
-                        let mut side = entry.side.lock().unwrap();
-                        if side.run != run { return SideOutcome::Cancelled; }
-                        side.progress = None;
-                    }
-                    if let Some(asking) = chat.side_questions.last_mut() { asking.copy = true; }
-                    chats.side_questions_changed(&entry, chat);
+                    if !chats.side_copy(&entry, run) { return SideOutcome::Cancelled; }
                 }
                 let conversation = conversation.unwrap_or_else(|| chats.side_context(&source, &entry.transcript.lock().unwrap()));
                 chats.snapshot_side_question(&entry, &source, &history, &question, &conversation).await
@@ -2553,16 +2559,41 @@ impl Chats {
         });
     }
 
+    fn side_copy(&self, entry: &Entry, run: u64) -> bool {
+        let mut chat = entry.chat.lock().unwrap();
+        {
+            let mut side = entry.side.lock().unwrap();
+            if side.run != run { return false; }
+            side.progress = None;
+        }
+        if let Some(asking) = chat.side_questions.last_mut() { asking.copy = true; }
+        self.side_questions_changed(entry, chat);
+        true
+    }
+
+    async fn codex_side_question(&self, entry: &Entry, chat: &Chat, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
+        let storage;
+        let env = match entry.storage.get() {
+            Some(storage) => &storage.env,
+            None => {
+                let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+                sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+                storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
+                    Ok(storage) => storage,
+                    Err(error) => return SideOutcome::Failed(error.to_string()),
+                };
+                &storage.env
+            }
+        };
+        codex::side_question(&self.data_dir, chat, env, prompt, cancel).await
+    }
+
     fn side_context(&self, chat: &Chat, transcript: &Transcript) -> String {
-        render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &transcript.items, &self.data_dir, Some(SIDE_CONTEXT_CHARS))
+        side_run::context(chat, transcript, &self.data_dir, false)
     }
 
     async fn snapshot_side_question(&self, entry: &Entry, chat: &Chat, history: &[SideQuestion], question: &str, conversation: &str) -> SideOutcome {
-        let mut prompt = format!("{}\n\n{conversation}", templates::SIDE_QUESTION.opening(&self.data_dir));
-        for side in history {
-            prompt.push_str(&format!("\nSide question: {}\nResponse: {}\n", side.question, side.answer.as_deref().or(side.notice.as_deref()).unwrap_or_default()));
-        }
-        prompt.push_str(&format!("\nSide question: {question}"));
+        let prompt = side_run::prompt(&self.data_dir, conversation, history, question);
         let env = match entry.storage.get() {
             Some(storage) => storage.env.clone(),
             None => {
@@ -2572,8 +2603,7 @@ impl Chats {
             }
         };
         match crate::rigs::ask_agent(&self.data_dir, &chat.cwd, chat.agent, &env, &chat.settings.chosen, &prompt).await {
-            Ok(text) if !text.is_empty() => SideOutcome::Answered { text, synthetic: false },
-            Ok(_) => SideOutcome::Failed("The Agent ended without an answer.".to_owned()),
+            Ok(text) => side_run::answered(text),
             Err(error) => SideOutcome::Failed(error.to_string()),
         }
     }
@@ -2626,6 +2656,11 @@ impl Chats {
         match outcome {
             SideOutcome::Answered { text, synthetic: false } => (asking.state, asking.answer) = (SideState::Answered, Some(text)),
             SideOutcome::Answered { text, synthetic: true } => (asking.state, asking.notice) = (SideState::Answered, Some(text)),
+            SideOutcome::ToolStopped(text) => {
+                asking.state = SideState::Answered;
+                asking.answer = (!text.is_empty()).then_some(text);
+                asking.notice = Some(side_run::NO_TOOLS.to_owned());
+            }
             SideOutcome::Failed(error) => (asking.state, asking.error) = (SideState::Failed, Some(error)),
             SideOutcome::Cancelled => asking.state = SideState::Cancelled,
             SideOutcome::Unsupported => (asking.state, asking.error) = (SideState::Failed, Some("This Agent can't answer Side questions yet.".to_owned())),
