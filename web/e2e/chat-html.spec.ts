@@ -21,10 +21,11 @@ const snippet: Item = {
 	<script>
 		try { parent.document.body.dataset.snippetEscaped = 'yes'; } catch { document.body.dataset.isolated = 'yes'; }
 		fetch('/api/rigs').then(() => document.body.dataset.network = 'allowed').catch(() => document.body.dataset.network = 'blocked');
-	</script>`
+	</script>
+	<script>const top = 1;</script>`
 };
 
-test('chat HTML is responsive, isolated, interactive, and restored on reload', async ({ page }, { project, repeatEachIndex }) => {
+test('chat HTML is responsive, isolated, interactive, shows its script errors, and is restored on reload', async ({ page }, { project, repeatEachIndex }) => {
 	let chatId: string;
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
@@ -49,6 +50,7 @@ test('chat HTML is responsive, isolated, interactive, and restored on reload', a
 	await expect(content.locator('body')).toHaveAttribute('data-network', 'blocked');
 	await expect(page.locator('body')).not.toHaveAttribute('data-snippet-escaped');
 	await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+	await expect(block.getByRole('alert')).toContainText("Identifier 'top' has already been declared");
 	await expect.poll(() => content.locator('.flow').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(project.name === 'pixel' ? 1 : 3);
 	await expect.poll(async () => {
 		const body = await content.locator('body').evaluate((node) => Math.ceil(node.getBoundingClientRect().height));

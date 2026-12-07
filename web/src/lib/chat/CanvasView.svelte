@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { OpenCanvas } from '#lib/canvas.svelte.ts';
 	import { sandboxed } from '#lib/chat/html.ts';
+	import ScriptError from '#lib/chat/ScriptError.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import { onMount } from 'svelte';
 	import CaretLeft from '~icons/ph/caret-left';
@@ -75,6 +76,7 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	{#if canvas.missing}
 		<p class="missing">This canvas is no longer on disk.</p>
 	{:else if srcdoc}
+		<ScriptError {frame} doc={loaded} />
 		<div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
 			<iframe
 				bind:this={frame}

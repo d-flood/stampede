@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getHtmlPreview, sandboxed, type HtmlItem } from '#lib/chat/html.ts';
+	import ScriptError from '#lib/chat/ScriptError.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ArrowsOut from '~icons/ph/arrows-out';
 	import X from '~icons/ph/x';
@@ -40,6 +41,7 @@
 		{/if}
 	</div>
 	{#if !item.elided}
+		<ScriptError {frame} doc={loaded} />
 		<iframe bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
 	{/if}
 </section>
