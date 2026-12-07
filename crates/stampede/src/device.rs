@@ -629,6 +629,7 @@ impl Device {
                     }.await;
                     match result {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat })),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => send(&outgoing, json!({ "type": "chat.handoff.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });

@@ -102,12 +102,12 @@ async fn cancelling_a_handoff_leaves_the_source_turn_running() {
     control(&mut socket, json!({ "type": "chat.handoff", "chatId": source["id"], "rig": "target" })).await;
     gate(&server, &mut socket).await;
     control(&mut socket, json!({ "type": "chat.handoff.cancel", "chatId": source["id"] })).await;
-    assert_eq!(next_control(&mut socket, "chat.handoff.error").await["error"], "Handoff cancelled.");
     fs::remove_file(server.root.path().join("home/handoff")).unwrap();
     let thread = timeout(Duration::from_secs(10), async {
         loop {
-            let message = next_control(&mut socket, "chat.sideQuestions").await;
-            if message["thread"][0]["state"] != "asking" { break message["thread"].clone(); }
+            let message = next(&mut socket).await;
+            assert_ne!(message["type"], "chat.handoff.error", "a cancelled Handoff reports nothing");
+            if message["type"] == "chat.sideQuestions" && message["thread"][0]["state"].as_str().is_some_and(|state| state != "asking") { break message["thread"].clone(); }
         }
     }).await.unwrap();
     assert_eq!(thread, json!([{ "question": "What was discussed?", "state": "answered", "answer": "Authentication.", "copy": false }]));

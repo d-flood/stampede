@@ -31,21 +31,28 @@
 		disabled: boolean;
 		forkable: boolean;
 		oncancel(): void;
-		ondismiss(): void;
+		ondismiss(focus: boolean): void;
 		onask(question: string): void;
 		oninsert(excerpt: string): void;
 		onfork(excerpt: string): void;
 	} = $props();
 
+	let card = $state<HTMLElement>();
 	let copied = $state<number>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const point = $derived(`${thread.length}\n${thread.at(-1)?.question}`);
+	const tail = $derived(`${thread.length}\n${thread.at(-1)?.state}`);
 	const collapsed = $derived(collapsedAt.get(chatId) === point);
 	const asking = $derived(thread.some(({ state }) => state === 'asking'));
+	const thinking = $derived(progress === 'retrying' ? 'Retrying…' : 'Thinking…');
 
 	function collapse(value: boolean) {
 		if (value) collapsedAt.set(chatId, point);
 		else collapsedAt.delete(chatId);
+	}
+
+	function chevron() {
+		card?.querySelector<HTMLElement>('[aria-expanded]')?.focus();
 	}
 
 	function escape(card: HTMLElement) {
@@ -54,13 +61,13 @@
 			event.stopPropagation();
 			event.preventDefault();
 			collapse(true);
-			card.querySelector<HTMLElement>('[aria-expanded]')?.focus();
+			chevron();
 		});
 	}
 
 	function latest(list: HTMLElement) {
-		const last = thread.at(-1)?.state;
-		if (last && list.lastElementChild instanceof HTMLElement) list.scrollTop = list.lastElementChild.offsetTop;
+		void tail;
+		if (list.lastElementChild instanceof HTMLElement) list.scrollTop = list.lastElementChild.offsetTop;
 	}
 
 	const quote = (text: string) => text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n');
@@ -83,13 +90,14 @@
 {/snippet}
 
 {#if thread.length}
-	<section class="card" aria-label="Side question" {@attach escape}>
+	<section class="card" aria-label="Side question" bind:this={card} {@attach escape}>
 		<header>
 			<h2>Side question</h2>
+			{#if collapsed && asking}<Loading label={thinking} />{/if}
 			<IconButton label={collapsed ? 'Expand Side question' : 'Collapse Side question'} aria-expanded={!collapsed} title={collapsed ? 'Expand' : 'Collapse'} onclick={() => collapse(!collapsed)}>
 				<span class="chevron" class:collapsed><CaretDown /></span>
 			</IconButton>
-			<IconButton label="Close Side question" title="Close and discard" {disabled} onclick={() => (collapse(false), ondismiss())}><X /></IconButton>
+			<IconButton label="Close Side question" title="Close and discard" {disabled} onclick={(event) => (collapse(false), ondismiss(event.currentTarget.matches(':focus-visible')))}><X /></IconButton>
 		</header>
 		{#if !collapsed}
 			<ol {@attach latest} transition:slide={{ duration: prefersReducedMotion.current ? 0 : 200 }}>
@@ -98,8 +106,8 @@
 						<p class="question">{side.question}</p>
 						{#if side.state === 'asking'}
 							<div class="row">
-								<Loading label={progress === 'retrying' ? 'Retrying…' : 'Thinking…'} />
-								<Button size="sm" {disabled} onclick={oncancel}>Cancel</Button>
+								<Loading label={thinking} />
+								<Button size="sm" {disabled} onclick={() => (chevron(), oncancel())}>Cancel</Button>
 							</div>
 						{:else}
 							{#if side.answer}<Text item={{ kind: 'text', text: side.answer, streaming: false, phase: 'final' }} />{/if}
@@ -116,7 +124,7 @@
 							{#if side.state === 'failed'}
 								<div class="row">
 									<p class="error">{side.error}</p>
-									{#if !asking}<Button size="sm" {disabled} onclick={() => onask(side.question)}>Ask again</Button>{/if}
+									{#if !asking}<Button size="sm" {disabled} onclick={() => (chevron(), onask(side.question))}>Ask again</Button>{/if}
 								</div>
 							{:else if side.error}
 								<p class="error">{side.error}</p>
@@ -135,6 +143,7 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+		min-height: 0;
 		border: var(--border-width) solid var(--border);
 		border-radius: var(--radius-lg);
 		background: var(--card);

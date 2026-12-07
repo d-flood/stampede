@@ -573,6 +573,15 @@ pub async fn parent(env: &BTreeMap<String, String>, session: &str, message: &str
     }).await.map_err(io::Error::other)?
 }
 
+/// The entry `session` ends at now, which a copy resumes at so the source's later turns stay out of it.
+pub async fn leaf(env: &BTreeMap<String, String>, session: &str) -> io::Result<Option<String>> {
+    let path = session_file(env, session).ok_or_else(|| io::Error::other("The session history is unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        Ok(lines(File::open(path)?).filter_map(|line| serde_json::from_slice::<Link>(&line).ok())
+            .filter(|link| link.turn() && !link.sidechain && link.parent.is_some()).last().and_then(|link| link.uuid))
+    }).await.map_err(io::Error::other)?
+}
+
 /// Asks a fresh `claude` for the plan's windows with the `get_usage` control request, which makes no model call.
 pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Vec<Reading>> {
     let mut claude = process::Command::new(crate::programs::resolve("claude", env.get("PATH").map(String::as_str)))

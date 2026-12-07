@@ -73,6 +73,12 @@
 		device.send({ type: 'chat.handoff', chatId: chat.id, rig, focus: focus.trim() });
 	}
 
+	function cancel() {
+		device.send({ type: 'chat.handoff.cancel', chatId: chat.id });
+		preparing = false;
+		open = false;
+	}
+
 	function fork() {
 		if (!canFork || forking) return;
 		forking = true;
@@ -107,7 +113,7 @@
 	</form>
 	{#snippet actions()}
 		{#if preparing}
-			<Button disabled={!live} onclick={() => device.send({ type: 'chat.handoff.cancel', chatId: chat.id })}>Cancel</Button>
+			<Button disabled={!live} onclick={cancel}>Cancel</Button>
 		{:else}
 			<Button onclick={() => (open = false)}>Cancel</Button>
 		{/if}

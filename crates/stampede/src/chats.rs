@@ -1189,6 +1189,44 @@ struct Transcript {
     settled: Option<usize>,
 }
 
+impl Transcript {
+    /// The running turn's user message, which forks stop before and side runs render from; `None` while idle or when the Agent began the turn itself.
+    fn running_turn(&self) -> Option<usize> {
+        if self.reported == Status::Done { return None; }
+        let start = self.settled.unwrap_or_else(|| self.items.iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0));
+        self.items.iter().enumerate().skip(start).find_map(|(index, item)| match item {
+            Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
+            _ => None,
+        })
+    }
+
+    /// A turn runs that the Agent began itself, so it has no user message to fork before.
+    fn unprompted(&self) -> bool {
+        self.reported != Status::Done && self.running_turn().is_none()
+    }
+}
+
+/// How a Chat answers a Side question.
+#[derive(Clone, Copy, PartialEq)]
+enum Strategy {
+    Native,
+    EphemeralFork,
+    DisposableFork,
+    /// A one-shot ask with a text copy of the conversation.
+    Snapshot,
+}
+
+impl Strategy {
+    fn of(chat: &Chat, transcript: &Transcript) -> Self {
+        match chat.agent {
+            Agent::ClaudeCode if !chat.dormant => Self::Native,
+            Agent::Codex => Self::EphemeralFork,
+            Agent::Copilot | Agent::Opencode if chat.dormant || !transcript.unprompted() => Self::DisposableFork,
+            Agent::ClaudeCode | Agent::Copilot | Agent::Opencode | Agent::Antigravity => Self::Snapshot,
+        }
+    }
+}
+
 impl Chats {
     pub fn new(data_dir: PathBuf, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>) -> Self {
         Self {
@@ -1670,7 +1708,7 @@ impl Chats {
                 let mut env = rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
                 sessions::apply_store(chat.agent, &chat.session_store, &mut env);
                 for id in chat.side_runs.clone() {
-                    sessions.exclude_side_run(&chat, &id).await?;
+                    if let Err(error) = sessions.exclude_side_run(&chat, &id).await { eprintln!("cannot hide Side question Session {id}: {error}"); }
                     match self.delete_side_run(&chat, &env, &id).await {
                         Ok(()) => {
                             sessions.side_run_deleted(&chat, &id).await;
@@ -1680,10 +1718,6 @@ impl Chats {
                     }
                 }
                 write_record(&self.data_dir, &chat)?;
-                if chat.closing {
-                    if chat.side_runs.is_empty() { fs::remove_file(record_path(&self.data_dir, &chat.id))?; }
-                    continue;
-                }
             }
             if let Some(lost) = chat.side_questions.iter_mut().find(|side| side.state == SideState::Asking) {
                 (lost.state, lost.error) = (SideState::Failed, Some("Stampede restarted before the answer arrived".to_owned()));
@@ -1691,7 +1725,7 @@ impl Chats {
             }
             if chat.dormant {
                 if chat.closing {
-                    let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
+                    if chat.side_runs.is_empty() { let _ = fs::remove_file(record_path(&self.data_dir, &chat.id)); }
                     continue;
                 }
                 let Some(key) = chat.session_key() else { continue };
@@ -1809,6 +1843,7 @@ impl Chats {
             viewed_since_done: true,
             handoff_from: None,
             draft: Some(draft),
+            side_runs: Vec::new(),
             ..source.clone()
         };
         self.reopen(chat, rigs, continuation).await
@@ -1855,21 +1890,8 @@ impl Chats {
                     let Some(Item::User { text, .. }) = transcript.items.get(start) else { return Err(io::Error::other("Choose a user message to fork from.")) };
                     (Some(start), Some(text.clone()))
                 }
-                None => {
-                    let user = |(index, item): (usize, &Item)| match item {
-                        Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
-                        _ => None,
-                    };
-                    let items = transcript.items.iter().enumerate();
-                    let running = if transcript.reported == Status::Done {
-                        None
-                    } else if let Some(settled) = transcript.settled {
-                        items.skip(settled).find_map(user)
-                    } else {
-                        items.rev().find_map(user)
-                    };
-                    (running, draft.filter(|draft| !draft.is_empty()))
-                }
+                None if transcript.unprompted() => return Err(io::Error::other("The running turn has no checkpoint to fork before yet. Try again in a moment.")),
+                None => (transcript.running_turn(), draft.filter(|draft| !draft.is_empty())),
             }
         };
         let checkpoint = match cut {
@@ -1933,9 +1955,10 @@ impl Chats {
         let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
         match chat.agent {
             Agent::ClaudeCode => {
-                let at = match &checkpoint {
-                    Some(checkpoint) => claude::parent(&storage.env, &session, checkpoint).await?,
-                    None => resume_at,
+                let at = match (&checkpoint, resume_at) {
+                    (Some(checkpoint), _) => claude::parent(&storage.env, &session, checkpoint).await?,
+                    (None, Some(at)) => Some(at),
+                    (None, None) => claude::leaf(&storage.env, &session).await?,
                 };
                 if checkpoint.is_none() || at.is_some() {
                     (chat.agent_session, chat.resume_at, chat.forking) = (Some(session), at, true);
@@ -2400,7 +2423,7 @@ impl Chats {
             let outcome = chats.run_side_question(&entry, &original, input, None, cancelled).await;
             let mut handoff = entry.handoff.lock().unwrap();
             let result = if handoff.run != run {
-                Err(io::Error::other("Handoff cancelled."))
+                Err(io::Error::new(io::ErrorKind::Interrupted, "Handoff cancelled."))
             } else {
                 handoff.retire();
                 match outcome {
@@ -2408,7 +2431,7 @@ impl Chats {
                     SideOutcome::Failed(error) => Err(io::Error::other(error)),
                     SideOutcome::Answered { text, synthetic: true } if !text.trim().is_empty() => Err(io::Error::other(text)),
                     SideOutcome::ToolStopped(_) => Err(io::Error::other(side_run::NO_TOOLS)),
-                    SideOutcome::Cancelled => Err(io::Error::other("Handoff cancelled.")),
+                    SideOutcome::Cancelled => Err(io::Error::new(io::ErrorKind::Interrupted, "Handoff cancelled.")),
                     _ => Err(io::Error::other("The Agent did not finish a handoff.")),
                 }
             };
@@ -2522,15 +2545,16 @@ impl Chats {
         !chat.closing && chat.ended.is_none() && !chat.gone && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
     }
 
-    /// Offers Side questions once the Chat takes them, and withdraws them once it doesn't.
+    /// Offers Side questions once the Chat takes them, and withdraws them and Forks once it can't resume.
     fn reoffer(&self, entry: &Entry, transcript: &Transcript) {
-        let (id, asks) = {
+        let (id, asks, ended) = {
             let chat = entry.chat.lock().unwrap();
-            (chat.id.clone(), Self::asks(&chat, transcript))
+            (chat.id.clone(), Self::asks(&chat, transcript), chat.ended.is_some() || chat.gone)
         };
         let mut capabilities = entry.capabilities.lock().unwrap();
-        if capabilities.side_questions == asks { return; }
-        capabilities.side_questions = asks;
+        let forks = capabilities.forks && !ended;
+        if capabilities.side_questions == asks && capabilities.forks == forks { return; }
+        (capabilities.side_questions, capabilities.forks) = (asks, forks);
         let _ = self.changed.send(Change::Capabilities(id, capabilities.clone()));
     }
 
@@ -2543,12 +2567,9 @@ impl Chats {
         let mut chat = entry.chat.lock().unwrap();
         if !Self::asks(&chat, &transcript) || chat.side_questions.iter().any(|side| side.state == SideState::Asking) { return; }
         let source = chat.clone();
-        let native = chat.agent == Agent::ClaudeCode && !chat.dormant;
-        let ephemeral = chat.agent == Agent::Codex;
-        let disposable = matches!(chat.agent, Agent::Copilot | Agent::Opencode);
         let history = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
         let input = self.side_input(&entry, &source, &transcript, question.to_owned(), history);
-        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral && !disposable });
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: input.strategy == Strategy::Snapshot });
         let (cancel, cancelled) = oneshot::channel();
         let run = {
             let mut side = entry.side.lock().unwrap();
@@ -2566,38 +2587,40 @@ impl Chats {
     }
 
     fn side_input(&self, entry: &Entry, source: &Chat, transcript: &Transcript, question: String, history: Vec<SideQuestion>) -> side_run::Input {
-        let native = source.agent == Agent::ClaudeCode && !source.dormant;
-        let ephemeral = source.agent == Agent::Codex;
-        let disposable = matches!(source.agent, Agent::Copilot | Agent::Opencode);
-        let conversation = (!native && !ephemeral).then(|| side_run::context(source, transcript, &self.data_dir, disposable));
-        let checkpoint = if disposable && !source.dormant && transcript.reported != Status::Done {
-            let start = transcript.settled.unwrap_or_else(|| transcript.items.iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0));
-            let index = transcript.items.iter().enumerate().skip(start).find_map(|(index, item)| match item {
-                Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
-                _ => None,
-            });
-            let (reply, answer) = oneshot::channel();
-            if let Some(index) = index { entry.driver().checkpoint(index, reply); }
-            Some(answer)
-        } else { None };
-        side_run::Input { question, history, conversation, checkpoint }
+        let strategy = Strategy::of(source, transcript);
+        let (conversation, checkpoint) = match strategy {
+            Strategy::Native | Strategy::EphemeralFork => (None, None),
+            Strategy::Snapshot => (Some(self.side_context(source, transcript)), None),
+            Strategy::DisposableFork => match transcript.running_turn().filter(|_| !source.dormant) {
+                Some(start) => {
+                    let (reply, answer) = oneshot::channel();
+                    entry.driver().checkpoint(start, reply);
+                    (Some(side_run::running(source.agent, &transcript.items[start..], &self.data_dir)), Some(answer))
+                }
+                None => (None, None),
+            },
+        };
+        side_run::Input { strategy, question, history, conversation, checkpoint }
     }
 
     async fn run_side_question(&self, entry: &Entry, source: &Chat, input: side_run::Input, run: Option<u64>, mut cancelled: oneshot::Receiver<()>) -> SideOutcome {
-        let side_run::Input { question, history, conversation, checkpoint } = input;
-        if matches!(source.agent, Agent::Copilot | Agent::Opencode) {
-            let prompt = side_run::prompt(&self.data_dir, conversation.as_deref().unwrap_or_default(), &history, &question);
-            return self.forked_side_question(entry, source, checkpoint, &prompt, &mut cancelled).await;
-        }
-        if source.agent == Agent::Codex {
-            // An uncut Codex fork retains completed items from the running turn.
-            let prompt = side_run::prompt(&self.data_dir, "", &history, &question);
-            let outcome = self.codex_side_question(entry, source, &prompt, &mut cancelled).await;
-            if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
-            if run.is_some_and(|run| !self.side_copy(entry, run)) { return SideOutcome::Cancelled; }
+        let side_run::Input { strategy, question, history, conversation, checkpoint } = input;
+        match strategy {
+            Strategy::DisposableFork => {
+                let prompt = side_run::prompt(&self.data_dir, conversation.as_deref().unwrap_or_default(), &history, &question);
+                return self.forked_side_question(entry, source, checkpoint, &prompt, &mut cancelled).await;
+            }
+            Strategy::EphemeralFork => {
+                // An uncut Codex fork retains completed items from the running turn.
+                let prompt = side_run::prompt(&self.data_dir, "", &history, &question);
+                let outcome = self.codex_side_question(entry, source, &prompt, &mut cancelled).await;
+                if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
+                if run.is_some_and(|run| !self.side_copy(entry, run)) { return SideOutcome::Cancelled; }
+            }
+            Strategy::Native | Strategy::Snapshot => {}
         }
         let answer = async {
-            if source.agent == Agent::ClaudeCode && !source.dormant {
+            if strategy == Strategy::Native {
                 let (progress, mut progressed) = mpsc::unbounded_channel();
                 let (outcome, mut answered) = oneshot::channel();
                 let (_cancel, cancel) = oneshot::channel();
@@ -2642,16 +2665,8 @@ impl Chats {
                 }),
                 None => None,
             };
-            let storage;
-            let env = match entry.storage.get() {
-                Some(storage) => &storage.env,
-                None => {
-                    let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
-                    sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-                    storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
-                    &storage.env
-                }
-            };
+            let mut prepared = None;
+            let env = self.side_env(entry, chat, &mut prepared).await?;
             let sessions = self.sessions.get().and_then(std::sync::Weak::upgrade);
             let guard = match &sessions { Some(sessions) => Some(sessions.side_fork().await), None => None };
             if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) { return Ok(SideOutcome::Cancelled); }
@@ -2702,44 +2717,41 @@ impl Chats {
     async fn delete_side_run(&self, chat: &Chat, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
         if chat.agent_session.as_deref() == Some(id) { return Err(io::Error::other("Cannot delete the source Session.")); }
         match chat.agent {
-            Agent::Copilot => copilot::delete(&chat.cwd, env, id).await,
+            Agent::Copilot => copilot::delete(if chat.cwd.is_dir() { &chat.cwd } else { &self.data_dir }, env, id).await,
             Agent::Opencode => opencode::delete(&self.data_dir, env, id).await,
             _ => Err(io::Error::other("This Agent has no disposable Side question Sessions")),
         }
     }
 
     async fn codex_side_question(&self, entry: &Entry, chat: &Chat, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
-        let storage;
-        let env = match entry.storage.get() {
-            Some(storage) => &storage.env,
-            None => {
-                let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
-                sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-                storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
-                    Ok(storage) => storage,
-                    Err(error) => return SideOutcome::Failed(error.to_string()),
-                };
-                &storage.env
-            }
-        };
-        codex::side_question(&self.data_dir, chat, env, prompt, cancel).await
+        let mut prepared = None;
+        match self.side_env(entry, chat, &mut prepared).await {
+            Ok(env) => codex::side_question(&self.data_dir, chat, env, prompt, cancel).await,
+            Err(error) => SideOutcome::Failed(error.to_string()),
+        }
+    }
+
+    /// The environment a side run uses: the live Agent's, or for a Dormant Chat one prepared as resuming it would.
+    async fn side_env<'a>(&self, entry: &'a Entry, chat: &Chat, prepared: &'a mut Option<crate::storage::Session>) -> io::Result<&'a BTreeMap<String, String>> {
+        if let Some(storage) = entry.storage.get() { return Ok(&storage.env); }
+        let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+        sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+        Ok(&prepared.insert(storage).env)
     }
 
     fn side_context(&self, chat: &Chat, transcript: &Transcript) -> String {
-        side_run::context(chat, transcript, &self.data_dir, false)
+        side_run::context(chat, transcript, &self.data_dir)
     }
 
     async fn snapshot_side_question(&self, entry: &Entry, chat: &Chat, history: &[SideQuestion], question: &str, conversation: &str) -> SideOutcome {
         let prompt = side_run::prompt(&self.data_dir, conversation, history, question);
-        let env = match entry.storage.get() {
-            Some(storage) => storage.env.clone(),
-            None => {
-                let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
-                sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-                env
-            }
+        let mut prepared = None;
+        let env = match self.side_env(entry, chat, &mut prepared).await {
+            Ok(env) => env,
+            Err(error) => return SideOutcome::Failed(error.to_string()),
         };
-        match crate::rigs::ask_agent(&self.data_dir, &chat.cwd, chat.agent, &env, &chat.settings.chosen, &prompt).await {
+        match crate::rigs::ask_agent(&self.data_dir, &chat.cwd, chat.agent, env, &chat.settings.chosen, &prompt).await {
             Ok(text) => side_run::answered(text),
             Err(error) => SideOutcome::Failed(error.to_string()),
         }
@@ -3170,10 +3182,15 @@ fn context(title: &str, agent: Agent, items: &[Item], data_dir: &Path) -> String
 
 fn render_context(title: &str, agent: Agent, items: &[Item], data_dir: &Path, budget: Option<usize>) -> String {
     let heading = format!("# {title}\n");
-    let Some(budget) = budget else {
-        return heading + &render_items(agent, items, data_dir, false);
-    };
-    let mut remaining = budget.saturating_sub(heading.chars().count());
+    match budget {
+        Some(budget) => { let rest = budget.saturating_sub(heading.chars().count()); heading + &render_newest(agent, items, data_dir, rest) }
+        None => heading + &render_items(agent, items, data_dir, false),
+    }
+}
+
+/// `items` rendered with tool output, keeping the newest turns within `budget` characters.
+fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -> String {
+    let mut remaining = budget;
     let mut turns = Vec::new();
     let mut end = items.len();
     while end > 0 && remaining > 0 {
@@ -3191,7 +3208,7 @@ fn render_context(title: &str, agent: Agent, items: &[Item], data_dir: &Path, bu
         end = start;
     }
     turns.reverse();
-    heading + &turns.concat()
+    turns.concat()
 }
 
 fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool) -> String {

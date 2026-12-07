@@ -43,7 +43,7 @@ export function recognize(text: string, projectId: string, capabilities: Capabil
 	if (command) return { token, builtin: false, detail: command.description || command.hint };
 }
 
-/** The Side question a `/btw` draft asks, when the Chat takes them. */
-export function sideQuestion(text: string, capabilities: Capabilities) {
-	if (capabilities.sideQuestions) return text.trimStart().match(/^\/btw(?:\s+|$)([\s\S]*)/)?.[1].trim();
+/** The Side question a `/btw` draft asks. */
+export function sideQuestion(text: string) {
+	return text.trimStart().match(/^\/btw(?:\s+|$)([\s\S]*)/)?.[1].trim();
 }

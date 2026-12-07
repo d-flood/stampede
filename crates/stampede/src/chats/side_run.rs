@@ -1,28 +1,24 @@
 use std::path::Path;
 
-use super::{Chat, SideOutcome, SideQuestion, Status, Transcript, SIDE_CONTEXT_CHARS, render_context, render_items};
-use crate::templates;
+use super::{Chat, Item, SideOutcome, SideQuestion, Strategy, Transcript, SIDE_CONTEXT_CHARS, render_context, render_newest};
+use crate::{config::Agent, templates};
 use tokio::sync::oneshot;
 
 pub(super) struct Input {
+    pub strategy: Strategy,
     pub question: String,
     pub history: Vec<SideQuestion>,
     pub conversation: Option<String>,
     pub checkpoint: Option<oneshot::Receiver<Option<String>>>,
 }
 
-pub(super) fn context(chat: &Chat, transcript: &Transcript, data_dir: &Path, running_only: bool) -> String {
-    if !running_only {
-        return render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &transcript.items, data_dir, Some(SIDE_CONTEXT_CHARS));
-    }
-    if transcript.reported == Status::Done { return String::new(); }
-    let start = transcript.settled.unwrap_or_else(|| {
-        transcript.items.iter().enumerate().rev().find_map(|(index, item)| match item {
-            super::Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
-            _ => None,
-        }).unwrap_or(0)
-    });
-    render_items(chat.agent, &transcript.items[start..], data_dir, true)
+pub(super) fn context(chat: &Chat, transcript: &Transcript, data_dir: &Path) -> String {
+    render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &transcript.items, data_dir, Some(SIDE_CONTEXT_CHARS))
+}
+
+/// The running turn's items, which a fork cut before them lacks, keeping the newest within the budget.
+pub(super) fn running(agent: Agent, items: &[Item], data_dir: &Path) -> String {
+    render_newest(agent, items, data_dir, SIDE_CONTEXT_CHARS)
 }
 
 pub(super) fn prompt(data_dir: &Path, conversation: &str, history: &[SideQuestion], question: &str) -> String {

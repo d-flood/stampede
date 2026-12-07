@@ -422,7 +422,7 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
     let mut text = String::new();
     let mut text_start = 0;
     let mut stopped = None;
-    let deadline = tokio::time::sleep(Duration::from_secs(super::HOUR));
+    let deadline = tokio::time::sleep(Duration::from_millis(super::HOUR));
     tokio::pin!(deadline);
     loop {
         tokio::select! {

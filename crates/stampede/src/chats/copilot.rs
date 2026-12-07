@@ -498,9 +498,13 @@ pub async fn fork(cwd: &Path, env: &BTreeMap<String, String>, session: &str, eve
 pub(super) async fn delete(cwd: &Path, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
     let mut connection = Connection::open(cwd, env).await?;
     let request = SessionsDeleteRequest { session_id: SessionId::new(id), session_path: None };
-    let result = rpc(connection.client.call("sessions.delete", Some(serde_json::to_value(request)?))).await.map(drop);
+    let result = rpc(connection.client.call("sessions.delete", Some(serde_json::to_value(request)?))).await;
     connection.close().await;
-    result
+    match result {
+        Err(error) if error.get_ref().and_then(|error| error.downcast_ref::<copilot_sdk::Error>())
+            .is_some_and(|error| matches!(error.kind(), copilot_sdk::ErrorKind::Session(copilot_sdk::SessionErrorKind::NotFound(_)))) => Ok(()),
+        result => result.map(drop),
+    }
 }
 
 pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> io::Result<SideOutcome> {
@@ -514,7 +518,7 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
             rpc(session.send(MessageOptions::new(prompt))).await?;
             let mut text = String::new();
             let mut stopped = None;
-            let deadline = tokio::time::sleep(Duration::from_secs(HOUR));
+            let deadline = tokio::time::sleep(Duration::from_millis(HOUR));
             tokio::pin!(deadline);
             loop {
                 tokio::select! {

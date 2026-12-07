@@ -423,8 +423,11 @@
 				disabled={!live}
 				forkable={!!handoff?.enabled()}
 				oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })}
-				ondismiss={() => device.send({ type: 'chat.sideQuestion.dismiss', chatId: chat.id })}
-				onask={(question) => device.send({ type: 'chat.sideQuestion', chatId: chat.id, question })}
+				ondismiss={(focus) => {
+					device.send({ type: 'chat.sideQuestion.dismiss', chatId: chat.id });
+					if (focus) composer?.focus();
+				}}
+				onask={(question) => composer?.retry(question)}
 				oninsert={(excerpt) => composer?.insert(excerpt)}
 				onfork={(excerpt) => (handoff?.enabled('fork') ? handoff.show({ mode: 'fork', draft: excerpt }) : handoff?.show({ mode: 'handoff', focus: excerpt }))}
 			/>
@@ -521,9 +524,10 @@
 		position: relative;
 		z-index: 1;
 		display: flex;
-		flex: none;
+		flex: 0 1 auto;
 		flex-direction: column;
 		gap: var(--space-2);
+		min-height: 0;
 		width: min(var(--measure), 100% - 2 * var(--chat-gutter));
 		margin: 0 auto var(--space-4);
 	}

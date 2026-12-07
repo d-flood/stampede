@@ -149,6 +149,10 @@ test('a /btw draft or Ask as side question asks instead of steering, queueing or
 		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and this?' }],
 		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and that?' }]
 	]);
+	await view.rerender({ capabilities });
+	await composer.fill('/btw before the first message?');
+	await ask.click();
+	expect(send).toHaveBeenCalledTimes(4);
 });
 
 test('a recognized leading command is marked exactly over its text', async () => {

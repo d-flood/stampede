@@ -65,9 +65,10 @@
 	let picker: HTMLInputElement;
 	let images = $state<(Image & { name: string })[]>([]);
 	let error = $state('');
+	let refused = $state(false);
 	let reading = $state(false);
 	let launching = $state(false);
-	let confirming = $state<{ text: string; queue: boolean; side: boolean; probably: boolean }>();
+	let confirming = $state<{ text: string; queue: boolean; side: boolean; again: boolean; probably: boolean }>();
 	let focusComposer = false;
 	const phone = $derived(form() === 'phone');
 	const continuing = $derived(!!oncontinue);
@@ -141,7 +142,8 @@
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
-		const question = sideQuestion(text, capabilities);
+		refused = false;
+		const question = sideQuestion(text);
 		if (question !== undefined) return ask(question, confirmed);
 		if (images.length > 20) { error = 'Attach up to 20 images.'; return false; }
 		if (images.reduce((size, image) => size + image.data.length * 3 / 4, 0) > 20 * 1024 * 1024) { error = 'Keep attachments under 20 MB per message.'; return false; }
@@ -190,27 +192,34 @@
 		return true;
 	}
 
-	function ask(question: string, confirmed = false) {
-		if (!live || reading || !question) return false;
-		if (images.length) { error = 'Remove images before asking a Side question.'; return false; }
-		if (sidePending) { error = 'Wait for the Side question to finish, or cancel it.'; return false; }
-		if (confirmsCold(question, false, confirmed, true)) return false;
+	function ask(question: string, confirmed = false, again = false) {
+		if (!live || (reading && !again) || !question) return false;
+		if (!capabilities.sideQuestions) { error = continuing ? 'This Session can’t answer Side questions.' : 'Send a message before asking a Side question.'; return false; }
+		if (images.length && !again) { error = 'Remove images before asking a Side question.'; return false; }
+		if (sidePending) { error = ''; refused = true; return false; }
+		if (confirmsCold(question, false, confirmed, true, again)) return false;
 		device.send({ type: 'chat.sideQuestion', chatId: chat.id, question });
 		error = '';
+		refused = false;
 		return true;
 	}
 
-	function confirmsCold(text: string, queue: boolean, confirmed: boolean, side = false) {
+	/** Asks again without touching the draft or its images. */
+	export function retry(question: string) {
+		ask(question, false, true);
+	}
+
+	function confirmsCold(text: string, queue: boolean, confirmed: boolean, side = false, again = false) {
 		const lapse = chat.context?.cache && warmth(chat.context.cache);
 		if (confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
-		confirming = { text, queue, side, probably: lapse === 'probably-cold' };
+		confirming = { text, queue, side, again, probably: lapse === 'probably-cold' };
 		return true;
 	}
 
 	function confirm() {
-		const { text, queue, side } = confirming!;
+		const { text, queue, side, again } = confirming!;
 		confirming = undefined;
-		if (side ? ask(text, true) : send(text, queue, true)) composer.clear();
+		if ((side ? ask(text, true, again) : send(text, queue, true)) && !again) composer.clear();
 	}
 
 	function interrupt() {
@@ -222,6 +231,10 @@
 		const taken = images.map(({ mediaType, data }) => ({ mediaType, data }));
 		images = [];
 		return taken;
+	}
+
+	export function focus() {
+		composer.focus();
 	}
 
 	export function insert(text: string) {
@@ -256,7 +269,7 @@
 		{/each}
 	</div>
 {/if}
-{#if error}<div role="alert">{error}</div>{/if}
+{#if error || (refused && sidePending)}<div role="alert">{error || 'Wait for the Side question to finish, or cancel it.'}</div>{/if}
 {#snippet meta()}
 	{#if rigPicker?.rigs.length}<RigPicker {...rigPicker} />{/if}
 	{#if continuing}
@@ -292,9 +305,10 @@
 	{#snippet actions(text: string, clear: () => void)}
 		{@const hasDraft = !!text.trim() || !!images.length}
 		{@const interruptOnly = stoppable && !hasDraft && !launching}
+		{@const question = sideQuestion(text) ?? text.trim()}
 		{@const chatItems = [
 			{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() },
-			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !text.trim() || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(sideQuestion(text, capabilities) ?? text.trim()) && clear() },
+			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !question || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(question) && clear() },
 			...branches
 		]}
 		{#if phone}
@@ -349,8 +363,8 @@
 					</Button>
 					{#if phone}<span class="divider" aria-hidden="true"></span>{/if}
 				{/if}
-				{#if !continuing && sideQuestion(text, capabilities) !== undefined}
-					<Button variant="primary" disabled={!sideQuestion(text, capabilities) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+				{#if sideQuestion(text) !== undefined}
+					<Button variant="primary" disabled={!sideQuestion(text) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<ChatCircleDots /> Ask
 					</Button>
 				{:else if !continuing && text.trimStart().startsWith('!')}
@@ -416,7 +430,7 @@
 		min-width: 0;
 	}
 
-	.attachments { display: flex; gap: var(--space-2); overflow-x: auto; }
+	.attachments { display: flex; flex: none; gap: var(--space-2); overflow-x: auto; }
 	.thumbnail { position: relative; flex: none; }
 	.thumbnail img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--radius-md); }
 	.thumbnail button { position: absolute; top: 0; right: 0; min-width: var(--target-min); min-height: var(--target-min); border: 0; border-radius: var(--radius-md); background: var(--surface-2); color: var(--color-fg); cursor: pointer; }

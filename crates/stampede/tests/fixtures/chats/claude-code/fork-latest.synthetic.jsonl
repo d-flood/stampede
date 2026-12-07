@@ -1,5 +1,5 @@
 {"resume":"source-session"}
-{"args":["--resume","source-session","--fork-session"]}
+{"args":["--resume","source-session","--resume-session-at","source-reply","--fork-session"]}
 {"args":["--model","opus"]}
 {"stdin":{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}}
 {"stdout":{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}}

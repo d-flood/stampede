@@ -730,7 +730,7 @@ agent = "codex"
     control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "rig": "other", "draft": "Next" })).await;
     let latest = next_control(&mut socket, "chat.created").await["chat"].clone();
     assert_eq!((&latest["rig"], &latest["draft"], &latest["settings"]["model"]), (&json!("other"), &json!("Next"), &json!("opus")));
-    assert!(latest.get("resumeAt").is_none(), "{latest}");
+    assert_eq!(latest["resumeAt"], "source-reply", "{latest}");
     let id = latest["id"].as_str().unwrap().to_owned();
     let mut copied = View::default();
     control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
