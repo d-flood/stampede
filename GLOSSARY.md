@@ -126,6 +126,10 @@ _Avoid_: archived session, orphaned session, dead session
 A new Chat that continues an earlier conversation from before one of its user messages, which waits in the new Chat's Composer, or from a Chat's latest finished turn, or from an Ended Session's end; the original is unchanged. Where the Agent cannot continue it natively, the new Chat receives the earlier messages as context.
 _Avoid_: branch, clone, copy
 
+**Handoff**:
+A new Chat on any Rig that starts from a brief of an earlier Chat. The source Agent writes the brief as a Side question, and it waits in the new Chat's Composer.
+_Avoid_: transfer, summary, continuation
+
 **Side question**:
 A question asked in a Chat, even mid-turn, that its Agent answers without tools from the conversation so far, outside Main's history and the Session. Asked with `/btw`.
 _Avoid_: btw, aside, side chat, ephemeral question

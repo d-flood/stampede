@@ -82,6 +82,8 @@ enum Control {
     CreateChat { project_id: String, rig: String },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
+    #[serde(rename = "chat.handoff.cancel")]
+    CancelHandoff { chat_id: String },
     #[serde(rename = "chat.move")]
     MoveChat { chat_id: String, branch: String, move_changes: Option<bool> },
     #[serde(rename = "chat.fork")]
@@ -631,6 +633,7 @@ impl Device {
                     }
                 });
             }
+            Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
             Control::MoveChat { chat_id, .. } if self.cloud.is_some() => {
                 send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": cloud::HOLDS_ONE_WORKTREE }));
             }

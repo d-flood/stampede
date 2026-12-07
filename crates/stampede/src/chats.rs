@@ -1130,6 +1130,7 @@ struct Entry {
     /// How a Dormant Chat's last start ended, once its Agent has replayed the Session or failed to launch.
     started: watch::Sender<Option<Result<(), String>>>,
     side: Mutex<Side>,
+    handoff: Mutex<Side>,
     forgotten: std::sync::atomic::AtomicBool,
 }
 
@@ -1181,17 +1182,11 @@ struct Transcript {
     reported: Status,
     /// How many turns have started, so a delayed alert can tell whether the Agent resumed.
     turns: u64,
-    handoff: Option<Handoff>,
     questions: HashMap<String, oneshot::Sender<questions::Reply>>,
     /// A Dormant Chat's Agent is launching.
     starting: bool,
     /// How many items there were when the Agent last finished or was prompted while idle, where a running turn's own items begin.
     settled: Option<usize>,
-}
-
-struct Handoff {
-    after: usize,
-    reply: oneshot::Sender<io::Result<String>>,
 }
 
 impl Chats {
@@ -1420,7 +1415,7 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), starting: false, settled: None };
         let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -1430,7 +1425,7 @@ impl Chats {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(), forgotten: Default::default(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(),
         });
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         entry
@@ -1778,7 +1773,7 @@ impl Chats {
         if chat.dormant {
             return Err(io::Error::other("Send a message to resume the Session before moving its Chat."));
         }
-        if chat.status != Status::Done || transcript.reported != Status::Done || !transcript.requests.is_empty() || !chat.queued.is_empty() || transcript.handoff.is_some() {
+        if chat.status != Status::Done || transcript.reported != Status::Done || !transcript.requests.is_empty() || !chat.queued.is_empty() {
             return Err(io::Error::other("Wait for the Chat to finish before moving it."));
         }
         if chat.side_questions.iter().any(|side| side.state == SideState::Asking) {
@@ -1965,7 +1960,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, handoff: None, questions: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), starting: false, settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -1974,7 +1969,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), forgotten: Default::default(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(),
         });
         let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -2095,18 +2090,6 @@ impl Chats {
                             transcript.requests.iter().map(|request| request.id().to_owned()).collect();
                         for request_id in pending {
                             self.resolve(&mut transcript, &id, &request_id);
-                        }
-                        if let Some(handoff) = transcript.handoff.take() {
-                            let items = &transcript.items[handoff.after.min(transcript.items.len())..];
-                            let failed = items.iter().any(|item| matches!(item, Item::Notice { notice: Notice::Error | Notice::Interrupted | Notice::Limit, .. }));
-                            let text = items.iter().filter_map(|item| match item {
-                                Item::Text { text, streaming: false, phase: Phase::Final } => Some(text.as_str()),
-                                _ => None,
-                            }).collect::<Vec<_>>().join("\n\n");
-                            let result = if failed || text.trim().is_empty() {
-                                Err(io::Error::other("The Agent did not finish a handoff. Try again when the Chat is ready."))
-                            } else { Ok(text) };
-                            let _ = handoff.reply.send(result);
                         }
                     }
                     self.settle(&entry, &transcript);
@@ -2247,6 +2230,7 @@ impl Chats {
             let mut chat = entry.chat.lock().unwrap();
             entry.forgotten.store(true, Ordering::Relaxed);
             entry.side.lock().unwrap().retire();
+            entry.handoff.lock().unwrap().retire();
             let _writing = entry.writing.lock().unwrap();
             if chat.side_runs.is_empty() {
                 let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
@@ -2383,30 +2367,58 @@ impl Chats {
         Some(self.get(id)?.capabilities.lock().unwrap().clone())
     }
 
-    pub fn prepare_handoff(&self, id: &str, focus: &str) -> io::Result<(Chat, oneshot::Receiver<io::Result<String>>)> {
+    pub fn prepare_handoff(self: &Arc<Self>, id: &str, focus: &str) -> io::Result<(Chat, oneshot::Receiver<io::Result<String>>)> {
         let entry = self.get(id).ok_or_else(|| io::Error::other("The source Chat is no longer open."))?;
-        let mut transcript = entry.transcript.lock().unwrap();
+        let transcript = entry.transcript.lock().unwrap();
         let chat = entry.chat.lock().unwrap();
-        if chat.dormant {
-            return Err(io::Error::other("Send a message to resume the Session before handing it off."));
+        if chat.closing || chat.ended.is_some() || chat.gone {
+            return Err(io::Error::other("The source Chat is no longer available."));
         }
-        if chat.status != Status::Done || transcript.reported != Status::Done || !transcript.requests.is_empty() || !chat.queued.is_empty() || transcript.handoff.is_some() {
-            return Err(io::Error::other("Wait for the source Chat to finish before preparing a handoff."));
-        }
-        if !transcript.items.iter().any(|item| matches!(item, Item::User { .. })) {
+        if !Self::asks(&chat, &transcript) {
             return Err(io::Error::other("Send a message before preparing a handoff."));
         }
+        let (cancel, cancelled) = oneshot::channel();
+        let run = {
+            let mut handoff = entry.handoff.lock().unwrap();
+            if handoff.cancel.is_some() {
+                return Err(io::Error::other("A Handoff is already in progress."));
+            }
+            let run = handoff.retire();
+            handoff.cancel = Some(cancel);
+            run
+        };
         let source = chat.clone();
+        let mut question = templates::HANDOFF.opening(&self.data_dir);
+        if !focus.trim().is_empty() { question.push_str(&format!("\n\nFocus: {}", focus.trim())); }
+        let input = self.side_input(&entry, &source, &transcript, question, Vec::new());
         drop(chat);
-        let mut prompt = templates::HANDOFF.opening(&self.data_dir);
-        if !focus.trim().is_empty() { prompt.push_str(&format!("\n\nFocus: {}", focus.trim())); }
+        drop(transcript);
         let (reply, result) = oneshot::channel();
-        transcript.handoff = Some(Handoff { after: transcript.items.len(), reply });
-        transcript.recoverable = false;
-        transcript.reported = Status::Working;
-        self.settle(&entry, &transcript);
-        entry.driver().send(&prompt, &[]);
+        let chats = Arc::clone(self);
+        let original = source.clone();
+        tokio::spawn(async move {
+            let outcome = chats.run_side_question(&entry, &original, input, None, cancelled).await;
+            let mut handoff = entry.handoff.lock().unwrap();
+            let result = if handoff.run != run {
+                Err(io::Error::other("Handoff cancelled."))
+            } else {
+                handoff.retire();
+                match outcome {
+                    SideOutcome::Answered { text, synthetic: false } if !text.trim().is_empty() => Ok(text),
+                    SideOutcome::Failed(error) => Err(io::Error::other(error)),
+                    SideOutcome::Answered { text, synthetic: true } if !text.trim().is_empty() => Err(io::Error::other(text)),
+                    SideOutcome::ToolStopped(_) => Err(io::Error::other(side_run::NO_TOOLS)),
+                    SideOutcome::Cancelled => Err(io::Error::other("Handoff cancelled.")),
+                    _ => Err(io::Error::other("The Agent did not finish a handoff.")),
+                }
+            };
+            let _ = reply.send(result);
+        });
         Ok((source, result))
+    }
+
+    pub fn cancel_handoff(&self, id: &str) {
+        if let Some(entry) = self.get(id) { entry.handoff.lock().unwrap().retire(); }
     }
 
     /// Sends `text` now, or with `queue` holds it until the running turn ends.
@@ -2428,9 +2440,6 @@ impl Chats {
                 self.wake(entry);
             }
             return;
-        }
-        if let Some(handoff) = transcript.handoff.take() {
-            let _ = handoff.reply.send(Err(io::Error::other("Handoff cancelled because another message was sent.")));
         }
         if chat.draft.take().is_some() | !std::mem::take(&mut chat.draft_images).is_empty() {
             let project_id = chat.project_id.clone();
@@ -2477,9 +2486,6 @@ impl Chats {
         }
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
-        if let Some(handoff) = transcript.handoff.take() {
-            let _ = handoff.reply.send(Err(io::Error::other("Handoff interrupted.")));
-        }
         transcript.recoverable = false;
         let pending: Vec<_> = transcript.questions.keys().cloned().collect();
         for request in pending { self.resolve(&mut transcript, id, &request); }
@@ -2540,8 +2546,31 @@ impl Chats {
         let native = chat.agent == Agent::ClaudeCode && !chat.dormant;
         let ephemeral = chat.agent == Agent::Codex;
         let disposable = matches!(chat.agent, Agent::Copilot | Agent::Opencode);
-        let conversation = (!native && !ephemeral).then(|| side_run::context(&source, &transcript, &self.data_dir, disposable));
-        let checkpoint = if disposable && !chat.dormant && transcript.reported != Status::Done {
+        let history = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
+        let input = self.side_input(&entry, &source, &transcript, question.to_owned(), history);
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral && !disposable });
+        let (cancel, cancelled) = oneshot::channel();
+        let run = {
+            let mut side = entry.side.lock().unwrap();
+            let run = side.retire();
+            side.cancel = Some(cancel);
+            run
+        };
+        drop(transcript);
+        self.side_questions_changed(&entry, chat);
+        let chats = Arc::clone(self);
+        tokio::spawn(async move {
+            let outcome = chats.run_side_question(&entry, &source, input, Some(run), cancelled).await;
+            chats.side_settled(&entry, run, outcome);
+        });
+    }
+
+    fn side_input(&self, entry: &Entry, source: &Chat, transcript: &Transcript, question: String, history: Vec<SideQuestion>) -> side_run::Input {
+        let native = source.agent == Agent::ClaudeCode && !source.dormant;
+        let ephemeral = source.agent == Agent::Codex;
+        let disposable = matches!(source.agent, Agent::Copilot | Agent::Opencode);
+        let conversation = (!native && !ephemeral).then(|| side_run::context(source, transcript, &self.data_dir, disposable));
+        let checkpoint = if disposable && !source.dormant && transcript.reported != Status::Done {
             let start = transcript.settled.unwrap_or_else(|| transcript.items.iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0));
             let index = transcript.items.iter().enumerate().skip(start).find_map(|(index, item)| match item {
                 Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
@@ -2551,60 +2580,45 @@ impl Chats {
             if let Some(index) = index { entry.driver().checkpoint(index, reply); }
             Some(answer)
         } else { None };
-        let history: Vec<_> = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
-        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral && !disposable });
-        let (cancel, mut cancelled) = oneshot::channel();
-        let run = {
-            let mut side = entry.side.lock().unwrap();
-            let run = side.retire();
-            side.cancel = Some(cancel);
-            run
+        side_run::Input { question, history, conversation, checkpoint }
+    }
+
+    async fn run_side_question(&self, entry: &Entry, source: &Chat, input: side_run::Input, run: Option<u64>, mut cancelled: oneshot::Receiver<()>) -> SideOutcome {
+        let side_run::Input { question, history, conversation, checkpoint } = input;
+        if matches!(source.agent, Agent::Copilot | Agent::Opencode) {
+            let prompt = side_run::prompt(&self.data_dir, conversation.as_deref().unwrap_or_default(), &history, &question);
+            return self.forked_side_question(entry, source, checkpoint, &prompt, &mut cancelled).await;
+        }
+        if source.agent == Agent::Codex {
+            // An uncut Codex fork retains completed items from the running turn.
+            let prompt = side_run::prompt(&self.data_dir, "", &history, &question);
+            let outcome = self.codex_side_question(entry, source, &prompt, &mut cancelled).await;
+            if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
+            if run.is_some_and(|run| !self.side_copy(entry, run)) { return SideOutcome::Cancelled; }
+        }
+        let answer = async {
+            if source.agent == Agent::ClaudeCode && !source.dormant {
+                let (progress, mut progressed) = mpsc::unbounded_channel();
+                let (outcome, mut answered) = oneshot::channel();
+                let (_cancel, cancel) = oneshot::channel();
+                entry.driver().side_question(SideAsk { question: question.clone(), history: history.clone(), progress, outcome, cancel });
+                let outcome = loop {
+                    tokio::select! {
+                        Some(progress) = progressed.recv() => if let Some(run) = run { self.side_progress(entry, run, progress); },
+                        outcome = &mut answered => break outcome.unwrap_or_else(|_| SideOutcome::Failed("The Agent stopped before answering.".to_owned())),
+                    }
+                };
+                if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
+                if run.is_some_and(|run| !self.side_copy(entry, run)) { return SideOutcome::Cancelled; }
+            }
+            let conversation = conversation.unwrap_or_else(|| self.side_context(source, &entry.transcript.lock().unwrap()));
+            self.snapshot_side_question(entry, source, &history, &question, &conversation).await
         };
-        drop(transcript);
-        self.side_questions_changed(&entry, chat);
-        let question = question.to_owned();
-        let chats = Arc::clone(self);
-        tokio::spawn(async move {
-            if disposable {
-                let prompt = side_run::prompt(&chats.data_dir, conversation.as_deref().unwrap_or_default(), &history, &question);
-                let outcome = chats.forked_side_question(&entry, &source, checkpoint, &prompt, &mut cancelled).await;
-                chats.side_settled(&entry, run, outcome);
-                return;
-            }
-            if ephemeral {
-                // An uncut Codex fork retains completed items from the running turn.
-                let prompt = side_run::prompt(&chats.data_dir, "", &history, &question);
-                let outcome = chats.codex_side_question(&entry, &source, &prompt, &mut cancelled).await;
-                if !matches!(outcome, SideOutcome::Unsupported) {
-                    chats.side_settled(&entry, run, outcome);
-                    return;
-                }
-                if !chats.side_copy(&entry, run) { return; }
-            }
-            let answer = async {
-                if native {
-                    let (progress, mut progressed) = mpsc::unbounded_channel();
-                    let (outcome, mut answered) = oneshot::channel();
-                    let (_cancel, cancel) = oneshot::channel();
-                    entry.driver().side_question(SideAsk { question: question.clone(), history: history.clone(), progress, outcome, cancel });
-                    let outcome = loop {
-                        tokio::select! {
-                            Some(progress) = progressed.recv() => chats.side_progress(&entry, run, progress),
-                            outcome = &mut answered => break outcome.unwrap_or_else(|_| SideOutcome::Failed("The Agent stopped before answering.".to_owned())),
-                        }
-                    };
-                    if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
-                    if !chats.side_copy(&entry, run) { return SideOutcome::Cancelled; }
-                }
-                let conversation = conversation.unwrap_or_else(|| chats.side_context(&source, &entry.transcript.lock().unwrap()));
-                chats.snapshot_side_question(&entry, &source, &history, &question, &conversation).await
-            };
-            tokio::select! {
-                biased;
-                _ = &mut cancelled => {},
-                outcome = answer => chats.side_settled(&entry, run, outcome),
-            }
-        });
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => SideOutcome::Cancelled,
+            outcome = answer => outcome,
+        }
     }
 
     fn side_copy(&self, entry: &Entry, run: u64) -> bool {
@@ -2622,7 +2636,10 @@ impl Chats {
     async fn forked_side_question(&self, entry: &Entry, chat: &Chat, checkpoint: Option<oneshot::Receiver<Option<String>>>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
         let result = async {
             let before = match checkpoint {
-                Some(answer) => Some(answer.await.ok().flatten().ok_or_else(|| io::Error::other("The running turn has no checkpoint yet. Try again in a moment."))?),
+                Some(answer) => Some(tokio::select! {
+                    _ = &mut *cancel => return Ok(SideOutcome::Cancelled),
+                    checkpoint = answer => checkpoint.ok().flatten().ok_or_else(|| io::Error::other("The running turn has no checkpoint yet. Try again in a moment."))?,
+                }),
                 None => None,
             };
             let storage;
@@ -2914,6 +2931,7 @@ impl Chats {
         let Some(entry) = self.get(id) else { return };
         let mut chat = entry.chat.lock().unwrap();
         entry.side.lock().unwrap().retire();
+        entry.handoff.lock().unwrap().retire();
         if entry.driver.get().is_none() {
             chat.closing = true;
             drop(chat);

@@ -7,7 +7,7 @@ use std::{
     process::Stdio,
 };
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -348,16 +348,15 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
     tokio::spawn(async move {
         let mut tails = tokio::time::interval(TAIL_INTERVAL);
         tails.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut side: Option<oneshot::Receiver<()>> = None;
+        let mut sides = FuturesUnordered::new();
         loop {
             tokio::select! {
                 _ = tails.tick(), if transcript.following() => {
                     transcript.follow();
                     transcript.end_waits();
                 }
-                _ = async { side.as_mut().unwrap().await }, if side.is_some() => {
-                    side = None;
-                    if let Some(cancel) = transcript.cancel_side() && writer.write_all(&cancel).await.is_err() {
+                Some(id) = sides.next(), if !sides.is_empty() => {
+                    if let Some(cancel) = transcript.cancel_side(id) && writer.write_all(&cancel).await.is_err() {
                         break;
                     }
                 }
@@ -375,17 +374,16 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
                     Some(Command::SideQuestion(SideAsk { question, history, progress, outcome, cancel })) => {
-                        if let Some(cancel) = transcript.cancel_side() && writer.write_all(&cancel).await.is_err() {
-                            break;
-                        }
                         let history: Vec<Value> = history.iter().map(|side| {
                             let mut entry = json!({ "question": side.question, "response": side.answer.as_deref().unwrap_or_default() });
                             if let Some(notice) = &side.notice { entry["fallback_notice"] = json!(notice); }
                             entry
                         }).collect();
                         let request = json!({ "subtype": "side_question", "question": question, "history": history });
-                        let request = transcript.request(request, Asked::Side { progress, outcome });
-                        side = Some(cancel);
+                        let id = Uuid::new_v4().to_string();
+                        let request = input(&json!({ "type": "control_request", "request_id": id, "request": request }));
+                        transcript.asked.insert(id.clone(), Asked::Side { progress, outcome });
+                        sides.push(async move { let _ = cancel.await; id });
                         if writer.write_all(&request).await.is_err() {
                             break;
                         }
@@ -1504,12 +1502,9 @@ impl Transcript {
         });
     }
 
-    /// Cancels the Side question in flight, unless Claude has answered it.
-    fn cancel_side(&mut self) -> Option<Vec<u8>> {
-        let id = self.asked.iter().find_map(|(id, asked)| matches!(asked, Asked::Side { .. }).then(|| id.clone()))?;
-        if let Some(Asked::Side { outcome, .. }) = self.asked.remove(&id) {
-            let _ = outcome.send(SideOutcome::Cancelled);
-        }
+    fn cancel_side(&mut self, id: String) -> Option<Vec<u8>> {
+        let Some(Asked::Side { outcome, .. }) = self.asked.remove(&id) else { return None };
+        let _ = outcome.send(SideOutcome::Cancelled);
         Some(input(&json!({ "type": "control_cancel_request", "request_id": id })))
     }
 
