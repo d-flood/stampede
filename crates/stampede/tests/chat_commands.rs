@@ -140,7 +140,22 @@ async fn claude_built_ins_reach_the_agent_as_control_requests_and_user_text() {
 #[tokio::test]
 async fn claude_side_questions_carry_their_thread_beside_main_and_across_a_restart() {
     let fixture = format!("{}/tests/fixtures/chats/claude-code/side-question.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-    let (mut server, mut socket, chat_id, mut view) = launch_fixture("claude-code", Vec::new(), &fixture).await;
+    let config = format!(r#"
+[[rig]]
+name = "agent"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "snapshot"
+agent = "claude-code"
+model = "haiku"
+effort = "low"
+env = {{ STAMPEDE_FAKE_FIXTURE = "side-question-copy" }}
+"#, fixture.replace('\\', "/"));
+    let directory = tempfile::tempdir().unwrap();
+    let launched = directory.path().join("launched.jsonl");
+    let (mut server, mut socket, chat_id, mut view) = launch_config(&config, vec![("STAMPEDE_FAKE_ARGS", launched.clone().into())]).await;
     view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": "Keep this" })).await;
     view.follow(&mut socket, &chat_id, |view| view.capabilities["sideQuestions"] == true).await;
     let (items, statuses) = (view.items.clone(), view.statuses.len());
@@ -176,7 +191,46 @@ async fn claude_side_questions_carry_their_thread_beside_main_and_across_a_resta
     control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
     let failed = json!({ "question": "Why?", "state": "failed", "error": "Stampede restarted before the answer arrived", "copy": false });
     assert_eq!(next_control(&mut socket, "chat.sideQuestions").await["thread"], json!([answered, failed]));
+    let source = record(&server, &chat_id);
     close_chat(&mut socket, server.root.path(), &chat_id).await;
+
+    let key = json!({ "agent": "claude-code", "store": source["sessionStore"], "sessionId": source["agentSession"] });
+    control(&mut socket, json!({ "type": "sessions.list", "projectId": source["projectId"] })).await;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let listed = next_control(&mut socket, "sessions.listed").await;
+            if listed["sessions"].as_array().unwrap().iter().any(|session| session["key"] == key) { break; }
+        }
+    }).await.expect("the Session was never listed");
+    control(&mut socket, json!({ "type": "chat.open", "projectId": source["projectId"], "key": key })).await;
+    let dormant = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the Dormant Chat never opened")["chat"].clone();
+    assert_eq!(dormant["dormant"], true);
+    let id = dormant["id"].as_str().unwrap();
+    let mut view = View::default();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    view.follow(&mut socket, id, |view| view.capabilities["sideQuestions"] == true && view.items.len() >= 2).await;
+    control(&mut socket, json!({ "type": "chat.rig", "chatId": id, "rig": "snapshot" })).await;
+    view.follow(&mut socket, id, |view| view.setting("model") == Some("haiku")).await;
+    let (items, statuses) = (view.items.clone(), view.statuses.len());
+    let before = fs::read_to_string(&launched).unwrap().lines().count();
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": id, "question": "What was kept?" })).await;
+    view.follow(&mut socket, id, |view| view.thread[0]["state"] == "answered").await;
+    assert_eq!(view.thread, json!([{ "question": "What was kept?", "state": "answered", "answer": "Snapshot answer", "copy": true }]));
+    let saved = record(&server, id);
+    assert_eq!((&saved["dormant"], &saved["status"]), (&json!(true), &dormant["status"]));
+    assert_eq!(view.items, items);
+    assert_eq!(view.statuses.len(), statuses);
+    let launches: Vec<Vec<String>> = fs::read_to_string(&launched).unwrap().lines().skip(before).map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&"--no-session-persistence".to_owned()));
+    assert!(!launches[0].contains(&"--resume".to_owned()));
+    assert!(launches[0].windows(2).any(|pair| pair == ["--model", "haiku"]));
+    assert!(launches[0].windows(2).any(|pair| pair == ["--effort", "low"]));
+    let received = fs::read_to_string(log).unwrap();
+    let last = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").last().unwrap();
+    let prompt = last["message"]["content"].as_str().unwrap();
+    assert!(prompt.starts_with("This is a side question") && prompt.contains("Keep this") && prompt.contains("Kept reply") && prompt.ends_with("Side question: What was kept?"), "{prompt}");
+    close_chat(&mut socket, server.root.path(), id).await;
 }
 
 #[tokio::test]

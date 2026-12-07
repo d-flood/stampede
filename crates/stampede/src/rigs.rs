@@ -134,35 +134,42 @@ pub async fn delete(State(state): State<AppState>, Json(name): Json<String>) -> 
 /// Asks a Rig one question with no tools, MCP servers, settings or instruction files, so it reads only the prompt.
 /// Codex offers no way to skip its AGENTS.md files.
 pub async fn ask(data_dir: &Path, cwd: &Path, rig: &Rig, prompt: &str) -> io::Result<String> {
-    let answer = match rig.agent {
-        Agent::ClaudeCode => claude::ask(cwd, &rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
-        Agent::Codex => {
-            let mut command = Command::new(crate::programs::resolve("codex", rig.env.get("PATH").map(String::as_str)));
-            command.args(["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"]);
-            command.args(rig.model.iter().flat_map(|model| ["--model", model]));
-            command.args(rig.effort.iter().flat_map(|effort| ["--config".to_owned(), format!("model_reasoning_effort=\"{effort}\"")]));
-            command.arg("-");
-            once(command, &rig.env, cwd, prompt).await
-        }
-        Agent::Copilot => {
-            let mut command = Command::new(crate::programs::resolve("copilot", rig.env.get("PATH").map(String::as_str)));
-            command.args(["--silent", "--no-custom-instructions", "--available-tools=none", "--disable-builtin-mcps", "--no-ask-user"]);
-            if rig.model.as_deref() == Some(copilot::FUSION) {
-                let tier = copilot::fusion_cli_tier(cwd, &rig.env, &rig.settings()).await?;
-                command.args(["--model", "auto", "--auto-tier", &tier]);
-            } else {
-                command.args(rig.model.iter().flat_map(|model| ["--model", model]));
-                command.args(rig.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
-            }
-            once(command, &rig.env, cwd, prompt).await
-        }
-        Agent::Antigravity => antigravity::ask(&rig.env, rig.model.as_deref(), rig.effort.as_deref(), prompt).await,
-        Agent::Opencode => opencode::ask(data_dir, cwd, &rig.env, &rig.settings(), prompt).await,
-    }.map_err(|error| io::Error::other(format!("{} failed: {error}", rig.name)))?;
+    let answer = ask_agent(data_dir, cwd, rig.agent, &rig.env, &rig.settings(), prompt).await
+        .map_err(|error| io::Error::other(format!("{} failed: {error}", rig.name)))?;
     if answer.is_empty() {
         return Err(io::Error::other(format!("{} ended without an answer.", rig.name)));
     }
     Ok(answer)
+}
+
+pub(crate) async fn ask_agent(data_dir: &Path, cwd: &Path, agent: Agent, env: &BTreeMap<String, String>, settings: &AgentSettings, prompt: &str) -> io::Result<String> {
+    match agent {
+        Agent::ClaudeCode => claude::ask(cwd, env, settings.model.as_deref(), settings.effort.as_deref(), prompt).await,
+        Agent::Codex => {
+            let mut command = Command::new(crate::programs::resolve("codex", env.get("PATH").map(String::as_str)));
+            command.args(["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only",
+                "--disable", "shell_tool", "--disable", "apps", "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
+                "--config", "web_search=\"disabled\""]);
+            command.args(settings.model.iter().flat_map(|model| ["--model", model]));
+            command.args(settings.effort.iter().flat_map(|effort| ["--config".to_owned(), format!("model_reasoning_effort=\"{effort}\"")]));
+            command.arg("-");
+            once(command, env, cwd, prompt).await
+        }
+        Agent::Copilot => {
+            let mut command = Command::new(crate::programs::resolve("copilot", env.get("PATH").map(String::as_str)));
+            command.args(["--silent", "--no-custom-instructions", "--available-tools=none", "--disable-builtin-mcps", "--no-ask-user"]);
+            if settings.model.as_deref() == Some(copilot::FUSION) {
+                let tier = copilot::fusion_cli_tier(cwd, env, settings).await?;
+                command.args(["--model", "auto", "--auto-tier", &tier]);
+            } else {
+                command.args(settings.model.iter().flat_map(|model| ["--model", model]));
+                command.args(settings.effort.iter().flat_map(|effort| ["--reasoning-effort", effort]));
+            }
+            once(command, env, cwd, prompt).await
+        }
+        Agent::Antigravity => antigravity::ask(env, settings.model.as_deref(), settings.effort.as_deref(), prompt).await,
+        Agent::Opencode => opencode::ask(data_dir, cwd, env, settings, prompt).await,
+    }
 }
 
 /// Runs a command that reads one prompt on stdin and prints only its answer.

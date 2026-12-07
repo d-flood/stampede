@@ -42,6 +42,9 @@ pub use holder::{HoldChatArgs, hold_chat};
 pub use html::{ChatToolsArgs, serve as chat_tools};
 pub use delegation::{bind as bind_delegations, listen as listen_delegations};
 
+const SIDE_CONTEXT_CHARS: usize = 100_000;
+const SIDE_TOOL_OUTPUT_CHARS: usize = 2_000;
+
 const CLOSING: Duration = Duration::from_secs(5);
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
 const RESUMING: Duration = Duration::from_millis(1500);
@@ -1411,11 +1414,12 @@ impl Chats {
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
         let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, handoff: None, questions: HashMap::new(), starting: false, settled: None };
+        let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
             writing: Mutex::default(),
             transcript: Mutex::new(transcript),
-            capabilities: Mutex::new(Capabilities { ready: true, forks, ..Capabilities::default() }),
+            capabilities: Mutex::new(Capabilities { ready: true, forks, side_questions, ..Capabilities::default() }),
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
@@ -1438,6 +1442,7 @@ impl Chats {
                 let mut transcript = entry.transcript.lock().unwrap();
                 if transcript.starting || !entry.chat.lock().unwrap().dormant { return; }
                 transcript.items = items;
+                chats.reoffer(&entry, &transcript);
                 transcript.seq += 1;
                 let _ = chats.changed.send(Change::Truncated(id));
                 return;
@@ -1553,6 +1558,7 @@ impl Chats {
         if !waiting.is_empty() { chat.draft = Some(waiting.join("\n\n")); }
         let (id, project_id, key) = (chat.id.clone(), chat.project_id.clone(), chat.session_key());
         self.queued(entry, chat);
+        self.reoffer(entry, &entry.transcript.lock().unwrap());
         let _ = self.changed.send(Change::Chats(project_id));
         if let (Unresumable::Missing, Some(key)) = (reason, key) {
             let _ = self.lifecycle.send(Lifecycle::Missing(id, key));
@@ -2210,8 +2216,13 @@ impl Chats {
             chats.len() != before
         };
         if !removed { return; }
-        let chat = entry.chat.lock().unwrap().clone();
-        let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
+        let chat = {
+            let chat = entry.chat.lock().unwrap();
+            entry.side.lock().unwrap().retire();
+            let _writing = entry.writing.lock().unwrap();
+            let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
+            chat.clone()
+        };
         let _ = fs::remove_dir(crate::canvas::dir(&self.data_dir, &chat.id));
         let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
         self.refresh();
@@ -2468,9 +2479,8 @@ impl Chats {
         let _ = self.changed.send(change);
     }
 
-    /// Whether the Chat takes Side questions now: a live Claude Code Chat, once it has a user message.
     fn asks(chat: &Chat, transcript: &Transcript) -> bool {
-        chat.agent == Agent::ClaudeCode && !chat.dormant && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
+        !chat.closing && chat.ended.is_none() && !chat.gone && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
     }
 
     /// Offers Side questions once the Chat takes them, and withdraws them once it doesn't.
@@ -2493,30 +2503,79 @@ impl Chats {
         let transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
         if !Self::asks(&chat, &transcript) || chat.side_questions.iter().any(|side| side.state == SideState::Asking) { return; }
-        drop(transcript);
-        let history = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
-        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: false });
-        let (cancel, cancelled) = oneshot::channel();
+        let source = chat.clone();
+        let native = chat.agent == Agent::ClaudeCode && !chat.dormant;
+        let conversation = (!native).then(|| self.side_context(&source, &transcript));
+        let history: Vec<_> = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native });
+        let (cancel, mut cancelled) = oneshot::channel();
         let run = {
             let mut side = entry.side.lock().unwrap();
             let run = side.retire();
             side.cancel = Some(cancel);
             run
         };
+        drop(transcript);
         self.side_questions_changed(&entry, chat);
-        let (progress, mut progressed) = mpsc::unbounded_channel();
-        let (outcome, mut answered) = oneshot::channel();
-        entry.driver().side_question(SideAsk { question: question.to_owned(), history, progress, outcome, cancel: cancelled });
+        let question = question.to_owned();
         let chats = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = loop {
-                tokio::select! {
-                    Some(progress) = progressed.recv() => chats.side_progress(&entry, run, progress),
-                    outcome = &mut answered => break outcome.unwrap_or_else(|_| SideOutcome::Failed("The Agent stopped before answering.".to_owned())),
+            let answer = async {
+                if native {
+                    let (progress, mut progressed) = mpsc::unbounded_channel();
+                    let (outcome, mut answered) = oneshot::channel();
+                    let (_cancel, cancel) = oneshot::channel();
+                    entry.driver().side_question(SideAsk { question: question.clone(), history: history.clone(), progress, outcome, cancel });
+                    let outcome = loop {
+                        tokio::select! {
+                            Some(progress) = progressed.recv() => chats.side_progress(&entry, run, progress),
+                            outcome = &mut answered => break outcome.unwrap_or_else(|_| SideOutcome::Failed("The Agent stopped before answering.".to_owned())),
+                        }
+                    };
+                    if !matches!(outcome, SideOutcome::Unsupported) { return outcome; }
+                    let mut chat = entry.chat.lock().unwrap();
+                    {
+                        let mut side = entry.side.lock().unwrap();
+                        if side.run != run { return SideOutcome::Cancelled; }
+                        side.progress = None;
+                    }
+                    if let Some(asking) = chat.side_questions.last_mut() { asking.copy = true; }
+                    chats.side_questions_changed(&entry, chat);
                 }
+                let conversation = conversation.unwrap_or_else(|| chats.side_context(&source, &entry.transcript.lock().unwrap()));
+                chats.snapshot_side_question(&entry, &source, &history, &question, &conversation).await
             };
-            chats.side_settled(&entry, run, outcome);
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {},
+                outcome = answer => chats.side_settled(&entry, run, outcome),
+            }
         });
+    }
+
+    fn side_context(&self, chat: &Chat, transcript: &Transcript) -> String {
+        render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &transcript.items, &self.data_dir, Some(SIDE_CONTEXT_CHARS))
+    }
+
+    async fn snapshot_side_question(&self, entry: &Entry, chat: &Chat, history: &[SideQuestion], question: &str, conversation: &str) -> SideOutcome {
+        let mut prompt = format!("{}\n\n{conversation}", templates::SIDE_QUESTION.opening(&self.data_dir));
+        for side in history {
+            prompt.push_str(&format!("\nSide question: {}\nResponse: {}\n", side.question, side.answer.as_deref().or(side.notice.as_deref()).unwrap_or_default()));
+        }
+        prompt.push_str(&format!("\nSide question: {question}"));
+        let env = match entry.storage.get() {
+            Some(storage) => storage.env.clone(),
+            None => {
+                let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+                sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+                env
+            }
+        };
+        match crate::rigs::ask_agent(&self.data_dir, &chat.cwd, chat.agent, &env, &chat.settings.chosen, &prompt).await {
+            Ok(text) if !text.is_empty() => SideOutcome::Answered { text, synthetic: false },
+            Ok(_) => SideOutcome::Failed("The Agent ended without an answer.".to_owned()),
+            Err(error) => SideOutcome::Failed(error.to_string()),
+        }
     }
 
     pub fn cancel_side_question(&self, id: &str) {
@@ -2699,6 +2758,7 @@ impl Chats {
         }
         let Some(entry) = self.get(id) else { return };
         let mut chat = entry.chat.lock().unwrap();
+        entry.side.lock().unwrap().retire();
         if entry.driver.get().is_none() {
             chat.closing = true;
             drop(chat);
@@ -2928,9 +2988,39 @@ fn first_line(text: &str) -> String {
 
 /// A conversation's messages and Activity summaries as Markdown, for the Chat that continues it to read.
 fn context(title: &str, agent: Agent, items: &[Item], data_dir: &Path) -> String {
+    render_context(title, agent, items, data_dir, None)
+}
+
+fn render_context(title: &str, agent: Agent, items: &[Item], data_dir: &Path, budget: Option<usize>) -> String {
+    let heading = format!("# {title}\n");
+    let Some(budget) = budget else {
+        return heading + &render_items(agent, items, data_dir, false);
+    };
+    let mut remaining = budget.saturating_sub(heading.chars().count());
+    let mut turns = Vec::new();
+    let mut end = items.len();
+    while end > 0 && remaining > 0 {
+        let start = items[..end].iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0);
+        let turn = render_items(agent, &items[start..end], data_dir, true);
+        let size = turn.chars().count();
+        if size > remaining {
+            if turns.is_empty() {
+                turns.push(turn.chars().skip(size - remaining).collect());
+            }
+            break;
+        }
+        remaining -= size;
+        turns.push(turn);
+        end = start;
+    }
+    turns.reverse();
+    heading + &turns.concat()
+}
+
+fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool) -> String {
     let (agent, media) = (Rig::starter(agent).name, data_dir.join("media"));
     let located = |url: &str| url.strip_prefix("/api/media/").map_or_else(|| url.to_owned(), |asset| media.join(asset).display().to_string());
-    let mut markdown = format!("# {title}\n");
+    let mut markdown = String::new();
     let (mut speaker, mut listing) = (None, false);
     for item in items {
         let (user, lines) = match item {
@@ -2946,7 +3036,17 @@ fn context(title: &str, agent: Agent, items: &[Item], data_dir: &Path) -> String
             Item::Edit { path, added, write: true, .. } => (false, vec![format!("- Wrote {path} (+{added})")]),
             Item::Edit { path, added, removed, .. } => (false, vec![format!("- Edited {path} (+{added} −{removed})")]),
             Item::Canvas { canvas, added, removed, .. } => (false, vec![format!("- Edited canvas {canvas} (+{added} −{removed})")]),
-            Item::Command { command, .. } | Item::Shell { command, .. } => (false, vec![format!("- Ran `{}`", command.trim().replace('\n', " "))]),
+            Item::Command { command, output, .. } | Item::Shell { command, output, .. } => {
+                let mut line = format!("- Ran `{}`", command.trim().replace('\n', " "));
+                if tool_output && !output.trim().is_empty() {
+                    let output = output.trim();
+                    let mut chars = output.chars();
+                    let trimmed: String = chars.by_ref().take(SIDE_TOOL_OUTPUT_CHARS).collect();
+                    line.push_str(&format!("\n  {trimmed}"));
+                    if chars.next().is_some() { line.push('…'); }
+                }
+                (false, vec![line])
+            },
             Item::Media { title, asset } => (false, vec![format!("- Showed {title}: {}", media.join(asset).display())]),
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
