@@ -176,7 +176,7 @@
 					{#key project.id}
 						{#if git}
 							<Changes projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>
-								{#snippet children(repo)}<History projectId={project.id} {repo} {device} onopen={ondiff} />{/snippet}
+								{#snippet children(repo, shown)}<History projectId={project.id} {repo} git={shown} {device} onopen={ondiff} />{/snippet}
 							</Changes>
 						{/if}
 					{/key}

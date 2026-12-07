@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, btree_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime},
@@ -31,6 +31,8 @@ pub mod actions;
 
 const THROTTLE: Duration = Duration::from_millis(250);
 const PAGE: usize = 100;
+/// Beyond this many commits apart, a branch and its trunk are treated as unrelated.
+const DIVERGED: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Change {
@@ -147,11 +149,39 @@ pub struct Commit {
     date: String,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Log {
-    commits: Vec<Commit>,
+    commits: Vec<Logged>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
+    /// The branch work merges into, such as origin/main.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trunk: Option<String>,
+    /// Where the current branch and the trunk last shared a commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Logged {
+    #[serde(flatten)]
+    commit: Commit,
+    reach: Reach,
+    /// On the trunk but not the current branch.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    side: bool,
+    /// The local and remote branches pointing at it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<String>,
+}
+
+/// How far a commit has spread: onto the trunk, onto some remote, or nowhere beyond this repository.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    Trunk,
+    Pushed,
+    Local,
 }
 
 #[derive(Deserialize)]
@@ -442,24 +472,83 @@ fn operation(git_dir: &Path) -> Option<Operation> {
     .find_map(|(name, operation)| git_dir.join(name).exists().then_some(operation))
 }
 
-/// A page of the current branch. The cursor pins the first page's tip, so new commits never shift later pages.
-pub async fn log(dir: &Path, cursor: Option<(&str, usize)>) -> Log {
-    let (start, skip) = cursor.unwrap_or(("HEAD", 0));
+/// A page of the current branch interleaved with the trunk's commits it lacks, each marked with how far it has
+/// spread. The cursor pins the first page's tips, so new commits never shift later pages.
+pub async fn log(dir: &Path, cursor: Option<(&str, Option<&str>, usize)>) -> Log {
+    let trunk = trunk(dir).await;
+    let (head, tip, skip) = match cursor {
+        Some((head, tip, skip)) => (head.to_owned(), tip.map(str::to_owned), skip),
+        None => {
+            let Ok(head) = run(dir, &["rev-parse", "--verify", "-q", "HEAD"]).await else { return Log::default() };
+            let tip = match &trunk {
+                Some(trunk) => run(dir, &["rev-parse", "--verify", "-q", &format!("{trunk}^{{commit}}")]).await.ok(),
+                None => None,
+            };
+            (head, tip, 0)
+        }
+    };
+    let limit = format!("--max-count={DIVERGED}");
+    let diverged = match &tip {
+        Some(tip) => run(dir, &["rev-list", "--left-right", &limit, &format!("{head}...{tip}"), "--"]).await.ok().filter(|out| out.lines().count() < DIVERGED),
+        None => None,
+    };
+    let tip = tip.filter(|_| diverged.is_some());
+    let tips: Vec<&str> = std::iter::once(head.as_str()).chain(tip.as_deref()).collect();
+
     let (count, skip_arg) = (format!("--max-count={PAGE}"), format!("--skip={skip}"));
-    let args = ["log", "-z", "--format=%H%x00%h%x00%s%x00%an%x00%ar", &count, &skip_arg, start, "--"];
-    let output = git(dir, &args).await.unwrap_or_default();
+    let format = "--format=%H%x00%h%x00%s%x00%an%x00%ar%x00%D";
+    let decorations = ["--decorate-refs=refs/heads/", "--decorate-refs=refs/remotes/", "--decorate-refs-exclude=refs/remotes/*/HEAD"];
+    let listing: Vec<&str> = ["log", "-z", format, &count, &skip_arg].into_iter().chain(decorations).chain(tips.iter().copied()).chain(["--"]).collect();
+    let unpushed: Vec<&str> = ["rev-list", &limit].into_iter().chain(tips.iter().copied()).chain(["--not", "--remotes", "--"]).collect();
+    let base = async {
+        match &tip {
+            Some(tip) => run(dir, &["merge-base", &head, tip]).await.ok(),
+            None => None,
+        }
+    };
+    let pushed = async {
+        let remotes = run(dir, &["for-each-ref", "--count=1", "--format=x", "refs/remotes"]).await.unwrap_or_default();
+        if remotes.is_empty() {
+            return None;
+        }
+        run(dir, &unpushed).await.ok().filter(|out| out.lines().count() < DIVERGED)
+    };
+    let (output, base, unpushed) = tokio::join!(git(dir, &listing), base, pushed);
+
+    let (mut own, mut side) = (HashSet::new(), HashSet::new());
+    for line in diverged.iter().flat_map(|out| out.lines()) {
+        if let Some(sha) = line.strip_prefix('<') {
+            own.insert(sha);
+        } else if let Some(sha) = line.strip_prefix('>') {
+            side.insert(sha);
+        }
+    }
+    let local: Option<HashSet<&str>> = unpushed.as_deref().map(|out| out.lines().collect());
+    let output = output.unwrap_or_default();
     let mut fields = output.split(|&byte| byte == 0).map(|field| String::from_utf8_lossy(field).into_owned());
     let mut commits = Vec::new();
-    while let (Some(sha), Some(short), Some(subject), Some(author), Some(date)) =
-        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+    while let (Some(sha), Some(short), Some(subject), Some(author), Some(date), Some(decorated)) =
+        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
     {
-        commits.push(Commit { sha, short, subject, author, date });
+        let reach = if tip.is_some() && !own.contains(sha.as_str()) {
+            Reach::Trunk
+        } else if local.as_ref().is_some_and(|local| !local.contains(sha.as_str())) {
+            Reach::Pushed
+        } else {
+            Reach::Local
+        };
+        let refs = decorated
+            .split(", ")
+            .map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name))
+            .filter(|name| !name.is_empty() && *name != "HEAD")
+            .map(str::to_owned)
+            .collect();
+        let side = side.contains(sha.as_str());
+        commits.push(Logged { commit: Commit { sha, short, subject, author, date }, reach, side, refs });
     }
-    let cursor = (commits.len() == PAGE).then(|| {
-        let tip = cursor.map_or(commits[0].sha.as_str(), |(tip, _)| tip);
-        format!("{tip}:{}", skip + PAGE)
-    });
-    Log { commits, cursor }
+    let cursor = (commits.len() == PAGE).then(|| format!("{head}:{}:{}", tip.as_deref().unwrap_or_default(), skip + PAGE));
+    let trunk = trunk.filter(|_| tip.is_some());
+    Log { commits, cursor, trunk, base }
 }
 
 pub async fn commit_files(dir: &Path, sha: &str) -> Option<Vec<Change>> {
@@ -518,9 +607,11 @@ pub fn inside(path: &str) -> Result<(), Failure> {
     }
 }
 
-fn page(cursor: &str) -> Option<(&str, usize)> {
-    let (tip, skip) = cursor.split_once(':')?;
-    Some((sha(tip)?, skip.parse().ok()?))
+fn page(cursor: &str) -> Option<(&str, Option<&str>, usize)> {
+    let mut parts = cursor.split(':');
+    let (head, tip, skip) = (parts.next()?, parts.next()?, parts.next()?);
+    let tip = if tip.is_empty() { None } else { Some(sha(tip)?) };
+    Some((sha(head)?, tip, skip.parse().ok()?))
 }
 
 fn sha(text: &str) -> Option<&str> {

@@ -754,6 +754,38 @@ async fn a_commit_is_diffed_against_its_first_parent() {
 }
 
 #[tokio::test]
+async fn history_marks_each_commit_on_the_trunk_pushed_or_local_beside_the_trunks_newer_commits() {
+    let server = Server::start("git-graph").await;
+    let origin = server.root.path().join("origin.git");
+    git(server.root.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    let repo = repository(&server, "graph");
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Root"]);
+    git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Pushed"]);
+    git(&repo, &["push", "-q", "-u", "origin", "feature"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Local"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Upstream"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+
+    let id = open(server.port, &repo).await;
+    let log = get(server.port, &format!("/api/projects/{id}/git/log")).await;
+    assert_eq!((&log["trunk"], &log["base"]), (&json!("origin/main"), &json!(rev_parse(&repo, "main"))));
+    let mut drawn: Vec<_> = log["commits"].as_array().unwrap().iter().map(|commit| json!([commit["subject"], commit["reach"], commit["side"], commit["refs"]])).collect();
+    drawn.sort_by_key(|row| row[0].as_str().unwrap().to_owned());
+    assert_eq!(drawn, [
+        json!(["Local", "local", null, ["feature"]]),
+        json!(["Pushed", "pushed", null, ["origin/feature"]]),
+        json!(["Root", "trunk", null, ["main"]]),
+        json!(["Upstream", "trunk", true, ["origin/main"]]),
+    ]);
+}
+
+#[tokio::test]
 async fn a_comparison_shows_only_what_the_source_changed_since_it_split_off() {
     let server = Server::start("git-compare").await;
     let repo = repository(&server, "compare");

@@ -52,7 +52,13 @@ export type Comparison = { target: string; source: string; mergeBase: string; fi
 
 export type Commit = { sha: string; short: string; subject: string; author: string; date: string };
 
-export type Log = { commits: Commit[]; cursor?: string };
+/** How far a commit has spread: onto the trunk, onto some remote, or nowhere beyond this repository. */
+export type Reach = 'trunk' | 'pushed' | 'local';
+
+/** A commit in History; `side` marks one the trunk has but the current branch lacks. */
+export type Logged = Commit & { reach: Reach; side?: boolean; refs?: string[] };
+
+export type Log = { commits: Logged[]; cursor?: string; trunk?: string; base?: string };
 
 export type Merged = { kind: 'side'; commits: Commit[]; more: number } | { kind: 'sync'; count: number; onto: string; foldable: boolean };
 

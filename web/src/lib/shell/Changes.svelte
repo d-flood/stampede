@@ -85,7 +85,7 @@
 		onopen(path: string): void;
 		ondiff(change: Change, against: 'index' | 'staged'): void;
 		onchanges(): void;
-		children: Snippet<[repo: string | undefined]>;
+		children: Snippet<[repo: string | undefined, git: Git]>;
 	};
 
 	let { projectId, name, git: project, trunk, device, onopen, ondiff, onchanges, children }: Props = $props();
@@ -519,7 +519,7 @@
 				{/if}
 			{/if}
 		</div>
-		{#key repo}{@render children(repo)}{/key}
+		{#key repo}{@render children(repo, git)}{/key}
 	</div>
 </section>
 

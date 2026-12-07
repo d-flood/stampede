@@ -1,10 +1,12 @@
 <script lang="ts">
 	import type { Device } from '#lib/device.svelte.ts';
 	import { RequestError } from '#lib/files.svelte.ts';
-	import { commitFiles, letters, log, message, regroupable, reword, split, squash, undo, type Change, type Commit, type Regroupable } from '#lib/git.ts';
+	import { commitFiles, letters, log, message, regroupable, reword, split, squash, undo, type Change, type Commit, type Git, type Logged, type Regroupable } from '#lib/git.ts';
 	import { restoreMessage } from '#lib/shell/Changes.svelte';
 	import CopyMode from '#lib/shell/CopyMode.svelte';
+	import { lay, type Kind, type Rail } from '#lib/shell/graph.ts';
 	import Regroup from '#lib/shell/Regroup.svelte';
+	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -23,12 +25,14 @@
 	import PencilSimple from '~icons/ph/pencil-simple';
 	import Stack from '~icons/ph/stack';
 
-	type Props = { projectId: string; repo?: string; device: Device; onopen(change: Change, commit: Commit): void };
+	type Props = { projectId: string; repo?: string; git: Git; device: Device; onopen(change: Change, commit: Commit): void };
 
-	let { projectId, repo, device, onopen }: Props = $props();
+	let { projectId, repo, git, device, onopen }: Props = $props();
 
-	let commits = $state.raw<Commit[]>();
+	let commits = $state.raw<Logged[]>();
 	let cursor = $state<string>();
+	let trunk = $state<string>();
+	let base = $state<string>();
 	let files = $state<Record<string, Change[]>>({});
 	const expanded = new SvelteSet<string>();
 	let editing = $state<{ commits: Commit[]; summary: string; description: string; loaded: boolean }>();
@@ -45,6 +49,13 @@
 	let pinned = $state(false);
 	let anchor: HTMLElement;
 
+	const own = $derived(commits?.filter((commit) => !commit.side) ?? []);
+	const uncommitted = $derived(commits ? git.changes.length : 0);
+	const rails = $derived(lay(commits ?? [], base, uncommitted > 0, !!cursor));
+	const lanes = $derived(commits?.some((commit) => commit.side) ? 2 : 1);
+	const trunkName = $derived(trunk?.replace(/^origin\//, ''));
+	const reaches = $derived<Record<Kind, string>>({ trunk: `On ${trunk}`, pushed: trunk ? `Pushed, not on ${trunkName}` : 'Pushed', local: 'Only on this computer', wip: 'Uncommitted' });
+
 	onMount(() => {
 		refresh();
 		return device.listen({
@@ -57,9 +68,22 @@
 	async function refresh() {
 		const generation = ++refreshes;
 		const page = await log(projectId, undefined, repo);
-		if (generation !== refreshes || (commits && page.commits[0]?.sha === commits[0]?.sha)) return;
-		commits = page.commits;
-		cursor = page.cursor;
+		if (generation !== refreshes || (commits && page.trunk === trunk && page.base === base && page.commits.every((commit, index) => drawn(commit) === drawn(commits![index])))) return;
+		({ commits, cursor, trunk, base } = page);
+	}
+
+	function drawn(commit: Logged | undefined) {
+		return commit && `${commit.sha} ${commit.reach} ${commit.side} ${commit.refs}`;
+	}
+
+	/** Drops a remote branch beside its local one, whose dot already says it is pushed. */
+	function labels(refs: string[]) {
+		return refs.filter((name) => !(name.startsWith('origin/') && refs.includes(name.slice('origin/'.length))));
+	}
+
+	function tone(name: string) {
+		if (name === git.branch && !git.detached) return 'head';
+		return name === trunk || name === trunkName ? 'trunk' : undefined;
 	}
 
 	async function more() {
@@ -115,9 +139,9 @@
 		}
 	}
 
-	function squashInto(commit: Commit) {
-		const at = commits?.indexOf(commit) ?? -1;
-		if (at > 0) edit(commits!.slice(0, at + 1));
+	function squashInto(commit: Logged) {
+		const at = own.indexOf(commit);
+		if (at > 0) edit(own.slice(0, at + 1));
 	}
 
 	async function save(event?: SubmitEvent) {
@@ -166,15 +190,16 @@
 		const row = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-sha]') : null;
 		const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-sha]')];
 		const commit = commits?.find(({ sha }) => sha === row?.dataset.sha);
+		const mine = commit && !commit.side ? commit : undefined;
 		const at = row ? rows.indexOf(row) : -1;
 		const actions: Record<string, () => void> = {
 			j: () => rows[Math.min(rows.length - 1, at + 1)]?.focus(),
 			ArrowDown: () => rows[Math.min(rows.length - 1, at + 1)]?.focus(),
 			k: () => rows[Math.max(0, at - 1)]?.focus(),
 			ArrowUp: () => rows[Math.max(0, at - 1)]?.focus(),
-			r: () => commit && edit([commit]),
-			q: () => commit && squashInto(commit),
-			g: () => commit && at > 0 && regroupFrom(commit),
+			r: () => mine && edit([mine]),
+			q: () => mine && squashInto(mine),
+			g: () => mine && own.indexOf(mine) > 0 && regroupFrom(mine),
 			y: () => commit && copy(commit.short),
 			Y: () => commit && copy(commit.sha),
 			z: undoCommit
@@ -185,6 +210,25 @@
 		action();
 	}
 </script>
+
+{#snippet rail({ lane, kind, edges, join }: Rail)}
+	<span class="rail" title={reaches[kind]} aria-hidden="true">
+		{#each edges.slice(0, lanes) as [up, down], at}
+			{#if up}<span class={['edge', 'up', up]} style:--lane={at}></span>{/if}
+			{#if down}<span class={['edge', 'down', down]} style:--lane={at}></span>{/if}
+		{/each}
+		{#if join}<svg class="join" viewBox="0 0 1 1" preserveAspectRatio="none"><path d="M1 0C1 .8 0 .4 0 1" vector-effect="non-scaling-stroke" /></svg>{/if}
+		<span class={['node', kind]} style:--lane={lane}></span>
+	</span>
+{/snippet}
+
+{#snippet through({ edges }: Rail)}
+	<span class="rail" aria-hidden="true">
+		{#each edges.slice(0, lanes) as [, down], at}
+			{#if down}<span class={['edge', down]} style:--lane={at}></span>{/if}
+		{/each}
+	</span>
+{/snippet}
 
 <span class="anchor" bind:this={anchor}></span>
 <div class="row heading" class:pinned {@attach track}>
@@ -197,19 +241,37 @@
 {#if !collapsed}
 	{#if failure}<p class="failure" role="alert">{failure}</p>{/if}
 	<!-- svelte-ignore a11y_no_static_element_interactions (Keys act on the focused commit.) -->
-	<div class="list" onkeydown={key}>
+	<div class="list" style:--lanes={lanes} onkeydown={key}>
+		{#if commits?.length}
+			<p class="legend">
+				{#if trunk}<span><span class="node trunk"></span>on {trunkName}</span>{/if}
+				<span><span class="node pushed"></span>pushed</span>
+				<span><span class="node local"></span>local only</span>
+			</p>
+		{/if}
 		<ul aria-label="Commits">
+			{#if uncommitted}
+				<li class="item">
+					{@render rail(rails[0])}
+					<div class="row uncommitted">
+						<span class="text"><span class="subject">Uncommitted changes</span><span class="meta">{uncommitted} {uncommitted === 1 ? 'file' : 'files'}</span></span>
+					</div>
+				</li>
+			{/if}
 			{#each commits ?? [] as commit, index (commit.sha)}
 				{@const open = expanded.has(commit.sha)}
+				{@const mine = own.indexOf(commit)}
+				{@const drawing = rails[index + (uncommitted ? 1 : 0)]}
 				{@const items = [
-					{ label: 'Edit Message…', icon: PencilSimple, shortcut: 'r', onselect: () => edit([commit]) },
-					...(index > 0 ? [{ label: 'Squash Newer Commits Into This…', icon: GitMerge, shortcut: 'q', onselect: () => squashInto(commit) }] : []),
-					...(index > 0 ? [{ label: 'Regroup From Here…', icon: Stack, shortcut: 'g', onselect: () => regroupFrom(commit) }] : []),
+					...(mine >= 0 ? [{ label: 'Edit Message…', icon: PencilSimple, shortcut: 'r', onselect: () => edit([commit]) }] : []),
+					...(mine > 0 ? [{ label: 'Squash Newer Commits Into This…', icon: GitMerge, shortcut: 'q', onselect: () => squashInto(commit) }] : []),
+					...(mine > 0 ? [{ label: 'Regroup From Here…', icon: Stack, shortcut: 'g', onselect: () => regroupFrom(commit) }] : []),
 					{ label: 'Copy Short Hash', icon: Copy, shortcut: 'y', onselect: () => copy(commit.short) },
 					{ label: 'Copy Full Hash', icon: Copy, shortcut: 'Y', onselect: () => copy(commit.sha) },
-					...(index === 0 ? [{ label: 'Undo Last Commit', icon: ArrowUUpLeft, shortcut: 'z', onselect: undoCommit }] : [])
+					...(mine === 0 ? [{ label: 'Undo Last Commit', icon: ArrowUUpLeft, shortcut: 'z', onselect: undoCommit }] : [])
 				]}
-				<li>
+				<li class="item">
+					{@render rail(drawing)}
 					<div class="row">
 						<Menu context {items}>
 							{#snippet trigger(props)}
@@ -218,14 +280,24 @@
 									class="commit"
 									data-sha={commit.sha}
 									aria-expanded={open}
-									title={commit.subject}
+									title={`${commit.subject}\n${reaches[commit.reach]}`}
 									onclick={(event) => {
 										if (event.currentTarget.dataset.state !== 'open') toggle(commit.sha);
 									}}
 								>
 									<Caret />
 									<span class="text">
-										<span class="subject">{commit.subject}</span>
+										<span class="line">
+											<span class="subject">{commit.subject}</span>
+											{#if commit.refs}
+												<span class="refs">
+													{#each labels(commit.refs) as name (name)}
+														{@const kind = tone(name)}
+														<span class={['ref', kind]}><Badge tone={kind ? 'soft' : 'outline'} small>{name}</Badge></span>
+													{/each}
+												</span>
+											{/if}
+										</span>
 										<span class="meta"><span class="sha">{commit.short}</span> · {commit.author} · {commit.date}</span>
 									</span>
 								</button>
@@ -238,6 +310,7 @@
 						</Menu>
 					</div>
 					{#if open && files[commit.sha]}
+						{@render through(drawing)}
 						<ul aria-label="Files in {commit.short}">
 							{#each files[commit.sha] as change (change.path)}
 								{@const { name, dir } = split(change.path)}
@@ -362,6 +435,142 @@
 
 	.list {
 		padding: 0 var(--space-2) var(--space-3);
+	}
+
+	.item {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+
+	.item > ul {
+		grid-column: 2;
+	}
+
+	.rail {
+		position: relative;
+		width: calc(var(--lanes) * var(--space-4));
+	}
+
+	.trunk {
+		--reach: var(--status-done);
+	}
+
+	.pushed,
+	.head {
+		--reach: var(--accent);
+	}
+
+	.local,
+	.uncommitted,
+	.wip {
+		--reach: var(--git-modified);
+	}
+
+	.edge {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: calc(var(--space-2) + var(--lane) * var(--space-4));
+		border-left: calc(2 * var(--border-width)) solid var(--reach);
+		translate: calc(-1 * var(--border-width)) 0;
+	}
+
+	.edge:is(.local, .wip) {
+		border-left-style: dashed;
+	}
+
+	.up {
+		bottom: 50%;
+	}
+
+	.down {
+		top: 50%;
+	}
+
+	.join {
+		position: absolute;
+		top: 0;
+		left: var(--space-2);
+		width: var(--space-4);
+		height: 50%;
+		overflow: visible;
+		fill: none;
+		stroke: var(--status-done);
+		stroke-width: calc(2 * var(--border-width));
+	}
+
+	.node {
+		display: inline-block;
+		box-sizing: border-box;
+		width: calc(var(--space-2) + var(--space-1));
+		height: calc(var(--space-2) + var(--space-1));
+		border-radius: 50%;
+		background: var(--reach);
+	}
+
+	.rail .node {
+		position: absolute;
+		top: 50%;
+		left: calc(var(--space-2) + var(--lane) * var(--space-4));
+		translate: -50% -50%;
+	}
+
+	.node:is(.local, .wip) {
+		border: calc(2 * var(--border-width)) solid var(--reach);
+		background: var(--chrome);
+	}
+
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1) var(--space-3);
+		padding: 0 var(--space-2) var(--space-1);
+		font-size: var(--font-size-sm);
+	}
+
+	.legend > span {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+	}
+
+	.uncommitted {
+		min-height: var(--target-min);
+		padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-2) + var(--space-1) + 1em);
+	}
+
+	.uncommitted:hover {
+		background: none;
+	}
+
+	.uncommitted .subject {
+		color: var(--reach);
+	}
+
+	.line {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-width: 0;
+	}
+
+	.line .subject {
+		flex: 1 1 0;
+		min-width: 2em;
+	}
+
+	.refs {
+		display: flex;
+		flex: 0 1 auto;
+		gap: var(--space-1);
+		max-width: 70%;
+		overflow: hidden;
+	}
+
+	.ref {
+		display: inline-flex;
+		flex: none;
+		color: var(--reach);
 	}
 
 	ul {
