@@ -314,6 +314,7 @@ export type ClientMessage =
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
+	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
 	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }

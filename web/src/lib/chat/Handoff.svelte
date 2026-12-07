@@ -26,13 +26,12 @@
 	const siblings = $derived([...new Set([chat.rig, ...configured.filter(({ agent }) => agent === chat.agent).map(({ name }) => name)])]);
 	const working = $derived(chat.status !== 'done');
 	const unforkable = $derived(chat.agent === 'antigravity' ? 'Google Antigravity can’t fork Chats.' : capabilities.forks ? '' : 'This Chat can’t be forked.');
-	const unready = $derived(chat.dormant ? 'Send a message to resume the Session before handing it off.' : working || chat.queued.length ? 'Wait for this Chat to finish before preparing a handoff.' : '');
 	const canFork = $derived(live && available && !unforkable);
-	const canHandoff = $derived(live && available && !unready && configured.length > 0);
+	const canHandoff = $derived(live && available && capabilities.sideQuestions && configured.length > 0);
 	const ready = $derived(canHandoff && !preparing);
 	const modes = $derived([
 		{ value: 'fork' as const, label: 'Fork', disabled: !canFork, tip: unforkable || undefined },
-		{ value: 'handoff' as const, label: 'Handoff', disabled: !canHandoff, tip: unready || undefined }
+		{ value: 'handoff' as const, label: 'Handoff', disabled: !canHandoff }
 	]);
 
 	onMount(() => device.listen({ message(message) {
@@ -108,7 +107,7 @@
 	</form>
 	{#snippet actions()}
 		{#if preparing}
-			<Button disabled={!live} onclick={() => device.send({ type: 'chat.interrupt', chatId: chat.id })}>Stop</Button>
+			<Button disabled={!live} onclick={() => device.send({ type: 'chat.handoff.cancel', chatId: chat.id })}>Cancel</Button>
 		{:else}
 			<Button onclick={() => (open = false)}>Cancel</Button>
 		{/if}

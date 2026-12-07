@@ -2,6 +2,14 @@ use std::path::Path;
 
 use super::{Chat, SideOutcome, SideQuestion, Status, Transcript, SIDE_CONTEXT_CHARS, render_context, render_items};
 use crate::templates;
+use tokio::sync::oneshot;
+
+pub(super) struct Input {
+    pub question: String,
+    pub history: Vec<SideQuestion>,
+    pub conversation: Option<String>,
+    pub checkpoint: Option<oneshot::Receiver<Option<String>>>,
+}
 
 pub(super) fn context(chat: &Chat, transcript: &Transcript, data_dir: &Path, running_only: bool) -> String {
     if !running_only {
