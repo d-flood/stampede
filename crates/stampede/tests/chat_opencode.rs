@@ -661,7 +661,8 @@ async fn stored(server: &Server, path: &str) -> Value {
 
 #[tokio::test]
 async fn forking_an_opencode_chat_copies_its_session_before_the_message_with_the_forks_own_tools() {
-    let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
+    let config = format!("{}{}[[rig]]\nname = 'Claude'\nagent = 'claude-code'\n", rig("OpenCode", ""), rig("Other", "model = 'opencode/big-pickle'\n"));
+    let (server, mut socket, project) = start(&config, Vec::new()).await;
     let (chat, items) = open(&mut socket, &project, "OpenCode").await;
     let id = chat["id"].as_str().unwrap();
     let mut view = View { items, ..View::default() };
@@ -701,6 +702,21 @@ async fn forking_an_opencode_chat_copies_its_session_before_the_message_with_the
     view.follow(&mut socket, id, |_, _| None, |view| !view.capabilities.is_null()).await;
     assert_eq!(view.items.len(), 5, "{:?}", view.items);
     assert!(view.items.iter().all(|item| item["kind"] != "subagent"), "{:?}", view.items);
+
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Hold" })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| view.items.last().is_some_and(|item| item["command"] == "sleep 60" && item["status"] == "running")).await;
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": id, "rig": "Claude" })).await;
+    assert_eq!(next_control(&mut socket, "chat.fork.error").await["chatId"], json!(id));
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": id, "rig": "Other", "draft": "Go on" })).await;
+    let latest = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the fork never opened")["chat"].clone();
+    assert_eq!((&latest["forkedFrom"], &latest["rig"], &latest["draft"]), (&json!(id), &json!("Other"), &json!("Go on")));
+    let held = calls(&server, &source, "/prompt")[2]["body"]["id"].clone();
+    assert_eq!(calls(&server, &source, "/fork")[1]["body"], json!({ "before": held }));
+    let copied = session(&server, &latest);
+    assert_eq!(stored(&server, &format!("/api/session/{copied}/message")).await["data"].as_array().unwrap().len(), 5);
+    control(&mut socket, json!({ "type": "chat.interrupt", "chatId": id })).await;
+    view.follow(&mut socket, id, |_, _| None, |view| view.items.last().is_some_and(|item| item["notice"] == "interrupted")).await;
+    close_chat(&mut socket, server.root.path(), latest["id"].as_str().unwrap()).await;
     close_chat(&mut socket, server.root.path(), fork_id).await;
     close_chat(&mut socket, server.root.path(), id).await;
 }

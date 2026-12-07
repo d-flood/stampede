@@ -82,10 +82,12 @@ enum Control {
     CreateChat { project_id: String, rig: String },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
+    #[serde(rename = "chat.handoff.cancel")]
+    CancelHandoff { chat_id: String },
     #[serde(rename = "chat.move")]
     MoveChat { chat_id: String, branch: String, move_changes: Option<bool> },
     #[serde(rename = "chat.fork")]
-    ForkChat { chat_id: String, index: usize },
+    ForkChat { chat_id: String, index: Option<usize>, rig: Option<String>, draft: Option<String> },
     #[serde(rename = "chat.rig")]
     RigChat { chat_id: String, rig: String },
     #[serde(rename = "chat.continue")]
@@ -111,6 +113,12 @@ enum Control {
     },
     #[serde(rename = "chat.interrupt")]
     InterruptChat { chat_id: String },
+    #[serde(rename = "chat.sideQuestion")]
+    AskSideQuestion { chat_id: String, question: String },
+    #[serde(rename = "chat.sideQuestion.cancel")]
+    CancelSideQuestion { chat_id: String },
+    #[serde(rename = "chat.sideQuestion.dismiss")]
+    DismissSideQuestions { chat_id: String },
     #[serde(rename = "chat.unqueue")]
     UnqueueChat { chat_id: String, index: usize, revision: u64 },
     #[serde(rename = "chat.shell")]
@@ -414,6 +422,7 @@ async fn connect(
                 Ok(chats::Change::Queued(chat_id, queued, revision)) => {
                     send(&device.outgoing, json!({ "type": "chat.queued", "chatId": chat_id, "queued": queued, "revision": revision }));
                 }
+                Ok(chats::Change::SideQuestions { chat_id, thread, progress }) => send(&device.outgoing, side_questions(&chat_id, &thread, progress)),
                 Ok(chats::Change::Item { chat_id, seq, index, item }) => {
                     if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
                         let item = match device.expanded.get(&(chat_id.clone(), index)) {
@@ -620,10 +629,12 @@ impl Device {
                     }.await;
                     match result {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat })),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => send(&outgoing, json!({ "type": "chat.handoff.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });
             }
+            Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
             Control::MoveChat { chat_id, .. } if self.cloud.is_some() => {
                 send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": cloud::HOLDS_ONE_WORKTREE }));
             }
@@ -637,12 +648,12 @@ impl Device {
                     }
                 });
             }
-            Control::ForkChat { chat_id, index } => {
+            Control::ForkChat { chat_id, index, rig, draft } => {
                 let chats = Arc::clone(&self.chats);
                 let rigs = self.config.borrow().rigs.clone();
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
-                    match chats.fork(&chat_id, index, &rigs).await {
+                    match chats.fork(&chat_id, index, rig.as_deref(), draft, &rigs).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.fork.error", "chatId": chat_id, "error": error.to_string() })),
                     }
@@ -704,6 +715,9 @@ impl Device {
             }
             Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
             Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
+            Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
+            Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),
+            Control::DismissSideQuestions { chat_id } => self.chats.dismiss_side_questions(&chat_id),
             Control::UnqueueChat { chat_id, index, revision } => {
                 if let Some((text, images)) = self.chats.unqueue(&chat_id, index, revision) {
                     send(&self.outgoing, json!({ "type": "chat.unqueued", "chatId": chat_id, "text": text, "images": images }));
@@ -953,6 +967,8 @@ impl Device {
         }
         let capabilities = self.chats.capabilities(&chat_id).unwrap_or_default();
         send(&self.outgoing, json!({ "type": "chat.capabilities", "chatId": chat_id, "capabilities": capabilities }));
+        let (thread, progress) = self.chats.side_questions(&chat_id).unwrap_or_default();
+        send(&self.outgoing, side_questions(&chat_id, &thread, progress));
         self.attached.insert(chat_id, seq);
     }
 
@@ -1091,6 +1107,12 @@ impl Device {
             self.terminals.input(terminal_id, &self.id, payload.to_vec());
         }
     }
+}
+
+fn side_questions(chat_id: &str, thread: &[chats::SideQuestion], progress: Option<chats::SideProgress>) -> Value {
+    let mut message = json!({ "type": "chat.sideQuestions", "chatId": chat_id, "thread": thread });
+    if let Some(progress) = progress { message["progress"] = json!(progress); }
+    message
 }
 
 /// A subagent's items other than its own subagents, and a long finished command's output, stay on the server until a

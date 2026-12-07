@@ -11,6 +11,7 @@
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import { clearDraft } from '#lib/chat/questions.ts';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
+	import SideQuestions from '#lib/chat/SideQuestions.svelte';
 	import { commands } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
@@ -25,7 +26,7 @@
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
-	import type { Answer, Builtin, Capabilities, Chat, Choice, Device, Ended, Image, Item, Request, ResetCredits, ServerMessage, Setting, Settings } from '#lib/device.svelte.ts';
+	import type { Answer, Builtin, Capabilities, Chat, Choice, Device, Ended, Image, Item, Request, ResetCredits, ServerMessage, Setting, Settings, SideProgress, SideQuestion } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
@@ -65,6 +66,7 @@
 	let forkFailed = $state(false);
 	let failedTitle = $state('Could not fork');
 	let requests = $state<Request[]>([]);
+	let side = $state.raw<{ thread: SideQuestion[]; progress?: SideProgress }>({ thread: [] });
 	let attached = $state(false);
 	let attending = $state<string>();
 	const request = $derived(requests.find(({ subagent }) => subagent && subagent === attending) ?? requests[0]);
@@ -121,7 +123,7 @@
 	}
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(handoff?.enabled() ? () => handoff?.show() : undefined);
+	const onhandoff = $derived(handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
 	const branches = $derived([
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
@@ -141,7 +143,7 @@
 		if (shelling) return 'Wait for running commands to finish, or interrupt first.';
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
-	let capabilities = $state<Capabilities>({ ready: false, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], rewindsFiles: false, forks: false, rewinds: false, compacts: false });
+	let capabilities = $state<Capabilities>({ ready: false, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], rewindsFiles: false, forks: false, rewinds: false, compacts: false, sideQuestions: false });
 	const resumable = $derived(!!chat.dormant && !chat.ended && !chat.gone);
 	const continuable = $derived(!!chat.dormant && (!!chat.ended || !!chat.gone));
 	const targets = $derived(configured().filter(({ agent }) => runsOn(host, agent)));
@@ -224,6 +226,9 @@
 				break;
 			case 'chat.capabilities':
 				if (message.chatId === chat.id) capabilities = message.capabilities;
+				break;
+			case 'chat.sideQuestions':
+				if (message.chatId === chat.id) side = { thread: message.thread, progress: message.progress };
 				break;
 			case 'chat.unqueued':
 				if (message.chatId === chat.id) composer?.restore(message.text, message.images);
@@ -411,6 +416,22 @@
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
 		<Tray {items} todos={selected ? [] : chat.todos} {canvases} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} {oncanvas} />
+		{#if !selected}
+			<SideQuestions
+				{...side}
+				chatId={chat.id}
+				disabled={!live}
+				forkable={!!handoff?.enabled()}
+				oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })}
+				ondismiss={(focus) => {
+					device.send({ type: 'chat.sideQuestion.dismiss', chatId: chat.id });
+					if (focus) composer?.focus();
+				}}
+				onask={(question) => composer?.retry(question)}
+				oninsert={(excerpt) => composer?.insert(excerpt)}
+				onfork={(excerpt) => (handoff?.enabled('fork') ? handoff.show({ mode: 'fork', draft: excerpt }) : handoff?.show({ mode: 'handoff', focus: excerpt }))}
+			/>
+		{/if}
 		{#if request}
 			{#key request.id}
 				<RequestCard {host} bind:this={card} {request} {agent} {asker} disabled={!live} onanswer={(chosen) => answer(request, chosen)} onattach={(files) => composer?.attach(files)} />
@@ -426,14 +447,14 @@
 					{/if}
 				</div>
 			{/if}
-			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
 		{/if}
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={chat.projectId} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} available={attached && !chat.dormant && items.some((item) => item.kind === 'user')} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && items.some((item) => item.kind === 'user')} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>
@@ -503,9 +524,10 @@
 		position: relative;
 		z-index: 1;
 		display: flex;
-		flex: none;
+		flex: 0 1 auto;
 		flex-direction: column;
 		gap: var(--space-2);
+		min-height: 0;
 		width: min(var(--measure), 100% - 2 * var(--chat-gutter));
 		margin: 0 auto var(--space-4);
 	}

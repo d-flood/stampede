@@ -39,6 +39,7 @@ struct View {
     statuses: Vec<Value>,
     items: Vec<Value>,
     requests: Vec<Value>,
+    thread: Value,
 }
 
 #[tokio::test]
@@ -134,6 +135,102 @@ async fn claude_built_ins_reach_the_agent_as_control_requests_and_user_text() {
         ]
     );
     close_chat(&mut socket, server.root.path(), &chat_id).await;
+}
+
+#[tokio::test]
+async fn claude_side_questions_carry_their_thread_beside_main_and_across_a_restart() {
+    let fixture = format!("{}/tests/fixtures/chats/claude-code/side-question.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let config = format!(r#"
+[[rig]]
+name = "agent"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "snapshot"
+agent = "claude-code"
+model = "haiku"
+effort = "low"
+env = {{ STAMPEDE_FAKE_FIXTURE = "side-question-copy" }}
+"#, fixture.replace('\\', "/"));
+    let directory = tempfile::tempdir().unwrap();
+    let launched = directory.path().join("launched.jsonl");
+    let (mut server, mut socket, chat_id, mut view) = launch_config(&config, vec![("STAMPEDE_FAKE_ARGS", launched.clone().into())]).await;
+    view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": "Keep this" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.capabilities["sideQuestions"] == true).await;
+    let (items, statuses) = (view.items.clone(), view.statuses.len());
+
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": chat_id, "question": "What was kept?" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.thread[0]["state"] == "answered").await;
+    let answered = json!({ "question": "What was kept?", "state": "answered", "answer": "First answer", "copy": false });
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": chat_id, "question": "Why?" })).await;
+    view.follow(&mut socket, &chat_id, |view| view.thread[1]["state"] == "asking").await;
+    let log = server.root.path().join("home/.claude/fake-received.jsonl");
+    let asked = timeout(Duration::from_secs(10), async {
+        loop {
+            let log = fs::read_to_string(&log).unwrap_or_default();
+            let asked: Vec<Value> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["request"].clone())
+                .filter(|request| request["subtype"] == "side_question").collect();
+            if asked.len() == 2 { break asked; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the fake never heard both Side questions");
+    assert_eq!(asked[0], json!({ "subtype": "side_question", "question": "What was kept?", "history": [] }));
+    assert_eq!(asked[1], json!({ "subtype": "side_question", "question": "Why?", "history": [{ "question": "What was kept?", "response": "First answer" }] }));
+    assert_eq!(view.items, items, "Side questions stay out of the transcript");
+    assert_eq!(view.statuses.len(), statuses, "Side questions leave the Chat's status alone");
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let asking = json!({ "question": "Why?", "state": "asking", "copy": false });
+    assert_eq!(next_control(&mut socket, "chat.sideQuestions").await["thread"], json!([answered, asking]));
+
+    server.restart().await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let failed = json!({ "question": "Why?", "state": "failed", "error": "Stampede restarted before the answer arrived", "copy": false });
+    assert_eq!(next_control(&mut socket, "chat.sideQuestions").await["thread"], json!([answered, failed]));
+    let source = record(&server, &chat_id);
+    close_chat(&mut socket, server.root.path(), &chat_id).await;
+
+    let key = json!({ "agent": "claude-code", "store": source["sessionStore"], "sessionId": source["agentSession"] });
+    control(&mut socket, json!({ "type": "sessions.list", "projectId": source["projectId"] })).await;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let listed = next_control(&mut socket, "sessions.listed").await;
+            if listed["sessions"].as_array().unwrap().iter().any(|session| session["key"] == key) { break; }
+        }
+    }).await.expect("the Session was never listed");
+    control(&mut socket, json!({ "type": "chat.open", "projectId": source["projectId"], "key": key })).await;
+    let dormant = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the Dormant Chat never opened")["chat"].clone();
+    assert_eq!(dormant["dormant"], true);
+    let id = dormant["id"].as_str().unwrap();
+    let mut view = View::default();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    view.follow(&mut socket, id, |view| view.capabilities["sideQuestions"] == true && view.items.len() >= 2).await;
+    control(&mut socket, json!({ "type": "chat.rig", "chatId": id, "rig": "snapshot" })).await;
+    view.follow(&mut socket, id, |view| view.setting("model") == Some("haiku")).await;
+    let (items, statuses) = (view.items.clone(), view.statuses.len());
+    let before = fs::read_to_string(&launched).unwrap().lines().count();
+    control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": id, "question": "What was kept?" })).await;
+    view.follow(&mut socket, id, |view| view.thread[0]["state"] == "answered").await;
+    assert_eq!(view.thread, json!([{ "question": "What was kept?", "state": "answered", "answer": "Snapshot answer", "copy": true }]));
+    let saved = record(&server, id);
+    assert_eq!((&saved["dormant"], &saved["status"]), (&json!(true), &dormant["status"]));
+    assert_eq!(view.items, items);
+    assert_eq!(view.statuses.len(), statuses);
+    let launches: Vec<Vec<String>> = fs::read_to_string(&launched).unwrap().lines().skip(before).map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&"--no-session-persistence".to_owned()));
+    assert!(!launches[0].contains(&"--resume".to_owned()));
+    assert!(launches[0].windows(2).any(|pair| pair == ["--model", "haiku"]));
+    assert!(launches[0].windows(2).any(|pair| pair == ["--effort", "low"]));
+    let received = fs::read_to_string(log).unwrap();
+    let last = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").last().unwrap();
+    let prompt = last["message"]["content"].as_str().unwrap();
+    assert!(prompt.starts_with("This is a side question") && prompt.contains("Keep this") && prompt.contains("Kept reply") && prompt.ends_with("Side question: What was kept?"), "{prompt}");
+    close_chat(&mut socket, server.root.path(), id).await;
 }
 
 #[tokio::test]
@@ -451,8 +548,12 @@ command = "{agent}"
 env = {{ STAMPEDE_FAKE_FIXTURE = "{fixture}" }}
 "#
     );
+    launch_config(&config, env).await
+}
 
-    let server = Server::with_env("chat-commands", &config, env).await;
+/// Starts a Server with `config` and attaches to a new Chat on its Rig named "agent".
+async fn launch_config(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, String, View) {
+    let server = Server::with_env("chat-commands", config, env).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -518,6 +619,7 @@ impl View {
             "chat.capabilities" => self.capabilities = message["capabilities"].clone(),
             "chat.status" => self.statuses.push(message["status"].clone()),
             "chat.request" => self.requests.push(message["request"].clone()),
+            "chat.sideQuestions" => self.thread = message["thread"].clone(),
             "chat.items" => self.items = message["items"].as_array().unwrap().clone(),
             "chat.item" => {
                 let index = message["index"].as_u64().unwrap() as usize;
@@ -583,8 +685,28 @@ async fn claude_rewind_removes_the_selected_prompt_and_retains_its_parent_chain_
 
 #[tokio::test]
 async fn claude_fork_resumes_a_copy_before_the_message_and_adopts_its_own_session_once_it_sends() {
-    let fixture = format!("{}/tests/fixtures/chats/claude-code/fork.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-    let (server, mut socket, source, mut view) = launch_fixture("claude-code", Vec::new(), &fixture).await;
+    let fixture = |name: &str| format!("{}/tests/fixtures/chats/claude-code/{name}.synthetic.jsonl", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+    let config = format!(
+        r#"
+[[rig]]
+name = "agent"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "other"
+agent = "claude-code"
+model = "opus"
+env = {{ STAMPEDE_FAKE_FIXTURE = "{}" }}
+
+[[rig]]
+name = "codex"
+agent = "codex"
+"#,
+        fixture("fork"),
+        fixture("fork-latest")
+    );
+    let (server, mut socket, source, mut view) = launch_config(&config, Vec::new()).await;
     view.turn(&mut socket, &source, json!({ "type": "chat.send", "chatId": source, "text": "Keep this" })).await;
     view.turn(&mut socket, &source, json!({ "type": "chat.send", "chatId": source, "text": "Fork here" })).await;
     control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "index": 2 })).await;
@@ -601,6 +723,20 @@ async fn claude_fork_resumes_a_copy_before_the_message_and_adopts_its_own_sessio
     assert_eq!(saved["agentSession"], "forked-session");
     assert!(saved.get("forking").is_none() && saved.get("resumeAt").is_none(), "{saved}");
     assert_eq!(record(&server, &source)["agentSession"], "source-session");
+    control(&mut socket, json!({ "type": "chat.close", "chatId": id })).await;
+
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "rig": "codex" })).await;
+    assert_eq!(next_control(&mut socket, "chat.fork.error").await["chatId"], json!(source));
+    control(&mut socket, json!({ "type": "chat.fork", "chatId": source, "rig": "other", "draft": "Next" })).await;
+    let latest = next_control(&mut socket, "chat.created").await["chat"].clone();
+    assert_eq!((&latest["rig"], &latest["draft"], &latest["settings"]["model"]), (&json!("other"), &json!("Next"), &json!("opus")));
+    assert_eq!(latest["resumeAt"], "source-reply", "{latest}");
+    let id = latest["id"].as_str().unwrap().to_owned();
+    let mut copied = View::default();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;
+    copied.follow(&mut socket, &id, |view| view.items.len() == 4).await;
+    let texts: Vec<_> = copied.items.iter().map(|item| item["text"].clone()).collect();
+    assert_eq!(texts, ["Keep this", "Kept reply", "Fork here", "Source reply"]);
     control(&mut socket, json!({ "type": "chat.close", "chatId": id })).await;
     close_chat(&mut socket, server.root.path(), &source).await;
 }

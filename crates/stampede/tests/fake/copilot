@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import uuid
 
 root = Path(os.environ.get('STAMPEDE_TEST_ROOT', os.environ.get('STAMPEDE_E2E_ROOT', '/tmp')))
@@ -133,6 +134,16 @@ while True:
     elif method in ['session.list', 'sessions.list']:
         ids = ['saved-copilot-session'] if fixture == 'sessions' else ['closed-copilot-session'] if fixture == 'historical-cost' else [path.stem for path in state.glob('*.json')]
         reply(request, {'sessions': [{'sessionId': id, 'startTime': '2026-10-18T12:00:00Z', 'modifiedTime': '2026-10-19T12:00:00Z', 'summary': 'A saved Copilot conversation', 'isRemote': False, 'context': {'cwd': str(root / 'home')}} for id in ids]})
+    elif method == 'sessions.fork':
+        events = json.loads((state / f"{params['sessionId']}.json").read_text())
+        if 'toEventId' in params:
+            events = events[:next(i for i, entry in enumerate(events) if entry['id'] == params['toEventId'])]
+        fork_id = str(uuid.uuid4())
+        (state / f'{fork_id}.json').write_text(json.dumps(events))
+        reply(request, {'sessionId': fork_id})
+    elif method == 'sessions.delete':
+        (state / f"{params['sessionId']}.json").unlink(missing_ok=True)
+        reply(request, {})
     elif method == 'sessions.readPersistedEvents':
         if fixture == 'historical-cost':
             snapshot = {**metrics(), 'totalNanoAiu': 3432400000, 'totalUserRequests': 1}
@@ -157,7 +168,22 @@ while True:
             else:
                 auto_tier = requested
                 event('session.model_change', {'newModel': 'auto', 'autoTier': auto_tier})
-        if fixture == 'approval':
+        if fixture == 'side-question':
+            prompt = params['prompt']
+            if prompt.startswith('Remember'):
+                finish('Remembered.')
+            elif prompt.startswith('Work on'):
+                event('assistant.message', {'messageId': 'running-text', 'content': 'The current step is the blue draft.'})
+                (Path(os.environ['STAMPEDE_FAKE_GATES']) / 'main-running').touch()
+            else:
+                gate = Path(os.environ['STAMPEDE_FAKE_GATES']) / 'side-running'
+                gate.touch()
+                while gate.exists():
+                    time.sleep(0.02)
+                event('assistant.message', {'messageId': 'side-text', 'content': 'The blue draft.'})
+                event('permission.requested', {'requestId': 'side-approval', 'permissionRequest': {'kind': 'shell', 'fullCommandText': 'echo check', 'toolCallId': 'shell'}})
+                event('tool.execution_start', {'toolCallId': 'shell', 'toolName': 'bash', 'arguments': {'command': 'echo check'}})
+        elif fixture == 'approval':
             waiting = 'approval'
             event('tool.execution_start', {'toolCallId': 'shell', 'toolName': 'bash', 'arguments': {'command': 'git status'}})
             event('permission.requested', {'requestId': 'approval', 'permissionRequest': {'kind': 'shell', 'fullCommandText': 'git status', 'toolCallId': 'shell', 'intention': 'Inspect working tree'}})
@@ -193,7 +219,8 @@ while True:
     elif method == 'session.abort':
         reply(request, {})
         waiting = None
-        event('session.idle', {})
+        if fixture != 'side-question':
+            event('session.idle', {})
     elif method == 'session.model.switchTo':
         model = params['modelId']
         effort = params.get('reasoningEffort', effort)

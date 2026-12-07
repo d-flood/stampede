@@ -2,7 +2,7 @@
 	import { agentNames } from '#lib/config.svelte.ts';
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
-	import { builtins, matchChoice, recognize } from '#lib/chat/commands.ts';
+	import { builtins, matchChoice, recognize, sideQuestion } from '#lib/chat/commands.ts';
 	import ContextBar from '#lib/chat/ContextBar.svelte';
 	import { count } from '#lib/chat/count.ts';
 	import FileMenu from '#lib/chat/FileMenu.svelte';
@@ -25,6 +25,7 @@
 	import ArrowBendUpRight from '~icons/ph/arrow-bend-up-right';
 	import At from '~icons/ph/at';
 	import BookmarkSimple from '~icons/ph/bookmark-simple';
+	import ChatCircleDots from '~icons/ph/chat-circle-dots';
 	import DotsThree from '~icons/ph/dots-three';
 	import ListPlus from '~icons/ph/list-plus';
 	import PaperPlaneRight from '~icons/ph/paper-plane-right';
@@ -35,7 +36,7 @@
 	import Terminal from '~icons/ph/terminal';
 	import X from '~icons/ph/x';
 
-	let { device, chat, live, request, capabilities, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
+	let { device, chat, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
 		device: Device;
 		chat: Chat;
 		live: boolean;
@@ -46,6 +47,7 @@
 		focused?: boolean;
 		request?: Request;
 		capabilities: Capabilities;
+		sidePending?: boolean;
 		settings: Settings;
 		ready: boolean;
 		choices: Record<Setting, Choice[]>;
@@ -63,9 +65,10 @@
 	let picker: HTMLInputElement;
 	let images = $state<(Image & { name: string })[]>([]);
 	let error = $state('');
+	let refused = $state(false);
 	let reading = $state(false);
 	let launching = $state(false);
-	let confirming = $state<{ text: string; queue: boolean; probably: boolean }>();
+	let confirming = $state<{ text: string; queue: boolean; side: boolean; again: boolean; probably: boolean }>();
 	let focusComposer = false;
 	const phone = $derived(form() === 'phone');
 	const continuing = $derived(!!oncontinue);
@@ -139,6 +142,9 @@
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
+		refused = false;
+		const question = sideQuestion(text);
+		if (question !== undefined) return ask(question, confirmed);
 		if (images.length > 20) { error = 'Attach up to 20 images.'; return false; }
 		if (images.reduce((size, image) => size + image.data.length * 3 / 4, 0) > 20 * 1024 * 1024) { error = 'Keep attachments under 20 MB per message.'; return false; }
 		if (oncontinue) {
@@ -178,11 +184,7 @@
 			onrun(command, choice.value);
 			return true;
 		}
-		const lapse = chat.context?.cache && warmth(chat.context.cache);
-		if (!confirmed && !working && cold(lapse) && chat.context!.used >= 100_000) {
-			confirming = { text, queue, probably: lapse === 'probably-cold' };
-			return false;
-		}
+		if (confirmsCold(text, queue, confirmed)) return false;
 		launching = !working && !prefersReducedMotion.current;
 		device.send({ type: 'chat.send', chatId: chat.id, text, queue, images: images.map(({ mediaType, data }) => ({ mediaType, data })) });
 		images = [];
@@ -190,10 +192,34 @@
 		return true;
 	}
 
+	function ask(question: string, confirmed = false, again = false) {
+		if (!live || (reading && !again) || !question) return false;
+		if (!capabilities.sideQuestions) { error = continuing ? 'This Session can’t answer Side questions.' : 'Send a message before asking a Side question.'; return false; }
+		if (images.length && !again) { error = 'Remove images before asking a Side question.'; return false; }
+		if (sidePending) { error = ''; refused = true; return false; }
+		if (confirmsCold(question, false, confirmed, true, again)) return false;
+		device.send({ type: 'chat.sideQuestion', chatId: chat.id, question });
+		error = '';
+		refused = false;
+		return true;
+	}
+
+	/** Asks again without touching the draft or its images. */
+	export function retry(question: string) {
+		ask(question, false, true);
+	}
+
+	function confirmsCold(text: string, queue: boolean, confirmed: boolean, side = false, again = false) {
+		const lapse = chat.context?.cache && warmth(chat.context.cache);
+		if (confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
+		confirming = { text, queue, side, again, probably: lapse === 'probably-cold' };
+		return true;
+	}
+
 	function confirm() {
-		const { text, queue } = confirming!;
+		const { text, queue, side, again } = confirming!;
 		confirming = undefined;
-		if (send(text, queue, true)) composer.clear();
+		if ((side ? ask(text, true, again) : send(text, queue, true)) && !again) composer.clear();
 	}
 
 	function interrupt() {
@@ -205,6 +231,14 @@
 		const taken = images.map(({ mediaType, data }) => ({ mediaType, data }));
 		images = [];
 		return taken;
+	}
+
+	export function focus() {
+		composer.focus();
+	}
+
+	export function insert(text: string) {
+		composer.insert(text, true);
 	}
 
 	export function restore(text: string, attachments: Image[]) {
@@ -235,7 +269,7 @@
 		{/each}
 	</div>
 {/if}
-{#if error}<div role="alert">{error}</div>{/if}
+{#if error || (refused && sidePending)}<div role="alert">{error || 'Wait for the Side question to finish, or cancel it.'}</div>{/if}
 {#snippet meta()}
 	{#if rigPicker?.rigs.length}<RigPicker {...rigPicker} />{/if}
 	{#if continuing}
@@ -271,6 +305,12 @@
 	{#snippet actions(text: string, clear: () => void)}
 		{@const hasDraft = !!text.trim() || !!images.length}
 		{@const interruptOnly = stoppable && !hasDraft && !launching}
+		{@const question = sideQuestion(text) ?? text.trim()}
+		{@const chatItems = [
+			{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() },
+			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !question || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(question) && clear() },
+			...branches
+		]}
 		{#if phone}
 			<div class="group">
 				<Menu
@@ -286,7 +326,7 @@
 						},
 						{
 							heading: 'Chat',
-							items: [{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() }, ...branches]
+							items: chatItems
 						}
 					]}
 					oncloseautofocus={(event) => {
@@ -305,7 +345,7 @@
 		{:else}
 			{@render meta()}
 			<Button variant="ghost" aria-label="Attach image" tip="Attach image" disabled={!live || reading || !imageable} onclick={() => picker.click()}><Paperclip /></Button>
-			<Menu side="top" items={[{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() }, ...branches]}>
+			<Menu side="top" items={chatItems}>
 				{#snippet trigger(props)}
 					<Button {...props} variant="ghost" aria-label="More" tip="More"><DotsThree /></Button>
 				{/snippet}
@@ -323,7 +363,11 @@
 					</Button>
 					{#if phone}<span class="divider" aria-hidden="true"></span>{/if}
 				{/if}
-				{#if !continuing && text.trimStart().startsWith('!')}
+				{#if sideQuestion(text) !== undefined}
+					<Button variant="primary" disabled={!sideQuestion(text) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+						<ChatCircleDots /> Ask
+					</Button>
+				{:else if !continuing && text.trimStart().startsWith('!')}
 					<Button variant="primary" disabled={!text.trim().slice(1).trim() || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Terminal /> Run
 					</Button>
@@ -386,7 +430,7 @@
 		min-width: 0;
 	}
 
-	.attachments { display: flex; gap: var(--space-2); overflow-x: auto; }
+	.attachments { display: flex; flex: none; gap: var(--space-2); overflow-x: auto; }
 	.thumbnail { position: relative; flex: none; }
 	.thumbnail img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--radius-md); }
 	.thumbnail button { position: absolute; top: 0; right: 0; min-width: var(--target-min); min-height: var(--target-min); border: 0; border-radius: var(--radius-md); background: var(--surface-2); color: var(--color-fg); cursor: pointer; }

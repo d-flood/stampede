@@ -79,6 +79,7 @@
 			})),
 			{ key: '/mode', label: '/mode', choices: choices.mode, current: settings.mode, choose: () => replace('/mode ') },
 			...(['compact', 'rewind'] as const).filter((command) => builtins(capabilities).includes(command)).map(now),
+			...(builtins(capabilities).includes('btw') ? [{ key: '/btw', label: '/btw', detail: describe('btw', capabilities), choose: () => replace('/btw ') }] : []),
 			...usable.map(({ name, description }) => ({ key: `/${name}`, label: `/${name}`, detail: description, choose: () => replace(`/${name} `) }))
 		];
 		const taken = [...builtins(capabilities), ...usable.map((template) => template.name)];

@@ -150,6 +150,9 @@ pub struct Sessions {
     running: Mutex<BTreeMap<Store, Flight>>,
     stale: Mutex<BTreeSet<Store>>,
     opening: Mutex<HashSet<SessionKey>>,
+    // Exclude fork creation and removal from concurrent native catalogue reads.
+    side_forks: tokio::sync::Mutex<()>,
+    side_runs: Arc<Mutex<HashSet<SessionKey>>>,
     projects: Arc<Projects>,
     epics: Arc<Epics>,
     config: watch::Receiver<Arc<Config>>,
@@ -344,7 +347,7 @@ impl Sessions {
         })?;
         opened.await.map_err(io::Error::other)??;
         let service = Arc::new(Self {
-            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
+            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(), side_forks: Default::default(), side_runs: Default::default(),
             projects, epics, config, cloud,
         });
         let writer = service.writer.clone();
@@ -354,6 +357,26 @@ impl Sessions {
             }));
         });
         Ok(service)
+    }
+
+    pub(super) async fn side_fork(&self) -> tokio::sync::MutexGuard<'_, ()> { self.side_forks.lock().await }
+
+    pub(super) async fn exclude_side_run(&self, chat: &Chat, id: &str) -> io::Result<()> {
+        let key = SessionKey { agent: chat.agent, store: chat.session_store.clone(), session_id: id.to_owned() };
+        self.side_runs.lock().unwrap().insert(key.clone());
+        self.write(move |index, archive| {
+            for db in [index, archive] {
+                db.execute("DELETE FROM sessions WHERE agent=? AND store=? AND session_id=?", params![key.agent.name(), key.store, key.session_id]).map_err(io::Error::other)?;
+            }
+            Ok(())
+        }).await?;
+        self.notify();
+        Ok(())
+    }
+
+    pub(super) async fn side_run_deleted(&self, chat: &Chat, id: &str) {
+        let _guard = self.side_fork().await;
+        self.side_runs.lock().unwrap().remove(&SessionKey { agent: chat.agent, store: chat.session_store.clone(), session_id: id.to_owned() });
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> { self.changed.subscribe() }
@@ -623,12 +646,13 @@ impl Sessions {
             _ => unreachable!(),
         };
         let result = async {
+            let side_forks = self.side_fork().await;
             let listed = match &mut catalogue {
                 Catalogue::Copilot(connection) => connection.list(&directories).await?,
                 Catalogue::Antigravity(connection) => connection.list().await?,
                 Catalogue::OpenCode(connection) => connection.list(&directories).await?,
             };
-            let rows = listed.into_iter().filter_map(|session| {
+            let rows: Vec<Row> = listed.into_iter().filter_map(|session| {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
                 let directory = canonical(Path::new(&session.directory)).to_string_lossy().into_owned();
                 let project = attribute(&directory, &known, data, &self.epics)?;
@@ -637,7 +661,15 @@ impl Sessions {
             }).collect();
             let scope = key.clone();
             let filter = target.map(str::to_owned);
-            let changed = self.write(move |index, archive| replace(index, archive, &scope, rows, filter.as_deref())).await?;
+            let side_runs = self.side_runs.clone();
+            let changed = self.write(move |index, archive| {
+                let rows = {
+                    let excluded = side_runs.lock().unwrap();
+                    rows.into_iter().filter(|row| !excluded.contains(&SessionKey { agent: scope.0, store: scope.1.clone(), session_id: row.session_id.clone() })).collect()
+                };
+                replace(index, archive, &scope, rows, filter.as_deref())
+            }).await?;
+            drop(side_forks);
             if let Some(flight) = self.running.lock().unwrap().get_mut(&key) { flight.listed = true; }
             if changed { self.notify(); }
             let mut failure = None;
@@ -726,6 +758,7 @@ impl Sessions {
         let dir = self.dir.clone();
         let stale: BTreeSet<_> = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
         let cloud = self.cloud;
+        let side_runs = self.side_runs.clone();
         let open = self.projects.list().iter().find(|entry| entry.id == project).cloned();
         let result = tokio::task::spawn_blocking(move || {
             let mut sessions = Vec::new();
@@ -749,7 +782,7 @@ impl Sessions {
                 let live = chats.session_keys();
                 for row in rows {
                     let row = row.map_err(io::Error::other)?;
-                    if !live.contains(&row.key) && (!cloud || matches!(row.key.agent, Agent::ClaudeCode | Agent::Codex)) { sessions.push(row); }
+                    if !live.contains(&row.key) && !side_runs.lock().unwrap().contains(&row.key) && (!cloud || matches!(row.key.agent, Agent::ClaudeCode | Agent::Codex)) { sessions.push(row); }
                 }
             }
             Ok::<_, io::Error>((sessions, coverage(&dir, stale)?))
@@ -766,6 +799,7 @@ impl Sessions {
         if self.cloud && !matches!(key.agent, Agent::ClaudeCode | Agent::Codex) {
             return Err(io::Error::other("A Cloud Host runs only Claude Code and Codex."));
         }
+        if self.side_runs.lock().unwrap().contains(&key) { return Err(io::Error::other("This Session belongs to a Side question.")); }
         if !self.opening.lock().unwrap().insert(key.clone()) {
             return Err(io::Error::other("That Session is already opening."));
         }
@@ -1345,6 +1379,7 @@ impl Sessions {
         let dir = self.dir.clone();
         let stale = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
         let cloud = self.cloud;
+        let side_runs = self.side_runs.clone();
         let result = tokio::task::spawn_blocking(move || {
             let query = fts_query(&query);
             let coverage = coverage(&dir, stale)?;
@@ -1366,7 +1401,7 @@ impl Sessions {
             found.retain_mut(|(found, _, _)| {
                 let session = &mut found.session;
                 session.chat_id = top.get(&session.key).cloned();
-                (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
+                !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
             });
             found.sort_by(|(a, sa, _), (b, sb, _)| (b.session.project.id == *focus).cmp(&(a.session.project.id == *focus))
                 .then_with(|| sb.total_cmp(sa)).then_with(|| b.session.updated_at.cmp(&a.session.updated_at)).then_with(|| a.session.key.cmp(&b.session.key)));

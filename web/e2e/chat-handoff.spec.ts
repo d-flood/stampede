@@ -9,7 +9,7 @@ const summary = 'Continue implementing authentication.\n\nKeep local-first behav
 for (const agent of ['claude-code', 'codex'] as const) {
 	test(`${agent} prepares an editable handoff in the chosen Rig`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page, request }) => {
 		const root = process.env.STAMPEDE_E2E_ROOT!;
-		const fixture = fileURLToPath(new URL(`../../crates/stampede/tests/fixtures/chats/${agent}/handoff.synthetic.jsonl`, import.meta.url));
+		const fixture = fileURLToPath(new URL(`../../crates/stampede/tests/fixtures/chats/${agent}/handoff-side.synthetic.jsonl`, import.meta.url));
 		mkdirSync(`${root}/handoff`);
 		appendFileSync(`${root}/config.toml`, `\n[[rig]]\nname = "Handoff source"\nagent = "${agent}"\nenv = { STAMPEDE_FAKE_FIXTURE = ${JSON.stringify(fixture)}, STAMPEDE_FAKE_GATES = ${JSON.stringify(root + "/handoff")}, CLAUDE_CONFIG_DIR = ${JSON.stringify(root + "/handoff-claude")}, CODEX_HOME = ${JSON.stringify(root + "/handoff-codex")} }\n`);
 		await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Handoff source')).toBe(true);
@@ -40,6 +40,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await panel.getByRole('textbox', { name: 'Composer' }).fill('Keep this source draft');
 		await (await handoff()).click();
 		const dialog = page.getByRole('dialog', { name: 'New Chat from here' });
+		await dialog.getByRole('radio', { name: 'Handoff' }).click();
 		await expect(dialog.getByLabel('Rig', { exact: true })).toHaveValue('Handoff source');
 		await expect(dialog.getByLabel('Focus (optional)', { exact: true })).toHaveValue('');
 		await expect(dialog.getByLabel('Focus (optional)', { exact: true })).toBeFocused();

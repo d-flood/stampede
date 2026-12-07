@@ -7,7 +7,7 @@ use std::{
     process::Stdio,
 };
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -29,7 +29,7 @@ use super::{
     html,
     protocol::{self, Message},
     shell,
-    Request, RequestKind, Image, Scope, AnsweredQuestions, Question, diff, seconds, unified, words, Lapse, HOUR, MINUTE,
+    Request, RequestKind, Image, Scope, AnsweredQuestions, Question, SideAsk, SideOutcome, SideProgress, diff, seconds, unified, words, Lapse, HOUR, MINUTE,
 };
 use crate::{
     config::{Agent, AgentSettings},
@@ -56,7 +56,7 @@ const DENIED: &str = "The user denied this request.";
 
 const MANAGEMENT: &[&str] = &[
     "mcp", "hooks", "memory", "permissions", "plugin", "plugins", "statusline", "theme", "export", "add-dir",
-    "agents", "login", "logout", "config", "heapdump", "fast", "clear",
+    "agents", "login", "logout", "config", "heapdump", "fast", "clear", "btw",
 ];
 
 pub fn model_choice(models: &[Value], model: &Value) -> Option<Choice> {
@@ -103,6 +103,7 @@ enum Command {
     Delegated(Item),
     Shell(String, Option<Vec<String>>),
     Checkpoint(usize, oneshot::Sender<Option<String>>),
+    SideQuestion(SideAsk),
 }
 
 impl Driver for Claude {
@@ -140,6 +141,10 @@ impl Driver for Claude {
 
     fn checkpoint(&self, index: usize, reply: oneshot::Sender<Option<String>>) {
         let _ = self.commands.send(Command::Checkpoint(index, reply));
+    }
+
+    fn side_question(&self, ask: SideAsk) {
+        let _ = self.commands.send(Command::SideQuestion(ask));
     }
 }
 
@@ -343,11 +348,17 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
     tokio::spawn(async move {
         let mut tails = tokio::time::interval(TAIL_INTERVAL);
         tails.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sides = FuturesUnordered::new();
         loop {
             tokio::select! {
                 _ = tails.tick(), if transcript.following() => {
                     transcript.follow();
                     transcript.end_waits();
+                }
+                Some(id) = sides.next(), if !sides.is_empty() => {
+                    if let Some(cancel) = transcript.cancel_side(id) && writer.write_all(&cancel).await.is_err() {
+                        break;
+                    }
                 }
                 command = pending.recv() => match command {
                     Some(Command::Send(text, images)) => {
@@ -362,6 +373,21 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     Some(Command::Shell(command, setting)) => transcript.run_shell(command, setting.as_deref(), &progress),
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
+                    Some(Command::SideQuestion(SideAsk { question, history, progress, outcome, cancel })) => {
+                        let history: Vec<Value> = history.iter().map(|side| {
+                            let mut entry = json!({ "question": side.question, "response": side.answer.as_deref().unwrap_or_default() });
+                            if let Some(notice) = &side.notice { entry["fallback_notice"] = json!(notice); }
+                            entry
+                        }).collect();
+                        let request = json!({ "subtype": "side_question", "question": question, "history": history });
+                        let id = Uuid::new_v4().to_string();
+                        let request = input(&json!({ "type": "control_request", "request_id": id, "request": request }));
+                        transcript.asked.insert(id.clone(), Asked::Side { progress, outcome });
+                        sides.push(async move { let _ = cancel.await; id });
+                        if writer.write_all(&request).await.is_err() {
+                            break;
+                        }
+                    }
                     Some(Command::Retry) => {
                         if let Some(content) = transcript.last_input.clone() {
                             let message = json!({ "type": "user", "message": { "role": "user", "content": content },
@@ -544,6 +570,15 @@ pub async fn parent(env: &BTreeMap<String, String>, session: &str, message: &str
         lines(File::open(path)?).filter_map(|line| serde_json::from_slice::<Link>(&line).ok())
             .find(|link| link.uuid.as_deref() == Some(&message)).and_then(|link| link.parent)
             .ok_or_else(|| io::Error::other("The message's conversation boundary is unavailable"))
+    }).await.map_err(io::Error::other)?
+}
+
+/// The entry `session` ends at now, which a copy resumes at so the source's later turns stay out of it.
+pub async fn leaf(env: &BTreeMap<String, String>, session: &str) -> io::Result<Option<String>> {
+    let path = session_file(env, session).ok_or_else(|| io::Error::other("The session history is unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        Ok(lines(File::open(path)?).filter_map(|line| serde_json::from_slice::<Link>(&line).ok())
+            .filter(|link| link.turn() && !link.sidechain && link.parent.is_some()).last().and_then(|link| link.uuid))
     }).await.map_err(io::Error::other)?
 }
 
@@ -1288,6 +1323,7 @@ enum Asked {
     Set(Setting, String),
     Ultracode,
     Context,
+    Side { progress: UnboundedSender<SideProgress>, outcome: oneshot::Sender<SideOutcome> },
 }
 
 impl Transcript {
@@ -1453,8 +1489,32 @@ impl Transcript {
                     self.meter(None);
                 }
             }
+            Asked::Side { outcome, .. } => {
+                let answered = match body["response"].as_str() {
+                    _ if !success && response["error_code"] == "unsupported_request" => SideOutcome::Unsupported,
+                    _ if !success => SideOutcome::Failed(response["error"].as_str().unwrap_or("Claude Code couldn't answer.").to_owned()),
+                    Some(text) => SideOutcome::Answered { text: text.to_owned(), synthetic: body["synthetic"] == true },
+                    None => SideOutcome::Failed("Claude Code had no answer. Try again, or ask in the main conversation.".to_owned()),
+                };
+                let _ = outcome.send(answered);
+            }
             _ => {}
         }
+    }
+
+    fn side_progress(&self, message: &Value) {
+        let Some(Asked::Side { progress, .. }) = message["request_id"].as_str().and_then(|id| self.asked.get(id)) else { return };
+        let _ = progress.send(match message["status"].as_str() {
+            Some("started") => SideProgress::Started,
+            Some("api_retry") => SideProgress::Retrying,
+            _ => return,
+        });
+    }
+
+    fn cancel_side(&mut self, id: String) -> Option<Vec<u8>> {
+        let Some(Asked::Side { outcome, .. }) = self.asked.remove(&id) else { return None };
+        let _ = outcome.send(SideOutcome::Cancelled);
+        Some(input(&json!({ "type": "control_cancel_request", "request_id": id })))
     }
 
     fn alias(&self, model: &str) -> String {
@@ -1520,6 +1580,7 @@ impl Transcript {
             ultracode: self.ultracode,
             modes: Agent::ClaudeCode.modes().iter().map(|mode| Choice::mode(mode)).collect(),
             commands: self.slash_commands.clone(),
+            ..Capabilities::default()
         };
         let _ = self.events.send(Event::Capabilities(capabilities));
     }
@@ -2149,6 +2210,7 @@ impl Transcript {
                     self.report(Status::Working);
                 }
             }
+            Some("system") if message["subtype"] == "control_request_progress" => self.side_progress(message),
             Some("system") if message["subtype"] == "compact_boundary" => {
                 self.push(Item::compacted());
                 self.stale = !self.replaying;

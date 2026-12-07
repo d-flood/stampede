@@ -1,0 +1,2 @@
+{"stdin":{"type":"user","message":{"role":"user","content":"Side question"}}}
+{"stdout":{"type":"result","subtype":"success","result":"Snapshot answer"}}

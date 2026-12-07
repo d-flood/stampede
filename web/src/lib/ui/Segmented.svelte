@@ -1,17 +1,38 @@
 <script lang="ts" generics="T">
+	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { mergeProps } from 'bits-ui';
 	import type { Component } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
 
-	type Option = { value: T; label: string; icon?: Component; busy?: boolean; disabled?: boolean };
+	/** A disabled option with a `tip` stays hoverable and focusable so its tip can explain why. */
+	type Option = { value: T; label: string; icon?: Component; busy?: boolean; disabled?: boolean; tip?: string };
 
 	let { options, value = $bindable(), disabled = false, ...rest }: HTMLAttributes<HTMLDivElement> & { options: Option[]; value: T; disabled?: boolean } = $props();
 </script>
 
 <div class="segmented" role="radiogroup" {...rest}>
 	{#each options as option (option.value)}
-		<button type="button" role="radio" aria-checked={option.value === value} aria-busy={option.busy || undefined} disabled={disabled || option.disabled} onclick={() => (value = option.value)}>
-			<span>{#if option.icon}<option.icon aria-hidden="true" />{/if}<span class="label">{option.label}{#if option.busy}<i class="busy" aria-hidden="true"></i>{/if}</span></span>
-		</button>
+		{@const off = disabled || !!option.disabled}
+		{#snippet radio(trigger: Record<string, unknown>)}
+			<button
+				{...mergeProps(trigger, { onclick: () => !off && (value = option.value) })}
+				type="button"
+				role="radio"
+				aria-checked={option.value === value}
+				aria-busy={option.busy || undefined}
+				aria-disabled={(off && !!option.tip) || undefined}
+				disabled={off && !option.tip}
+			>
+				<span>{#if option.icon}<option.icon aria-hidden="true" />{/if}<span class="label">{option.label}{#if option.busy}<i class="busy" aria-hidden="true"></i>{/if}</span></span>
+			</button>
+		{/snippet}
+		{#if option.tip}
+			<Tooltip text={option.tip} delayDuration={0} ignoreNonKeyboardFocus>
+				{#snippet children(trigger)}{@render radio(trigger)}{/snippet}
+			</Tooltip>
+		{:else}
+			{@render radio({})}
+		{/if}
 	{/each}
 </div>
 
@@ -58,11 +79,12 @@
 		white-space: nowrap;
 	}
 
-	button:hover:enabled {
+	button:hover:enabled:not([aria-disabled='true']) {
 		color: var(--color-fg);
 	}
 
-	button:disabled {
+	button:disabled,
+	button[aria-disabled='true'] {
 		cursor: default;
 		opacity: 0.5;
 	}

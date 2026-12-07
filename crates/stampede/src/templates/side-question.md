@@ -1,0 +1,1 @@
+This is a side question from the user about the conversation so far. Answer it directly in one response, without using tools. Do not write tool calls or tool output as text. If the answer requires reading files, running commands, or searching, say that you cannot check that from a side question and suggest asking in the main conversation instead.

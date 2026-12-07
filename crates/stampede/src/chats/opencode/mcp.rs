@@ -113,6 +113,7 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
         return error("This OpenCode Session belongs to no open Stampede Chat.");
     };
     let chat = entry.chat.lock().unwrap().clone();
+    if chat.side_runs.iter().any(|id| session == Some(id.as_str())) { return error(super::super::side_run::NO_TOOLS); }
     let name = params["name"].as_str().unwrap_or_default().to_owned();
     let arguments = params["arguments"].clone();
     if let Some(reason) = html::refusal(&chat, &name, &arguments) {

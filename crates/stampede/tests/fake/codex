@@ -338,7 +338,7 @@ def check(message, recorded):
         fail(f'initialize without capabilities.experimentalApi: {params}')
     if method == 'thread/start' and params.get('config', {}).get('tools.update_plan', {}).get('enabled') is not True:
         fail('thread/start without tools.update_plan.enabled')
-    if method in ('thread/start', 'thread/resume'):
+    if method in ('thread/start', 'thread/resume', 'thread/fork'):
         if capture := os.environ.get('STAMPEDE_FAKE_ENVIRONMENT'):
             with open(capture, 'a') as output:
                 json.dump(params.get('config', {}).get('shell_environment_policy.set', {}), output)
@@ -346,7 +346,7 @@ def check(message, recorded):
         mcp = params.get('config', {}).get('mcp_servers.stampede_chat', {})
         if not Path(mcp.get('command', '')).is_file() or mcp.get('args', [])[:2] != ['chat-tools', '--data-dir'] or len(mcp['args']) != 5 or mcp['args'][3] != '--chat-id' or not mcp['args'][4] or not Path(mcp['args'][2]).is_absolute():
             fail(f'{method} without chat HTML server: {mcp}')
-    if method in ('thread/start', 'thread/resume') and os.path.realpath(params.get('cwd') or '') != os.path.realpath(os.getcwd()):
+    if method in ('thread/start', 'thread/resume', 'thread/fork') and os.path.realpath(params.get('cwd') or '') != os.path.realpath(os.getcwd()):
         fail(f'{method} cwd {params.get("cwd")} is not the proxy cwd {os.getcwd()}')
     if method == 'thread/resume' and params.get('excludeTurns') is not True:
         fail('thread/resume hydrates the whole history')
@@ -374,6 +374,11 @@ def proxy():
                 sys.exit(0)
             if message.get('method') == 'thread/resume' and entry['stdin'].get('method') != 'thread/resume':
                 index = resume(entries, message['params']['threadId'])
+                entry = entries[index]
+            if message.get('method') == 'thread/fork' and entry['stdin'].get('method') != 'thread/fork':
+                index = next((i for i, candidate in enumerate(entries) if candidate.get('stdin', {}).get('method') == 'thread/fork'), None)
+                if index is None:
+                    fail('no recorded thread/fork')
                 entry = entries[index]
             check(message, entry['stdin'])
             if message.get('method') in ('thread/start', 'thread/resume'):
@@ -405,7 +410,8 @@ def proxy():
                 message['id'] = ids[message['id']]
             if 'thread' in (message.get('result') or {}):
                 thread = message['result']['thread']
-                (threads() / thread['id']).write_text(str(index))
+                if not thread.get('ephemeral'):
+                    (threads() / thread['id']).write_text(str(index))
                 histories[thread['id']] = thread.get('turns', [])
                 thread['turns'] = []
                 if padding := os.environ.get('STAMPEDE_FAKE_PADDING'):
