@@ -122,22 +122,32 @@ test('a cold prompt cache confirms before re-reading a large context', async () 
 	expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'chat.send', chatId: chat.id, text: 'Anything else?', queue: false, images: [] });
 });
 
-test('a /btw draft asks a side question instead of steering, queueing or answering a request', async () => {
+test('a /btw draft or Ask as side question asks instead of steering, queueing or answering a request', async () => {
 	const { view, send, chat, composer } = await mount({ status: 'working' }, { capabilities: { ...capabilities, sideQuestions: true } });
 	const ask = view.getByRole('button', { name: 'Ask', exact: true });
+	const askFromMenu = async (draft: string) => {
+		await composer.fill(draft);
+		await view.getByRole('button', { name: 'More', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Ask as side question' }).click();
+		await expect.element(composer).toHaveValue('');
+	};
 	await composer.fill('/btw what does that flag do?');
 	await expect.element(view.getByRole('button', { name: 'Steer', exact: true })).not.toBeInTheDocument();
 	await expect.element(view.getByRole('button', { name: 'Queue', exact: true })).not.toBeInTheDocument();
 	await ask.click();
 	await expect.element(composer).toHaveValue('');
+	await askFromMenu('and the other flag?');
 	const request: Request = { kind: 'command', id: 'approval', words: [['ls']], suggestion: [['ls']], sessionPrefixes: false };
 	await view.rerender({ chat: { ...chat, status: 'waiting' }, request });
 	await composer.fill('/btw and this?');
 	await ask.click();
 	await expect.element(composer).toHaveValue('');
+	await askFromMenu('and that?');
 	expect(send.mock.calls).toEqual([
 		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'what does that flag do?' }],
-		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and this?' }]
+		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and the other flag?' }],
+		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and this?' }],
+		[{ type: 'chat.sideQuestion', chatId: chat.id, question: 'and that?' }]
 	]);
 });
 

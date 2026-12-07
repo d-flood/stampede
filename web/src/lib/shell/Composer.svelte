@@ -89,10 +89,13 @@
 		caret = at;
 	}
 
-	export function insert(value: string) {
-		const start = box.selectionStart;
-		const spaced = start && !/\s/.test(text[start - 1]) ? ` ${value}` : value;
-		replace(text.slice(0, start) + spaced + text.slice(box.selectionEnd), start + spaced.length);
+	/** Inserts at the caret; a block gets blank lines around it so Markdown keeps it apart. */
+	export function insert(value: string, block = false) {
+		const [start, before, after] = [box.selectionStart, text.slice(0, box.selectionStart), text.slice(box.selectionEnd)];
+		const gap = (side: string, breaks: number) => (side ? '\n'.repeat(Math.max(0, 2 - breaks)) : '');
+		const lead = block ? gap(before, /\n*$/.exec(before)![0].length) : start && !/\s/.test(text[start - 1]) ? ' ' : '';
+		const tail = block ? gap(after, /^\n*/.exec(after)![0].length) : '';
+		replace(before + lead + value + tail + after, start + lead.length + value.length);
 	}
 
 	export function focus() {

@@ -67,7 +67,7 @@
 	let error = $state('');
 	let reading = $state(false);
 	let launching = $state(false);
-	let confirming = $state<{ text: string; queue: boolean; probably: boolean }>();
+	let confirming = $state<{ text: string; queue: boolean; side: boolean; probably: boolean }>();
 	let focusComposer = false;
 	const phone = $derived(form() === 'phone');
 	const continuing = $derived(!!oncontinue);
@@ -142,15 +142,7 @@
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
 		const question = sideQuestion(text, capabilities);
-		if (question !== undefined) {
-			if (!question) return false;
-			if (images.length) { error = 'Remove images before asking a Side question.'; return false; }
-			if (sidePending) { error = 'Wait for the Side question to finish, or cancel it.'; return false; }
-			if (confirmsCold(text, queue, confirmed)) return false;
-			device.send({ type: 'chat.sideQuestion', chatId: chat.id, question });
-			error = '';
-			return true;
-		}
+		if (question !== undefined) return ask(question, confirmed);
 		if (images.length > 20) { error = 'Attach up to 20 images.'; return false; }
 		if (images.reduce((size, image) => size + image.data.length * 3 / 4, 0) > 20 * 1024 * 1024) { error = 'Keep attachments under 20 MB per message.'; return false; }
 		if (oncontinue) {
@@ -198,17 +190,27 @@
 		return true;
 	}
 
-	function confirmsCold(text: string, queue: boolean, confirmed: boolean) {
+	function ask(question: string, confirmed = false) {
+		if (!live || reading || !question) return false;
+		if (images.length) { error = 'Remove images before asking a Side question.'; return false; }
+		if (sidePending) { error = 'Wait for the Side question to finish, or cancel it.'; return false; }
+		if (confirmsCold(question, false, confirmed, true)) return false;
+		device.send({ type: 'chat.sideQuestion', chatId: chat.id, question });
+		error = '';
+		return true;
+	}
+
+	function confirmsCold(text: string, queue: boolean, confirmed: boolean, side = false) {
 		const lapse = chat.context?.cache && warmth(chat.context.cache);
 		if (confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
-		confirming = { text, queue, probably: lapse === 'probably-cold' };
+		confirming = { text, queue, side, probably: lapse === 'probably-cold' };
 		return true;
 	}
 
 	function confirm() {
-		const { text, queue } = confirming!;
+		const { text, queue, side } = confirming!;
 		confirming = undefined;
-		if (send(text, queue, true)) composer.clear();
+		if (side ? ask(text, true) : send(text, queue, true)) composer.clear();
 	}
 
 	function interrupt() {
@@ -220,6 +222,10 @@
 		const taken = images.map(({ mediaType, data }) => ({ mediaType, data }));
 		images = [];
 		return taken;
+	}
+
+	export function insert(text: string) {
+		composer.insert(text, true);
 	}
 
 	export function restore(text: string, attachments: Image[]) {
@@ -286,6 +292,11 @@
 	{#snippet actions(text: string, clear: () => void)}
 		{@const hasDraft = !!text.trim() || !!images.length}
 		{@const interruptOnly = stoppable && !hasDraft && !launching}
+		{@const chatItems = [
+			{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() },
+			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !text.trim() || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(sideQuestion(text, capabilities) ?? text.trim()) && clear() },
+			...branches
+		]}
 		{#if phone}
 			<div class="group">
 				<Menu
@@ -301,7 +312,7 @@
 						},
 						{
 							heading: 'Chat',
-							items: [{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() }, ...branches]
+							items: chatItems
 						}
 					]}
 					oncloseautofocus={(event) => {
@@ -320,7 +331,7 @@
 		{:else}
 			{@render meta()}
 			<Button variant="ghost" aria-label="Attach image" tip="Attach image" disabled={!live || reading || !imageable} onclick={() => picker.click()}><Paperclip /></Button>
-			<Menu side="top" items={[{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() }, ...branches]}>
+			<Menu side="top" items={chatItems}>
 				{#snippet trigger(props)}
 					<Button {...props} variant="ghost" aria-label="More" tip="More"><DotsThree /></Button>
 				{/snippet}
