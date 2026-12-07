@@ -106,7 +106,11 @@ export type Capabilities = {
 	ultracode: boolean;
 	modes: Choice[];
 	commands: { name: string; description: string; hint: string }[];
+	sideQuestions: boolean;
 };
+
+export type SideQuestion = { question: string; state: 'asking' | 'answered' | 'failed' | 'cancelled'; answer?: string; notice?: string; error?: string; copy: boolean };
+export type SideProgress = 'started' | 'retrying';
 
 export type Builtin = Setting | 'compact' | 'rewind';
 
@@ -267,6 +271,7 @@ export type ServerMessage =
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; items: Item[]; focus: number }
 	| { type: 'chat.todos'; chatId: string; todos: Todo[] }
 	| { type: 'chat.queued'; chatId: string; queued: string[]; revision: number }
+	| { type: 'chat.sideQuestions'; chatId: string; thread: SideQuestion[]; progress?: SideProgress }
 	| { type: 'chat.unqueued'; chatId: string; text: string; images: Image[] }
 	| { type: 'chat.request'; chatId: string; request: Request }
 	| { type: 'chat.resolved'; chatId: string; requestId: string }
@@ -322,6 +327,8 @@ export type ClientMessage =
 	| { type: 'chat.unqueue'; chatId: string; index: number; revision: number }
 	| { type: 'chat.shell'; chatId: string; command: string }
 	| { type: 'chat.close' | 'chat.attach' | 'chat.detach' | 'chat.interrupt'; chatId: string }
+	| { type: 'chat.sideQuestion'; chatId: string; question: string }
+	| { type: 'chat.sideQuestion.cancel' | 'chat.sideQuestion.dismiss'; chatId: string }
 	| { type: 'chat.expand'; chatId: string; index: number }
 	| { type: 'ping' }
 	| { type: 'chat.answer'; chatId: string; requestId: string; answer: Answer }
