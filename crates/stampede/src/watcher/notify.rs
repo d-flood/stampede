@@ -25,7 +25,8 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
     }).map_err(io::Error::other)?;
     thread::spawn(move || {
         let mut tree = Tree::new(PathBuf::from(&project.path));
-        let outside = tree.git.iter().filter(|dir| !dir.starts_with(&tree.real));
+        let outside = tree.git.iter().filter(|dir| !dir.starts_with(&tree.real)
+            && !tree.git.iter().any(|other| *dir != other && dir.starts_with(other)));
         for path in std::iter::once(&tree.real).chain(outside) {
             if let Err(error) = watcher.watch(path, RecursiveMode::Recursive) {
                 eprintln!("cannot watch {}: {error}", path.display());

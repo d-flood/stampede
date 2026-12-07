@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+from socketserver import TCPServer
 import sys
 import threading
 import time
@@ -72,8 +73,16 @@ def ident(prefix):
 
 
 def record(name, value):
-    with lock, (state / name).open('a') as log:
-        log.write(json.dumps(value) + '\n')
+    with lock, (state / 'record.lock').open('a+b') as guard:
+        if os.name == 'nt':
+            import msvcrt
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
+        with (state / name).open('a') as log:
+            log.write(json.dumps(value) + '\n')
 
 
 def ready():
@@ -705,10 +714,17 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any('DELETE')
 
 
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # The fixture needs no reverse DNS lookup of its loopback address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 arguments = sys.argv[2:]
 host = arguments[arguments.index('--hostname') + 1] if '--hostname' in arguments else '127.0.0.1'
 port = int(arguments[arguments.index('--port') + 1]) if '--port' in arguments else 4096
-server = ThreadingHTTPServer((host, port), Handler)
+server = LoopbackServer((host, port), Handler)
 server.daemon_threads = True
 record('daemons.jsonl', {
     'pid': os.getpid(), 'port': server.server_address[1], 'arguments': arguments, 'password': bool(password),

@@ -276,7 +276,11 @@ async fn copilot_stops_unfinished_shells_when_restoring_history() {
     let (mut server, mut socket, chat) = launch("approval", "default").await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Check git" })).await;
     next_control(&mut socket, "chat.request").await;
-    assert_eq!(items(&mut socket, &chat).await["items"][1]["status"], "running");
+    timeout(Duration::from_secs(10), async {
+        while items(&mut socket, &chat).await["items"][1]["status"] != "running" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the unfinished shell never appeared");
     server.restart().await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
