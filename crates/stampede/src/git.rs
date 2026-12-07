@@ -367,8 +367,14 @@ struct Repo {
     submodules: Option<Vec<(String, Repo)>>,
 }
 
+#[cfg(windows)]
+// Git's status probes hold submodule directories open while Windows removes worktrees.
+static WORKTREE_ACCESS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 impl Repo {
     async fn read(&mut self, dir: &Path, git_changed: bool) -> Option<Status> {
+        #[cfg(windows)]
+        let _access = WORKTREE_ACCESS.read().await;
         let mut status = self.own(dir, git_changed).await?;
         if !status.is_root || tokio::fs::metadata(dir.join(".gitmodules")).await.is_err() {
             self.submodules = None;
@@ -574,6 +580,8 @@ pub async fn run_alone(dir: &Path, args: &[&str]) -> Result<String, String> {
     let repository = common_dir(dir).await;
     let turn = Arc::clone(REPOSITORIES.lock().unwrap().entry(repository).or_default());
     let _turn = turn.lock().await;
+    #[cfg(windows)]
+    let _access = if args.starts_with(&["worktree", "remove"]) { Some(WORKTREE_ACCESS.write().await) } else { None };
     run(dir, args).await
 }
 
