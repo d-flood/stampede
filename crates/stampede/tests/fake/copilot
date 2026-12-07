@@ -34,7 +34,8 @@ def log_request(request):
             log.write(line)
 
 
-def observation(amount=1234.5):
+def observation():
+    amount = 1250.75 if (state / 'quota-updated').exists() else 1234.5
     value = {'provider': {'id': 'copilot', 'label': 'GitHub Copilot', 'kind': 'copilot'}, 'quotaId': 'premium_interactions', 'unit': 'ai_credits', 'accessState': 'allowed', 'capacityState': 'unlimited', 'observationKind': 'account_snapshot'}
     if fixture not in ['usage-missing', 'cost-unavailable', 'usage-partial']:
         value['monthlyUsage'] = {'state': 'unavailable' if fixture == 'usage-unavailable' else 'available', 'scope': 'user', 'unit': 'requests' if fixture == 'usage-requests' else 'ai_credits', 'consumedQuantity': 0 if fixture == 'usage-zero' else amount, 'cycleStart': '2026-10-01T00:00:00Z', 'resetOn': '2026-11-01T00:00:00Z'}
@@ -199,7 +200,8 @@ while True:
             event('tool.execution_start', {'toolCallId': 'edit', 'toolName': 'edit', 'arguments': {'path': str(Path.cwd() / 'file.txt'), 'old_str': 'old', 'new_str': 'new'}})
             event('tool.execution_complete', {'toolCallId': 'edit', 'success': True})
             event('assistant.usage', {'inputTokens': 120, 'outputTokens': 25})
-            event('session.quota_observation', {'observation': observation(1250.75)})
+            (state / 'quota-updated').touch()
+            event('session.quota_observation', {'observation': observation()})
             event('session.usage_info', {'currentTokens': 145, 'tokenLimit': 200000, 'messagesLength': 2})
             finish()
         elif fixture == 'error':

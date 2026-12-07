@@ -153,7 +153,10 @@ async fn copilot_updates_billing_consumption_and_retains_it_for_new_devices() {
     assert_eq!(updated["consumption"], json!({ "amount": 1250.75, "unit": "credits" }));
     assert_eq!(updated["window"], "monthly");
     assert_eq!(updated["resetsAt"], 1793491200000_u64);
-    assert_eq!(billing_usage(&mut device(server.port).await).await, updated);
+    let mut retained = billing_usage(&mut device(server.port).await).await;
+    assert!(retained["readAt"].as_u64().unwrap() >= updated["readAt"].as_u64().unwrap());
+    retained["readAt"] = updated["readAt"].clone();
+    assert_eq!(retained, updated);
 }
 
 async fn launch(fixture: &str, mode: &str) -> (Server, Socket, Value) {
