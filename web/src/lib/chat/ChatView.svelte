@@ -416,7 +416,19 @@
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
 		<Tray {items} todos={selected ? [] : chat.todos} {canvases} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} {oncanvas} />
-		{#if !selected}<SideQuestions {...side} disabled={!live} oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })} ondismiss={() => device.send({ type: 'chat.sideQuestion.dismiss', chatId: chat.id })} />{/if}
+		{#if !selected}
+			<SideQuestions
+				{...side}
+				chatId={chat.id}
+				disabled={!live}
+				forkable={!!handoff?.enabled()}
+				oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })}
+				ondismiss={() => device.send({ type: 'chat.sideQuestion.dismiss', chatId: chat.id })}
+				onask={(question) => device.send({ type: 'chat.sideQuestion', chatId: chat.id, question })}
+				oninsert={(excerpt) => composer?.insert(excerpt)}
+				onfork={(excerpt) => (handoff?.enabled('fork') ? handoff.show({ mode: 'fork', draft: excerpt }) : handoff?.show({ mode: 'handoff', focus: excerpt }))}
+			/>
+		{/if}
 		{#if request}
 			{#key request.id}
 				<RequestCard {host} bind:this={card} {request} {agent} {asker} disabled={!live} onanswer={(chosen) => answer(request, chosen)} onattach={(files) => composer?.attach(files)} />
