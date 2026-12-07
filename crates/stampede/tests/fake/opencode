@@ -125,6 +125,12 @@ def tokens(total):
 
 
 def steps(session, text):
+    if fixture == 'side-question':
+        if text.startswith('Remember'):
+            return [{'title': 'Remember the project'}, {'text': ['Remembered.']}]
+        if text.startswith('Work on'):
+            return [{'text': ['The current step is the blue draft.']}, {'side-running': True}]
+        return [{'text': ['The blue draft.']}, {'tool': 'bash', 'input': {'command': 'echo check'}, 'permission': {'action': 'bash'}}]
     if text == 'Hold':
         return [{'text': ['Holding.']}, {'tool': 'shell', 'input': {'command': 'sleep 60'}, 'hold': True}]
     cwd = session['location']['directory']
@@ -305,6 +311,9 @@ def turn(session_id, user, script=None):
             with lock:
                 handover[0] = (session_id, read)
             read.wait(10)
+        elif 'side-running' in step:
+            (Path(os.environ['STAMPEDE_FAKE_GATES']) / 'main-running').touch()
+            gate('side-main')
         elif 'title' in step:
             session['title'] = step['title']
             say('session.renamed', {'title': step['title']})
@@ -562,6 +571,11 @@ class Handler(BaseHTTPRequestHandler):
         action = '/'.join(parts[3:])
         if action == '' and method == 'GET':
             return self.reply(200, {'data': session})
+        if action == '' and method == 'DELETE':
+            with lock:
+                sessions.pop(session_id)
+                messages.pop(session_id, None)
+            return self.reply(204)
         if action == '' and method == 'PATCH':
             if body.get('permissions') is not None:
                 session['permissions'] = body['permissions']

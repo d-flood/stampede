@@ -13,7 +13,7 @@ use copilot_sdk::{
     ResumeSessionOptions, SessionEvent, SessionId, SessionListFilter, SetModelOptions, SystemMessageConfig,
     handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
     session::Session as CopilotSession,
-    rpc::{AutoTierMetadata, CurrentModel, EventsCursorStatus, EventsReadDirection, ModelListRequest, SessionModelList, SessionsForkRequest, SessionsReadPersistedEventsRequest},
+    rpc::{AutoTierMetadata, CurrentModel, EventsCursorStatus, EventsReadDirection, ModelListRequest, SessionModelList, SessionsDeleteRequest, SessionsForkRequest, SessionsReadPersistedEventsRequest},
     session_events::{AiCreditsStatus, ProviderMonthlyUsageScope, ProviderMonthlyUsageState, ProviderQuotaState, ProviderQuotaUnit, SessionQuotaObservationData, UsageGetMetricsResult},
 };
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ use crate::processes::AgentChild as Child;
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, ChoiceDescription, CommandStatus,
     Cache, Context, Driver, Event, Image, Item, Lapse, Notice, Outcome, Phase, Question, Request, RequestKind, NativeSession,
-    Setting, Settings, Status, Subagent, Tokens, ToolCall, ToolKind, html, relative, unified, agent_words, HOUR,
+    Setting, Settings, Status, Subagent, Tokens, ToolCall, ToolKind, SideOutcome, side_run, html, relative, unified, agent_words, HOUR,
 };
 use crate::{config::{Agent, AgentSettings}, usage::{Consumption, Reading, Unit, Window}};
 
@@ -493,6 +493,63 @@ pub async fn fork(cwd: &Path, env: &BTreeMap<String, String>, session: &str, eve
     let forked = rpc(connection.client.rpc().sessions().fork(request)).await;
     connection.close().await;
     Ok(forked?.session_id.to_string())
+}
+
+pub(super) async fn delete(cwd: &Path, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
+    let mut connection = Connection::open(cwd, env).await?;
+    let request = SessionsDeleteRequest { session_id: SessionId::new(id), session_path: None };
+    let result = rpc(connection.client.call("sessions.delete", Some(serde_json::to_value(request)?))).await.map(drop);
+    connection.close().await;
+    result
+}
+
+pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> io::Result<SideOutcome> {
+    let mut connection = Connection::open(&chat.cwd, env).await?;
+    let (interactions, pending) = mpsc::unbounded_channel();
+    drop(pending);
+    let result = async {
+        let session = open_session(&connection.client, data_dir, chat, super::readable(data_dir, env), Arc::new(Handlers(interactions))).await?;
+        let mut events = session.subscribe();
+        let answer = async {
+            rpc(session.send(MessageOptions::new(prompt))).await?;
+            let mut text = String::new();
+            let mut stopped = None;
+            let deadline = tokio::time::sleep(Duration::from_secs(HOUR));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    _ = &mut *cancel, if stopped.is_none() => {
+                        stopped = Some(SideOutcome::Cancelled);
+                        let _ = rpc(session.abort()).await;
+                        deadline.as_mut().reset(tokio::time::Instant::now() + CLOSING);
+                    },
+                    _ = &mut deadline => return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed("Copilot took too long to answer.".to_owned()))),
+                    event = events.recv() => {
+                        let event = event.map_err(io::Error::other)?;
+                        match event.event_type.as_str() {
+                            "session.idle" => return Ok(stopped.unwrap_or_else(|| side_run::answered(text))),
+                            "session.error" => return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed(event.data["message"].as_str().unwrap_or("Copilot did not finish answering.").to_owned()))),
+                            _ if stopped.is_some() => {},
+                            "assistant.message_delta" => text.push_str(event.data["deltaContent"].as_str().unwrap_or_default()),
+                            "assistant.message" => text = event.data["content"].as_str().unwrap_or_default().to_owned(),
+                            _ => {}
+                        }
+                        let tool = matches!(event.event_type.as_str(), "tool.execution_start" | "permission.requested" | "user_input.requested")
+                            || event.event_type == "assistant.message" && event.data["toolRequests"].as_array().is_some_and(|tools| !tools.is_empty());
+                        if stopped.is_none() && tool {
+                            stopped = Some(side_run::tool_stopped(std::mem::take(&mut text)));
+                            let _ = rpc(session.abort()).await;
+                            deadline.as_mut().reset(tokio::time::Instant::now() + CLOSING);
+                        }
+                    }
+                }
+            }
+        }.await;
+        let _ = rpc(session.disconnect()).await;
+        answer
+    }.await;
+    connection.close().await;
+    result
 }
 
 async fn fetch_metadata(session: Arc<CopilotSession>, chat_id: String) -> Metadata {
@@ -1449,7 +1506,7 @@ mod tests {
             running: Vec::new(), viewed_since_done: true, context: None, tokens: None, settings: Settings::default(),
             queued: Vec::new(), queue_revision: 0, queued_images: Vec::new(), create_epic: None, todos: Vec::new(),
             answered_questions: Vec::new(), handoff_from: None, forked_from: None, forking: false, dormant: false, rigs: Vec::new(), ended: None, gone: false, continued_from: None, continuation: None, landing: None, parent: None,
-            duty: None, draft: None, draft_images: Vec::new(), shell_context: Vec::new(), disabled_tools: Vec::new(), side_questions: Vec::new(),
+            duty: None, draft: None, draft_images: Vec::new(), shell_context: Vec::new(), disabled_tools: Vec::new(), side_questions: Vec::new(), side_runs: Vec::new(),
         };
 
         let (driver, mut events) = start(root.path(), &chat, &env).await.unwrap();
