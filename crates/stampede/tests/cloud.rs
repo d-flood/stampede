@@ -717,7 +717,13 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
     let tip = |dir: &std::path::Path| String::from_utf8(std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "refs/heads/gone"]).output().unwrap().stdout).unwrap();
     let committed = tip(&cloud_repo);
     assert_eq!(client.post(format!("{api}/cloud-hosts/{host}/retry")).send().await.unwrap().status(), 204);
-    timeout(Duration::from_secs(20), async { while tip(&repo) != committed { sleep(Duration::from_millis(50)).await } }).await.expect("the Cloud commit never reached the Home Host");
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let changed = next_control(&mut socket, "projects.changed").await;
+            if changed["projects"].as_array().unwrap().iter().any(|entry| entry["host"] == host && entry["cloud"]["tip"] == committed.trim() && entry["cloud"]["state"] == "asleep") { break; }
+        }
+    }).await.expect("the Cloud Host never finished mirroring its commit");
+    assert_eq!(tip(&repo), committed);
     assert!(sprite(&["destroy", "--force", host]).status().await.unwrap().success());
     assert_eq!(client.post(format!("{api}/cloud-hosts/{host}/retry")).send().await.unwrap().status(), 204);
     state_reaches(&mut socket, &created["projectId"], "gone").await;
