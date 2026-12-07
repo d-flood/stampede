@@ -966,6 +966,8 @@ pub struct Chat {
     pub disabled_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub side_questions: Vec<SideQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub side_runs: Vec<String>,
 }
 
 /// Where a Chat opened from a search result lands.
@@ -1104,6 +1106,7 @@ impl Lifecycle {
 pub struct Chats {
     data_dir: PathBuf,
     chats: Mutex<Vec<Arc<Entry>>>,
+    sessions: OnceLock<std::sync::Weak<sessions::Sessions>>,
     changed: broadcast::Sender<Change>,
     lifecycle: broadcast::Sender<Lifecycle>,
     views: Mutex<HashMap<Uuid, (Option<String>, Vec<String>)>>,
@@ -1127,6 +1130,7 @@ struct Entry {
     /// How a Dormant Chat's last start ended, once its Agent has replayed the Session or failed to launch.
     started: watch::Sender<Option<Result<(), String>>>,
     side: Mutex<Side>,
+    forgotten: std::sync::atomic::AtomicBool,
 }
 
 impl Entry {
@@ -1195,6 +1199,7 @@ impl Chats {
         Self {
             data_dir,
             chats: Mutex::default(),
+            sessions: OnceLock::new(),
             changed: broadcast::Sender::new(1024),
             lifecycle: broadcast::Sender::new(256),
             views: Mutex::default(),
@@ -1425,7 +1430,7 @@ impl Chats {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(),
+            side: Mutex::default(), forgotten: Default::default(),
         });
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         entry
@@ -1648,6 +1653,7 @@ impl Chats {
     }
 
     pub async fn restore(self: &Arc<Self>, rigs: &[Rig], sessions: &Arc<sessions::Sessions>) -> io::Result<()> {
+        let _ = self.sessions.set(Arc::downgrade(sessions));
         let entries = match fs::read_dir(self.data_dir.join("chats")) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             entries => entries?,
@@ -1665,6 +1671,25 @@ impl Chats {
         }
         chats.sort_by_key(|chat| chat.created);
         for mut chat in chats {
+            if !chat.side_runs.is_empty() {
+                let mut env = rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+                sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+                for id in chat.side_runs.clone() {
+                    sessions.exclude_side_run(&chat, &id).await?;
+                    match self.delete_side_run(&chat, &env, &id).await {
+                        Ok(()) => {
+                            sessions.side_run_deleted(&chat, &id).await;
+                            chat.side_runs.retain(|run| run != &id);
+                        },
+                        Err(error) => eprintln!("cannot delete Side question Session {id}: {error}"),
+                    }
+                }
+                write_record(&self.data_dir, &chat)?;
+                if chat.closing {
+                    if chat.side_runs.is_empty() { fs::remove_file(record_path(&self.data_dir, &chat.id))?; }
+                    continue;
+                }
+            }
             if let Some(lost) = chat.side_questions.iter_mut().find(|side| side.state == SideState::Asking) {
                 (lost.state, lost.error) = (SideState::Failed, Some("Stampede restarted before the answer arrived".to_owned()));
                 if let Err(error) = write_record(&self.data_dir, &chat) { eprintln!("cannot save chat {}: {error}", chat.id); }
@@ -1903,7 +1928,7 @@ impl Chats {
             draft,
             draft_images: Vec::new(),
             shell_context: Vec::new(),
-            side_questions: Vec::new(),
+            side_questions: Vec::new(), side_runs: Vec::new(),
             ..source
         };
         if let Some(rig) = target {
@@ -1949,7 +1974,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(),
+            side: Mutex::default(), forgotten: Default::default(),
         });
         let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -2219,10 +2244,16 @@ impl Chats {
         };
         if !removed { return; }
         let chat = {
-            let chat = entry.chat.lock().unwrap();
+            let mut chat = entry.chat.lock().unwrap();
+            entry.forgotten.store(true, Ordering::Relaxed);
             entry.side.lock().unwrap().retire();
             let _writing = entry.writing.lock().unwrap();
-            let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
+            if chat.side_runs.is_empty() {
+                let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
+            } else {
+                chat.closing = true;
+                if let Err(error) = write_record(&self.data_dir, &chat) { eprintln!("cannot save chat {}: {error}", chat.id); }
+            }
             chat.clone()
         };
         let _ = fs::remove_dir(crate::canvas::dir(&self.data_dir, &chat.id));
@@ -2508,9 +2539,20 @@ impl Chats {
         let source = chat.clone();
         let native = chat.agent == Agent::ClaudeCode && !chat.dormant;
         let ephemeral = chat.agent == Agent::Codex;
-        let conversation = (!native && !ephemeral).then(|| self.side_context(&source, &transcript));
+        let disposable = matches!(chat.agent, Agent::Copilot | Agent::Opencode);
+        let conversation = (!native && !ephemeral).then(|| side_run::context(&source, &transcript, &self.data_dir, disposable));
+        let checkpoint = if disposable && !chat.dormant && transcript.reported != Status::Done {
+            let start = transcript.settled.unwrap_or_else(|| transcript.items.iter().rposition(|item| matches!(item, Item::User { .. })).unwrap_or(0));
+            let index = transcript.items.iter().enumerate().skip(start).find_map(|(index, item)| match item {
+                Item::User { rewind_from, .. } => Some(rewind_from.unwrap_or(index)),
+                _ => None,
+            });
+            let (reply, answer) = oneshot::channel();
+            if let Some(index) = index { entry.driver().checkpoint(index, reply); }
+            Some(answer)
+        } else { None };
         let history: Vec<_> = chat.side_questions.iter().filter(|side| side.state == SideState::Answered).cloned().collect();
-        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral });
+        chat.side_questions.push(SideQuestion { question: question.to_owned(), state: SideState::Asking, answer: None, notice: None, error: None, copy: !native && !ephemeral && !disposable });
         let (cancel, mut cancelled) = oneshot::channel();
         let run = {
             let mut side = entry.side.lock().unwrap();
@@ -2523,6 +2565,12 @@ impl Chats {
         let question = question.to_owned();
         let chats = Arc::clone(self);
         tokio::spawn(async move {
+            if disposable {
+                let prompt = side_run::prompt(&chats.data_dir, conversation.as_deref().unwrap_or_default(), &history, &question);
+                let outcome = chats.forked_side_question(&entry, &source, checkpoint, &prompt, &mut cancelled).await;
+                chats.side_settled(&entry, run, outcome);
+                return;
+            }
             if ephemeral {
                 // An uncut Codex fork retains completed items from the running turn.
                 let prompt = side_run::prompt(&chats.data_dir, "", &history, &question);
@@ -2569,6 +2617,78 @@ impl Chats {
         if let Some(asking) = chat.side_questions.last_mut() { asking.copy = true; }
         self.side_questions_changed(entry, chat);
         true
+    }
+
+    async fn forked_side_question(&self, entry: &Entry, chat: &Chat, checkpoint: Option<oneshot::Receiver<Option<String>>>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
+        let result = async {
+            let before = match checkpoint {
+                Some(answer) => Some(answer.await.ok().flatten().ok_or_else(|| io::Error::other("The running turn has no checkpoint yet. Try again in a moment."))?),
+                None => None,
+            };
+            let storage;
+            let env = match entry.storage.get() {
+                Some(storage) => &storage.env,
+                None => {
+                    let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+                    sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+                    storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+                    &storage.env
+                }
+            };
+            let sessions = self.sessions.get().and_then(std::sync::Weak::upgrade);
+            let guard = match &sessions { Some(sessions) => Some(sessions.side_fork().await), None => None };
+            if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) { return Ok(SideOutcome::Cancelled); }
+            let source = chat.agent_session.as_deref().ok_or_else(|| io::Error::other("The Chat has no conversation to fork yet."))?;
+            let id = match chat.agent {
+                Agent::Copilot => copilot::fork(&chat.cwd, env, source, before.as_deref()).await?,
+                Agent::Opencode => opencode::fork(&self.data_dir, env, source, before.as_deref()).await?,
+                _ => unreachable!(),
+            };
+            if id == source { return Err(io::Error::other("The Agent did not create a separate Session.")); }
+            let recorded = {
+                let mut record = entry.chat.lock().unwrap();
+                let _writing = entry.writing.lock().unwrap();
+                record.side_runs.push(id.clone());
+                if entry.forgotten.load(Ordering::Relaxed) { record.closing = true; }
+                write_record(&self.data_dir, &record)
+            };
+            let excluded = match &sessions { Some(sessions) => sessions.exclude_side_run(chat, &id).await, None => Ok(()) };
+            drop(guard);
+            let outcome = async {
+                recorded?;
+                excluded?;
+                if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) { return Ok(SideOutcome::Cancelled); }
+                let fork = Chat { agent_session: Some(id.clone()), ..chat.clone() };
+                match chat.agent {
+                    Agent::Copilot => copilot::side_question(&self.data_dir, &fork, env, prompt, cancel).await,
+                    Agent::Opencode => opencode::side_question(&self.data_dir, &fork, env, prompt, cancel).await,
+                    _ => unreachable!(),
+                }
+            }.await;
+            match self.delete_side_run(chat, env, &id).await {
+                Ok(()) => {
+                    if let Some(sessions) = &sessions { sessions.side_run_deleted(chat, &id).await; }
+                    let mut record = entry.chat.lock().unwrap();
+                    let _writing = entry.writing.lock().unwrap();
+                    record.side_runs.retain(|run| run != &id);
+                    if record.closing && record.side_runs.is_empty() && entry.forgotten.load(Ordering::Relaxed) {
+                        let _ = fs::remove_file(record_path(&self.data_dir, &record.id));
+                    } else { write_record(&self.data_dir, &record)?; }
+                },
+                Err(error) => eprintln!("cannot delete Side question Session {id}: {error}"),
+            }
+            outcome
+        }.await;
+        result.unwrap_or_else(|error: io::Error| SideOutcome::Failed(error.to_string()))
+    }
+
+    async fn delete_side_run(&self, chat: &Chat, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
+        if chat.agent_session.as_deref() == Some(id) { return Err(io::Error::other("Cannot delete the source Session.")); }
+        match chat.agent {
+            Agent::Copilot => copilot::delete(&chat.cwd, env, id).await,
+            Agent::Opencode => opencode::delete(&self.data_dir, env, id).await,
+            _ => Err(io::Error::other("This Agent has no disposable Side question Sessions")),
+        }
     }
 
     async fn codex_side_question(&self, entry: &Entry, chat: &Chat, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
@@ -2818,8 +2938,12 @@ impl Chats {
             return true;
         }
         let path = record_path(&self.data_dir, id);
-        let Ok(chat) = read_record(&path) else { return false };
-        let _ = fs::remove_file(path);
+        let Ok(mut chat) = read_record(&path) else { return false };
+        if chat.side_runs.is_empty() { let _ = fs::remove_file(path); }
+        else {
+            chat.closing = true;
+            if let Err(error) = write_record(&self.data_dir, &chat) { eprintln!("cannot save chat {}: {error}", chat.id); }
+        }
         let _ = self.lifecycle.send(Lifecycle::Ended(Box::new(chat)));
         true
     }
@@ -2975,7 +3099,7 @@ impl Chat {
             draft_images: Vec::new(),
             shell_context: Vec::new(),
             disabled_tools: rig.disabled_tools.clone(),
-            side_questions: Vec::new(),
+            side_questions: Vec::new(), side_runs: Vec::new(),
         })
     }
 

@@ -23,7 +23,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Notice, Outcome, Request, RequestKind, Status, Tokens, html, questions};
+use super::{Answer, Builtin, CLOSING, Chat, Choice, Context, Driver, Event, Image, Item, Notice, Outcome, Request, RequestKind, Status, Tokens, SideOutcome, side_run, html, questions};
 use crate::{config::{Agent, AgentSettings}, usage::{Group, Reading, Window}};
 use transcript::Transcript;
 
@@ -254,6 +254,7 @@ struct Tools {
     chat: String,
     denied: Vec<&'static str>,
     instructions: String,
+    side_run: bool,
 }
 
 impl Tools {
@@ -262,7 +263,7 @@ impl Tools {
         if let Some(duty) = chat.duty {
             instructions.push_str(&format!("\n\nYour `epic` tool's actions: {}", crate::cli::description(duty)));
         }
-        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions }
+        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions, side_run: false }
     }
 }
 
@@ -280,6 +281,9 @@ fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tool
     let deny = |action: String| json!({ "action": action, "resource": "*", "effect": "deny" });
     if !tools.denied.contains(&questions::TOOL) { rules.push(deny("question".to_owned())); }
     rules.extend(tools.denied.iter().map(|tool| deny(format!("{}_{tool}", html::SERVER))));
+    if tools.side_run {
+        rules.extend(["edit", "bash"].map(|action| json!({ "action": action, "resource": "*", "effect": "ask" })));
+    }
     Value::Array(rules)
 }
 
@@ -395,6 +399,77 @@ pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str
     let body = before.map_or_else(|| json!({}), |before| json!({ "before": before }));
     let forked = lease.daemon.call(Method::POST, &format!("/api/session/{session}/fork"), &[], Some(body)).await?;
     forked["data"]["id"].as_str().map(str::to_owned).ok_or_else(|| io::Error::other("OpenCode forked no Session"))
+}
+
+pub(super) async fn delete(data_dir: &Path, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
+    let lease = pool::acquire(data_dir, env).await?;
+    match lease.daemon.call(Method::DELETE, &format!("/api/session/{id}"), &[], None).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> io::Result<SideOutcome> {
+    let mut tools = Tools::new(data_dir, chat);
+    tools.side_run = true;
+    let id = chat.agent_session.as_deref().ok_or_else(|| io::Error::other("No Side question Session"))?;
+    let mut opened = establish(data_dir.to_owned(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone(), Some(id.to_owned()), tools).await?;
+    let daemon = &opened.connection.lease.daemon;
+    mcp::register(daemon, &chat.cwd).await?;
+    let path = |rest: &str| format!("/api/session/{id}{rest}");
+    daemon.call(Method::POST, &path("/prompt"), &[], Some(json!({ "id": message_id(), "text": prompt, "files": [], "delivery": "steer" }))).await?;
+    let mut text = String::new();
+    let mut text_start = 0;
+    let mut stopped = None;
+    let deadline = tokio::time::sleep(Duration::from_secs(super::HOUR));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut *cancel, if stopped.is_none() => {
+                stopped = Some(SideOutcome::Cancelled);
+                let _ = daemon.call(Method::POST, &path("/interrupt"), &[], None).await;
+                deadline.as_mut().reset(Instant::now() + CLOSING);
+            },
+            _ = &mut deadline => {
+                let _ = daemon.call(Method::POST, &path("/interrupt"), &[], None).await;
+                return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed("OpenCode took too long to answer.".to_owned())));
+            },
+            event = opened.connection.subscription.events.recv() => {
+                let event = event.ok_or_else(|| io::Error::other("OpenCode stopped before answering"))?;
+                let data = &event["data"];
+                let kind = event["type"].as_str().unwrap_or_default();
+                let session = data["sessionID"].as_str().or(data["form"]["sessionID"].as_str()).unwrap_or(id);
+                match kind {
+                    "permission.asked" => if let Some(request) = data["id"].as_str() {
+                        let reply = daemon.call(Method::POST, &format!("/api/session/{session}/permission/{request}/reply"), &[], Some(json!({ "decision": "reject" }))).await;
+                        if let Err(error) = reply && error.kind() != io::ErrorKind::NotFound { return Err(error); }
+                    },
+                    "form.created" => if let Some(form) = data["form"]["id"].as_str() {
+                        let reply = daemon.call(Method::DELETE, &format!("/api/session/{session}/form/{form}"), &[], None).await;
+                        if let Err(error) = reply && error.kind() != io::ErrorKind::NotFound { return Err(error); }
+                    },
+                    "session.execution.succeeded" | "session.idle" | "session.execution.interrupted" if session == id => return Ok(stopped.unwrap_or_else(|| side_run::answered(text))),
+                    "session.execution.failed" if session == id => return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed(data["error"]["message"].as_str().unwrap_or("OpenCode did not finish answering.").to_owned()))),
+                    "session.text.started" if session == id && stopped.is_none() => {
+                        if !text.is_empty() { text.push_str("\n\n"); }
+                        text_start = text.len();
+                    },
+                    "session.text.delta" if session == id && stopped.is_none() => text.push_str(data["delta"].as_str().unwrap_or_default()),
+                    "session.text.ended" if session == id && stopped.is_none() => if let Some(complete) = data["text"].as_str() {
+                        text.truncate(text_start);
+                        text.push_str(complete);
+                    },
+                    _ => {}
+                }
+                if stopped.is_none() && matches!(kind, "session.tool.input.started" | "session.tool.called" | "permission.asked" | "form.created") {
+                    stopped = Some(side_run::tool_stopped(std::mem::take(&mut text)));
+                    let _ = daemon.call(Method::POST, &path("/interrupt"), &[], None).await;
+                    deadline.as_mut().reset(Instant::now() + CLOSING);
+                }
+            },
+        }
+    }
 }
 
 /// A Session's messages, oldest first.
