@@ -29,7 +29,7 @@ use tempfile::TempDir;
 use tokio::{
     net::TcpStream,
     process::{Child, Command},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::{Instant, sleep, timeout},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -84,6 +84,8 @@ pub struct Server {
     child: Child,
 }
 
+static STARTING_SERVER: Mutex<()> = Mutex::const_new(());
+
 impl Server {
     pub async fn start(prefix: &str) -> Self {
         Self::with_config(prefix, "").await
@@ -102,6 +104,7 @@ impl Server {
         let root = tempfile::Builder::new().prefix(prefix).tempdir_in(parent).unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
         prepare(root.path());
+        let _starting = STARTING_SERVER.lock().await;
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let child = spawn(root.path(), port, &env).await;
         Self { port, root, env, child }
@@ -122,12 +125,13 @@ impl Server {
 
     pub async fn restart(&mut self) {
         if self.child.try_wait().unwrap().is_none() { self.stop().await; }
+        let _starting = STARTING_SERVER.lock().await;
         self.child = spawn(self.root.path(), self.port, &self.env).await;
     }
 }
 
 async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
-    let child = command(env!("CARGO_BIN_EXE_stampede"), root)
+    let mut child = command(env!("CARGO_BIN_EXE_stampede"), root)
         .args(["serve", "--port", &port.to_string(), "--data-dir"])
         .arg(root.join("data"))
         .arg("--config")
@@ -138,7 +142,13 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    listening(port).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(child.try_wait().unwrap().is_none(), "the server exited before listening on {port}");
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() { break; }
+        assert!(Instant::now() < deadline, "the server never listened on {port}");
+        sleep(Duration::from_millis(50)).await;
+    }
     child
 }
 
@@ -204,6 +214,14 @@ pub async fn listening(port: u16) {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if std::thread::panicking() && let Ok(entries) = fs::read_dir(self.root.path().join("data/opencode")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|extension| extension == "log") {
+                    eprintln!("{}:\n{}", path.display(), fs::read_to_string(path.as_path()).unwrap_or_default());
+                }
+            }
+        }
         let _ = self.child.start_kill();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {

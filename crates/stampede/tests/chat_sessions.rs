@@ -350,9 +350,11 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
     close_chat(&mut socket, server.root.path(), other_id).await;
     fs::remove_file(directory.join(format!("{COLOR}.jsonl"))).unwrap();
     // Wait for the deleted fixture to leave the catalogue before checking the default-store resume.
-    list(&mut socket, &project_id, |rows| rows.iter().all(|row| row["key"]["store"] != json!(second_store)) && rows.iter().any(|row| row["key"]["sessionId"] == COLOR)).await;
+    let rows = list(&mut socket, &project_id, |rows| rows.iter().all(|row| row["key"]["store"] != json!(second_store)) && rows.iter().any(|row| row["key"]["sessionId"] == COLOR)).await;
+    let key = &rows.as_array().unwrap().iter().find(|row| row["key"]["agent"] == "claude-code" && row["key"]["sessionId"] == COLOR).unwrap()["key"];
     let before = resumes();
-    let chat = open(&mut socket, &project_id, "claude-code", COLOR).await;
+    control(&mut socket, json!({ "type": "chat.open", "projectId": project_id, "key": key })).await;
+    let chat = opened(&mut socket).await;
     let chat_id = chat["id"].as_str().unwrap();
     assert_eq!(chat["rig"], "claude");
     assert_eq!(chat["agentSession"], COLOR);

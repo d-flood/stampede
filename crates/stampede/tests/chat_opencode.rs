@@ -64,7 +64,8 @@ async fn turn(socket: &mut Socket, id: &str, items: &mut Vec<Value>, text: &str,
 }
 
 fn lines(path: &Path) -> Vec<Value> {
-    fs::read_to_string(path).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    fs::read_to_string(path).unwrap_or_default().split_inclusive('\n').filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{}: {error}: {line:?}", path.display()))).collect()
 }
 
 fn received(server: &Server) -> Vec<Value> {
@@ -204,7 +205,10 @@ async fn opencode_daemon_stops_once_its_chats_close_and_it_idles() {
 async fn opencode_streams_turns_and_switches_modes_and_models() {
     let config = rig("OpenCode", "model = 'anthropic/claude-sonnet'\neffort = 'high'\nenv = { STAMPEDE_FAKE_FIXTURE = 'tools' }\n");
     let (server, mut socket, project) = start(&config, Vec::new()).await;
-    let listed: Value = serde_json::from_str(&options(&server, "OpenCode").await.text().await.unwrap()).unwrap();
+    let response = options(&server, "OpenCode").await;
+    let (status, body) = (response.status(), response.text().await.unwrap());
+    assert_eq!(status, 200, "{body}");
+    let listed: Value = serde_json::from_str(&body).unwrap();
     let speeds = json!([{ "value": "standard", "label": "standard" }, { "value": "fast", "label": "fast" }]);
     assert_eq!(listed["models"], json!([
         { "value": "opencode/big-pickle", "label": "Big Pickle", "detail": "OpenCode", "efforts": [], "speeds": [], "ultracode": false },
