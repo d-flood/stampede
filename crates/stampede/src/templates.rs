@@ -39,6 +39,9 @@ pub const COMMIT_INSTRUCTIONS: &str = "Generate a commit message for the staged 
 /// Follows the commit message instructions and precedes the staged diff.
 pub const COMMIT: &str = include_str!("templates/commit.md");
 
+pub const SIDE_QUESTION: Template =
+    Template { name: "side-question", description: "answer without interrupting Main", text: include_str!("templates/side-question.md") };
+
 pub const HANDOFF: Template =
     Template { name: "handoff", description: "prepare context for a new Chat", text: include_str!("templates/handoff.md") };
 

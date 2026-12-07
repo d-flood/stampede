@@ -375,6 +375,9 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     Some(Command::Delegated(item)) => transcript.delegated(item),
                     Some(Command::Checkpoint(index, reply)) => { let _ = reply.send(transcript.checkpoints.get(&index).cloned()); }
                     Some(Command::SideQuestion(SideAsk { question, history, progress, outcome, cancel })) => {
+                        if let Some(cancel) = transcript.cancel_side() && writer.write_all(&cancel).await.is_err() {
+                            break;
+                        }
                         let history: Vec<Value> = history.iter().map(|side| {
                             let mut entry = json!({ "question": side.question, "response": side.answer.as_deref().unwrap_or_default() });
                             if let Some(notice) = &side.notice { entry["fallback_notice"] = json!(notice); }
@@ -1481,6 +1484,7 @@ impl Transcript {
             }
             Asked::Side { outcome, .. } => {
                 let answered = match body["response"].as_str() {
+                    _ if !success && response["error_code"] == "unsupported_request" => SideOutcome::Unsupported,
                     _ if !success => SideOutcome::Failed(response["error"].as_str().unwrap_or("Claude Code couldn't answer.").to_owned()),
                     Some(text) => SideOutcome::Answered { text: text.to_owned(), synthetic: body["synthetic"] == true },
                     None => SideOutcome::Failed("Claude Code had no answer. Try again, or ask in the main conversation.".to_owned()),

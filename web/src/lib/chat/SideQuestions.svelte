@@ -32,6 +32,7 @@
 					{:else}
 						{#if side.answer}<Text item={{ kind: 'text', text: side.answer, streaming: false, phase: 'final' }} />{/if}
 						{#if side.notice}<p class="note">{side.notice}</p>{/if}
+						{#if side.copy && side.state === 'answered'}<p class="note">From a copy of the conversation</p>{/if}
 						{#if side.error}<p class="error">{side.error}</p>{/if}
 						{#if side.state === 'cancelled'}<p class="note">Cancelled</p>{/if}
 					{/if}
