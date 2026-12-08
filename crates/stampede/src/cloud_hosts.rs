@@ -1,4 +1,4 @@
-use std::{collections::HashMap, convert::Infallible, fs, io, path::{Path as FsPath, PathBuf}, sync::{self, Arc}, time::Duration};
+use std::{collections::HashMap, convert::Infallible, fs, io, path::{Path as FsPath, PathBuf}, sync::{self, Arc}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use axum::{Json, body::Body, extract::{FromRequestParts, Path, Query, Request, State, WebSocketUpgrade}, http::{StatusCode, header}, response::{IntoResponse, Response}};
 use futures_util::{SinkExt, StreamExt};
@@ -8,7 +8,7 @@ use tokio::{io::AsyncBufReadExt, sync::{Mutex, Notify, mpsc, watch}, time::{slee
 use tokio_tungstenite::{connect_async, tungstenite::{Message, client::IntoClientRequest}};
 use uuid::Uuid;
 
-use crate::{AppState, Creation, browser, cloud::{self, Forward, Service}, cloud_setup, cloud_link, config, device::Devices, files, git, projects::{Project, Projects}, runs};
+use crate::{attention::{Attention, Feed, Source, Tab, Why}, chats::Status, AppState, Creation, browser, cloud::{self, Forward, Service}, cloud_setup, cloud_link, config, device::Devices, files, git, projects::{Project, Projects}, runs};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,11 +31,16 @@ pub struct CloudHost {
     pub setup: Setup,
     #[serde(default)]
     pub setup_terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup_failed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup_started_at: Option<u64>,
     pub tip: Option<String>,
     pub in_sync: bool,
 }
 
 pub struct CloudHosts {
+    attention: Arc<Feed>,
     home_id: String,
     file: PathBuf,
     records: watch::Sender<Vec<CloudHost>>,
@@ -75,7 +80,7 @@ pub struct Reach {
 }
 
 impl CloudHosts {
-    pub fn load(data_dir: &FsPath) -> io::Result<Self> {
+    pub fn load(data_dir: &FsPath, attention: Arc<Feed>) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
         let identity = data_dir.join("host-id");
         let home_id = match fs::read_to_string(&identity) {
@@ -95,11 +100,15 @@ impl CloudHosts {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        Ok(Self {
-            home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
+        let hosts = Self {
+            attention, home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
             client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?,
             programs,
-        })
+        };
+        for host in hosts.records.borrow().iter() {
+            hosts.publish_setup(host);
+        }
+        Ok(hosts)
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<CloudHost>> {
@@ -151,11 +160,15 @@ impl CloudHosts {
             None
         } else { Some(reason) };
         if self.contains(id) {
+            let gone = failure.is_none();
             self.failures.send_if_modified(|failures| {
                 if failures.get(id) == Some(&failure) { return false }
                 failures.insert(id.to_owned(), failure);
                 true
             });
+            if gone {
+                self.attention.publish(Source::CloudSetup(id.to_owned()), vec![]);
+            }
         }
     }
 
@@ -182,13 +195,33 @@ impl CloudHosts {
         self.save(records)
     }
 
-    pub fn set_setup(&self, id: &str, setup: Setup, terminal: Option<String>) -> Result<(), String> {
+    pub fn set_setup(&self, id: &str, setup: Setup, terminal: Option<String>, started_at: Option<u64>) -> Result<(), String> {
         let _saving = self.saving.lock().unwrap();
         let mut records = self.records.borrow().clone();
         let Some(host) = records.iter_mut().find(|host| host.id == id) else { return Ok(()) };
+        if !matches!(setup, Setup::Failed) || started_at != host.setup_started_at {
+            host.setup_failed_at = None;
+        }
+        if matches!(setup, Setup::Failed) {
+            host.setup_failed_at.get_or_insert_with(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64));
+        }
+        host.setup_started_at = started_at;
         host.setup = setup;
         host.setup_terminal = terminal.or(host.setup_terminal.take());
-        self.save(records)
+        let host = host.clone();
+        self.save(records)?;
+        self.publish_setup(&host);
+        Ok(())
+    }
+
+    fn publish_setup(&self, host: &CloudHost) {
+        let item = host.setup_terminal.as_ref().filter(|_| matches!(host.setup, Setup::Failed) && !self.gone(&host.id)).map(|terminal_id| Attention {
+            host: Some(host.id.clone()), project_id: host.project.clone(),
+            tab: Tab::Terminal { terminal_id: terminal_id.clone() }, label: "Cloud Setup".to_owned(),
+            status: Status::Waiting, since: host.setup_failed_at,
+            why: Some(Why { text: "Cloud Setup failed".to_owned(), code: None }), failed: true,
+        });
+        self.attention.publish(Source::CloudSetup(host.id.clone()), item.into_iter().collect());
     }
 
     fn set_tip(&self, id: &str, tip: Option<String>, in_sync: bool) -> Result<(), String> {
@@ -341,6 +374,7 @@ impl CloudHosts {
             let mut records = self.records.borrow().clone();
             records.retain(|host| host.id != id);
             self.save(records).map_err(Refused)?;
+            self.attention.publish(Source::CloudSetup(id.to_owned()), vec![]);
         }
         self.connected(id);
         reach.forward.lock().await.take();
@@ -625,7 +659,7 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         let started: cloud_setup::Run = serde_json::from_slice(&started.bytes().await.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
         let host = CloudHost {
             id: id.clone(), service, parent: parent.clone(), branch: branch.to_owned(), existing, project, path,
-            setup: Setup::Running, setup_terminal: Some(started.terminal_id), tip: Some(tip), in_sync: true,
+            setup: Setup::Running, setup_terminal: Some(started.terminal_id), setup_failed_at: None, setup_started_at: Some(started.started_at), tip: Some(tip), in_sync: true,
         };
         *state.cloud_hosts.reach(&id).forward.lock().await = Some(forward);
         if let Err(error) = state.cloud_hosts.record(host.clone()) {

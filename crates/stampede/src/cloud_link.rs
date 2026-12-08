@@ -298,8 +298,8 @@ async fn follow(state: &AppState, id: &str, reach: &Reach, wait: &mut Duration, 
                             item.host = Some(id.to_owned());
                             state.attention.call(item, skip);
                         }
-                        Ok(CloudLink::Setup { state: setup, terminal_id, .. }) => {
-                            if let Err(error) = state.cloud_hosts.set_setup(id, setup, terminal_id) {
+                        Ok(CloudLink::Setup { state: setup, terminal_id, started_at, .. }) => {
+                            if let Err(error) = state.cloud_hosts.set_setup(id, setup, terminal_id, started_at) {
                                 eprintln!("cannot record the Cloud Setup of {id}: {error}");
                             }
                         }

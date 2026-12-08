@@ -3257,7 +3257,7 @@ fn running(items: &[Item]) -> Vec<Running> {
     }).collect()
 }
 
-fn short_line(text: &str) -> String {
+pub(crate) fn short_line(text: &str) -> String {
     let line = text.split(['\r', '\n', '\u{2028}', '\u{2029}']).find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
     if line.chars().count() <= 120 { return line.to_owned(); }
     line.chars().take(119).chain(['…']).collect()

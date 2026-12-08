@@ -17,7 +17,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    attention::{Attention, Feed, Source, Tab},
+    attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Chats, Duty, Lifecycle},
     cloud_hosts::CloudHosts,
     config::{Config, Rig},
@@ -640,24 +640,43 @@ impl Runs {
     }
 
     async fn call(&self, slug: &str, called: &mut BTreeMap<String, Attention>) {
-        let call = self.epics.get(slug).ok().filter(|epic| !epic.archived).and_then(|epic| epic.call);
-        let status = call.map(|call| match call {
-            Call::Finished => chats::Status::Done,
-            Call::Paused => chats::Status::Waiting,
-        });
-        if status == called.get(slug).map(|item| item.status) {
-            return;
-        }
-        match status {
-            None => {
-                called.remove(slug);
+        let epic = self.epics.get(slug).ok().filter(|epic| !epic.archived);
+        let call = epic.as_ref().and_then(|epic| epic.call.as_ref());
+        let item = match call {
+            None => None,
+            Some(call) => {
+                let (status, since, why, failed) = match call {
+                    Call::Finished { at } => (chats::Status::Done, *at, "Run finished · ready to land".to_owned(), false),
+                    Call::Paused { at } => {
+                        let reason = match epic.as_ref().and_then(|epic| epic.run.as_ref()).and_then(|run| run.paused.as_ref()) {
+                            Some(Pause::User) => "by hand".to_owned(),
+                            Some(Pause::Storage { message }) => message.clone(),
+                            Some(Pause::Usage { resets_at, .. }) => match resets_at {
+                                Some(reset) => {
+                                    let mins = reset / 60_000;
+                                    let days = (mins / 1440).saturating_sub(at / 86_400_000);
+                                    let day = if days > 0 { format!(" (+{days}d)") } else { String::new() };
+                                    format!("usage ran out · resets {:02}:{:02} UTC{day}", mins / 60 % 24, mins % 60)
+                                }
+                                None => "usage ran out".to_owned(),
+                            },
+                            None => String::new(),
+                        };
+                        (chats::Status::Waiting, *at, format!("Run paused · {reason}"), false)
+                    }
+                    Call::LandingRefused { at, reason } => (chats::Status::Waiting, *at, reason.clone(), true),
+                };
+                let Ok(mut item) = self.item(slug, status).await else { return };
+                item.since = Some(since);
+                item.why = Some(Why { text: chats::short_line(&why), code: None });
+                item.failed = failed;
+                Some(item)
             }
-            Some(status) => match self.item(slug, status).await {
-                Ok(item) => {
-                    called.insert(slug.to_owned(), item);
-                }
-                Err(_) => return,
-            },
+        };
+        if item.as_ref() == called.get(slug) { return }
+        match item {
+            None => { called.remove(slug); }
+            Some(item) => { called.insert(slug.to_owned(), item); }
         }
         self.attention.publish(Source::Epics, called.values().cloned().collect());
     }

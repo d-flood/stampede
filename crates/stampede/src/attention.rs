@@ -40,6 +40,10 @@ pub enum Tab {
     Epic {
         epic: String,
     },
+    Terminal {
+        #[serde(rename = "terminalId")]
+        terminal_id: String,
+    },
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -47,6 +51,7 @@ pub enum Source {
     Chats,
     Epics,
     Cloud(String),
+    CloudSetup(String),
 }
 
 pub struct Feed {

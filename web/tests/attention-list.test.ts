@@ -16,6 +16,7 @@ test('the Attention list puts the feed above every other Chat, groups by root Pr
 		{ projectId: 'a1', chatId: 'oldest', label: 'Fake Claude', status: 'waiting', since: 10 },
 		{ projectId: 'a1', chatId: 'legacy2', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'b', epic: 'search', label: 'Epic search', status: 'done' },
+		{ projectId: 'a2', terminalId: 'setup', label: 'Cloud Setup', status: 'waiting', failed: true, since: 30 },
 		{ projectId: 'a2', chatId: 'unknown', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'a', chatId: 'c10', label: 'Fake Claude', status: 'waiting' }
 	];
@@ -38,8 +39,9 @@ test('the Attention list puts the feed above every other Chat, groups by root Pr
 	expect(nextAttention({ ...sources, shown: 'epic:b:search' })?.tab).toBe('oldest');
 	expect(tabs(zones.attention)).toEqual([
 		['b', ['epic:b:search'], []],
-		['a', ['c10', 'oldest', 'newer', 'legacy', 'legacy2', 'c8', 'unknown'], []]
+		['a', ['c10', 'oldest', 'newer', 'legacy', 'legacy2', 'c8', 'setup', 'unknown'], []]
 	]);
+	expect(zones.attention[1].rows.find(({ tab }) => tab === 'setup')?.tile).toEqual({ id: 'a2', mark: '2' });
 	expect(tabs(zones.others)).toEqual([
 		['b', ['c6'], ['c7']],
 		['a', ['c1', 'c5', 'c2', 'c4'], ['c3']]

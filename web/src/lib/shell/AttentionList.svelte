@@ -217,7 +217,8 @@
 	{@const chat = row.chat}
 	{@const mark = markOf(row)}
 	{@const peekable = variant !== 'dropdown' && !!chat}
-	{@const title = chat ? (chat.title ?? chat.rig) : row.item!.label}
+	{@const isEpic = row.item && 'epic' in row.item}
+	{@const title = chat ? (chat.title ?? chat.rig) : row.item && 'terminalId' in row.item ? (labels.get(row.projectId) ?? row.item.label) : row.item!.label}
 	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
 	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
 	{#snippet worktree()}
@@ -236,7 +237,7 @@
 			plain
 			value={row.tab}
 			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
-			lead={row.tile ? worktree : row.item && 'epic' in row.item ? epic : undefined}
+			lead={isEpic ? epic : row.tile ? worktree : undefined}
 			{title}
 			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
 			code={row.item?.why?.code}
