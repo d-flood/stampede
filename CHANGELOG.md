@@ -1,3 +1,10 @@
+## 0.6.0
+
+- **New Chat from here…** now offers Fork and Handoff: Fork continues the conversation with its full context from its latest finished turn, even mid-turn, on any Rig of the same Agent.
+- Handoff now works mid-turn and from Dormant Chats without adding to the source Chat’s history. Cancelling a Handoff leaves the source turn running.
+- History draws the current branch beside main: each commit's dot shows whether it is on main, pushed, or only on this computer, and main's newer commits appear in their own lane.
+- Ask a Side question in any Chat with `/btw` or **Ask as side question**, even mid-turn: the answer appears in a card above the Composer without interrupting the turn or joining the conversation. Follow-ups see earlier answers, and each answer can be copied, inserted into the Composer or forked into a new Chat.
+
 ## 0.5.0
 
 - When moving a Chat to a new worktree, choose whether to move its uncommitted changes or leave them in the original Project.
