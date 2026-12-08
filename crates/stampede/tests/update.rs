@@ -543,8 +543,8 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
     let interrupted = json!({ "version": "0.3.1", "state": "downloading" });
     fs::write(host.root.path().join("data/update.json"), interrupted.to_string()).unwrap();
     let mut socket = device(host.port).await;
-    let offer = update(&mut socket).await;
-    assert_eq!([&offer["version"], &offer["state"]], ["0.3.1", "refused"]);
+    let offer = reaches(&mut socket, "refused").await;
+    assert_eq!(offer["version"], "0.3.1");
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
     sleep(Duration::from_secs(2)).await;

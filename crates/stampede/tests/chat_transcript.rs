@@ -285,7 +285,11 @@ async fn resumed_shells_are_checked_against_live_processes() {
     assert_eq!(commands[0]["status"], "failed", "a lost shell must leave the running list");
     assert_eq!(commands[0]["output"], "3 notes.txt\n");
     assert_eq!(commands[1]["status"], "running", "a live shell must survive reconnection");
-    fs::remove_file(directory.path().join("shell-live")).unwrap();
+    let gate = directory.path().join("shell-live");
+    timeout(Duration::from_secs(5), async {
+        while !gate.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap();
+    fs::remove_file(gate).unwrap();
     view.follow(&mut socket, &chat_id, |view| !view.items.iter().any(|item| item["kind"] == "command" && item["status"] == "running")).await;
     assert_eq!(view.items.iter().filter(|item| item["kind"] == "command").count(), 2);
     let requests: Vec<Value> = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap()
