@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import type { Chat, Project, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { Page, WebSocketRoute } from '@playwright/test';
@@ -108,17 +107,15 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 
 	const toggle = rail.getByRole('button', { name: 'Expand project rail' });
 	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+	const before = await square.boundingBox();
 	await toggle.click();
-	await expect(row).toContainText(alpha().replace(homedir(), '~'));
-	await expect(worktrees.locator('.name')).toHaveText(['one', 'two']);
-	await expect.poll(async () => {
-		const [top, list] = [await square.boundingBox(), await worktrees.boundingBox()];
-		return !!top && !!list && list.y >= top.y + top.height - 1 && list.x > top.x;
-	}).toBe(true);
+	const list = page.getByRole('region', { name: 'Attention list' });
+	await expect(list).toBeVisible();
+	expect(await square.boundingBox()).toEqual(before);
 
 	await page.reload();
 	await expect(rail.getByRole('button', { name: 'Collapse project rail' })).toHaveAttribute('aria-expanded', 'true');
-	await expect(row).toContainText(alpha().replace(homedir(), '~'));
+	await expect(list).toBeVisible();
 });
 
 test('a working Chat in a worktree spins on its Project square and tile', { tag: '@desktop' }, async ({ page }) => {

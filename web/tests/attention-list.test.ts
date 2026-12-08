@@ -1,0 +1,39 @@
+import type { Attention, Chat, Project, Status } from '#lib/device.svelte.ts';
+import type { Tile } from '#lib/projects.ts';
+import { arrange, type Group } from '#lib/shell/attention-list.ts';
+import { expect, test } from 'vitest';
+
+const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, projectId, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
+const tabs = (groups: Group[]) => groups.map(({ projectId, rows, folded }) => [projectId, rows.map(({ tab }) => tab), folded.map(({ tab }) => tab)]);
+
+test('the Attention list puts the feed above every other Chat, groups by root Project in rail order, and keeps worktrees together', () => {
+	const projects: Project[] = [{ id: 'b', path: '/b' }, { id: 'a', path: '/a' }];
+	const tiles = new Map<string, Tile[]>([['a', [{ id: 'a1', mark: '1' }, { id: 'a2', mark: '2' }]]]);
+	const items: Attention[] = [
+		{ projectId: 'a1', chatId: 'c8', label: 'Fake Claude', status: 'done' },
+		{ projectId: 'b', epic: 'search', label: 'Epic search', status: 'done' },
+		{ projectId: 'a2', chatId: 'unknown', label: 'Fake Claude', status: 'waiting' },
+		{ projectId: 'a', chatId: 'c10', label: 'Fake Claude', status: 'waiting' }
+	];
+	const chats = [
+		chat('c1', 'a', 'working'),
+		chat('c2', 'a2', 'working'),
+		chat('c3', 'a1', 'done'),
+		chat('c4', 'a2', 'done', { background: true }),
+		chat('c5', 'a1', 'working'),
+		chat('c6', 'b', 'done'),
+		chat('c7', 'b', 'done', { dormant: true }),
+		chat('c8', 'a1', 'done'),
+		chat('c10', 'a', 'waiting')
+	];
+	const status = (chat: Chat) => (chat.background ? 'background' : chat.status);
+	const zones = arrange({ items, chats, projects, tiles, status, shown: 'c6' });
+	expect(tabs(zones.attention)).toEqual([
+		['b', ['epic:b:search'], []],
+		['a', ['c10', 'c8', 'unknown'], []]
+	]);
+	expect(tabs(zones.others)).toEqual([
+		['b', ['c6'], ['c7']],
+		['a', ['c1', 'c5', 'c2', 'c4'], ['c3']]
+	]);
+});

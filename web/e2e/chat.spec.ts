@@ -534,6 +534,17 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	await expect(mark).toHaveCount(0);
 	await page.keyboard.press('Escape');
 
+	if (project.name !== 'pixel') {
+		const { chatId: unseen } = await page.evaluate(finishElsewhere, name);
+		await page.getByRole('button', { name: 'Expand project rail' }).click();
+		const row = page.getByRole('region', { name: 'Attention list' }).getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: `in ${name}` });
+		await row.click();
+		await expectShown(page, unseen);
+		// Leaves the list, which holds its order under the pointer.
+		await page.mouse.move(0, 0);
+		await expect(row).toHaveCount(0);
+	}
+
 	// An unknown Tab falls back to the last one, so another Chat keeps this one from being chosen by default.
 	await newTab(page, 'Fake Claude');
 	if (project.name !== 'pixel') await expect(page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab', { name: /^Fake Claude/ }).last()).toHaveAttribute('aria-selected', 'true');

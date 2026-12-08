@@ -7,17 +7,27 @@
 	import Menu from '#lib/ui/Menu.svelte';
 	import TabMarks, { type Status } from '#lib/ui/TabMarks.svelte';
 	import { Command, mergeProps } from 'bits-ui';
+	import type { Snippet } from 'svelte';
 
 	type Props = {
 		value: string;
-		agent: Agent;
+		agent?: Agent;
+		/** Replaces the Agent's logo in the leading slot. */
+		lead?: Snippet;
 		title: string;
+		/** A second line under the title. */
+		detail?: string | null;
 		/** Milliseconds since the epoch. */
-		time: number;
+		time?: number;
 		/** Names the Chat's Project in lists that span Projects. */
 		project?: string;
 		status?: Status;
 		fresh?: boolean;
+		/** Marks a finished Chat that needs attention until viewed. */
+		unseen?: boolean;
+		current?: boolean;
+		/** The accessible name, for a row whose title alone is ambiguous. */
+		label?: string;
 		size?: 'md';
 		/** The matching message that found this Session, and how many of its messages matched. */
 		excerpt?: NonNullable<FoundSession['excerpt']> & { matches: number };
@@ -30,34 +40,46 @@
 		ondismiss?(): void;
 	};
 
-	let { value, agent, title, time, project, status, fresh = false, size, excerpt, ended = false, disabled = false, plain = false, onselect, ondismiss }: Props = $props();
+	let { value, agent, lead, title, detail, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, ondismiss }: Props = $props();
 
-	const Icon = $derived(logos[agent]);
+	const Icon = $derived(agent && logos[agent]);
 </script>
 
 {#snippet line()}
 	<span class="title" {title}>{title}</span>
-	{#if status}<span class="status"><TabMarks {status} {fresh} /></span>{/if}
-	<span class="meta" class:aligned={!!status} class:scoped={!!project}>
-		{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
-		<span aria-hidden="true">{ago(time)}</span>
-		{#if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
-	</span>
+	{#if status || unseen}<span class="status"><TabMarks {status} {fresh} {unseen} /></span>{/if}
+	{#if time !== undefined}
+		<span class="meta" class:aligned={!!status} class:scoped={!!project}>
+			{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
+			<span aria-hidden="true">{ago(time)}</span>
+			{#if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
+		</span>
+	{/if}
+{/snippet}
+
+{#snippet leading()}
+	<span class="icon">{#if lead}{@render lead()}{:else if Icon}<Icon />{/if}</span>
 {/snippet}
 
 {#snippet row(props: Record<string, unknown>)}
 	<ListItem {...props} {size}>
 		{#if excerpt}
 			<span class="found">
-				<span class="icon"><Icon /></span>
+				{@render leading()}
 				<span class="line">{@render line()}</span>
 				<span class="excerpt">
-					<span class="quote"><span class="who">{excerpt.who === 'user' ? 'You' : agentNames[agent]}</span> <Highlight text={excerpt.text} ranges={excerpt.ranges} /></span>
+					<span class="quote"><span class="who">{excerpt.who === 'user' ? 'You' : agentNames[agent!]}</span> <Highlight text={excerpt.text} ranges={excerpt.ranges} /></span>
 					{#if excerpt.matches > 1}<span class="more" title="{excerpt.matches - 1} more matching messages">+{excerpt.matches - 1}</span>{/if}
 				</span>
 			</span>
+		{:else if detail}
+			{@render leading()}
+			<span class="lines">
+				<span class="line">{@render line()}</span>
+				<span class="detail">{detail}</span>
+			</span>
 		{:else}
-			<span class="icon"><Icon /></span>
+			{@render leading()}
 			{@render line()}
 		{/if}
 	</ListItem>
@@ -65,7 +87,7 @@
 
 {#snippet item(context: Record<string, unknown>)}
 	{#if plain}
-		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled }))}
+		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label }))}
 	{:else}
 		<Command.Item {value} {disabled} onSelect={onselect}>
 			{#snippet child({ props })}
@@ -110,6 +132,23 @@
 		display: flex;
 		align-items: center;
 		min-width: 0;
+	}
+
+	.lines {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+		padding-block: var(--space-1);
+	}
+
+	.detail {
+		overflow: hidden;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		font-weight: normal;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.excerpt {
