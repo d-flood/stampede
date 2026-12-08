@@ -7,18 +7,22 @@
 <script lang="ts">
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
-	import type { Attention, Chat, Epic, Project } from '#lib/device.svelte.ts';
+	import type { Attention, Chat, Device, Epic, Item, Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import { arrange, steady, type Group, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
+	import Peek from '#lib/shell/Peek.svelte';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
+	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
+	import Popover from '#lib/ui/Popover.svelte';
+	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
 	import CheckBold from '~icons/ph/check-bold';
 
@@ -31,6 +35,9 @@
 		tiles: Map<string, Tile[]>;
 		epics: Record<string, Epic[]>;
 		status(chat: Chat): Status;
+		/** Each Chat's transcript, as far as the Device has it. */
+		transcripts: Record<string, Item[]>;
+		device(projectId: string): Device;
 		/** The Tab shown in the Focused Project's current pane. */
 		shown?: string;
 		/** `sheet` fills the phone's Projects sheet; `dropdown` shows only Needs attention. */
@@ -38,9 +45,11 @@
 		visible?: boolean;
 		onattend(projectId: string, tabId: string): void;
 		onfocus(projectId: string): void;
+		/** Reports the Chat a Peek shows, or none once it closes. */
+		onpeek?(chat?: Chat): void;
 	};
 
-	let { items, chats, projects, labels, tiles, epics, status, shown, variant = 'rail', visible = true, onattend, onfocus }: Props = $props();
+	let { items, chats, projects, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onfocus, onpeek }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -54,10 +63,26 @@
 	let pointer = false;
 	let keyboard = false;
 	let before = new Map<string, DOMRect>();
+	let peeking = $state<string>();
+	/** The Tab the Peek's card shows, kept until the card unmounts so its handlers and teardown still see it. */
+	let showing = $state<string>();
+	let anchor = $state<HTMLElement>();
+	let card = $state<Peek>();
 
 	const live = $derived(arrange({ items, chats, projects, tiles, status, shown }));
 	const zones = $derived(held ? steady(held, live) : live);
 	const attended = $derived(new Set(zones.attention.map(({ projectId }) => projectId)));
+	const rows = $derived([...zones.attention, ...zones.others].flatMap((group) => [...group.rows, ...group.folded]));
+	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
+	const peekedChat = $derived(chats.find(({ id }) => id === showing));
+	const open = $derived(peeking !== undefined && peekedChat?.id === peeking);
+
+	$effect(() => {
+		const chat = open ? peekedChat : undefined;
+		if (!chat) return;
+		onpeek?.(chat);
+		return () => onpeek?.();
+	});
 
 	$effect.pre(() => {
 		void zones;
@@ -84,21 +109,102 @@
 	}
 
 	function release() {
-		if (!pointer && !keyboard) held = undefined;
+		if (!pointer && !keyboard && !peeking) held = undefined;
+	}
+
+	function peek(row: Row) {
+		if (peeking === row.tab) return unpeek();
+		hold();
+		anchor = region?.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.tab)}"]`) ?? undefined;
+		showing = peeking = row.tab;
+	}
+
+	function unpeek() {
+		peeking = undefined;
+	}
+
+	/** Returns focus to the peeked row before letting the list re-sort, so a keyboard user's row stays put. */
+	function restore(event: Event) {
+		event.preventDefault();
+		showing = undefined;
+		anchor?.querySelector('button')?.focus();
+		release();
+	}
+
+	function attend(row: Row) {
+		unpeek();
+		onattend(row.projectId, row.tab);
+	}
+
+	/** Opens a Peek when a touch rests on a row, and swallows the click its release would send. */
+	function press(open: () => void) {
+		return (node: HTMLElement) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let start: { x: number; y: number } | undefined;
+			let pressed = false;
+			const cancel = () => {
+				clearTimeout(timer);
+				start = undefined;
+			};
+			const offs = [
+				on(node, 'pointerdown', (event) => {
+					pressed = false;
+					if (event.pointerType === 'mouse') return;
+					start = { x: event.clientX, y: event.clientY };
+					timer = setTimeout(() => {
+						pressed = true;
+						open();
+					}, 500);
+				}),
+				on(node, 'pointermove', (event) => {
+					if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel();
+				}),
+				on(node, 'pointerup', cancel),
+				on(node, 'pointercancel', cancel),
+				on(node, 'contextmenu', (event) => event.preventDefault()),
+				on(node, 'click', (event) => {
+					if (!pressed) return;
+					pressed = false;
+					event.preventDefault();
+					event.stopPropagation();
+				}, { capture: true })
+			];
+			return () => {
+				cancel();
+				for (const off of offs) off();
+			};
+		};
 	}
 
 	function keydown(event: KeyboardEvent) {
+		const target = event.target as HTMLElement;
+		if (event.key === ' ' && variant !== 'dropdown' && target.matches('[data-row] button:not([tabindex="-1"])')) {
+			const row = rows.find(({ tab }) => tab === target.closest<HTMLElement>('[data-row]')!.dataset.row);
+			if (!row?.chat) return;
+			event.preventDefault();
+			peek(row);
+			return;
+		}
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		const active = document.activeElement;
 		if (!active || !region) return;
-		const rows = [...region.querySelectorAll<HTMLElement>('li > button')];
+		const buttons = [...region.querySelectorAll<HTMLElement>('li button:not([tabindex="-1"])')];
 		const next =
 			event.key === 'ArrowDown'
-				? rows.find((row) => active.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)
-				: rows.findLast((row) => active.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING);
+				? buttons.find((button) => active.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
+				: buttons.findLast((button) => active.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_PRECEDING);
 		if (!next) return;
 		event.preventDefault();
 		next.focus();
+	}
+
+	function markOf(row: Row) {
+		return row.item?.status ?? (row.chat && !row.chat.dormant ? status(row.chat) : undefined);
+	}
+
+	function ageOf(row: Row) {
+		const since = row.item ? row.item.since : row.chat?.statusSince;
+		return since === undefined ? undefined : age(since, now);
 	}
 
 	function toggle(projectId: string) {
@@ -109,8 +215,8 @@
 
 {#snippet entry(row: Row, rows: Row[], index: number)}
 	{@const chat = row.chat}
-	{@const mark = row.item?.status ?? (chat && !chat.dormant ? status(chat) : undefined)}
-	{@const since = row.item ? row.item.since : chat?.statusSince}
+	{@const mark = markOf(row)}
+	{@const peekable = variant !== 'dropdown' && !!chat}
 	{@const title = chat ? (chat.title ?? chat.rig) : row.item!.label}
 	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
 	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
@@ -125,7 +231,7 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
-	<li data-row={row.tab}>
+	<li data-row={row.tab} {@attach variant === 'sheet' && peekable && press(() => peek(row))}>
 		<ChatItem
 			plain
 			value={row.tab}
@@ -135,13 +241,14 @@
 			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
 			code={row.item?.why?.code}
 			failed={row.item?.failed}
-			age={since === undefined ? undefined : age(since, now)}
+			age={ageOf(row)}
 			status={mark}
 			fresh={!!chat && !chat.title}
 			unseen={row.item?.status === 'done'}
 			current={row.tab === shown}
 			label="{title} in {labels.get(row.projectId) ?? row.projectId}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
-			onselect={() => onattend(row.projectId, row.tab)}
+			onselect={() => attend(row)}
+			onpeek={variant === 'rail' && peekable ? () => peek(row) : undefined}
 		/>
 	</li>
 {/snippet}
@@ -220,6 +327,47 @@
 	{/if}
 </section>
 
+{#snippet peekCard()}
+	{#if peeked && peekedChat}
+		{@const row = peeked}
+		{#snippet worktree()}<span class="mark squircle">{row.tile!.mark}</span>{/snippet}
+		<Peek
+			bind:this={card}
+			device={device(peekedChat.projectId)}
+			chat={peekedChat}
+			items={transcripts[peekedChat.id] ?? []}
+			status={markOf(row)}
+			project={labels.get(row.projectId) ?? row.projectId}
+			age={ageOf(row)}
+			lead={row.tile ? worktree : undefined}
+			onopen={() => attend(row)}
+			onclose={unpeek}
+		/>
+	{/if}
+{/snippet}
+
+{#if variant === 'sheet'}
+	<Dialog bind:open={() => open, (open) => open || unpeek()} sheet bare title="Peek" oncloseautofocus={restore}>{@render peekCard()}</Dialog>
+{:else if variant === 'rail'}
+	<Popover
+		bind:open={() => open, (open) => open || unpeek()}
+		label="Peek"
+		{anchor}
+		side="right"
+		align="start"
+		offset={12}
+		width="var(--peek)"
+		flush
+		onopenautofocus={(event) => {
+			event.preventDefault();
+			card?.focus();
+		}}
+		oncloseautofocus={restore}
+	>
+		{@render peekCard()}
+	</Popover>
+{/if}
+
 <style>
 	.list {
 		display: flex;
@@ -242,6 +390,12 @@
 	.dropdown {
 		width: auto;
 		padding: var(--space-1);
+	}
+
+	/* A long press peeks, so it mustn't select text or raise the system's callout. */
+	.sheet li {
+		-webkit-touch-callout: none;
+		user-select: none;
 	}
 
 	.zone,

@@ -3,11 +3,13 @@
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { FoundSession } from '#lib/device.svelte.ts';
 	import Highlight from '#lib/ui/Highlight.svelte';
+	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import TabMarks, { type Status } from '#lib/ui/TabMarks.svelte';
 	import { Command, mergeProps } from 'bits-ui';
 	import type { Snippet } from 'svelte';
+	import Eye from '~icons/ph/eye';
 
 	type Props = {
 		value: string;
@@ -39,11 +41,13 @@
 		/** Renders a button for lists outside a Command menu. */
 		plain?: boolean;
 		onselect?(): void;
+		/** Reveals a Peek control on hover and focus, for plain rows. */
+		onpeek?(): void;
 		/** Offers Dismiss in an Ended row's context menu. */
 		ondismiss?(): void;
 	};
 
-	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, ondismiss }: Props = $props();
+	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
 
 	const Icon = $derived(agent && logos[agent]);
 </script>
@@ -107,6 +111,11 @@
 			{@render item(props)}
 		{/snippet}
 	</Menu>
+{:else if onpeek}
+	<span class="peekable">
+		{@render item({})}
+		<span class="peek"><IconButton label="Peek" title="Peek · Space" tabindex={-1} onclick={onpeek}><Eye /></IconButton></span>
+	</span>
 {:else}
 	{@render item({})}
 {/if}
@@ -234,6 +243,40 @@
 	/* Gives a found row's meta more room, since its excerpt already says why it matched. */
 	.found .meta {
 		max-width: 60%;
+	}
+
+	.peekable {
+		position: relative;
+		display: flex;
+	}
+
+	/* Covers the age, or the mark when there is none, so the row keeps its layout. */
+	.peek {
+		position: absolute;
+		top: 0;
+		right: var(--space-1);
+		bottom: 0;
+		display: flex;
+		align-items: center;
+		visibility: hidden;
+	}
+
+	.peekable:has(:focus-visible) .peek {
+		visibility: visible;
+	}
+
+	.peekable:has(:focus-visible) :is(.age, .status:last-child) {
+		visibility: hidden;
+	}
+
+	@media (hover: hover) {
+		.peekable:hover .peek {
+			visibility: visible;
+		}
+
+		.peekable:hover :is(.age, .status:last-child) {
+			visibility: hidden;
+		}
 	}
 
 	.meta.aligned {

@@ -62,6 +62,20 @@ export async function touchSwipe(page: Page, x: number, y: number, distance: num
 	}
 }
 
+/** Rests a finger on an element until `held` settles, then lifts it. */
+export async function longPress(target: Locator, held: () => Promise<void>) {
+	const page = target.page();
+	const box = (await target.boundingBox())!;
+	const session = await page.context().newCDPSession(page);
+	try {
+		await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+		await held();
+		await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+	} finally {
+		await session.detach();
+	}
+}
+
 /** Opens the phone New Tab sheet from the Tab strip. */
 export async function openNewTab(page: Page) {
 	await closeSheet(page);

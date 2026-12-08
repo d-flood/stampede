@@ -25,9 +25,13 @@
 		actions?: Snippet<[text: string, clear: () => void]>;
 		border?: Snippet<[text: string]>;
 		footer?: Snippet;
+		/** Offers Clips as the user types `;`. */
+		clips?: boolean;
+		/** Keeps a boxed Composer to one line, with its actions beside the text. */
+		line?: boolean;
 	};
 
-	let { id, disabled = false, focused = false, placeholder, draft, code = false, history = [], mark, onsend, actions, border, footer, menu, onkeydown, onpaste }: Props = $props();
+	let { id, disabled = false, focused = false, placeholder, draft, code = false, history = [], mark, onsend, actions, border, footer, clips = true, line = false, menu, onkeydown, onpaste }: Props = $props();
 
 	const key = $derived(`composer:${id}`);
 	let text = $derived(localStorage.getItem(key) ?? draft ?? '');
@@ -138,9 +142,9 @@
 	{/if}
 {/snippet}
 
-<div class="composer" class:boxed={actions} class:phone>
+<div class="composer" class:boxed={actions} class:line class:phone>
 	{@render menu?.(text, replace, caret)}
-	<ClipMenu bind:this={clipMenu} {text} {caret} {replace} />
+	{#if clips}<ClipMenu bind:this={clipMenu} {text} {caret} {replace} />{/if}
 	{#if actions}
 		<div class="card">
 			<div class="field">{@render editor()}</div>
@@ -272,6 +276,29 @@
 
 	.boxed.phone {
 		gap: var(--space-2);
+	}
+
+	.line .card {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.line .field {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.boxed.line textarea {
+		min-height: 0;
+	}
+
+	.line .card textarea, .line .card .mirror {
+		border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+	}
+
+	.boxed.line .actions {
+		padding: 0 var(--space-2) 0 0;
+		container-type: normal;
 	}
 
 	.card {

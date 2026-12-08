@@ -121,6 +121,8 @@
 	let searchable = $state<Record<string, boolean>>({});
 	let openError = $state<string>();
 	let attentionList = $state<Attention[]>([]);
+	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
+	let peeked = $state<Chat>();
 	let usage = $state<Reading[]>([]);
 	let codexResets = $state<ResetCredits | null>(null);
 	let trunks = $state.raw<Record<string, Trunk>>({});
@@ -653,7 +655,8 @@
 
 	function view(on?: string) {
 		const here = on === host;
-		devices.at(on).send({ type: 'device.view', chatIds: here ? shownChats : [], epics: here ? shownEpics : [] });
+		const peek = peeked && visible && hostOf(peeked.projectId) === on ? [peeked.id] : [];
+		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...peek])], epics: here ? shownEpics : [] });
 	}
 
 	function chatStatus(chat: Chat) {
@@ -1193,11 +1196,14 @@
 		tiles={nested}
 		{epics}
 		status={chatStatus}
+		transcripts={chatItems}
+		device={(projectId) => devices.of(projectId)}
 		shown={activeTab}
 		visible={visible && (!phone || panel === 'projects')}
 		variant={close ? 'dropdown' : phone ? 'sheet' : 'rail'}
 		onattend={(projectId, tabId) => (close?.(), attend(projectId, tabId))}
 		onfocus={(projectId) => (close?.(), focus(projectId))}
+		onpeek={(chat) => (peeked = chat)}
 	/>
 {/snippet}
 
