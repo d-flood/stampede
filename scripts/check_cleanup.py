@@ -171,25 +171,35 @@ function Stop-TestProcesses {
             }
         }
     } while ($count -ne $owned.Count)
+    $live = 0
     foreach ($pidToStop in $owned.Keys) {
         $process = Get-Process -Id $pidToStop -ErrorAction SilentlyContinue
         if (!$process) { continue }
         try {
+            if ($process.HasExited) { continue }
+            $live++
             if ([Math]::Abs(($process.StartTime - $owned[$pidToStop]).TotalSeconds) -lt 1) {
                 $process.Kill()
-                [void]$process.WaitForExit(2000)
+                if (!$process.WaitForExit(2000)) {
+                    [Console]::Error.WriteLine("Process $pidToStop ($($process.ProcessName)) has not exited")
+                }
+            } else {
+                [Console]::Error.WriteLine("Process $pidToStop ($($process.ProcessName)) start time differs from CIM: $($process.StartTime) vs $($owned[$pidToStop])")
             }
         } catch {
             if (!$process.HasExited) { throw }
+        } finally {
+            $process.Dispose()
         }
     }
-    return $owned.Count
+    return $live
 }
 # Catch Agents launched between the first snapshot and stopping the server.
-for ($i = 0; $i -lt 5; $i++) {
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+do {
     if ((Stop-TestProcesses) -eq 0) { exit 0 }
-    Start-Sleep -Milliseconds 100
-}
+    Start-Sleep -Milliseconds 200
+} while ([DateTime]::UtcNow -lt $deadline)
 throw "Test processes are still running under $root"
 """
     encoded = b64encode(script.encode("utf-16le")).decode("ascii")
