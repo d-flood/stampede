@@ -1275,6 +1275,13 @@ async fn changing_the_rig_does_not_bypass_the_old_agents_usage_reset() {
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
+    lp.chat_status(1, "done").await;
+    let chat = lp.chat_of(1);
+    let attention = feed(lp.server.port).await;
+    let item = attention.as_array().unwrap().iter().find(|item| item["chatId"] == chat).unwrap();
+    let minutes = resets_at / 60_000;
+    let expected = format!("Usage limit reached · resets {:02}:{:02} UTC", minutes / 60 % 24, minutes % 60);
+    assert!(item["why"]["text"].as_str().unwrap().starts_with(&expected));
     lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
     sleep(SETTLE).await;
     fixture.release("reset");
@@ -1297,7 +1304,7 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
     lp.chat_status(1, "done").await;
     let chat = lp.chat_of(1);
     let attention = feed(lp.server.port).await;
-    assert!(attention.as_array().unwrap().iter().any(|item| item["chatId"] == chat && item["status"] == "done"));
+    assert!(attention.as_array().unwrap().iter().any(|item| item["chatId"] == chat && item["status"] == "done" && item["why"]["text"] == "Usage limit reached" && item.get("failed").is_none()));
     fixture.release("reset");
     fixture.gated("after-reset").await;
     sleep(SETTLE).await;

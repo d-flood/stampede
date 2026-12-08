@@ -1471,7 +1471,7 @@ for line in sys.stdin:
         let chat = |id: &str| Chat {
             id: id.to_owned(), project_id: "p".to_owned(), rig: "Neon".to_owned(), agent: Agent::Antigravity,
             cwd: root.path().to_owned(), created: 0, agent_session: None, session_store: String::new(), title: None, resume_at: None,
-            plan_resolved: None, status: Status::Done, closing: false, activity: None, background: false,
+            plan_resolved: None, status: Status::Done, status_since: 0, attention_why: None, attention_failed: false, closing: false, activity: None, background: false,
             running: Vec::new(), viewed_since_done: true, context: None, tokens: None, settings: Settings::default(),
             queued: Vec::new(), queue_revision: 0, queued_images: Vec::new(), create_epic: None, todos: Vec::new(),
             answered_questions: Vec::new(), handoff_from: None, forked_from: None, forking: false, dormant: false, rigs: Vec::new(), ended: None, gone: false, continued_from: None, continuation: None, landing: None, parent: None,

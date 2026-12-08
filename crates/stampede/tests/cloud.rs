@@ -402,10 +402,15 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     control(&mut cloud, json!({ "type": "chat.send", "chatId": chat_id, "text": "Greet the reader" })).await;
     let gate = gates.path().join("shell");
     timeout(Duration::from_secs(20), async { while !gate.exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap();
+    let since = loop {
+        let status = next_control(&mut cloud, "chat.status").await;
+        if status["chatId"] == chat_id && status["status"] == "done" { break status["since"].clone(); }
+    };
+    assert!(since.as_u64().is_some());
     drop(cloud);
     sleep(Duration::from_secs(1)).await;
     fs::remove_file(&gate).unwrap();
-    let item = json!({ "host": host, "projectId": project, "chatId": chat_id, "label": "Gated", "status": "done" });
+    let item = json!({ "host": host, "projectId": project, "chatId": chat_id, "label": "Gated", "status": "done", "since": since });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item.clone()));
     let listed = || async {
         let (mut socket, _) = connect_async(&home_ws).await.unwrap();

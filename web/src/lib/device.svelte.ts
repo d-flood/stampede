@@ -124,6 +124,7 @@ export type Chat = {
 	status: Status;
 	/** Nanoseconds since the epoch. */
 	created: number;
+	statusSince?: number;
 	closing?: true;
 	agentSession?: string;
 	sessionStore?: string;
@@ -224,7 +225,7 @@ export type Finding = {
 	judgment?: { accepted: boolean; reason: string; at: number };
 };
 
-export type Attention = { projectId: string; host?: string; label: string; status: Status } & ({ chatId: string } | { epic: string });
+export type Attention = { projectId: string; host?: string; label: string; status: 'waiting' | 'done'; since?: number; why?: { text: string; code?: string }; failed?: true } & ({ chatId: string } | { epic: string });
 
 export function tabOf(item: Attention): string {
 	return 'chatId' in item ? item.chatId : `epic:${item.projectId}:${item.epic}`;
@@ -262,7 +263,7 @@ export type ServerMessage =
 	| { type: 'chat.items'; chatId: string; items: Item[] }
 	| { type: 'chat.item'; chatId: string; index: number; item: Item }
 	| { type: 'chat.append'; chatId: string; index: number; text: string }
-	| { type: 'chat.status'; chatId: string; status: Status }
+	| { type: 'chat.status'; chatId: string; status: Status; since?: number }
 	| { type: 'chat.background'; chatId: string; background: boolean; running?: Running[] }
 	| { type: 'chat.activity'; chatId: string; activity: string | null }
 	| { type: 'chat.meters'; chatId: string; context: Context | null; tokens: Tokens | null }

@@ -282,8 +282,8 @@ impl Chats {
                         let changed = changes.recv().await;
                         if self.get(&child.id).is_none() || self.get(parent_id).is_none() { break true; }
                         match changed {
-                            Ok(super::Change::Status(id, Status::Done)) if id == source.id && source.status != Status::Done => break true,
-                            Ok(super::Change::Status(id, _) | super::Change::Activity(id, _) | super::Change::Settings(id, _)) if id == child.id => break false,
+                            Ok(super::Change::Status(id, Status::Done, _)) if id == source.id && source.status != Status::Done => break true,
+                            Ok(super::Change::Status(id, ..) | super::Change::Activity(id, _) | super::Change::Settings(id, _)) if id == child.id => break false,
                             Ok(super::Change::Item { chat_id, .. } | super::Change::Request { chat_id, .. }
                                 | super::Change::Resolved { chat_id, .. } | super::Change::Meters { chat_id, .. }) if chat_id == child.id => break false,
                             Err(broadcast::error::RecvError::Closed) => break true,

@@ -42,6 +42,7 @@
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionMenu from '#lib/shell/Attention.svelte';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
+	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import ChatList from '#lib/shell/ChatList.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
 	import ThemeBar from '#lib/shell/ThemeBar.svelte';
@@ -407,7 +408,10 @@
 			}
 			case 'chat.status':
 				for (const chat of Object.values(chats).flat()) {
-					if (chat.id === message.chatId) chat.status = message.status;
+					if (chat.id === message.chatId) {
+						chat.status = message.status;
+						chat.statusSince = message.since;
+					}
 				}
 				break;
 			case 'chat.background':
@@ -646,6 +650,11 @@
 		if (chat.dormant) return 'done';
 		if (chat.status !== 'done') return chat.status;
 		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (chat.background ? 'background' : 'done');
+	}
+
+	function next() {
+		const row = nextAttention({ items: attentionList, chats: allChats, projects: ownProjects, tiles: nested, status: chatStatus, shown: activeTab });
+		if (row) attend(row.projectId, row.tab);
 	}
 
 	function attend(projectId: string, tabId: string) {
@@ -1175,6 +1184,7 @@
 		{epics}
 		status={chatStatus}
 		shown={activeTab}
+		visible={visible && (!phone || panel === 'projects')}
 		variant={close ? 'dropdown' : phone ? 'sheet' : 'rail'}
 		onattend={(projectId, tabId) => (close?.(), attend(projectId, tabId))}
 		onfocus={(projectId) => (close?.(), focus(projectId))}
@@ -1780,6 +1790,7 @@
 	onclose={closeActiveTab}
 	onpalette={() => openPalette('all')}
 	onrig={launch}
+	onnext={next}
 	onsplit={() => activeTab && move(activeTab, side === 'left' ? 'right' : 'left')}
 />
 
@@ -1798,7 +1809,7 @@
 					{projects}
 					labels={projectLabels}
 					{focused}
-					actions={palette === 'tabs' ? tabActions : [{ label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
+					actions={palette === 'tabs' ? tabActions : [{ label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
 					{sessions}

@@ -405,8 +405,8 @@ async fn connect(
             },
             changed = chat_changes.recv() => match changed {
                 Ok(chats::Change::Chats(project_id)) => device.chats_changed(&project_id),
-                Ok(chats::Change::Status(chat_id, status)) => {
-                    send(&device.outgoing, json!({ "type": "chat.status", "chatId": chat_id, "status": status }));
+                Ok(chats::Change::Status(chat_id, status, since)) => {
+                    send(&device.outgoing, json!({ "type": "chat.status", "chatId": chat_id, "status": status, "since": since }));
                 }
                 Ok(chats::Change::Background(chat_id, running)) => {
                     send(&device.outgoing, json!({ "type": "chat.background", "chatId": chat_id, "background": !running.is_empty(), "running": running }));

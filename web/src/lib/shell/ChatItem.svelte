@@ -17,6 +17,9 @@
 		title: string;
 		/** A second line under the title. */
 		detail?: string | null;
+		code?: string;
+		age?: string;
+		failed?: boolean;
 		/** Milliseconds since the epoch. */
 		time?: number;
 		/** Names the Chat's Project in lists that span Projects. */
@@ -40,14 +43,15 @@
 		ondismiss?(): void;
 	};
 
-	let { value, agent, lead, title, detail, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, ondismiss }: Props = $props();
+	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, ondismiss }: Props = $props();
 
 	const Icon = $derived(agent && logos[agent]);
 </script>
 
 {#snippet line()}
 	<span class="title" {title}>{title}</span>
-	{#if status || unseen}<span class="status"><TabMarks {status} {fresh} {unseen} /></span>{/if}
+	{#if status || unseen || failed}<span class="status"><TabMarks {status} {fresh} {unseen} {failed} /></span>{/if}
+	{#if age !== undefined}<span class="age">{age}</span>{/if}
 	{#if time !== undefined}
 		<span class="meta" class:aligned={!!status} class:scoped={!!project}>
 			{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
@@ -72,11 +76,11 @@
 					{#if excerpt.matches > 1}<span class="more" title="{excerpt.matches - 1} more matching messages">+{excerpt.matches - 1}</span>{/if}
 				</span>
 			</span>
-		{:else if detail}
+		{:else if detail || code}
 			{@render leading()}
 			<span class="lines">
 				<span class="line">{@render line()}</span>
-				<span class="detail">{detail}</span>
+				<span class="detail" class:failed title={[detail, code].filter(Boolean).join(' ')}>{detail}{#if code}{' '}<code>{code}</code>{/if}</span>
 			</span>
 		{:else}
 			{@render leading()}
@@ -149,6 +153,22 @@
 		font-weight: normal;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.detail.failed {
+		color: var(--ansi-1);
+	}
+
+	.detail code {
+		font-family: var(--font-mono);
+	}
+
+	.age {
+		flex: none;
+		margin-inline-start: var(--space-1);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.excerpt {

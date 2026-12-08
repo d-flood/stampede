@@ -24,3 +24,11 @@ export function ago(time: number): string {
 	const [unit, size] = units.find(([, size]) => Math.abs(seconds) >= size) ?? units[units.length - 1];
 	return relative.format(Math.round(seconds / size), unit);
 }
+
+export function age(time: number, now: number): string {
+	const minutes = Math.max(0, Math.floor((now - time) / 60_000));
+	if (minutes === 0) return 'now';
+	if (minutes < 60) return `${minutes}m`;
+	if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+	return `${Math.floor(minutes / 1440)}d`;
+}

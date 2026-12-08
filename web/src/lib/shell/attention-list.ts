@@ -30,6 +30,16 @@ export type Sources = {
 	shown?: string;
 };
 
+function urgency(a: Attention, b: Attention): number {
+	return Number(a.status === 'done') - Number(b.status === 'done') ||
+		(a.since ?? Infinity) - (b.since ?? Infinity);
+}
+
+export function nextAttention(sources: Sources): Row | undefined {
+	const rows = arrange(sources).attention.flatMap((group) => group.rows).sort((a, b) => urgency(a.item!, b.item!));
+	return rows[(rows.findIndex((row) => row.tab === sources.shown) + 1) % rows.length];
+}
+
 export function arrange({ items, chats, projects, tiles, status, shown }: Sources): Zones {
 	const places = new Map<string, { root: string; slot: number; tile: Tile }>();
 	for (const [root, list] of tiles) list.forEach((tile, index) => places.set(tile.id, { root, slot: index + 1, tile }));
@@ -37,7 +47,7 @@ export function arrange({ items, chats, projects, tiles, status, shown }: Source
 	const rail = new Map(projects.map(({ id }, index) => [id, index]));
 	const byId = new Map(chats.map((chat) => [chat.id, chat]));
 
-	function group(rows: Row[], rank: (row: Row) => number): Group[] {
+	function group(rows: Row[], compare: (a: Row, b: Row) => number): Group[] {
 		const groups = new Map<string, Row[]>();
 		for (const row of rows) {
 			const { root } = place(row.projectId);
@@ -45,7 +55,7 @@ export function arrange({ items, chats, projects, tiles, status, shown }: Source
 		}
 		return [...groups]
 			.sort(([a], [b]) => (rail.get(a) ?? rail.size) - (rail.get(b) ?? rail.size))
-			.map(([projectId, rows]) => ({ projectId, rows: rows.sort((a, b) => place(a.projectId).slot - place(b.projectId).slot || rank(a) - rank(b)), folded: [] }));
+			.map(([projectId, rows]) => ({ projectId, rows: rows.sort((a, b) => place(a.projectId).slot - place(b.projectId).slot || compare(a, b)), folded: [] }));
 	}
 
 	const attention = group(
@@ -53,13 +63,13 @@ export function arrange({ items, chats, projects, tiles, status, shown }: Source
 			const chat = 'chatId' in item ? byId.get(item.chatId) : undefined;
 			return { tab: 'chatId' in item ? item.chatId : `epic:${item.projectId}:${item.epic}`, projectId: item.projectId, chat, item, tile: place(item.projectId).tile };
 		}),
-		(row) => (row.item?.status === 'waiting' ? 0 : 1)
+		(a, b) => urgency(a.item!, b.item!)
 	);
 	const listed = new Set(items.flatMap((item) => ('chatId' in item ? [item.chatId] : [])));
 	const order = { working: 0, background: 1, waiting: 2, done: 2 };
 	const others = group(
 		chats.filter(({ id }) => !listed.has(id)).map((chat) => ({ tab: chat.id, projectId: chat.projectId, chat, tile: place(chat.projectId).tile })),
-		(row) => order[status(row.chat!)]
+		(a, b) => order[status(a.chat!)] - order[status(b.chat!)]
 	).map((group) => {
 		const folds = (row: Row) => row.tab !== shown && (!!row.chat!.dormant || status(row.chat!) === 'done');
 		return { ...group, rows: group.rows.filter((row) => !folds(row)), folded: group.rows.filter(folds) };

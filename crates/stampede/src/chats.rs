@@ -32,7 +32,7 @@ use tokio::sync::{
 use uuid::Uuid;
 
 use crate::{
-    attention::{Attention, Feed, Source, Tab},
+    attention::{Attention, Feed, Source, Tab, Why},
     cloud::Service,
     config::{Agent, AgentSettings, Config, Rig},
     projects::Project,
@@ -896,6 +896,12 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_resolved: Option<String>,
     pub status: Status,
+    #[serde(default)]
+    pub status_since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attention_why: Option<Why>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    attention_failed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -1051,7 +1057,7 @@ pub enum Running {
 #[derive(Clone)]
 pub enum Change {
     Chats(String),
-    Status(String, Status),
+    Status(String, Status, u64),
     Background(String, Vec<Running>),
     Activity(String, Option<String>),
     Queued(String, Vec<String>, u64),
@@ -1190,6 +1196,64 @@ struct Transcript {
 }
 
 impl Transcript {
+    fn attention_reason(&self, status: Status, chat: &Chat, usage: &Usage, pause_at: f64) -> (Option<Why>, bool) {
+        let text = |text: &str| {
+            let text = plain_line(text);
+            (!text.is_empty()).then_some(Why { text, code: None })
+        };
+        let code = |text: &str, code: &str| {
+            let code = short_line(code);
+            Some(Why { text: text.to_owned(), code: (!code.is_empty()).then_some(code) })
+        };
+        if status == Status::Waiting {
+            let why = match self.requests.first().map(|request| &request.kind) {
+                Some(RequestKind::Command { words, powershell, .. }) => {
+                    let command = words.first().map(|words| {
+                        if *powershell { words.join(" ") }
+                        else { shlex::try_join(words.iter().map(String::as_str)).unwrap_or_else(|_| words.join(" ")) }
+                    }).unwrap_or_default();
+                    code("Wants to run", &command)
+                }
+                Some(RequestKind::Edit { path, .. }) => code("Wants to edit", path.rsplit(['/', '\\']).next().unwrap_or(path)),
+                Some(RequestKind::Question { questions, .. }) if questions.len() > 1 => text(&format!("Asks {} questions", questions.len())),
+                Some(RequestKind::Question { questions, .. }) => questions.first().and_then(|question| text(&question.question)),
+                Some(RequestKind::Plan { .. }) => text("Plan ready for review"),
+                Some(RequestKind::Other { title, .. }) => text(title),
+                None => None,
+            };
+            return (why, false);
+        }
+        if status != Status::Done { return (None, false); }
+        for item in self.items.iter().rev() {
+            match item {
+                Item::User { .. } => break,
+                Item::Notice { notice: Notice::Error, text: message } => return (text(message), true),
+                Item::Notice { notice: Notice::Limit, text: message } => {
+                    let reset = usage.readings().into_iter()
+                        .filter(|reading| reading.agent == chat.agent
+                            && reading.chat_id.as_ref().is_none_or(|id| id == &chat.id)
+                            && reading.session_id.as_ref().is_none_or(|id| Some(id) == chat.agent_session.as_ref())
+                            && reading.used.is_some_and(|used| used >= pause_at))
+                        .filter_map(|reading| reading.resets_at)
+                        .filter(|&at| at >= chat.status_since)
+                        .max();
+                    let message = if let Some(at) = reset {
+                        let mins = at / 60_000;
+                        let days = mins / 1440 - chat.status_since / 86_400_000;
+                        let day = if days > 0 { format!(" (+{days}d)") } else { String::new() };
+                        format!("Usage limit reached · resets {:02}:{:02} UTC{day}", mins / 60 % 24, mins % 60)
+                    } else if let Some((_, reset)) = message.split_once("resets ") {
+                        format!("Usage limit reached · resets {reset}")
+                    } else { "Usage limit reached".to_owned() };
+                    return (text(&message), false);
+                }
+                Item::Text { text: message, phase: Phase::Final, streaming: false } if !plain_line(message).is_empty() => return (text(message), false),
+                _ => (),
+            }
+        }
+        (None, false)
+    }
+
     /// The running turn's user message, which forks stop before and side runs render from; `None` while idle or when the Agent began the turn itself.
     fn running_turn(&self) -> Option<usize> {
         if self.reported == Status::Done { return None; }
@@ -1835,11 +1899,13 @@ impl Chats {
             Some(draft) => format!("{note}\n\n{draft}"),
             None => note.to_owned(),
         };
+        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         let chat = Chat {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
             project_id: project_id.to_owned(),
             cwd: cwd.to_owned(),
-            created: SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos(),
+            created,
+            status_since: (created / 1_000_000) as u64,
             viewed_since_done: true,
             handoff_from: None,
             draft: Some(draft),
@@ -1910,13 +1976,17 @@ impl Chats {
         let resume_at = source.resume_at.clone();
         let mut env = target.as_ref().or_else(|| rigs.iter().find(|rig| rig.name == source.rig)).map(|rig| rig.env.clone()).unwrap_or_default();
         sessions::apply_store(source.agent, &source.session_store, &mut env);
+        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         let mut chat = Chat {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
-            created: SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos(),
+            created,
             agent_session: None,
             resume_at: None,
             plan_resolved: None,
             status: Status::Done,
+            status_since: (created / 1_000_000) as u64,
+            attention_why: None,
+            attention_failed: false,
             closing: false,
             activity: None,
             background: false,
@@ -2272,10 +2342,22 @@ impl Chats {
     fn settle(&self, entry: &Entry, transcript: &Transcript) {
         let status = if transcript.requests.is_empty() { transcript.reported } else { Status::Waiting };
         let mut chat = entry.chat.lock().unwrap();
-        if chat.status == status || chat.dormant {
+        if chat.dormant { return; }
+        let changed = chat.status != status;
+        if !changed && status == Status::Done && transcript.turns == 0 && chat.attention_why.is_some() { return; }
+        let (why, failed) = transcript.attention_reason(status, &chat, &self.usage, self.config.borrow().pause_at);
+        if !changed {
+            if (chat.attention_why.as_ref(), chat.attention_failed) != (why.as_ref(), failed) {
+                (chat.attention_why, chat.attention_failed) = (why, failed);
+                self.save(entry, chat);
+                self.refresh();
+            }
             return;
         }
+        (chat.attention_why, chat.attention_failed) = (why, failed);
         chat.status = status;
+        let since = now();
+        chat.status_since = since;
         if status == Status::Done {
             chat.activity = None;
             let _ = self.changed.send(Change::Activity(chat.id.clone(), None));
@@ -2286,7 +2368,7 @@ impl Chats {
         }
         let item = (chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background)).then(|| chat.attention());
         self.save(entry, chat);
-        let _ = self.changed.send(Change::Status(id.clone(), status));
+        let _ = self.changed.send(Change::Status(id.clone(), status, since));
         let _ = self.lifecycle.send(Lifecycle::Status(id.clone(), status));
         if status != Status::Working && let Some(item) = item {
             self.attention.call(item, self.showing(&id));
@@ -3086,19 +3168,23 @@ pub async fn usage(rig: &Rig) -> io::Result<Option<Snapshot>> {
 
 impl Chat {
     fn new(project_id: &str, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
+        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         Ok(Self {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
             project_id: project_id.to_owned(),
             rig: rig.name.clone(),
             agent: rig.agent,
             cwd: cwd.to_owned(),
-            created: SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos(),
+            created,
             agent_session: session.map(str::to_owned),
             session_store,
             title: None,
             resume_at: None,
             plan_resolved: None,
             status: Status::Done,
+            status_since: (created / 1_000_000) as u64,
+            attention_why: None,
+            attention_failed: false,
             closing: false,
             activity: None,
             background: false,
@@ -3153,6 +3239,9 @@ impl Chat {
             tab: Tab::Chat { chat_id: self.id.clone() },
             label: self.rig.clone(),
             status: self.status,
+            since: Some(self.status_since),
+            why: self.attention_why.clone(),
+            failed: self.attention_failed,
         }
     }
 }
@@ -3166,6 +3255,36 @@ fn running(items: &[Item]) -> Vec<Running> {
         }
         _ => Vec::new(),
     }).collect()
+}
+
+fn short_line(text: &str) -> String {
+    let line = text.split(['\r', '\n', '\u{2028}', '\u{2029}']).find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
+    if line.chars().count() <= 120 { return line.to_owned(); }
+    line.chars().take(119).chain(['…']).collect()
+}
+
+fn plain_line(text: &str) -> String {
+    for line in text.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        let mut line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") { continue; }
+        loop {
+            let stripped = line.trim_start_matches(['#', '>', '*', '_', '`', '~', '-', '+', '|', ' ']);
+            let stripped = stripped.strip_prefix("[ ] ").or_else(|| stripped.strip_prefix("[x] ")).or_else(|| stripped.strip_prefix("[X] ")).unwrap_or(stripped);
+            let number = stripped.trim_start_matches(|c: char| c.is_ascii_digit());
+            let stripped = if let Some(rest) = number.strip_prefix(". ").or_else(|| number.strip_prefix(") ")) { rest } else { stripped };
+            if stripped == line { break; }
+            line = stripped;
+        }
+        let line = if let Some(link) = line.strip_prefix("![").or_else(|| line.strip_prefix('['))
+            && let Some((label, rest)) = link.split_once("](")
+            && let Some((_, after)) = rest.split_once(')')
+        {
+            format!("{label}{after}")
+        } else { line.to_owned() };
+        let line = line.trim_start_matches(['#', '>', '*', '_', '`', '~', '-', '+', '|', ' ']).replace("**", "").replace("__", "").replace('`', "").replace("~~", "").trim_matches(['*', '_']).trim().to_owned();
+        if !line.is_empty() { return short_line(&line); }
+    }
+    String::new()
 }
 
 fn first_line(text: &str) -> String {
@@ -3275,7 +3394,9 @@ fn record_path(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 fn read_record(path: &Path) -> io::Result<Chat> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let mut chat: Chat = serde_json::from_slice(&fs::read(path)?)?;
+    if chat.status_since == 0 { chat.status_since = (chat.created / 1_000_000) as u64; }
+    Ok(chat)
 }
 
 fn write_record(data_dir: &Path, chat: &Chat) -> io::Result<()> {
