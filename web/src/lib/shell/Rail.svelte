@@ -3,6 +3,7 @@
 	import type { Trunk } from '#lib/git.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import ProjectRow from '#lib/shell/ProjectRow.svelte';
+	import Counted from '#lib/ui/Counted.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import type { Snippet } from 'svelte';
 	import CaretDoubleLeft from '~icons/ph/caret-double-left';
@@ -41,6 +42,7 @@
 
 	let icons: HTMLOListElement;
 	let drag = $state<{ id: string; y: number; order: string[]; moved: boolean }>();
+	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
 	let dragged = false;
 
 	const shown = $derived(
@@ -87,9 +89,11 @@
 		{#if !phone}
 			<div class="top">
 				{#if projects.length}
-					<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
-						{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
-					</IconButton>
+					<Counted count={open ? 0 : waiting} title="{waiting} {waiting === 1 ? 'needs' : 'need'} attention">
+						<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
+							{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
+						</IconButton>
+					</Counted>
 				{/if}
 			</div>
 		{/if}

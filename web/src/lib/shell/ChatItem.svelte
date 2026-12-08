@@ -24,7 +24,7 @@
 		failed?: boolean;
 		/** Milliseconds since the epoch. */
 		time?: number;
-		/** Names the Chat's Project in lists that span Projects. */
+		/** Names the Chat's Project in lists that span Projects: beside `time`, else on the second line. */
 		project?: string;
 		status?: Status;
 		fresh?: boolean;
@@ -51,6 +51,7 @@
 
 	const Icon = $derived(agent && logos[agent]);
 	const id = $props.id();
+	const placed = $derived(!!project && time === undefined);
 	const description = $derived([(detail || code) && `${id}-why`, age !== undefined && `${id}-age`].filter(Boolean).join(' ') || undefined);
 </script>
 
@@ -82,11 +83,11 @@
 					{#if excerpt.matches > 1}<span class="more" title="{excerpt.matches - 1} more matching messages">+{excerpt.matches - 1}</span>{/if}
 				</span>
 			</span>
-		{:else if detail || code}
+		{:else if detail || code || placed}
 			{@render leading()}
 			<span class="lines">
 				<span class="line">{@render line()}</span>
-				<span class="detail" id="{id}-why" class:failed title={[detail, code].filter(Boolean).join(' ')}>{detail}{#if code}{' '}<code>{code}</code>{/if}</span>
+				<span class="detail" title={[detail, code].filter(Boolean).join(' ') || undefined}>{#if placed}{project}{#if detail || code}<span aria-hidden="true">{' · '}</span>{/if}{/if}{#if detail || code}<span class="why" class:failed id="{id}-why">{detail}{#if code}{' '}<code>{code}</code>{/if}</span>{/if}</span>
 			</span>
 		{:else}
 			{@render leading()}
@@ -166,7 +167,7 @@
 		white-space: nowrap;
 	}
 
-	.detail.failed {
+	.why.failed {
 		color: var(--ansi-1);
 	}
 

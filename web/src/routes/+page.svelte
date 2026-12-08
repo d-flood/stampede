@@ -44,7 +44,6 @@
 	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
-	import AttentionMenu from '#lib/shell/Attention.svelte';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import ChatList from '#lib/shell/ChatList.svelte';
@@ -72,6 +71,7 @@
 	import TabMarks from '#lib/ui/TabMarks.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
+	import Counted from '#lib/ui/Counted.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Sheet from '#lib/ui/Sheet.svelte';
@@ -1209,14 +1209,9 @@
 {#snippet attention()}
 	<SchemeToggle />
 	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
-	{#if !rail}
-		<AttentionMenu count={attentionList.length}>
-			{#snippet children(close)}{@render list(close)}{/snippet}
-		</AttentionMenu>
-	{/if}
 {/snippet}
 
-{#snippet list(close?: () => void)}
+{#snippet list()}
 	<AttentionList
 		items={attentionList}
 		chats={attentionChats}
@@ -1229,9 +1224,8 @@
 		device={(projectId) => devices.of(projectId)}
 		shown={activeTab}
 		visible={visible && (!phone || panel === 'projects')}
-		variant={close ? 'dropdown' : phone ? 'sheet' : 'rail'}
-		onattend={(projectId, tabId) => (close?.(), attend(projectId, tabId))}
-		onfocus={(projectId) => (close?.(), focus(projectId))}
+		variant={phone ? 'sheet' : 'rail'}
+		onattend={attend}
 		onfile={(projectId, path, cursor) => {
 			const project = projects.find(({ id }) => id === projectId);
 			const relative = project && projectRelative(project.path, path, projectHost(projectId));
@@ -1711,14 +1705,15 @@
 {#if phone}
 	<div class="phone">
 		<header>
-			<IconButton label="Projects" aria-expanded={panel === 'projects'} onclick={() => openPanel('projects')}>
-				{#if focused}<span class="mark-tile squircle"><ProjectIcon project={focused} /></span>{:else}<Folders />{/if}
-			</IconButton>
+			<Counted count={attentionList.length} title="{attentionList.length} {attentionList.length === 1 ? 'needs' : 'need'} attention">
+				<IconButton label="Projects" aria-expanded={panel === 'projects'} onclick={() => openPanel('projects')}>
+					{#if focused}<span class="mark-tile squircle"><ProjectIcon project={focused} /></span>{:else}<Folders />{/if}
+				</IconButton>
+			</Counted>
 			<h1>
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
-			<AttentionMenu count={attentionList.length} />
 			{#if focused}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />

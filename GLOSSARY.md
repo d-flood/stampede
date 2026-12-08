@@ -365,7 +365,7 @@ True of a Tab whose Agent is waiting, or is done and not yet viewed on any Devic
 _Avoid_: unread, alert
 
 **Attention list**:
-The list, across all Projects, of every Tab that needs attention followed by every other open Chat, grouped by Project and worktree. With the rail collapsed it is a dropdown of only the Tabs needing attention.
+The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, followed by live Runs and every other open Chat, newest first. With the rail collapsed, its toggle carries the count of Tabs needing attention.
 _Avoid_: notification center, inbox
 
 **Peek**:

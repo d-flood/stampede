@@ -95,7 +95,6 @@ test('phone swipes open Projects and the Sidebar over the Tab, and back or a cho
 	const home = fresh.getByRole('region', { name: 'Projects', exact: true });
 	const row = home.locator(`[data-row="${chatId}"] button`);
 	await expect(home.getByRole('region', { name: 'Attention list' })).toBeVisible();
-	await home.getByRole('button', { name: '1 more', exact: true }).click();
 	await expect(row).toBeVisible();
 	const peek = fresh.getByRole('dialog', { name: 'Peek' });
 	await longPress(row, () => expect(peek).toBeVisible());

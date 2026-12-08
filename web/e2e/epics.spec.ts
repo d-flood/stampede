@@ -485,9 +485,8 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await page.getByRole('button', { name: `Close Epic ${slug}` }).click();
 	await expect(panel).toHaveCount(0);
 	writeFileSync(gate, '');
-	const list = page.getByRole('button', { name: 'Attention list' });
-	const entry = page.getByRole('dialog', { name: 'Attention list' }).getByRole('button', { name: `Epic ${slug} in ${slug}` });
-	await list.click();
+	const entry = page.getByRole('region', { name: 'Attention list' }).getByRole('button', { name: `Epic ${slug} in ${slug}` });
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
 	await expect(entry).toBeVisible({ timeout: 20000 });
 	await entry.click();
 	await expect(page.getByRole('tab', { name: `Epic ${slug}` })).toHaveAttribute('aria-selected', 'true');
@@ -495,9 +494,8 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await expect(run).not.toContainText('Run live');
 	await expect(startRun).toBeVisible();
 	expect(readFileSync(`${data}/worktrees/${slug}/integration/work.txt`, 'utf8')).toBe('Done by the fake.\n');
-	await list.click();
+	await page.mouse.move(0, 0);
 	await expect(entry).toHaveCount(0);
-	await page.keyboard.press('Escape');
 
 	const base = git('symbolic-ref', '--short', 'HEAD').toString().trim();
 	await expect(land).toHaveText(`Land into ${base}`);
