@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { form } from '#lib/form.ts';
 	import type { OpenCanvas } from '#lib/canvas.svelte.ts';
 	import { sandboxed } from '#lib/chat/html.ts';
 	import ScriptError from '#lib/chat/ScriptError.svelte';
@@ -28,6 +29,8 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	let applied: string | undefined;
 	// Hold new HTML while hidden: a frame loaded without layout measures everything as zero.
 	const loaded = $derived.by(() => (width ? (applied = srcdoc) : applied));
+	// Remount edited phone frames instead of adding a joint history entry.
+	const phone = form() === 'phone';
 
 	onMount(() => {
 		canvas.load(canvas.version);
@@ -78,16 +81,18 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	{:else if srcdoc}
 		<ScriptError {frame} doc={loaded} />
 		<div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
-			<iframe
-				bind:this={frame}
-				title={canvas.name}
-				srcdoc={loaded}
-				sandbox="allow-scripts"
-				referrerpolicy="no-referrer"
-				style:width={scale < 1 ? `${desktopWidth}px` : undefined}
-				style:height={scale < 1 ? `${stageHeight / scale}px` : undefined}
-				style:transform={scale < 1 ? `scale(${scale})` : undefined}
-			></iframe>
+			{#key phone ? loaded : undefined}
+				<iframe
+					bind:this={frame}
+					title={canvas.name}
+					srcdoc={loaded}
+					sandbox="allow-scripts"
+					referrerpolicy="no-referrer"
+					style:width={scale < 1 ? `${desktopWidth}px` : undefined}
+					style:height={scale < 1 ? `${stageHeight / scale}px` : undefined}
+					style:transform={scale < 1 ? `scale(${scale})` : undefined}
+				></iframe>
+			{/key}
 		</div>
 	{/if}
 </section>

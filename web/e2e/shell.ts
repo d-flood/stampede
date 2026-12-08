@@ -8,11 +8,13 @@ async function phone(page: Page) {
 	return (await page.locator('.phone').count()) > 0;
 }
 
-/** Closes whichever phone sheet covers the Tab, as the system back gesture does. */
+/** Returns to the Tab from either phone sheet. */
 export async function closeSheet(page: Page) {
 	const sheets = page.getByRole('region', { name: /^(Projects|Sidebar)$/ });
 	if (!(await sheets.count())) return;
-	await page.goBack();
+	if (await page.getByRole('region', { name: 'Projects', exact: true }).count()) {
+		await page.locator('.scrim.shown').click({ position: { x: page.viewportSize()!.width - 5, y: 5 } });
+	} else await page.goBack();
 	await expect(sheets).toHaveCount(0);
 }
 

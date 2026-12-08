@@ -12,6 +12,7 @@
 	import { hostName, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
+		deviceId,
 		tabOf,
 		type Attention,
 		type Chat,
@@ -37,7 +38,7 @@
 	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
-	import { closePanel, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
+	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionMenu from '#lib/shell/Attention.svelte';
@@ -173,7 +174,8 @@
 	let unfocused = $state(false);
 	let directories = $state<string[]>();
 	let listed = $state(false);
-	const panel = $derived(phonePanel());
+	let preparingHome = $state(false);
+	const panel = $derived(preparingHome ? undefined : phonePanel());
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer: Drawer;
@@ -252,7 +254,7 @@
 	const split = $derived(form() === 'desktop' ? layout : undefined);
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
 	const phone = $derived(form() === 'phone');
-	const foreground = $derived(visible && !(phone && drawerOpen));
+	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
 	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
 	const shownEpics = $derived(foreground ? openEpics.filter((epic) => showing(epic.id)).map((epic) => epic.slug) : []);
 	const label = $derived(focused && projectLabels.get(focused.id));
@@ -307,6 +309,9 @@
 
 	const query = new URLSearchParams(location.search);
 	const [queryProject, queryTab] = [query.get('project'), query.get('tab')];
+	const launching = sessionStorage.getItem('launched') !== deviceId();
+	sessionStorage.setItem('launched', deviceId());
+	let phoneReady = false;
 	if (queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
@@ -509,6 +514,11 @@
 				const opened = message.projects.filter((project) => !projects.some((other) => other.id === project.id));
 				devices.list(new Set(message.projects.flatMap(({ host }) => host ?? [])));
 				projects = message.projects;
+				if (phone && projects.length && !phoneReady) {
+					phoneReady = true;
+					preparingHome = true;
+					void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
+				}
 				listed = true;
 				if (!projects.length) home.send({ type: 'picker.list' });
 				for (const project of opened) {
