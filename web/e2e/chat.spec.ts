@@ -517,7 +517,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	const terminalId = (await terminalTab.getAttribute('data-tab')) ?? (await terminalTab.getAttribute('data-current-tab'))!;
 	await expectShown(page, terminalId);
 
-	const { projectId, chatId } = await page.evaluate(finishElsewhere, name);
+	const { projectId, chatId } = await page.evaluate(finishElsewhere, { name });
 	await expectShown(page, chatId, false);
 	const mark = page.locator(`nav[aria-label="Projects"] button[aria-label="${name}"]`).getByText('1', { exact: true });
 	await expect(mark).toBeAttached();
@@ -526,6 +526,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	const rows = surface.getByRole('region', { name: 'Attention list' }).getByRole('button', { name: `in ${name}` });
 	const entry = surface.getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: `in ${name}` });
 	await list.click();
+	await expect(entry).toContainText('Hello and welcome!');
 	await entry.click();
 	await expectShown(page, chatId);
 	await list.click();
@@ -541,7 +542,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	}
 
 	if (project.name !== 'pixel') {
-		const { chatId: unseen } = await page.evaluate(finishElsewhere, name);
+		const { chatId: unseen } = await page.evaluate(finishElsewhere, { name });
 		await page.getByRole('button', { name: 'Expand project rail' }).click();
 		await expect(list).toHaveCount(0);
 		const row = page.getByRole('region', { name: 'Attention list' }).getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: `in ${name}` });
@@ -550,6 +551,25 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 		// Leaves the list, which holds its order under the pointer.
 		await page.mouse.move(0, 0);
 		await expect(row).toHaveCount(0);
+
+		const older = await page.evaluate(finishElsewhere, { name, rig: 'Claude Approval', status: 'waiting' as const });
+		const newer = await page.evaluate(finishElsewhere, { name, rig: 'Claude Approval', status: 'waiting' as const });
+		await expect(row).toHaveCount(2);
+		await expect(row.first()).toContainText('Wants to run');
+		await expect(row.first()).toContainText('mkdir -p out');
+		await page.keyboard.press('Control+;');
+		await expect(page.getByRole('status').filter({ hasText: 'Next' })).toBeVisible();
+		await page.keyboard.press('n');
+		await expectShown(page, older.chatId);
+		await page.keyboard.press('Control+;');
+		await page.keyboard.press('n');
+		await expectShown(page, newer.chatId);
+		await page.keyboard.press('Control+;');
+		await page.keyboard.press('p');
+		const palette = page.getByRole('dialog', { name: 'Command Palette' });
+		await palette.getByRole('combobox').fill('Next needing attention');
+		await palette.getByRole('option', { name: 'Next needing attention' }).click();
+		await expectShown(page, older.chatId);
 	}
 
 	// An unknown Tab falls back to the last one, so another Chat keeps this one from being chosen by default.
@@ -715,7 +735,7 @@ test('past sessions of both Agents are listed newest first, searchable, and open
 });
 
 /** Runs a Chat's turn to done from a second Device that shows nothing. */
-async function finishElsewhere(name: string) {
+async function finishElsewhere({ name, rig = 'Fake Claude', status = 'done' }: { name: string; rig?: string; status?: 'waiting' | 'done' }) {
 	type Of<T> = Extract<ServerMessage, { type: T }>;
 	const socket = new WebSocket(new URL('/ws', location.href.replace(/^http/, 'ws')));
 	const next = <T extends ServerMessage['type']>(type: T, matches: (message: Of<T>) => boolean = () => true) =>
@@ -732,10 +752,10 @@ async function finishElsewhere(name: string) {
 	socket.send(JSON.stringify({ type: 'projects.list' }));
 	const { projects } = await next('projects.changed');
 	const projectId = projects.find((project) => project.path.split(/[/\\]/).at(-1) === name)!.id;
-	socket.send(JSON.stringify({ type: 'chat.create', projectId, rig: 'Fake Claude' }));
+	socket.send(JSON.stringify({ type: 'chat.create', projectId, rig }));
 	const { chat } = await next('chat.created');
 	socket.send(JSON.stringify({ type: 'chat.send', chatId: chat.id, text: 'Greet the reader' }));
-	await next('chat.status', (message) => message.chatId === chat.id && message.status === 'done');
+	await next('chat.status', (message) => message.chatId === chat.id && message.status === status);
 	socket.close();
 	return { projectId, chatId: chat.id };
 }

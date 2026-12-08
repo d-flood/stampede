@@ -2,6 +2,7 @@
 	import ShellMark from '#lib/ui/ShellMark.svelte';
 	import { WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import CheckBold from '~icons/ph/check-bold';
+	import XCircle from '~icons/ph/x-circle';
 
 	export type Status = 'working' | 'waiting' | 'background' | 'done';
 
@@ -9,11 +10,11 @@
 </script>
 
 <script lang="ts">
-	let { status, dirty = false, fresh = false, unseen = false }: { status?: Status; dirty?: boolean; fresh?: boolean; unseen?: boolean } = $props();
+	let { status, dirty = false, fresh = false, unseen = false, failed = false }: { status?: Status; dirty?: boolean; fresh?: boolean; unseen?: boolean; failed?: boolean } = $props();
 	const Mark = $derived(status && marks[status]);
 </script>
 
-{#if unseen}<span class="mark ready unseen" title="done, unseen"><span class="dot"></span></span>{:else if status === 'done' && fresh}<span class="mark ready" title={status}><span class="dot"></span></span>{:else if Mark}<span class="mark {status}" title={status}><Mark /></span>{/if}
+{#if failed}<span class="mark failed" title="failed"><XCircle /></span>{:else if unseen}<span class="mark ready unseen" title="done, unseen"><span class="dot"></span></span>{:else if status === 'done' && fresh}<span class="mark ready" title={status}><span class="dot"></span></span>{:else if Mark}<span class="mark {status}" title={status}><Mark /></span>{/if}
 {#if dirty}<span class="dirty" title="Unsaved changes"></span>{/if}
 
 <style>
@@ -21,6 +22,10 @@
 		display: inline-flex;
 		flex: none;
 		color: var(--mark);
+	}
+
+	.failed {
+		--mark: var(--ansi-1);
 	}
 
 	.working {

@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import type { Attention, Chat, Epic, Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
@@ -34,13 +35,21 @@
 		shown?: string;
 		/** `sheet` fills the phone's Projects sheet; `dropdown` shows only Needs attention. */
 		variant?: 'rail' | 'sheet' | 'dropdown';
+		visible?: boolean;
 		onattend(projectId: string, tabId: string): void;
 		onfocus(projectId: string): void;
 	};
 
-	let { items, chats, projects, labels, tiles, epics, status, shown, variant = 'rail', onattend, onfocus }: Props = $props();
+	let { items, chats, projects, labels, tiles, epics, status, shown, variant = 'rail', visible = true, onattend, onfocus }: Props = $props();
 
 	let region = $state<HTMLElement>();
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!visible) return;
+		now = Date.now();
+		const timer = setInterval(() => (now = Date.now()), 60_000);
+		return () => clearInterval(timer);
+	});
 	let held = $state.raw<Zones>();
 	let pointer = false;
 	let keyboard = false;
@@ -100,7 +109,8 @@
 
 {#snippet entry(row: Row, rows: Row[], index: number)}
 	{@const chat = row.chat}
-	{@const mark = chat ? (chat.dormant ? undefined : status(chat)) : row.item?.status}
+	{@const mark = row.item?.status ?? (chat && !chat.dormant ? status(chat) : undefined)}
+	{@const since = row.item ? row.item.since : chat?.statusSince}
 	{@const title = chat ? (chat.title ?? chat.rig) : row.item!.label}
 	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
 	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
@@ -122,12 +132,15 @@
 			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
 			lead={row.tile ? worktree : row.item && 'epic' in row.item ? epic : undefined}
 			{title}
-			detail={mark === 'working' ? chat?.activity : undefined}
+			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
+			code={row.item?.why?.code}
+			failed={row.item?.failed}
+			age={since === undefined ? undefined : age(since, now)}
 			status={mark}
 			fresh={!!chat && !chat.title}
 			unseen={row.item?.status === 'done'}
 			current={row.tab === shown}
-			label="{title} in {labels.get(row.projectId) ?? row.projectId}"
+			label="{title} in {labels.get(row.projectId) ?? row.projectId}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
 			onselect={() => onattend(row.projectId, row.tab)}
 		/>
 	</li>

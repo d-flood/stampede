@@ -71,7 +71,7 @@ async fn a_claude_chat_whose_holder_is_gone_resumes_its_session_and_is_interrupt
     ];
     view.follow(&mut socket, &chat_id, |view| view.status == "done" && view.attention && view.items.len() == 4).await;
     assert_eq!(view.items, interrupted);
-    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "done" });
+    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "done", "since": record(&server, &chat_id)["statusSince"] });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item));
     let record = record(&server, &chat_id);
     assert_eq!((&record["status"], &record["viewedSinceDone"]), (&json!("done"), &json!(false)));
@@ -101,7 +101,7 @@ async fn a_codex_chat_whose_daemon_restarts_mid_turn_is_interrupted() {
     fs::remove_file(gates.path().join("stop")).unwrap();
     view.follow(&mut socket, &chat_id, |view| view.status == "done" && view.attention).await;
     assert_eq!(view.items, interrupted_count());
-    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "codex", "status": "done" });
+    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "codex", "status": "done", "since": record(&server, &chat_id)["statusSince"] });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item));
 
     said(&mut socket, &server, &chat_id, &mut view, false).await;
@@ -123,7 +123,7 @@ async fn a_codex_chat_whose_daemon_forgot_its_turn_across_a_reboot_is_interrupte
     let (mut socket, mut view) = reconnect(server.port, &chat_id).await;
     view.follow(&mut socket, &chat_id, |view| view.status == "done" && view.attention && view.items.len() == 2).await;
     assert_eq!(view.items, interrupted_count());
-    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "codex", "status": "done" });
+    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "codex", "status": "done", "since": record(&server, &chat_id)["statusSince"] });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item));
     assert_eq!(record(&server, &chat_id)["viewedSinceDone"], false);
 

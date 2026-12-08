@@ -1,6 +1,6 @@
 import type { Attention, Chat, Project, Status } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
-import { arrange, type Group } from '#lib/shell/attention-list.ts';
+import { arrange, nextAttention, type Group } from '#lib/shell/attention-list.ts';
 import { expect, test } from 'vitest';
 
 const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, projectId, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
@@ -10,7 +10,11 @@ test('the Attention list puts the feed above every other Chat, groups by root Pr
 	const projects: Project[] = [{ id: 'b', path: '/b' }, { id: 'a', path: '/a' }];
 	const tiles = new Map<string, Tile[]>([['a', [{ id: 'a1', mark: '1' }, { id: 'a2', mark: '2' }]]]);
 	const items: Attention[] = [
-		{ projectId: 'a1', chatId: 'c8', label: 'Fake Claude', status: 'done' },
+		{ projectId: 'a1', chatId: 'c8', label: 'Fake Claude', status: 'done', since: 1 },
+		{ projectId: 'a1', chatId: 'newer', label: 'Fake Claude', status: 'waiting', since: 20 },
+		{ projectId: 'a1', chatId: 'legacy', label: 'Fake Claude', status: 'waiting' },
+		{ projectId: 'a1', chatId: 'oldest', label: 'Fake Claude', status: 'waiting', since: 10 },
+		{ projectId: 'a1', chatId: 'legacy2', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'b', epic: 'search', label: 'Epic search', status: 'done' },
 		{ projectId: 'a2', chatId: 'unknown', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'a', chatId: 'c10', label: 'Fake Claude', status: 'waiting' }
@@ -27,10 +31,14 @@ test('the Attention list puts the feed above every other Chat, groups by root Pr
 		chat('c10', 'a', 'waiting')
 	];
 	const status = (chat: Chat) => (chat.background ? 'background' : chat.status);
-	const zones = arrange({ items, chats, projects, tiles, status, shown: 'c6' });
+	const sources = { items, chats, projects, tiles, status, shown: 'c6' };
+	const zones = arrange(sources);
+	expect(nextAttention(sources)?.tab).toBe('oldest');
+	expect(nextAttention({ ...sources, shown: 'oldest' })?.tab).toBe('newer');
+	expect(nextAttention({ ...sources, shown: 'epic:b:search' })?.tab).toBe('oldest');
 	expect(tabs(zones.attention)).toEqual([
 		['b', ['epic:b:search'], []],
-		['a', ['c10', 'c8', 'unknown'], []]
+		['a', ['c10', 'oldest', 'newer', 'legacy', 'legacy2', 'c8', 'unknown'], []]
 	]);
 	expect(tabs(zones.others)).toEqual([
 		['b', ['c6'], ['c7']],

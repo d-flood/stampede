@@ -4,9 +4,9 @@
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
 
-	type Props = { host?: string; ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void };
+	type Props = { host?: string; ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
 
-	let { host, ontab, onnew, onterminal, onfiles, onsearch, onclose, onpalette, onrig, onsplit }: Props = $props();
+	let { host, ontab, onnew, onterminal, onfiles, onsearch, onclose, onpalette, onrig, onsplit, onnext }: Props = $props();
 
 	const modifiers = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'];
 	let pending = $state<'leader' | 'rig'>();
@@ -68,6 +68,7 @@
 			if (rig) onrig(rig);
 		} else if (/^[1-9]$/.test(key)) ontab(Number(key) - 1);
 		else if (key === 'p') onpalette();
+		else if (key === 'n') onnext();
 		else if (key === 's' && form() === 'desktop') onsplit();
 		else if (key === 'r' && shortcuts.length) pending = 'rig';
 	}
@@ -80,6 +81,7 @@
 		{#if pending === 'leader'}
 			<span><Kbd>1</Kbd>–<Kbd>9</Kbd> Tab</span>
 			<span><Kbd>p</Kbd> Palette</span>
+			<span><Kbd>n</Kbd> Next</span>
 			{#if form() === 'desktop'}<span><Kbd>s</Kbd> Split</span>{/if}
 			{#if shortcuts.length}<span><Kbd>r</Kbd> Rig</span>{/if}
 		{:else}
