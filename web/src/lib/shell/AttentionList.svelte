@@ -1,0 +1,364 @@
+<script lang="ts" module>
+	import { SvelteSet } from 'svelte/reactivity';
+
+	const opened = new SvelteSet<string>();
+</script>
+
+<script lang="ts">
+	import { rigs } from '#lib/config.svelte.ts';
+	import type { Attention, Chat, Epic, Project } from '#lib/device.svelte.ts';
+	import Progress from '#lib/epics/Progress.svelte';
+	import { counts } from '#lib/epics.svelte.ts';
+	import type { Tile } from '#lib/projects.ts';
+	import { arrange, steady, type Group, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
+	import ChatItem from '#lib/shell/ChatItem.svelte';
+	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
+	import Badge from '#lib/ui/Badge.svelte';
+	import Caret from '#lib/ui/Caret.svelte';
+	import ListItem from '#lib/ui/ListItem.svelte';
+	import ListLabel from '#lib/ui/ListLabel.svelte';
+	import NavList from '#lib/ui/NavList.svelte';
+	import Article from '~icons/ph/article';
+	import CheckBold from '~icons/ph/check-bold';
+
+	type Props = {
+		items: Attention[];
+		chats: Chat[];
+		/** Root Projects in rail order. */
+		projects: Project[];
+		labels: Map<string, string>;
+		tiles: Map<string, Tile[]>;
+		epics: Record<string, Epic[]>;
+		status(chat: Chat): Status;
+		/** The Tab shown in the Focused Project's current pane. */
+		shown?: string;
+		onattend(projectId: string, tabId: string): void;
+		onfocus(projectId: string): void;
+	};
+
+	let { items, chats, projects, labels, tiles, epics, status, shown, onattend, onfocus }: Props = $props();
+
+	let region = $state<HTMLElement>();
+	let held = $state.raw<Zones>();
+	let pointer = false;
+	let keyboard = false;
+	let before = new Map<string, DOMRect>();
+
+	const live = $derived(arrange({ items, chats, projects, tiles, status, shown }));
+	const zones = $derived(held ? steady(held, live) : live);
+	const attended = $derived(new Set(zones.attention.map(({ projectId }) => projectId)));
+
+	$effect.pre(() => {
+		void zones;
+		if (region) before = new Map([...region.querySelectorAll<HTMLElement>('[data-row]')].map((row) => [row.dataset.row!, row.getBoundingClientRect()]));
+	});
+
+	$effect(() => {
+		void zones;
+		if (!region) return;
+		const style = getComputedStyle(region);
+		const duration = style.getPropertyValue('--dur-med').trim();
+		const ms = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);
+		if (!ms) return;
+		for (const row of region.querySelectorAll<HTMLElement>('[data-row]')) {
+			const was = before.get(row.dataset.row!);
+			const now = row.getBoundingClientRect();
+			if (!was || (was.left === now.left && was.top === now.top)) continue;
+			row.animate([{ translate: `${was.left - now.left}px ${was.top - now.top}px` }, { translate: '0 0' }], { duration: ms, easing: style.getPropertyValue('--ease-out') });
+		}
+	});
+
+	function hold() {
+		held ??= zones;
+	}
+
+	function release() {
+		if (!pointer && !keyboard) held = undefined;
+	}
+
+	function keydown(event: KeyboardEvent) {
+		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+		const active = document.activeElement;
+		if (!active || !region) return;
+		const rows = [...region.querySelectorAll<HTMLElement>('li > button')];
+		const next =
+			event.key === 'ArrowDown'
+				? rows.find((row) => active.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)
+				: rows.findLast((row) => active.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING);
+		if (!next) return;
+		event.preventDefault();
+		next.focus();
+	}
+
+	function toggle(projectId: string) {
+		if (opened.has(projectId)) opened.delete(projectId);
+		else opened.add(projectId);
+	}
+</script>
+
+{#snippet entry(row: Row, rows: Row[], index: number)}
+	{@const chat = row.chat}
+	{@const mark = chat ? (chat.dormant ? undefined : status(chat)) : row.item?.status}
+	{@const title = chat ? (chat.title ?? chat.rig) : row.item!.label}
+	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
+	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
+	{#snippet worktree()}
+		{#if tied}
+			<span class="tie" class:continues></span>
+		{:else}
+			<span class="lead">
+				{#if continues}<span class="down"></span>{/if}
+				<span class="mark squircle">{row.tile!.mark}</span>
+			</span>
+		{/if}
+	{/snippet}
+	{#snippet epic()}<Article />{/snippet}
+	<li data-row={row.tab}>
+		<ChatItem
+			plain
+			value={row.tab}
+			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
+			lead={row.tile ? worktree : row.item && 'epic' in row.item ? epic : undefined}
+			{title}
+			detail={mark === 'working' ? chat?.activity : undefined}
+			status={mark}
+			fresh={!!chat && !chat.title}
+			unseen={row.item?.status === 'done'}
+			current={row.tab === shown}
+			label="{title} in {labels.get(row.projectId) ?? row.projectId}"
+			onselect={() => onattend(row.projectId, row.tab)}
+		/>
+	</li>
+{/snippet}
+
+{#snippet section(group: Group, first: boolean)}
+	{@const project = projects.find(({ id }) => id === group.projectId)}
+	{@const label = labels.get(group.projectId) ?? group.projectId}
+	{@const runs = first ? (epics[group.projectId] ?? []).filter((epic) => epic.run && !epic.archived) : []}
+	{@const open = opened.has(group.projectId)}
+	<div class="group">
+		<ListItem element="button" onclick={() => onfocus(group.projectId)}>
+			<span class="slot square squircle">{#if project}<ProjectIcon {project} />{/if}</span>
+			<span class="name">{label}</span>
+		</ListItem>
+		{#each runs as epic (epic.slug)}
+			{@const tally = counts(epic)}
+			<div class="run" title="Run {epic.slug}: {tally.merged + tally.skipped} of {epic.tickets.length} resolved">
+				<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{tally.merged + tally.skipped} of {epic.tickets.length}</span></span>
+				<Progress {epic} />
+			</div>
+		{/each}
+		<NavList element="ul" aria-label={label}>
+			{#each group.rows as row, index (row.tab)}
+				{@render entry(row, group.rows, index)}
+			{/each}
+			{#if group.folded.length}
+				<li>
+					<ListItem element="button" aria-expanded={open} onclick={() => toggle(group.projectId)}>
+						<span class="slot"></span><span class="more">{group.folded.length} more</span><Caret />
+					</ListItem>
+				</li>
+				{#if open}
+					{#each group.folded as row, index (row.tab)}
+						{@render entry(row, group.folded, index)}
+					{/each}
+				{/if}
+			{/if}
+		</NavList>
+	</div>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Arrow keys act on the focused row.) -->
+<section
+	bind:this={region}
+	class="list"
+	aria-label="Attention list"
+	onpointerenter={() => ((pointer = true), hold())}
+	onpointerleave={() => ((pointer = false), release())}
+	onfocusin={(event) => {
+		if (!(event.target as HTMLElement).matches(':focus-visible')) return;
+		keyboard = true;
+		hold();
+	}}
+	onfocusout={(event) => {
+		if (region?.contains(event.relatedTarget as Node | null)) return;
+		keyboard = false;
+		release();
+	}}
+	onkeydown={keydown}
+>
+	<div class="zone" role="group" aria-label="Needs attention">
+		<ListLabel element="h3">Needs attention{#if items.length}<Badge tone="waiting" small>{items.length}</Badge>{/if}</ListLabel>
+		{#each zones.attention as group (group.projectId)}
+			{@render section(group, true)}
+		{:else}
+			<p class="clear"><span class="slot"><CheckBold /></span>All clear</p>
+		{/each}
+	</div>
+	{#if zones.others.length}
+		<div class="zone others" role="group" aria-label="Other chats">
+			<ListLabel element="h3">Other chats</ListLabel>
+			{#each zones.others as group (group.projectId)}
+				{@render section(group, !attended.has(group.projectId))}
+			{/each}
+		</div>
+	{/if}
+</section>
+
+<style>
+	.list {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: var(--space-3);
+		box-sizing: border-box;
+		width: var(--attention-list);
+		min-height: 0;
+		padding: var(--space-2) var(--space-2) var(--space-2) 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
+	.zone,
+	.group {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+	}
+
+	.group + .group {
+		margin-top: var(--space-2);
+	}
+
+	.others {
+		padding-top: var(--space-3);
+		border-top: var(--border-width) solid var(--border);
+	}
+
+	.slot {
+		display: inline-grid;
+		flex: none;
+		place-items: center;
+		width: 1.25em;
+		height: 1.25em;
+	}
+
+	.square {
+		box-sizing: border-box;
+		overflow: hidden;
+		border: var(--border-width) solid var(--border-strong);
+		border-radius: 40%;
+		font-size: calc(var(--font-size-sm) - 2px);
+	}
+
+	.name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.run {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		padding: 0 var(--space-2) var(--space-1) calc(var(--space-2) + 1.25em + var(--space-2));
+	}
+
+	.caption {
+		display: flex;
+		gap: var(--space-2);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+	}
+
+	.slug {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.resolved {
+		flex: none;
+		color: var(--status-done);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.more {
+		flex: 1;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+	}
+
+	.clear {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-height: var(--target-min);
+		margin: 0;
+		padding: 0 var(--space-2);
+		color: var(--muted-fg);
+	}
+
+	.clear .slot {
+		color: var(--status-done);
+	}
+
+	.lead,
+	.tie {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+	}
+
+	.mark {
+		position: relative;
+		z-index: 1;
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		width: 100%;
+		height: 100%;
+		border: var(--border-width) solid var(--muted-fg);
+		border-radius: 40%;
+		background: var(--surface-1);
+		color: var(--color-fg);
+		font-size: calc(var(--font-size-sm) - 2px);
+		font-weight: 700;
+		line-height: 1;
+	}
+
+	/* Each line spans its row from the row's own edges, so it ties rows of any height; the bottom bridges NavList's gap. */
+	.down,
+	.tie::before,
+	.continues::after {
+		content: '';
+		position: absolute;
+		border-left: var(--border-width) solid var(--border-strong);
+	}
+
+	.down {
+		top: 50%;
+		bottom: calc(-1 * var(--space-1));
+	}
+
+	.continues::after {
+		top: 0;
+		bottom: calc(-1 * var(--space-1));
+	}
+
+	.tie::before {
+		top: 0;
+		bottom: 50%;
+		width: var(--space-2);
+		border-bottom: var(--border-width) solid var(--border-strong);
+		border-bottom-left-radius: var(--radius-md);
+		translate: calc(50% - var(--border-width) / 2) 0;
+	}
+</style>

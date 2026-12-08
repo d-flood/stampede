@@ -31,11 +31,13 @@
 		onpick(): void;
 		onicon(project: Project): void;
 		attention?: Snippet;
+		/** The Attention list, shown beside the icons while expanded. */
+		list?: Snippet;
 	};
 
-	let { open = $bindable(false), projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention }: Props = $props();
+	let { open = $bindable(false), projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention, list }: Props = $props();
 
-	let list: HTMLOListElement;
+	let icons: HTMLOListElement;
 	let drag = $state<{ id: string; y: number; order: string[]; moved: boolean }>();
 	let dragged = false;
 
@@ -58,7 +60,7 @@
 		drag.moved = true;
 		const id = drag.id;
 		const others = drag.order.filter((other) => other !== id);
-		const above = [...list.querySelectorAll<HTMLElement>('[data-project]')].filter((row) => {
+		const above = [...icons.querySelectorAll<HTMLElement>('[data-project]')].filter((row) => {
 			const { top, height } = row.getBoundingClientRect();
 			return row.dataset.project !== id && event.clientY > top + height / 2;
 		}).length;
@@ -78,50 +80,58 @@
 	}
 </script>
 
-<nav aria-label="Projects" class:open>
-	<div class="top">
-		{#if projects.length}
-			<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
-				{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
-			</IconButton>
-		{/if}
-	</div>
-	<ol bind:this={list} onpointerdown={pointerdown}>
-		{#each shown as project (project.id)}
-			<ProjectRow
-				{project}
-				label={labels.get(project.id) ?? project.path}
-				{labels}
-				tiles={worktrees.get(project.id) ?? []}
-				epics={epics[project.id] ?? []}
-				root={roots.has(project.id)}
-				working={working.has(project.id)}
-				background={background.has(project.id)}
-				needs={needs.get(project.id) ?? 0}
-				trunk={trunks[project.id]}
-				compact={!open}
-				{focused}
-				dragging={!!drag?.moved && drag.id === project.id}
-				onfocus={(id) => {
-					if (!dragged) onfocus(id);
-				}}
-				{onclose}
-				{ondelete}
-				{onsetup}
-				{onworktree}
-				{onmenu}
-				{onicon}
-			/>
-		{/each}
-	</ol>
-	<button class="add squircle" title={open ? undefined : 'Open Project'} onclick={onpick}>
-		<Plus /><span class="label">Open Project</span>
-	</button>
-	<span class="fill"></span>
-	<div class="foot">{@render attention?.()}</div>
-</nav>
+<div class="rail" class:open>
+	<nav aria-label="Projects">
+		<div class="top">
+			{#if projects.length}
+				<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
+					{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
+				</IconButton>
+			{/if}
+		</div>
+		<ol bind:this={icons} onpointerdown={pointerdown}>
+			{#each shown as project (project.id)}
+				<ProjectRow
+					{project}
+					label={labels.get(project.id) ?? project.path}
+					{labels}
+					tiles={worktrees.get(project.id) ?? []}
+					epics={epics[project.id] ?? []}
+					root={roots.has(project.id)}
+					working={working.has(project.id)}
+					background={background.has(project.id)}
+					needs={needs.get(project.id) ?? 0}
+					trunk={trunks[project.id]}
+					compact
+					{focused}
+					dragging={!!drag?.moved && drag.id === project.id}
+					onfocus={(id) => {
+						if (!dragged) onfocus(id);
+					}}
+					{onclose}
+					{ondelete}
+					{onsetup}
+					{onworktree}
+					{onmenu}
+					{onicon}
+				/>
+			{/each}
+		</ol>
+		<button class="add squircle" title="Open Project" onclick={onpick}>
+			<Plus /><span class="label">Open Project</span>
+		</button>
+		<span class="fill"></span>
+		<div class="foot">{@render attention?.()}</div>
+	</nav>
+	<div class="column">{#if open}{@render list?.()}{/if}</div>
+</div>
 
 <style>
+	.rail {
+		display: flex;
+		flex: none;
+	}
+
 	nav {
 		display: flex;
 		flex: none;
@@ -131,12 +141,18 @@
 		width: calc(var(--tile) + var(--space-4) + var(--space-3));
 		padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
 		user-select: none;
+	}
+
+	.column {
+		display: flex;
+		flex-direction: column;
+		width: 0;
+		overflow: hidden;
 		transition: width var(--dur-med) var(--ease-out);
 	}
 
-	nav.open {
-		width: 17rem;
-		overflow-y: auto;
+	.open .column {
+		width: var(--attention-list);
 	}
 
 	.top {
@@ -174,19 +190,8 @@
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
-			width var(--dur-med) var(--ease-out),
-			height var(--dur-med) var(--ease-out),
-			gap var(--dur-med) var(--ease-out),
-			border-radius var(--dur-med) var(--ease-out),
 			background var(--dur-fast),
 			color var(--dur-fast);
-	}
-
-	.open .add {
-		gap: var(--space-2);
-		width: 100%;
-		height: calc(var(--target-min) + var(--space-2));
-		border-radius: var(--radius-lg);
 	}
 
 	.add :global(svg) {
@@ -198,17 +203,6 @@
 		max-width: 0;
 		overflow: hidden;
 		opacity: 0;
-		transition:
-			max-width var(--dur-med) var(--ease-out),
-			opacity calc(var(--dur-fast) / 2) linear;
-	}
-
-	.open .label {
-		max-width: 12em;
-		opacity: 1;
-		transition:
-			max-width var(--dur-med) var(--ease-out),
-			opacity var(--dur-med) var(--dur-fast);
 	}
 
 	.add:hover {
@@ -222,7 +216,7 @@
 	}
 
 	@supports (corner-shape: squircle) {
-		nav:not(.open) .add {
+		.add {
 			border-radius: calc(var(--tile) * 0.42);
 		}
 	}

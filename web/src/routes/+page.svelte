@@ -40,7 +40,8 @@
 	import { closePanel, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
-	import AttentionList from '#lib/shell/Attention.svelte';
+	import AttentionMenu from '#lib/shell/Attention.svelte';
+	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import ChatList from '#lib/shell/ChatList.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
 	import ThemeBar from '#lib/shell/ThemeBar.svelte';
@@ -1158,7 +1159,22 @@
 {#snippet attention()}
 	<SchemeToggle />
 	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
-	<AttentionList items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
+	<AttentionMenu items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
+{/snippet}
+
+{#snippet list()}
+	<AttentionList
+		items={attentionList}
+		chats={allChats}
+		projects={ownProjects}
+		labels={projectLabels}
+		tiles={nested}
+		{epics}
+		status={chatStatus}
+		shown={activeTab}
+		onattend={attend}
+		onfocus={focus}
+	/>
 {/snippet}
 
 {#snippet launchpad(project: Project)}
@@ -1635,7 +1651,7 @@
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
-			<AttentionList items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
+			<AttentionMenu items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
 			{#if focused}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />
@@ -1712,6 +1728,7 @@
 			{needs}
 			{trunks}
 			{attention}
+			{list}
 		/>
 		{@render sidebarPanel()}
 		{@render workspace()}

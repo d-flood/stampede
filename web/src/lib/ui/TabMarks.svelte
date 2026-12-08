@@ -9,11 +9,11 @@
 </script>
 
 <script lang="ts">
-	let { status, dirty = false, fresh = false }: { status?: Status; dirty?: boolean; fresh?: boolean } = $props();
+	let { status, dirty = false, fresh = false, unseen = false }: { status?: Status; dirty?: boolean; fresh?: boolean; unseen?: boolean } = $props();
 	const Mark = $derived(status && marks[status]);
 </script>
 
-{#if status === 'done' && fresh}<span class="mark ready" title={status}><span class="dot"></span></span>{:else if Mark}<span class="mark {status}" title={status}><Mark /></span>{/if}
+{#if unseen}<span class="mark ready unseen" title="done, unseen"><span class="dot"></span></span>{:else if status === 'done' && fresh}<span class="mark ready" title={status}><span class="dot"></span></span>{:else if Mark}<span class="mark {status}" title={status}><Mark /></span>{/if}
 {#if dirty}<span class="dirty" title="Unsaved changes"></span>{/if}
 
 <style>
@@ -51,6 +51,12 @@
 		height: 0.4em;
 		border-radius: 50%;
 		background: var(--muted-fg);
+	}
+
+	.unseen .dot {
+		width: 0.5em;
+		height: 0.5em;
+		background: var(--status-waiting);
 	}
 
 	.dirty {
