@@ -1,0 +1,19 @@
+{"stdin": {"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}}
+{"stdout": {"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {"commands": [], "models": []}}}}
+{"stdin": {"type": "user", "uuid": "prompt", "message": {"role": "user", "content": "Render a card."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "system", "subtype": "init", "session_id": "render-errors-session"}}
+{"session": {"type": "user", "uuid": "prompt", "parentUuid": null, "sessionId": "render-errors-session", "message": {"role": "user", "content": "Render a card."}}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "render", "name": "mcp__stampede_chat__render_html", "input": {"title": "Flow", "html": "<script>missing()</script>"}}]}}}
+{"session": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "render", "name": "mcp__stampede_chat__render_html", "input": {"title": "Flow", "html": "<script>missing()</script>"}}]}, "uuid": "card", "parentUuid": "prompt", "sessionId": "render-errors-session"}}
+{"stdout": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "render", "content": "Rendered", "is_error": false}]}}}
+{"session": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "render", "content": "Rendered", "is_error": false}]}, "uuid": "card-result", "parentUuid": "card", "sessionId": "render-errors-session"}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-session"}}
+{"stdin": {"type": "user", "message": {"role": "user", "content": "Fix this."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-session"}}
+{"stdin": {"type": "user", "message": {"role": "user", "content": "Again."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-session"}}
+{"stdin": {"type": "user", "message": {"role": "user", "content": "After restart."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-session"}}

@@ -110,9 +110,9 @@
 	let chatItems = $state<Record<string, Item[]>>({});
 	let transcripts = $state<Record<string, HTMLElement | null>>({});
 	const chatViews: Record<string, ChatViewInstance> = {};
-	let htmlPreview = $state<HtmlItem>();
+	let htmlPreview = $state<{ item: HtmlItem; onerror?: (message: string) => void }>();
 	let htmlDialog = $state<HTMLDialogElement>();
-	setHtmlPreview((item) => htmlPreview = item);
+	setHtmlPreview((item, onerror) => htmlPreview = { item, onerror });
 	let openSubagents = $state<Record<string, string[]>>({});
 	let sessions = $state<Record<string, Session[]>>({});
 	let readingSessions = $state<Record<string, boolean>>({});
@@ -1490,7 +1490,7 @@
 				<div class="view" hidden={!showing(canvas.id)} style:grid-column={column(canvas.id)} onfocusin={() => choose(canvas.projectId, canvas.id)}>
 					{#if showing(canvas.id) || warms(canvas.projectId)}
 						{#await loadCanvasView() then { default: CanvasView }}
-							<CanvasView {canvas} />
+							<CanvasView {canvas} onerror={(version, message) => devices.of(canvas.projectId)?.send({ type: 'chat.render.error', chatId: canvas.canvas.split('/')[0], canvas: canvas.name, version, message })} />
 						{/await}
 					{/if}
 				</div>
@@ -1782,8 +1782,8 @@
 {/if}
 
 {#if htmlPreview}
-	<dialog bind:this={htmlDialog} class="html-preview" aria-label={htmlPreview.title} onclose={() => htmlPreview = undefined} {@attach (node) => { node.showModal(); }}>
-		<Html item={htmlPreview} full onclose={() => htmlDialog?.close()} />
+	<dialog bind:this={htmlDialog} class="html-preview" aria-label={htmlPreview.item.title} onclose={() => htmlPreview = undefined} {@attach (node) => { node.showModal(); }}>
+		<Html item={htmlPreview.item} onerror={htmlPreview.onerror} full onclose={() => htmlDialog?.close()} />
 	</dialog>
 {/if}
 

@@ -1,12 +1,20 @@
-import type { ServerMessage } from '#lib/device.svelte.ts';
+import type { ClientMessage, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { closeProject, closeTab, expectCurrent, newTab, openProject, tabCount } from './shell.ts';
 
 test('a chat canvas opens beside its chat, follows edits, and keeps versions', async ({ page }, { project, repeatEachIndex }) => {
 	let chatId = '';
+	const errors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			if (typeof data === 'string') {
+				const message: ClientMessage = JSON.parse(data);
+				if (message.type === 'chat.render.error') errors.push(message);
+			}
+			server.send(data);
+		});
 		server.onMessage((data) => {
 			if (typeof data !== 'string') return socket.send(data);
 			const message: ServerMessage = JSON.parse(data);
@@ -39,16 +47,25 @@ test('a chat canvas opens beside its chat, follows edits, and keeps versions', a
 	}
 	await expect(canvas.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
 	const long = (heading: string) => `<h1>${heading}</h1><div style="height:3000px"></div>`;
-	writeFileSync(file, long('Second draft'));
+	writeFileSync(file, long('Second draft') + `<script>throw Error("broken canvas")</script>`);
 	await expect(content.getByRole('heading', { name: 'Second draft' })).toBeVisible();
 	await expect(canvas.getByText('v2 of 2')).toBeVisible();
-	await content.locator('html').evaluate(() => scrollTo(0, 1200));
+	await expect(canvas.getByRole('alert')).toContainText('broken canvas');
+	await expect.poll(() => errors).toEqual([{ type: 'chat.render.error', chatId, canvas: 'report', version: 2, message: expect.stringContaining('broken canvas') }]);
+	await expect.poll(() => content.locator('html').evaluate(() => document.readyState)).toBe('complete');
+	await content.locator('html').evaluate(() => new Promise<void>((resolve) => {
+		addEventListener('scroll', () => resolve(), { once: true });
+		scrollTo(0, 1200);
+	}));
 	writeFileSync(file, long('Third draft'));
 	await expect(canvas.getByText('v3 of 3')).toBeVisible();
 	await expect(content.getByRole('heading', { name: 'Third draft' })).toBeAttached();
 	await expect.poll(() => content.locator('html').evaluate(() => scrollY)).toBe(1200);
 	await canvas.getByRole('button', { name: 'Previous version' }).click();
 	await expect(content.getByRole('heading', { name: 'Second draft' })).toBeAttached();
+	await expect(canvas.getByRole('alert')).toContainText('broken canvas');
+	await expect.poll(() => errors).toHaveLength(2);
+	expect(errors[1]).toEqual(errors[0]);
 	writeFileSync(file, long('Fourth draft'));
 	await expect(canvas.getByText('v2 of 4')).toBeVisible();
 	await expect(content.getByRole('heading', { name: 'Second draft' })).toBeAttached();

@@ -111,6 +111,8 @@ enum Control {
         #[serde(default)]
         images: Vec<chats::Image>,
     },
+    #[serde(rename = "chat.render.error")]
+    RenderError { chat_id: String, message: String, #[serde(flatten)] render: chats::Render },
     #[serde(rename = "chat.interrupt")]
     InterruptChat { chat_id: String },
     #[serde(rename = "chat.sideQuestion")]
@@ -547,7 +549,7 @@ impl Device {
                     "released": crate::released(),
                     "host": { "os": std::env::consts::OS, "home": crate::home() },
                     "terminals": self.terminals.list(),
-                    "chats": self.chats.list(),
+                    "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "canvases": self.canvases.list(),
                 });
                 send(&self.outgoing, hello);
@@ -602,7 +604,7 @@ impl Device {
                     return eprintln!("cannot launch rig {rig} as a chat: not in the config");
                 };
                 match self.chats.create(project, Path::new(&project.path), &rig, None, None).await {
-                    Ok(chat) => send(&self.outgoing, json!({ "type": "chat.created", "chat": chat })),
+                    Ok(chat) => send(&self.outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
                     Err(error) => eprintln!("cannot create a chat: {error}"),
                 }
             }
@@ -628,7 +630,7 @@ impl Device {
                         chats.create_handoff(&project, &source, &rig, text).await
                     }.await;
                     match result {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat })),
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => send(&outgoing, json!({ "type": "chat.handoff.error", "chatId": chat_id, "error": error.to_string() })),
                     }
@@ -643,7 +645,7 @@ impl Device {
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
                     match runs.move_chat(&chat_id, branch.trim(), move_changes.unwrap_or(true)).await {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat })),
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat.for_device() })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": error })),
                     }
                 });
@@ -654,7 +656,7 @@ impl Device {
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
                     match chats.fork(&chat_id, index, rig.as_deref(), draft, &rigs).await {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat })),
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.fork.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });
@@ -669,7 +671,7 @@ impl Device {
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
                     match chats.continue_session(&chat_id, &rig, &projects, index, &text, &images).await {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat, "opened": true })),
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.continue.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });
@@ -681,7 +683,7 @@ impl Device {
                 let landing = (item.is_some() || query.is_some()).then_some(chats::Landing { item, query });
                 tokio::spawn(async move {
                     match sessions.open(key, project_id.clone(), landing, chats).await {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat, "opened": true })),
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.open.error", "projectId": project_id, "error": error.to_string() })),
                     }
                 });
@@ -714,6 +716,7 @@ impl Device {
                 });
             }
             Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
+            Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.canvases),
             Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
             Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),
@@ -1018,7 +1021,7 @@ impl Device {
     }
 
     fn chats_changed(&self, project_id: &str) {
-        let chats = self.chats.owned(project_id);
+        let chats: Vec<_> = self.chats.owned(project_id).into_iter().map(chats::Chat::for_device).collect();
         send(&self.outgoing, json!({ "type": "chats.changed", "projectId": project_id, "chats": chats }));
     }
 

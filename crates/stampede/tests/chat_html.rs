@@ -33,3 +33,118 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
     assert_eq!(responses[4]["result"]["isError"], true);
     assert_eq!(responses[5], json!({ "jsonrpc": "2.0", "id": 6, "result": {} }));
 }
+
+#[tokio::test]
+async fn script_errors_accompany_the_next_prompt_once_across_devices_and_restarts() {
+    use crate::common::{Server, control, next_control, next, close_chat};
+    use std::{fs, time::Duration};
+    use tokio::time::timeout;
+    use tokio_tungstenite::connect_async;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let received = scratch.path().join("received.jsonl");
+    let config = r#"
+[[rig]]
+name = "agent"
+agent = "claude-code"
+env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
+"#;
+    let mut server = Server::with_env("chat-html-", config, vec![("STAMPEDE_FAKE_RECEIVED", received.clone().into())]).await;
+    let connect = |port| async move { connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap().0 };
+    let mut socket = connect(server.port).await;
+    control(&mut socket, json!({ "type": "hello", "deviceId": "first" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "agent" })).await;
+    let chat = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat })).await;
+    next_control(&mut socket, "chat.items").await;
+
+    let prompts = || -> Vec<String> {
+        fs::read_to_string(&received).unwrap().lines().filter_map(|line| {
+            let value: Value = serde_json::from_str(line).unwrap();
+            (value["type"] == "user").then(|| value["message"]["content"].as_str().unwrap().to_owned())
+        }).collect()
+    };
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Render a card." })).await;
+    let card = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.item").await;
+            if message["item"]["kind"] == "html" { break message; }
+        }
+    }).await.unwrap();
+    assert_eq!(card["item"]["title"], "Flow");
+    done(&mut socket, &chat).await;
+
+    let report = json!({ "type": "chat.render.error", "chatId": chat, "index": card["index"], "message": "ReferenceError: missing\n  at script" });
+    control(&mut socket, report.clone()).await;
+    control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "index": 999, "message": "invalid card" })).await;
+    let canvas = server.root.path().join("data/canvases").join(&chat).join("plot.html");
+    fs::write(canvas, "<script>throw Error('broken')</script>").unwrap();
+    let changed = timeout(Duration::from_secs(10), next_control(&mut socket, "canvas.changed")).await.unwrap();
+    assert_eq!(changed["versions"], 1);
+    let canvas_report = json!({ "type": "chat.render.error", "chatId": chat, "canvas": "plot", "version": 1, "message": "Error: broken" });
+    control(&mut socket, canvas_report.clone()).await;
+    control(&mut socket, json!({ "type": "ping" })).await;
+    next_control(&mut socket, "pong").await;
+    assert_eq!(prompts(), ["Render a card."]);
+
+    server.restart().await;
+    let mut socket = connect(server.port).await;
+    control(&mut socket, json!({ "type": "hello", "deviceId": "second" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat })).await;
+    let restored = next_control(&mut socket, "chat.items").await;
+    assert_eq!(restored["items"][card["index"].as_u64().unwrap() as usize], card["item"]);
+    control(&mut socket, report.clone()).await;
+    control(&mut socket, canvas_report.clone()).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "/grill Fix this." })).await;
+    let item = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next(&mut socket).await;
+            if message["type"] == "chat.item" && message["item"]["kind"] == "user" { break message["item"].clone(); }
+        }
+    }).await.unwrap();
+    assert_eq!(item["template"], "render-errors");
+    assert_eq!(item["text"], "/render-errors /grill Fix this.");
+    done(&mut socket, &chat).await;
+    let sent = prompts();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].contains("Fix this."));
+    assert_eq!(sent[1].matches("ReferenceError: missing at script").count(), 1);
+    assert_eq!(sent[1].matches("Error: broken").count(), 1);
+    assert!(sent[1].contains(r#"["Flow","ReferenceError"#));
+    assert!(sent[1].contains(r#"["plot","Error: broken"]"#));
+    assert!(!sent[1].contains("invalid card"));
+
+    control(&mut socket, report.clone()).await;
+    control(&mut socket, canvas_report.clone()).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Again." })).await;
+    done(&mut socket, &chat).await;
+    assert_eq!(prompts().last().unwrap(), "Again.");
+
+    server.restart().await;
+    let mut socket = connect(server.port).await;
+    control(&mut socket, json!({ "type": "hello", "deviceId": "first" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat })).await;
+    let restored = next_control(&mut socket, "chat.items").await;
+    assert_eq!(restored["items"][card["index"].as_u64().unwrap() as usize], card["item"]);
+    control(&mut socket, report).await;
+    control(&mut socket, canvas_report).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "After restart." })).await;
+    done(&mut socket, &chat).await;
+    assert_eq!(prompts().last().unwrap(), "After restart.");
+    assert_eq!(prompts().len(), 4);
+    close_chat(&mut socket, server.root.path(), &chat).await;
+}
+
+async fn done(socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, chat: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let message = crate::common::next_control(socket, "chat.status").await;
+            if message["chatId"] == chat && message["status"] == "done" { break; }
+        }
+    }).await.unwrap();
+}

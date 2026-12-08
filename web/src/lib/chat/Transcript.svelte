@@ -14,7 +14,7 @@
 	import { tick } from 'svelte';
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions };
-	let { host, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, onopen, onattend, ondiff, oncanvas, onexpand, onrewind, onfork, onhandoff }: { host: string | undefined; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff(path: string): void; oncanvas(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onfork?(index: number): void } = $props();
+	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, onopen, onattend, ondiff, oncanvas, onexpand, onrewind, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff(path: string): void; oncanvas(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onfork?(index: number): void } = $props();
 	const wrapped = new WeakMap<AnsweredQuestions, Entry>();
 	const entries = $derived.by(() => {
 		const wrap = (record: AnsweredQuestions) => wrapped.get(record) ?? wrapped.set(record, { kind: 'questions', record }).get(record)!;
@@ -120,7 +120,8 @@
 	{:else if item.kind === 'text'}
 		<Text {item} {active} />
 	{:else if item.kind === 'html'}
-		<Html {item} />
+		{@const at = positions.get(item)}
+		<Html {item} onerror={onrendererror && at !== undefined ? (message) => onrendererror?.(at, message) : undefined} />
 	{:else if item.kind === 'media'}
 		<Media {host} {item} />
 	{:else if item.kind === 'canvas'}

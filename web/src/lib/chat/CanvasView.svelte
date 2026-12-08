@@ -13,12 +13,12 @@
 
 	const desktopWidth = 1280;
 
-	let { canvas }: { canvas: OpenCanvas } = $props();
+	let { canvas, onerror }: { canvas: OpenCanvas; onerror?: (version: number, message: string) => void } = $props();
 	let frame = $state<HTMLIFrameElement>();
 	const scroll = { x: 0, y: 0 };
 	const shown = $derived(canvas.version ?? canvas.versions);
-	const srcdoc = $derived(canvas.html === undefined ? undefined : sandboxed(canvas.html, `addEventListener('load', () => scrollTo(${scroll.x}, ${scroll.y}));
-addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scroll', x: scrollX, y: scrollY }, '*'), { passive: true });`));
+	const srcdoc = $derived(canvas.html === undefined ? undefined : sandboxed(canvas.html, `addEventListener('load', () => requestAnimationFrame(() => scrollTo(${scroll.x}, ${scroll.y})));
+addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scroll', x: scrollX, y: scrollY }, '*'), { passive: true });`, canvas.renderedVersion));
 	let width = $state(0);
 	let stageWidth = $state(0);
 	let stageHeight = $state(0);
@@ -26,9 +26,9 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	let desktop = $state(false);
 	let fullscreen = $state(false);
 	const scale = $derived(desktop ? Math.min(1, stageWidth / desktopWidth) : 1);
-	let applied: string | undefined;
+	let applied: { doc: string | undefined; version: number } | undefined;
 	// Hold new HTML while hidden: a frame loaded without layout measures everything as zero.
-	const loaded = $derived.by(() => (width ? (applied = srcdoc) : applied));
+	const loaded = $derived.by(() => (width ? (applied = { doc: srcdoc, version: canvas.renderedVersion }) : applied));
 	// Remount edited phone frames instead of adding a joint history entry.
 	const phone = form() === 'phone';
 
@@ -79,13 +79,13 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	{#if canvas.missing}
 		<p class="missing">This canvas is no longer on disk.</p>
 	{:else if srcdoc}
-		<ScriptError {frame} doc={loaded} />
+		<ScriptError {frame} doc={loaded?.doc} version={loaded?.version} onerror={(message) => { if (loaded?.version) onerror?.(loaded.version, message); }} />
 		<div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
-			{#key phone ? loaded : undefined}
+			{#key phone ? loaded?.doc : undefined}
 				<iframe
 					bind:this={frame}
 					title={canvas.name}
-					srcdoc={loaded}
+					srcdoc={loaded?.doc}
 					sandbox="allow-scripts"
 					referrerpolicy="no-referrer"
 					style:width={scale < 1 ? `${desktopWidth}px` : undefined}
