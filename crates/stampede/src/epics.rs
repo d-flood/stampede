@@ -279,10 +279,11 @@ pub struct Epic {
     pub findings: Vec<Finding>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    Finished,
-    Paused,
+    Finished { at: u64 },
+    Paused { at: u64 },
+    LandingRefused { at: u64, reason: String },
 }
 
 /// The base the Epic branch last landed on, and the commit the base reached.
@@ -697,7 +698,7 @@ impl Epic {
             }
             Event::RunFinished => {
                 self.run = None;
-                self.call = Some(Call::Finished);
+                self.call = Some(Call::Finished { at: entry.at });
                 self.end_review();
             }
             Event::RunPaused { pause } => {
@@ -705,14 +706,17 @@ impl Epic {
                 let paused = run.paused.replace(pause.clone());
                 if *pause == Pause::User {
                     self.unpause(None);
+                    self.call = Some(Call::Paused { at: entry.at });
                 } else if paused.is_none() {
-                    self.call = Some(Call::Paused);
+                    self.call = Some(Call::Paused { at: entry.at });
                 }
             }
             Event::RunResumed => {
                 let Some(run) = &mut self.run else { return };
                 if let Some(Pause::Usage { .. } | Pause::Storage { .. }) = run.paused.take() {
                     self.unpause(Some(Continuation::Due));
+                } else {
+                    self.unpause(None);
                 }
             }
             Event::RunStopped => {
@@ -724,8 +728,14 @@ impl Epic {
                 }
             }
             Event::Viewed => self.call = None,
-            Event::Landed { base, head } => self.landed = Some(Landed { base: base.clone(), head: head.clone() }),
+            Event::Landed { base, head } => {
+                self.landed = Some(Landed { base: base.clone(), head: head.clone() });
+                if matches!(self.call, Some(Call::LandingRefused { .. })) {
+                    self.call = None;
+                }
+            }
             Event::LandingRefused { reason } => {
+                self.call = Some(Call::LandingRefused { at: entry.at, reason: reason.clone() });
                 self.notes.push(Note { author: Author::Stampede, text: format!("Landing was refused: {reason}."), at: entry.at });
             }
             Event::IntegrationRemoved => {
@@ -806,7 +816,7 @@ impl Epic {
     }
 
     fn unpause(&mut self, owed: Option<Continuation>) {
-        if self.call == Some(Call::Paused) {
+        if matches!(self.call, Some(Call::Paused { .. })) {
             self.call = None;
         }
         for claim in self.tickets.values_mut().filter_map(|ticket| ticket.claim.as_mut()) {
@@ -1891,19 +1901,24 @@ mod tests {
     fn a_run_starts_changes_finishes_and_calls_until_viewed() {
         let run = |rig: &str, parallel| Some(Run { recovered: BTreeSet::new(), rig: rig.to_owned(), parallel, reviewers: vec![], remediator: None, paused: None });
         let changed = |payload: &str| format!(r#"{{"at":8,"kind":"run.changed",{payload}}}"#);
-        let cases: Vec<(&str, Vec<String>, Option<Run>, bool)> = vec![
-            ("no Run", vec![], None, false),
-            ("started", vec![started("Claude", 2)], run("Claude", 2), false),
-            ("the limit changes alone", vec![started("Claude", 2), changed(r#""parallel":3"#)], run("Claude", 3), false),
-            ("the Rig changes alone", vec![started("Claude", 2), changed(r#""rig":"Codex""#)], run("Codex", 2), false),
-            ("finished", vec![started("Claude", 2), run_event("run.finished")], None, true),
-            ("viewed", vec![started("Claude", 2), run_event("run.finished"), run_event("epic.viewed")], None, false),
-            ("a new Run", vec![started("Claude", 2), run_event("run.finished"), started("Codex", 1)], run("Codex", 1), false),
-            ("a change without a Run", vec![changed(r#""parallel":3"#)], None, false),
+        let refused = r#"{"at":9,"kind":"landing.refused","reason":"Dirty checkout"}"#.to_owned();
+        let landed = r#"{"at":10,"kind":"epic.landed","base":"main","head":"abc"}"#.to_owned();
+        let cases: Vec<(&str, Vec<String>, Option<Run>, Option<Call>)> = vec![
+            ("no Run", vec![], None, None),
+            ("started", vec![started("Claude", 2)], run("Claude", 2), None),
+            ("the limit changes alone", vec![started("Claude", 2), changed(r#""parallel":3"#)], run("Claude", 3), None),
+            ("the Rig changes alone", vec![started("Claude", 2), changed(r#""rig":"Codex""#)], run("Codex", 2), None),
+            ("finished", vec![started("Claude", 2), run_event("run.finished")], None, Some(Call::Finished { at: 8 })),
+            ("viewed", vec![started("Claude", 2), run_event("run.finished"), run_event("epic.viewed")], None, None),
+            ("a new Run", vec![started("Claude", 2), run_event("run.finished"), started("Codex", 1)], run("Codex", 1), None),
+            ("refused Landing", vec![refused.clone()], None, Some(Call::LandingRefused { at: 9, reason: "Dirty checkout".to_owned() })),
+            ("refusal viewed", vec![refused.clone(), run_event("epic.viewed")], None, None),
+            ("later Landing succeeds", vec![refused, landed], None, None),
+            ("a change without a Run", vec![changed(r#""parallel":3"#)], None, None),
         ];
-        for (name, events, run, finished) in cases {
+        for (name, events, run, call) in cases {
             let epic = folded(&[vec![ADDED.to_owned(), SETUP.to_owned(), ticket(1, &[])], events].concat()).unwrap();
-            assert_eq!((epic.run, epic.call == Some(Call::Finished)), (run, finished), "{name}");
+            assert_eq!((epic.run, epic.call), (run, call), "{name}");
         }
     }
 
@@ -2062,10 +2077,10 @@ mod tests {
         let cut = r#"{"at":9,"kind":"turn.cut","ticket":1,"turn":"first"}"#.to_owned();
         let continued = r#"{"at":11,"kind":"turn.continued","ticket":1}"#.to_owned();
         let cases = [
-            (vec![usage.clone(), cut.clone()], Some(Continuation::Pending), Some(Call::Paused)),
+            (vec![usage.clone(), cut.clone()], Some(Continuation::Pending), Some(Call::Paused { at: 8 })),
             (vec![usage.clone(), cut.clone(), run_event("run.resumed")], Some(Continuation::Due), None),
             (vec![usage.clone(), cut.clone(), run_event("run.resumed"), continued.clone()], None, None),
-            (vec![usage.clone(), cut.clone(), paused()], None, None),
+            (vec![usage.clone(), cut.clone(), paused()], None, Some(Call::Paused { at: 8 })),
             (vec![usage.clone(), cut.clone(), run_event("run.stopped")], None, None),
             (vec![usage.clone(), cut.clone(), run_event("epic.viewed")], Some(Continuation::Pending), None),
         ];
@@ -2113,8 +2128,9 @@ mod tests {
         ];
         for (name, events, expected, statuses, releasing) in cases {
             let epic = folded(&[base.to_vec(), live.to_vec(), events].concat()).unwrap();
+            let call = matches!(expected.as_ref().and_then(|run| run.paused.as_ref()), Some(Pause::User)).then_some(Call::Paused { at: 8 });
             assert_eq!(epic.run, expected, "{name}");
-            assert!(epic.call.is_none(), "{name}: stopping is not finishing");
+            assert_eq!(epic.call, call, "{name}");
             assert_eq!(epic.tickets.values().map(|ticket| ticket.status).collect::<Vec<_>>(), statuses, "{name}");
             assert_eq!(epic.tickets.values().map(|ticket| ticket.releasing).collect::<Vec<_>>(), releasing, "{name}");
         }

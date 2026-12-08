@@ -275,7 +275,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
-    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir)?);
+    let attention = Arc::new(Feed::default());
+    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention))?);
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
@@ -288,7 +289,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let languages = Arc::new(LanguageServers::load(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
-    let attention = Arc::new(Feed::default());
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
     if home_link.is_none() {

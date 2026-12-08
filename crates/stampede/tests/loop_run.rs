@@ -497,7 +497,10 @@ async fn works_three_tickets_through(prefix: &str, parallel: u32, order: [u64; 3
     let item = json!({ "projectId": lp.project_id, "epic": "work", "label": "Epic work", "status": "done" });
     assert_eq!(epic_pushed(&mut pushes).await, ("away".into(), item.clone()));
     let attention = lp.message(|message| message["type"] == "attention.changed" && has_epic(&message["items"])).await;
-    assert!(attention["items"].as_array().unwrap().contains(&item), "{attention}");
+    let mut expected = item;
+    expected["since"] = log[finished]["at"].clone();
+    expected["why"] = json!({ "text": "Run finished · ready to land" });
+    assert!(attention["items"].as_array().unwrap().contains(&expected), "{attention}");
     let all_merged = |epic: &Value| epic["tickets"].as_array().unwrap().iter().all(|ticket| ticket["status"] == "merged");
     lp.message(|message| message["type"] == "epic.changed" && all_merged(&message["epic"]) && message["epic"].get("run").is_none()).await;
 

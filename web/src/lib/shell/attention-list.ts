@@ -1,4 +1,5 @@
-import type { Attention, Chat, Project } from '#lib/device.svelte.ts';
+import { tabOf, type Attention } from '#lib/attention.ts';
+import type { Chat, Project } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
 
 export type Status = 'working' | 'waiting' | 'background' | 'done';
@@ -61,7 +62,7 @@ export function arrange({ items, chats, projects, tiles, status, shown }: Source
 	const attention = group(
 		items.map((item) => {
 			const chat = 'chatId' in item ? byId.get(item.chatId) : undefined;
-			return { tab: 'chatId' in item ? item.chatId : `epic:${item.projectId}:${item.epic}`, projectId: item.projectId, chat, item, tile: place(item.projectId).tile };
+			return { tab: tabOf(item), projectId: item.projectId, chat, item, tile: place(item.projectId).tile };
 		}),
 		(a, b) => urgency(a.item!, b.item!)
 	);

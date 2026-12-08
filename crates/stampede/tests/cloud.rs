@@ -363,7 +363,7 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
     let repo = init(&root, "repo");
     fs::create_dir(repo.join(".stampede")).unwrap();
-    fs::write(repo.join(".stampede/cloud-setup.toml"), "run = \"true\"\n").unwrap();
+    fs::write(repo.join(".stampede/cloud-setup.toml"), "run = \"test -e retry || exit 3; while test ! -e finish; do sleep 0.1; done\"\n").unwrap();
     git(&repo, &["add", ".stampede"]);
     git(&repo, &["commit", "-m", "Starting commit"]);
     let mut pushes = subscribe(&server, &["away"]).await;
@@ -381,6 +381,11 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     let cloud_http = format!("{home_http}/cloud/{host}/api");
     let cloud_home = root.join("sprites").join(host).join("home");
     let cloud_repo = cloud_home.join("repo");
+    let (mut setup_socket, _) = connect_async(&home_ws).await.unwrap();
+    control(&mut setup_socket, json!({ "type": "hello", "deviceId": "setup" })).await;
+    control(&mut setup_socket, json!({ "type": "projects.list" })).await;
+    let failed = setup_reaches(&mut setup_socket, project, "failed").await;
+    let terminal_id = &failed["cloud"]["setupTerminal"];
     fs::write(&threads, include_str!("fixtures/chats/codex/threads.recorded.json").replace("/tmp/stampede-chat", cloud_repo.to_str().unwrap())).unwrap();
     let rig = json!({ "name": "Linked", "agent": "codex", "mode": "full-access" });
     let saved = client.put(format!("{home_http}/api/rigs")).header("content-type", "application/json").body(rig.to_string()).send().await.unwrap();
@@ -412,6 +417,34 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     fs::remove_file(&gate).unwrap();
     let item = json!({ "host": host, "projectId": project, "chatId": chat_id, "label": "Gated", "status": "done", "since": since });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item.clone()));
+    let failed_item = timeout(Duration::from_secs(20), async {
+        loop {
+            let message = next_control(&mut setup_socket, "attention.changed").await;
+            let items = message["items"].as_array().unwrap();
+            if items.contains(&item) {
+                let failed = items.iter().find(|item| item["terminalId"] == *terminal_id).expect("setup failure alongside the Chat");
+                assert!(failed["since"].as_u64().is_some());
+                assert_eq!(*failed, json!({ "host": host, "projectId": project, "terminalId": terminal_id, "label": "Cloud Setup", "status": "waiting", "since": failed["since"], "why": { "text": "Cloud Setup failed" }, "failed": true }));
+                break failed.clone();
+            }
+        }
+    }).await.unwrap();
+    fs::write(cloud_repo.join("retry"), "").unwrap();
+    let again = client.post(format!("{cloud_http}/cloud-setup/again")).send().await.unwrap();
+    assert_eq!(again.status(), 200);
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let message = next_control(&mut setup_socket, "attention.changed").await;
+            let items = message["items"].as_array().unwrap();
+            if items == &[item.clone()] { break; }
+            assert!(items.contains(&failed_item), "{items:?}");
+        }
+    }).await.expect("running Cloud Setup again never withdrew its failure");
+    fs::write(cloud_repo.join("finish"), "").unwrap();
+    setup_reaches(&mut setup_socket, project, "ready").await;
+    drop(setup_socket);
+    fs::remove_file(cloud_repo.join("retry")).unwrap();
+    fs::remove_file(cloud_repo.join("finish")).unwrap();
     let listed = || async {
         let (mut socket, _) = connect_async(&home_ws).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;

@@ -1,3 +1,4 @@
+import type { Attention } from '#lib/attention.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
@@ -7,6 +8,8 @@ import { hostUrl } from '#lib/host.ts';
 import { incoming, outgoing } from '#lib/host-messages.ts';
 import type { PrReview } from '#lib/pr-reviews.ts';
 import { on } from 'svelte/events';
+
+export { tabOf, type Attention } from '#lib/attention.ts';
 
 export type Project = { id: string; host?: string; path: string; icon?: string; worktree?: Worktree; cloud?: { setup: 'creating' | CloudSetup['state']; setupTerminal: string | null; state: 'awake' | 'asleep' | 'unreachable' | 'gone'; reason: string | null; tip: string | null; inSync: boolean } };
 
@@ -224,12 +227,6 @@ export type Finding = {
 	at: number;
 	judgment?: { accepted: boolean; reason: string; at: number };
 };
-
-export type Attention = { projectId: string; host?: string; label: string; status: 'waiting' | 'done'; since?: number; why?: { text: string; code?: string }; failed?: true } & ({ chatId: string } | { epic: string });
-
-export function tabOf(item: Attention): string {
-	return 'chatId' in item ? item.chatId : `epic:${item.projectId}:${item.epic}`;
-}
 
 export type Found = { line: number; column: number; preview: string };
 
