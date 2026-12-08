@@ -47,11 +47,11 @@
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
 	const failed = $derived(failures[project.id]?.action === 'trunk' ? failures[project.id].text : undefined);
 
-	function look({ setup, state, inSync }: Cloud): { text?: string; tone?: 'failed' | 'waiting'; tile?: 'lost' | 'failed'; hollow?: boolean; spinning?: boolean } {
+	function look({ setup, state, inSync }: Cloud): { text?: string; tile?: 'lost' | 'failed'; hollow?: boolean; spinning?: boolean } {
 		if (state === 'gone' || state === 'unreachable') return { text: state, tile: 'lost', hollow: true };
-		if (setup === 'failed') return { text: 'setup failed', tone: 'failed', tile: 'failed' };
+		if (setup === 'failed') return { text: 'setup failed', tile: 'failed' };
 		if (setup !== 'ready') return { text: 'setting up', spinning: true };
-		if (!inSync) return { text: 'out of sync', tone: 'waiting' };
+		if (!inSync) return { text: 'out of sync' };
 		if (state === 'asleep') return { text: 'asleep', hollow: true };
 		return {};
 	}
@@ -86,7 +86,7 @@
 				style:--hue="var(--ansi-{tint})"
 				aria-label={label}
 				aria-current={project.id === focused}
-				title={label}
+				title={`${label}\n${project.path}`}
 				data-project={project.id}
 				onclick={(event) => select(event, project.id)}
 			>
@@ -195,7 +195,6 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 0;
 		box-sizing: border-box;
 		width: var(--square);
 		height: var(--square);
@@ -207,7 +206,6 @@
 		background: var(--surface-1);
 		color: var(--muted-fg);
 		font: inherit;
-		text-align: start;
 		cursor: pointer;
 		transition:
 			background var(--dur-fast),
@@ -467,7 +465,6 @@
 		display: flex;
 		flex: none;
 		align-items: center;
-		gap: 0;
 		box-sizing: border-box;
 		width: var(--target-min);
 		min-height: var(--target-min);
@@ -477,7 +474,6 @@
 		background: none;
 		color: var(--color-fg);
 		font: inherit;
-		text-align: start;
 		cursor: pointer;
 		transition: background var(--dur-fast);
 	}
@@ -549,5 +545,4 @@
 		border-style: dashed;
 		color: var(--muted-fg);
 	}
-
 </style>

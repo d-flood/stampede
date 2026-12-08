@@ -1,5 +1,5 @@
 import { tabOf, type Attention } from '#lib/attention.ts';
-import type { Chat, Project } from '#lib/device.svelte.ts';
+import type { ChatSummary, Project } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
 
 export type Status = 'working' | 'waiting' | 'background' | 'done';
@@ -8,7 +8,7 @@ export type Row = {
 	tab: string;
 	/** The Project that owns the Tab: a root Project or one of its worktrees. */
 	projectId: string;
-	chat?: Chat;
+	chat?: ChatSummary;
 	/** The feed item, for a row in Needs attention. */
 	item?: Attention;
 	/** The worktree the Tab belongs to. */
@@ -16,18 +16,24 @@ export type Row = {
 };
 
 /** One root Project's rows; `folded` holds those behind its "N more" row. */
-export type Group = { projectId: string; rows: Row[]; folded: Row[] };
+export type Group = { projectId: string; rows: Row[]; folded: string[] };
+
+export function visibleRows(group: Group, expanded: boolean): Row[] {
+	if (expanded || !group.folded.length) return group.rows;
+	const folded = new Set(group.folded);
+	return group.rows.filter((row) => !folded.has(row.tab));
+}
 
 export type Zones = { attention: Group[]; others: Group[] };
 
 export type Sources = {
 	items: Attention[];
-	chats: Chat[];
+	chats: ChatSummary[];
 	/** Root Projects in rail order. */
 	projects: Project[];
 	/** Worktree tiles per root Project, in tile order. */
 	tiles: Map<string, Tile[]>;
-	status(chat: Chat): Status;
+	status(chat: ChatSummary): Status;
 	shown?: string;
 };
 
@@ -73,15 +79,15 @@ export function arrange({ items, chats, projects, tiles, status, shown }: Source
 		(a, b) => order[status(a.chat!)] - order[status(b.chat!)]
 	).map((group) => {
 		const folds = (row: Row) => row.tab !== shown && (!!row.chat!.dormant || status(row.chat!) === 'done');
-		return { ...group, rows: group.rows.filter((row) => !folds(row)), folded: group.rows.filter(folds) };
+		return { ...group, folded: group.rows.filter(folds).map(({ tab }) => tab) };
 	});
 	return { attention, others };
 }
 
 /** Keeps `held`'s placement of every row, with `live`'s data where it still lists the row, and holds back rows `held` lacks. */
 export function steady(held: Zones, live: Zones): Zones {
-	const rows = new Map([...live.attention, ...live.others].flatMap((group) => [...group.rows, ...group.folded]).map((row) => [row.tab, row]));
+	const rows = new Map([...live.attention, ...live.others].flatMap((group) => group.rows).map((row) => [row.tab, row]));
 	const keep = (list: Row[]) => list.map((row) => rows.get(row.tab) ?? row);
-	const zone = (groups: Group[]) => groups.map((group) => ({ ...group, rows: keep(group.rows), folded: keep(group.folded) }));
+	const zone = (groups: Group[]) => groups.map((group) => ({ ...group, rows: keep(group.rows) }));
 	return { attention: zone(held.attention), others: zone(held.others) };
 }

@@ -7,6 +7,7 @@ declare global {
 		interface PageState {
 			panel?: import('#lib/phone.svelte.ts').Panel;
 			phoneHome?: true;
+			phonePeek?: string;
 		}
 	}
 

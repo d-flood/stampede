@@ -556,7 +556,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 		const newer = await page.evaluate(finishElsewhere, { name, rig: 'Claude Approval', status: 'waiting' as const });
 		await expect(row).toHaveCount(2);
 		await expect(row.first()).toContainText('Wants to run');
-		await expect(row.first()).toContainText('mkdir -p out');
+		await expect(row.first()).toContainText('mkdir -p out && touch out/approved.txt');
 		await page.keyboard.press('Control+;');
 		await expect(page.getByRole('status').filter({ hasText: 'Next' })).toBeVisible();
 		await page.keyboard.press('n');
@@ -577,8 +577,14 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	if (project.name !== 'pixel') await expect(page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab', { name: /^Fake Claude/ }).last()).toHaveAttribute('aria-selected', 'true');
 	await expectShown(page, chatId, false);
 	const notification = { projectId, chatId, label: 'Fake Claude', status: 'done' };
+	if (project.name === 'pixel') {
+		await showProjects(page);
+		const shownRow = surface.getByRole('region', { name: 'Attention list' }).locator('[aria-current="true"]');
+		await longPress(shownRow, () => expect(page.getByRole('dialog', { name: 'Peek' })).toBeVisible());
+	}
 	await page.evaluate((data) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data })), notification);
 	await expectShown(page, chatId);
+	await expect(page.getByRole('dialog', { name: 'Peek' })).toHaveCount(0);
 
 	const saved = page.waitForResponse((response) => {
 		const request = response.request();
@@ -757,7 +763,17 @@ test('allowing a command from a Peek resolves it and leaves the Tab as it was', 
 	const focused = page.locator(`nav[aria-label="Projects"] button[aria-label="${other}"]`);
 
 	if (phone) await longPress(asking, () => expect(peek).toBeVisible());
-	else await asking.press('Space');
+	else {
+		await asking.press('Space');
+		await expect(peek.getByRole('region', { name: 'Approval' })).toBeVisible();
+		await finished.hover();
+		await finished.getByRole('button', { name: 'Peek', exact: true }).click();
+		await expect(peek).toContainText('Hello and welcome!');
+		await expect(peek.getByRole('region', { name: 'Approval' })).toHaveCount(0);
+		const waitingRow = asking.locator('..');
+		await waitingRow.hover();
+		await waitingRow.getByRole('button', { name: 'Peek', exact: true }).click();
+	}
 	await peek.getByRole('region', { name: 'Approval' }).getByRole('button', { name: 'Allow', exact: true }).click();
 	await expect(peek).toHaveCount(0);
 	await expect(asking).toHaveCount(0);
@@ -769,10 +785,6 @@ test('allowing a command from a Peek resolves it and leaves the Tab as it was', 
 		await expect(peek).toContainText('Hello and welcome!');
 		await peek.getByRole('button', { name: 'Close' }).click();
 	} else {
-		await finished.hover();
-		await finished.getByRole('button', { name: 'Peek', exact: true }).click();
-		await expect(peek).toContainText('Hello and welcome!');
-		await page.keyboard.press('Escape');
 		// Leaves the list, which holds its order under the pointer.
 		await page.mouse.move(0, 0);
 	}

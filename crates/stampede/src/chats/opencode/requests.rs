@@ -15,7 +15,7 @@ pub(super) fn permission(request: &Value, cwd: &Path) -> Option<RequestKind> {
     let action = request["action"].as_str().unwrap_or("act");
     Some(match action {
         "shell" | "bash" => RequestKind::Command {
-            id, words: resources.iter().flat_map(|command| agent_words(command)).collect(), suggestion: Vec::new(), session_prefixes: false,
+            id, command: resources.join("\n"), words: resources.iter().flat_map(|command| agent_words(command)).collect(), suggestion: Vec::new(), session_prefixes: false,
             allow_rules: Some(false), powershell: cfg!(windows),
         },
         "edit" => {

@@ -7,11 +7,13 @@
 <script lang="ts">
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
-	import type { Attention, Chat, Device, Epic, Item, Project } from '#lib/device.svelte.ts';
+	import type { Attention, ChatSummary, Device, Epic, Item, Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import type { Tile } from '#lib/projects.ts';
-	import { arrange, steady, type Group, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
+	import { closePhonePeek, openPhonePeek, phonePeek } from '#lib/phone.svelte.ts';
+	import type { Cursor } from '#lib/files.svelte.ts';
+	import { arrange, steady, visibleRows, type Group, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import Peek from '#lib/shell/Peek.svelte';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
@@ -22,19 +24,20 @@
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
 	import Popover from '#lib/ui/Popover.svelte';
+	import { untrack } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
 	import CheckBold from '~icons/ph/check-bold';
 
 	type Props = {
 		items: Attention[];
-		chats: Chat[];
+		chats: ChatSummary[];
 		/** Root Projects in rail order. */
 		projects: Project[];
 		labels: Map<string, string>;
 		tiles: Map<string, Tile[]>;
 		epics: Record<string, Epic[]>;
-		status(chat: Chat): Status;
+		status(chat: ChatSummary): Status;
 		/** Each Chat's transcript, as far as the Device has it. */
 		transcripts: Record<string, Item[]>;
 		device(projectId: string): Device;
@@ -45,11 +48,12 @@
 		visible?: boolean;
 		onattend(projectId: string, tabId: string): void;
 		onfocus(projectId: string): void;
+		onfile?(projectId: string, path: string, cursor?: Cursor): boolean;
 		/** Reports the Chat a Peek shows, or none once it closes. */
-		onpeek?(chat?: Chat): void;
+		onpeek?(chat?: ChatSummary): void;
 	};
 
-	let { items, chats, projects, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onfocus, onpeek }: Props = $props();
+	let { items, chats, projects, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onfocus, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -62,6 +66,9 @@
 	let held = $state.raw<Zones>();
 	let pointer = false;
 	let keyboard = false;
+	let restoreKeyboard = false;
+	let restoring = false;
+	let outside = false;
 	let before = new Map<string, DOMRect>();
 	let peeking = $state<string>();
 	/** The Tab the Peek's card shows, kept until the card unmounts so its handlers and teardown still see it. */
@@ -69,13 +76,31 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
-	const live = $derived(arrange({ items, chats, projects, tiles, status, shown }));
+	const arrangement = () => arrange({ items, chats, projects, tiles, status, shown });
+	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const attended = $derived(new Set(zones.attention.map(({ projectId }) => projectId)));
-	const rows = $derived([...zones.attention, ...zones.others].flatMap((group) => [...group.rows, ...group.folded]));
+	const rows = $derived([...zones.attention, ...zones.others].flatMap((group) => group.rows));
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
-	const open = $derived(peeking !== undefined && peekedChat?.id === peeking);
+	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (variant !== 'sheet' || phonePeek() === peeking));
+
+	$effect(() => {
+		if (variant !== 'sheet') return;
+		const id = phonePeek();
+		if (!id) {
+			peeking = undefined;
+			return;
+		}
+		if (!chats.some((chat) => chat.id === id)) {
+			if (peeking === id) closePhonePeek();
+			return;
+		}
+		if (peeking !== id) {
+			const row = rows.find(({ tab }) => tab === id);
+			if (row) untrack(() => beginPeek(row, false));
+		}
+	});
 
 	$effect(() => {
 		const chat = open ? peekedChat : undefined;
@@ -85,11 +110,13 @@
 	});
 
 	$effect.pre(() => {
+		if (!visible) return;
 		void zones;
 		if (region) before = new Map([...region.querySelectorAll<HTMLElement>('[data-row]')].map((row) => [row.dataset.row!, row.getBoundingClientRect()]));
 	});
 
 	$effect(() => {
+		if (!visible) return;
 		void zones;
 		if (!region) return;
 		const style = getComputedStyle(region);
@@ -112,8 +139,19 @@
 		if (!pointer && !keyboard && !peeking) held = undefined;
 	}
 
-	function peek(row: Row) {
+	function peek(row: Row, fromKeyboard = false) {
 		if (peeking === row.tab) return unpeek();
+		if (!chats.some(({ id }) => id === row.tab)) return;
+		if (variant === 'sheet') {
+			void openPhonePeek(row.tab);
+			return;
+		}
+		beginPeek(row, fromKeyboard);
+	}
+
+	function beginPeek(row: Row, fromKeyboard: boolean) {
+		restoreKeyboard = fromKeyboard;
+		outside = false;
 		hold();
 		anchor = region?.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.tab)}"]`) ?? undefined;
 		showing = peeking = row.tab;
@@ -121,18 +159,26 @@
 
 	function unpeek() {
 		peeking = undefined;
+		if (variant === 'sheet') void closePhonePeek();
 	}
 
 	/** Returns focus to the peeked row before letting the list re-sort, so a keyboard user's row stays put. */
 	function restore(event: Event) {
 		event.preventDefault();
+		if (open) return;
+		peeking = undefined;
 		showing = undefined;
-		anchor?.querySelector('button')?.focus();
+		if (!outside && visible) {
+			restoring = true;
+			anchor?.querySelector('button')?.focus();
+			restoring = false;
+		}
+		keyboard = visible && !outside && restoreKeyboard && !!region?.contains(document.activeElement);
 		release();
 	}
 
 	function attend(row: Row) {
-		unpeek();
+		peeking = undefined;
 		onattend(row.projectId, row.tab);
 	}
 
@@ -182,7 +228,7 @@
 			const row = rows.find(({ tab }) => tab === target.closest<HTMLElement>('[data-row]')!.dataset.row);
 			if (!row?.chat) return;
 			event.preventDefault();
-			peek(row);
+			peek(row, true);
 			return;
 		}
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -195,6 +241,8 @@
 				: buttons.findLast((button) => active.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_PRECEDING);
 		if (!next) return;
 		event.preventDefault();
+		keyboard = true;
+		hold();
 		next.focus();
 	}
 
@@ -259,6 +307,7 @@
 	{@const label = labels.get(group.projectId) ?? group.projectId}
 	{@const runs = first ? (epics[group.projectId] ?? []).filter((epic) => epic.run && !epic.archived) : []}
 	{@const open = opened.has(group.projectId)}
+	{@const visible = visibleRows(group, open)}
 	<div class="group">
 		<ListItem element="button" onclick={() => onfocus(group.projectId)}>
 			<span class="slot square squircle">{#if project}<ProjectIcon {project} />{/if}</span>
@@ -272,8 +321,8 @@
 			</div>
 		{/each}
 		<NavList element="ul" aria-label={label}>
-			{#each group.rows as row, index (row.tab)}
-				{@render entry(row, group.rows, index)}
+			{#each visible as row, index (row.tab)}
+				{@render entry(row, visible, index)}
 			{/each}
 			{#if group.folded.length}
 				<li>
@@ -281,11 +330,6 @@
 						<span class="slot"></span><span class="more">{group.folded.length} more</span><Caret />
 					</ListItem>
 				</li>
-				{#if open}
-					{#each group.folded as row, index (row.tab)}
-						{@render entry(row, group.folded, index)}
-					{/each}
-				{/if}
 			{/if}
 		</NavList>
 	</div>
@@ -299,6 +343,7 @@
 	onpointerenter={() => ((pointer = true), hold())}
 	onpointerleave={() => ((pointer = false), release())}
 	onfocusin={(event) => {
+		if (restoring) return;
 		if (!(event.target as HTMLElement).matches(':focus-visible')) return;
 		keyboard = true;
 		hold();
@@ -332,18 +377,24 @@
 	{#if peeked && peekedChat}
 		{@const row = peeked}
 		{#snippet worktree()}<span class="mark squircle">{row.tile!.mark}</span>{/snippet}
+		{#key peekedChat.id}
 		<Peek
 			bind:this={card}
 			device={device(peekedChat.projectId)}
 			chat={peekedChat}
 			items={transcripts[peekedChat.id] ?? []}
 			status={markOf(row)}
+			failed={row.item?.failed}
 			project={labels.get(row.projectId) ?? row.projectId}
 			age={ageOf(row)}
 			lead={row.tile ? worktree : undefined}
 			onopen={() => attend(row)}
 			onclose={unpeek}
+			onfile={(path, cursor) => {
+				if (onfile?.(row.projectId, path, cursor)) peeking = undefined;
+			}}
 		/>
+		{/key}
 	{/if}
 {/snippet}
 
@@ -358,12 +409,14 @@
 		align="start"
 		offset={12}
 		width="var(--peek)"
+		trapFocus={false}
 		flush
 		onopenautofocus={(event) => {
 			event.preventDefault();
 			card?.focus();
 		}}
 		oncloseautofocus={restore}
+		oninteractoutside={(event) => { if (!anchor?.contains(event.target as Node)) outside = true; }}
 	>
 		{@render peekCard()}
 	</Popover>

@@ -138,7 +138,7 @@ async fn a_waiting_chat_names_the_command_and_keeps_its_age_after_restart() {
             if status.is_some() && items.is_some() { break (status.unwrap(), items.unwrap()); }
         }
     }).await.unwrap();
-    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "waiting", "since": since(&server, &chat_id), "why": {"text": "Wants to run", "code": "mkdir -p out"} });
+    let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "waiting", "since": since(&server, &chat_id), "why": {"text": "Wants to run", "code": "mkdir -p out && touch out/approved.txt"} });
     assert_eq!(status["since"], item["since"]);
     assert_eq!(items, json!([item]));
     server.stop().await;

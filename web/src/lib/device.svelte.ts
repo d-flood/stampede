@@ -159,6 +159,8 @@ export type Chat = {
 	draftImages?: string[];
 };
 
+export type ChatSummary = Pick<Chat, 'id' | 'projectId' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
+
 export type Reading = { agent: Agent; window: 'five-hour' | 'weekly' | 'monthly' | 'session'; group?: { name: string; short: string }; used?: number; consumption?: { amount: number; unit: 'credits' | 'requests' | 'tokens' }; chatId?: string; sessionId?: string; partial?: boolean; startsAt?: number; resetsAt?: number; readAt: number };
 
 export type ResetCredits = { availableCount: number; expiresAt?: number; creditId?: string };
@@ -279,6 +281,7 @@ export type ServerMessage =
 	| { type: 'pong' }
 	| { type: 'projects.changed'; projects: Project[] }
 	| ({ type: 'cloud.setup' } & CloudSetup)
+	| { type: 'cloud.chats'; hosts: Record<string, ChatSummary[]> }
 	| { type: 'project.opened'; projectId: string }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
@@ -451,6 +454,7 @@ export function establish(host?: string): Device {
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let greeted = false;
+	const renderErrors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
 	let backlog: (ServerMessage | ArrayBuffer)[] | undefined = [];
 	let flushing: ReturnType<typeof setTimeout> | undefined;
 	let off: (() => void)[] = [];
@@ -480,6 +484,7 @@ export function establish(host?: string): Device {
 			const frame = typeof data === 'string' ? incoming(JSON.parse(data), host) : data;
 			if (frame && 'type' in frame && frame.type === 'hello') {
 				greeted = true;
+				flushRenderErrors();
 				connection = 'connected';
 				delay = FIRST_RETRY;
 				patience = FIRST_PATIENCE;
@@ -545,8 +550,23 @@ export function establish(host?: string): Device {
 		awaitReply(PONG_WITHIN);
 	}
 
+	function flushRenderErrors() {
+		if (!renderErrors.length || socket?.readyState !== WebSocket.OPEN) return;
+		for (const report of renderErrors.splice(0)) socket.send(JSON.stringify(outgoing(report, host)));
+	}
+
 	function send(message: ClientMessage) {
-		if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(outgoing(message, host)));
+		if (message.type === 'chat.render.error' && (!greeted || socket?.readyState !== WebSocket.OPEN)) {
+			const queued = renderErrors.filter((report) => report.chatId === message.chatId);
+			const duplicate = queued.some((report) => 'index' in report
+				? 'index' in message && report.index === message.index
+				: 'canvas' in message && report.canvas === message.canvas && report.version === message.version);
+			if (queued.length < 5 && !duplicate) renderErrors.push(message);
+			return;
+		}
+		if (socket?.readyState !== WebSocket.OPEN) return;
+		if (message.type !== 'hello') flushRenderErrors();
+		socket.send(JSON.stringify(outgoing(message, host)));
 	}
 
 	function input(channel: number, data: string) {

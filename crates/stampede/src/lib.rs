@@ -276,7 +276,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
     let attention = Arc::new(Feed::default());
-    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention))?);
+    let projects = Arc::new(Projects::load(&args.data_dir)?);
+    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects))?);
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
@@ -284,7 +285,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
     let requests = cli::bind(&args.data_dir)?;
     let delegations = chats::bind_delegations(&args.data_dir)?;
-    let projects = Arc::new(Projects::load(&args.data_dir)?);
     let push = Arc::new(Push::load(&args.data_dir)?);
     let languages = Arc::new(LanguageServers::load(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);

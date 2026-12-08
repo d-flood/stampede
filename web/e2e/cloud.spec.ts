@@ -41,6 +41,13 @@ test('a Cloud Host worktree created from New worktree runs its Cloud Setup on it
 	await expect.poll(async () => (await screen(page)).replaceAll('\n', '')).toContain(home);
 	expect(readdirSync(home)).toContain('alpha');
 
+	await newTab(page, 'Fake Claude');
+	const composer = page.getByRole('textbox', { name: 'Composer' });
+	await composer.fill('Greet the reader');
+	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect(page.getByText(/^Hello and welcome!/)).toBeVisible();
+	await expect(page.getByRole('tab', { name: 'Greet the reader' }).getByTitle('done')).toBeVisible();
+
 	await parent.click();
 	await page.clock.fastForward(29_000);
 	expect([...open]).toEqual([`/cloud/${host}/ws`]);
@@ -48,6 +55,23 @@ test('a Cloud Host worktree created from New worktree runs its Cloud Setup on it
 	await expect.poll(() => [...open]).toEqual([]);
 	await expect(page.getByText('Reconnecting…')).toBeHidden();
 
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
+	await page.reload();
+	await expect(parent).toHaveAttribute('aria-current', 'true');
+	const list = page.getByRole('region', { name: 'Attention list' });
+	await list.getByRole('button', { name: '1 more', exact: true }).click();
+	const row = list.getByRole('button', { name: 'Greet the reader in try/cloud · done', exact: true });
+	await expect(row).toBeVisible();
+	expect([...open]).toEqual([]);
+	await row.hover();
+	await page.getByRole('button', { name: 'Peek', exact: true }).click();
+	const peek = page.getByRole('dialog', { name: 'Peek' });
+	await expect(peek.getByText(/^Hello and welcome!/)).toBeVisible();
+	await expect(peek.getByRole('textbox')).toBeEnabled();
+	await expect(parent).toHaveAttribute('aria-current', 'true');
+	await peek.getByRole('button', { name: 'Close', exact: true }).click();
+
 	await tile.click();
+	await page.getByRole('tab', { name: /^bash/ }).click();
 	await expect.poll(async () => (await screen(page)).replaceAll('\n', '')).toContain(home);
 });

@@ -1044,14 +1044,15 @@ fn request(id: &str, request: &Value) -> RequestKind {
     let text = |field: &str| input[field].as_str().unwrap_or_default().to_owned();
     match request["tool_name"].as_str() {
         Some("Bash") => {
-            let parts = words(&text("command"));
+            let command = text("command");
+            let parts = words(&command);
             let rules = request["permission_suggestions"].as_array().into_iter().flatten()
                 .flat_map(|suggestion| suggestion["rules"].as_array().into_iter().flatten())
                 .filter(|rule| rule["toolName"] == "Bash")
                 .filter_map(|rule| rule["ruleContent"].as_str())
                 .flat_map(|rule| words(rule.trim_end_matches(":*"))).collect::<Vec<_>>();
             let suggestion = parts.iter().map(|part| rules.iter().find(|rule| part.starts_with(rule)).unwrap_or(part).clone()).collect();
-            RequestKind::Command { id, words: parts, suggestion, session_prefixes: true, allow_rules: None, powershell: false }
+            RequestKind::Command { id, command, words: parts, suggestion, session_prefixes: true, allow_rules: None, powershell: false }
         }
         // Without a PowerShell parser, only a rule for the exact command is known not to allow more than was shown, and a
         // `*` in a rule is a wildcard that cannot be escaped.
@@ -1060,7 +1061,7 @@ fn request(id: &str, request: &Value) -> RequestKind {
             let exact = !command.contains('*') && request["permission_suggestions"].as_array().into_iter().flatten()
                 .flat_map(|suggestion| suggestion["rules"].as_array().into_iter().flatten())
                 .any(|rule| rule["toolName"] == "PowerShell" && rule["ruleContent"] == command.as_str());
-            RequestKind::Command { id, words: vec![vec![command]], suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(exact), powershell: true }
+            RequestKind::Command { id, command: command.clone(), words: vec![vec![command]], suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(exact), powershell: true }
         }
         Some("AskUserQuestion") => RequestKind::Question {
             id, questions: serde_json::from_value(input["questions"].clone()).unwrap_or_default(),

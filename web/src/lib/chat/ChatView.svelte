@@ -128,7 +128,11 @@
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
-	const history = $derived([...new Set(items.flatMap((item) => (item.kind === 'user' && item.text ? [item.text] : item.kind === 'shell' ? [`!${item.command}`] : [])).reverse())].reverse());
+	function typed(item: Extract<Item, { kind: 'user' }>) {
+		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
+		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
+	}
+	const history = $derived([...new Set(items.flatMap((item) => (item.kind === 'user' ? [typed(item)] : item.kind === 'shell' ? [`!${item.command}`] : [])).filter(Boolean).reverse())].reverse());
 	const shelling = $derived(items.some((item) => item.kind === 'shell' && item.status === 'running'));
 	const live = $derived(device.connection === 'connected');
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);

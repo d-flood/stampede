@@ -793,9 +793,12 @@ impl Live {
         let call = self.transcript.merged(&params["toolCall"]);
         let input = &call["rawInput"];
         let kind = match call["kind"].as_str() {
-            Some("execute") => RequestKind::Command {
-                id: id.clone(), words: agent_words(&command(&call)), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
-            },
+            Some("execute") => {
+                let command = command(&call);
+                RequestKind::Command {
+                    id: id.clone(), words: agent_words(&command), command, suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
+                }
+            }
             _ if let Some(change) = diff(&call) => RequestKind::Edit {
                 id: id.clone(), path: relative(&self.transcript.cwd, change["path"].as_str().unwrap_or_default()),
                 diff: unified(change["oldText"].as_str().unwrap_or_default(), change["newText"].as_str().unwrap_or_default()),

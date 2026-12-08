@@ -41,6 +41,8 @@ pub struct CloudHost {
 
 pub struct CloudHosts {
     attention: Arc<Feed>,
+    projects: Arc<Projects>,
+    chats: watch::Sender<HashMap<String, Vec<cloud_link::ChatSummary>>>,
     home_id: String,
     file: PathBuf,
     records: watch::Sender<Vec<CloudHost>>,
@@ -80,7 +82,7 @@ pub struct Reach {
 }
 
 impl CloudHosts {
-    pub fn load(data_dir: &FsPath, attention: Arc<Feed>) -> io::Result<Self> {
+    pub fn load(data_dir: &FsPath, attention: Arc<Feed>, projects: Arc<Projects>) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
         let identity = data_dir.join("host-id");
         let home_id = match fs::read_to_string(&identity) {
@@ -101,18 +103,30 @@ impl CloudHosts {
             Err(error) => return Err(error),
         };
         let hosts = Self {
-            attention, home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
+            attention, projects, chats: watch::Sender::default(), home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
             client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?,
             programs,
         };
-        for host in hosts.records.borrow().iter() {
-            hosts.publish_setup(host);
-        }
+        hosts.refresh_setup();
         Ok(hosts)
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<CloudHost>> {
         self.records.subscribe()
+    }
+
+    pub(crate) fn publish_chats(&self, id: &str, chats: Vec<cloud_link::ChatSummary>) {
+        let _saving = self.saving.lock().unwrap();
+        if !self.contains(id) { return }
+        self.chats.send_if_modified(|current| {
+            if current.get(id) == Some(&chats) { return false }
+            current.insert(id.to_owned(), chats);
+            true
+        });
+    }
+
+    pub(crate) fn subscribe_chats(&self) -> watch::Receiver<HashMap<String, Vec<cloud_link::ChatSummary>>> {
+        self.chats.subscribe()
     }
 
     pub fn hold(&self, id: &str) -> Held {
@@ -168,6 +182,7 @@ impl CloudHosts {
             });
             if gone {
                 self.attention.publish(Source::CloudSetup(id.to_owned()), vec![]);
+                self.publish_chats(id, vec![]);
             }
         }
     }
@@ -214,8 +229,15 @@ impl CloudHosts {
         Ok(())
     }
 
+    pub(crate) fn refresh_setup(&self) {
+        let _saving = self.saving.lock().unwrap();
+        for host in self.records.borrow().iter() {
+            self.publish_setup(host);
+        }
+    }
+
     fn publish_setup(&self, host: &CloudHost) {
-        let item = host.setup_terminal.as_ref().filter(|_| matches!(host.setup, Setup::Failed) && !self.gone(&host.id)).map(|terminal_id| Attention {
+        let item = host.setup_terminal.as_ref().filter(|_| matches!(host.setup, Setup::Failed) && !self.gone(&host.id) && self.projects.list().iter().any(|project| project.id == host.parent)).map(|terminal_id| Attention {
             host: Some(host.id.clone()), project_id: host.project.clone(),
             tab: Tab::Terminal { terminal_id: terminal_id.clone() }, label: "Cloud Setup".to_owned(),
             status: Status::Waiting, since: host.setup_failed_at,
@@ -375,6 +397,7 @@ impl CloudHosts {
             records.retain(|host| host.id != id);
             self.save(records).map_err(Refused)?;
             self.attention.publish(Source::CloudSetup(id.to_owned()), vec![]);
+            self.chats.send_if_modified(|chats| chats.remove(id).is_some());
         }
         self.connected(id);
         reach.forward.lock().await.take();

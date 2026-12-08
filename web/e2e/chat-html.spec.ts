@@ -25,15 +25,18 @@ const snippet: Item = {
 	<script>const top = 1;</script>`
 };
 
-test('chat HTML is responsive, isolated, interactive, shows its script errors, and is restored on reload', async ({ page }, { project, repeatEachIndex }) => {
+test('chat HTML is responsive, isolated, interactive, shows its script errors, and is restored on reload', async ({ page, context }, { project, repeatEachIndex }) => {
 	let chatId = '';
 	const errors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
+	const sent: ClientMessage[] = [];
+	const offline: Item = { kind: 'html', title: 'Offline error', html: '<button onclick="throw new Error(\'Offline script error\')">Fail</button>' };
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
 		socket.onMessage((data) => {
 			if (typeof data === 'string') {
 				const message: ClientMessage = JSON.parse(data);
 				if (message.type === 'chat.render.error') errors.push(message);
+				if (message.type === 'chat.send' || message.type === 'chat.render.error') sent.push(message);
 			}
 			server.send(data);
 		});
@@ -42,7 +45,7 @@ test('chat HTML is responsive, isolated, interactive, shows its script errors, a
 			const message: ServerMessage = JSON.parse(data);
 			if (message.type === 'chat.created') chatId = message.chat.id;
 			if (message.type === 'chat.items' && message.chatId === chatId) {
-				socket.send(JSON.stringify({ ...message, items: [snippet] }));
+				socket.send(JSON.stringify({ ...message, items: project.name === 'desktop' ? [snippet, offline] : [snippet] }));
 			} else socket.send(data);
 		});
 	});
@@ -104,6 +107,19 @@ test('chat HTML is responsive, isolated, interactive, shows its script errors, a
 	await expect(preview).not.toBeVisible();
 	await page.reload();
 	await expect(content.getByText('Publish', { exact: true })).toBeVisible();
+	if (project.name === 'desktop') {
+		const offlineCard = page.getByRole('region', { name: 'Offline error' });
+		await context.setOffline(true);
+		const reconnecting = page.getByRole('status').filter({ hasText: 'Reconnecting…' });
+		await expect(reconnecting).toBeVisible();
+		await offlineCard.locator('iframe').contentFrame().getByRole('button', { name: 'Fail' }).click();
+		await expect(offlineCard.getByRole('alert')).toContainText('Offline script error');
+		await context.setOffline(false);
+		await expect(reconnecting).toBeHidden();
+		await page.getByRole('textbox', { name: 'Composer' }).fill('Fix the card');
+		await page.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect.poll(() => sent.filter((message) => message.type === 'chat.send' || message.type === 'chat.render.error' && 'index' in message && message.index === 1).map(({ type }) => type)).toEqual(['chat.render.error', 'chat.send']);
+	}
 	await closeProject(page, name);
 });
 

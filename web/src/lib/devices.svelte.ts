@@ -7,6 +7,7 @@ const LINGER = 30_000;
 export class Devices {
 	readonly home = connect();
 	#remotes = new Map<string, Device>();
+	#shown = new Map<string, number>();
 	#closing = new Map<string, ReturnType<typeof setTimeout>>();
 	#message: (message: ServerMessage, host: string) => void;
 
@@ -40,8 +41,14 @@ export class Devices {
 	/** Opens a Cloud Host's Device, to close some time after the returned function is called. */
 	show(host: string): () => void {
 		clearTimeout(this.#closing.get(host));
+		this.#shown.set(host, (this.#shown.get(host) ?? 0) + 1);
 		this.at(host).open();
-		return () => this.#closing.set(host, setTimeout(() => this.at(host).close(), LINGER));
+		return () => {
+			const remaining = (this.#shown.get(host) ?? 1) - 1;
+			if (remaining) return void this.#shown.set(host, remaining);
+			this.#shown.delete(host);
+			this.#closing.set(host, setTimeout(() => this.at(host).close(), LINGER));
+		};
 	}
 
 	close() {

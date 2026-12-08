@@ -16,6 +16,7 @@
 		tabOf,
 		type Attention,
 		type Chat,
+		type ChatSummary,
 		type Coverage,
 		type Epic,
 		type FoundSession,
@@ -36,6 +37,8 @@
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import { hostOf, hostUrl } from '#lib/host.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
@@ -107,6 +110,7 @@
 	let projects = $state<Project[]>([]);
 	let terminals = $state<Record<string, Terminal[]>>({});
 	let chats = $state<Record<string, Chat[]>>({});
+	let cloudChats = $state<Record<string, ChatSummary[]>>({});
 	let chatItems = $state<Record<string, Item[]>>({});
 	let transcripts = $state<Record<string, HTMLElement | null>>({});
 	const chatViews: Record<string, ChatViewInstance> = {};
@@ -122,7 +126,7 @@
 	let openError = $state<string>();
 	let attentionList = $state<Attention[]>([]);
 	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
-	let peeked = $state<Chat>();
+	let peeked = $state<ChatSummary>();
 	let usage = $state<Reading[]>([]);
 	let codexResets = $state<ResetCredits | null>(null);
 	let trunks = $state.raw<Record<string, Trunk>>({});
@@ -197,6 +201,12 @@
 	const ownProjects = $derived(projects.filter((project) => !project.worktree));
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
+	const attentionChats = $derived(projects.flatMap(({ id, host }) => {
+		if (host && devices.at(host)?.connection !== 'connected' && cloudChats[host]) {
+			return cloudChats[host].filter((chat) => chat.projectId === id);
+		}
+		return chats[id] ?? [];
+	}));
 	const working = $derived(
 		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'working')).map((project) => project.worktree?.parent ?? project.id))
 	);
@@ -205,7 +215,7 @@
 	);
 	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId, (map.get(item.projectId) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
-	const nested = $derived(worktrees(projects, epics, allChats, chatStatus, needs));
+	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
 	const host = $derived(focused?.host);
 	const connectableHost = $derived(focused?.cloud?.state === 'gone' ? undefined : host);
@@ -300,6 +310,10 @@
 	$effect(() => {
 		if (connectableHost && visible) return devices.show(connectableHost);
 	});
+	const peekHost = $derived(peeked && hostOf(peeked.projectId));
+	$effect(() => {
+		if (peekHost && visible && projects.some((project) => project.host === peekHost && project.cloud?.state !== 'gone')) return devices.show(peekHost);
+	});
 	$effect(() => {
 		view();
 		for (const host of devices.hosts) view(host);
@@ -358,6 +372,21 @@
 			}
 			case 'attention.changed':
 				attentionList = message.items;
+				break;
+			case 'cloud.chats':
+				for (const [host, summaries] of Object.entries(message.hosts)) {
+					const previous = cloudChats[host] ?? [];
+					const byId = new Map(previous.map((chat) => [chat.id, chat]));
+					const next = summaries.map((summary) => {
+						const chat = byId.get(summary.id);
+						if (!chat) return summary;
+						Object.assign(chat, summary, { title: summary.title, background: summary.background, dormant: summary.dormant, closing: summary.closing });
+						return chat;
+					});
+					if (previous.length !== next.length || next.some((chat, index) => chat !== previous[index])) cloudChats[host] = next;
+					else cloudChats[host] ??= next;
+				}
+				for (const host in cloudChats) if (!(host in message.hosts)) delete cloudChats[host];
 				break;
 			case 'cloud.setup':
 				setups[message.projectId] = message;
@@ -659,14 +688,14 @@
 		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...peek])], epics: here ? shownEpics : [] });
 	}
 
-	function chatStatus(chat: Chat) {
+	function chatStatus(chat: ChatSummary) {
 		if (chat.dormant) return 'done';
 		if (chat.status !== 'done') return chat.status;
 		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (chat.background ? 'background' : 'done');
 	}
 
 	function next() {
-		const row = nextAttention({ items: attentionList, chats: allChats, projects: ownProjects, tiles: nested, status: chatStatus, shown: activeTab });
+		const row = nextAttention({ items: attentionList, chats: attentionChats, projects: ownProjects, tiles: nested, status: chatStatus, shown: activeTab });
 		if (row) attend(row.projectId, row.tab);
 	}
 
@@ -1190,7 +1219,7 @@
 {#snippet list(close?: () => void)}
 	<AttentionList
 		items={attentionList}
-		chats={allChats}
+		chats={attentionChats}
 		projects={ownProjects}
 		labels={projectLabels}
 		tiles={nested}
@@ -1203,6 +1232,14 @@
 		variant={close ? 'dropdown' : phone ? 'sheet' : 'rail'}
 		onattend={(projectId, tabId) => (close?.(), attend(projectId, tabId))}
 		onfocus={(projectId) => (close?.(), focus(projectId))}
+		onfile={(projectId, path, cursor) => {
+			const project = projects.find(({ id }) => id === projectId);
+			const relative = project && projectRelative(project.path, path, projectHost(projectId));
+			if (!relative) return false;
+			chosen = projectId;
+			openFile(projectId, relative, cursor);
+			return true;
+		}}
 		onpeek={(chat) => (peeked = chat)}
 	/>
 {/snippet}

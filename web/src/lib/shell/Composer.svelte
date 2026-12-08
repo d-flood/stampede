@@ -64,7 +64,7 @@
 		clipMenu?.key(event);
 		if (!event.defaultPrevented) onkeydown?.(event);
 		if (!event.defaultPrevented) recall(event);
-		if (event.defaultPrevented || phone || event.key !== 'Enter' || event.shiftKey) return;
+		if (event.defaultPrevented || (phone && !line) || event.key !== 'Enter' || (event.shiftKey && !line)) return;
 		event.preventDefault();
 		if (!disabled && (text || actions)) submit(true);
 	}

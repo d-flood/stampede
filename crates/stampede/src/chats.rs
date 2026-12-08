@@ -525,6 +525,8 @@ pub struct Request {
 pub enum RequestKind {
     Command {
         id: String,
+        #[serde(skip)]
+        command: String,
         words: Vec<Vec<String>>,
         suggestion: Vec<Vec<String>>,
         session_prefixes: bool,
@@ -883,6 +885,13 @@ pub enum Render {
     Canvas { canvas: String, version: usize },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ReportedRender {
+    Card { index: usize, #[serde(default)] digest: Option<String> },
+    Canvas { canvas: String, version: usize },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct RenderError {
     title: String,
@@ -938,7 +947,7 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_images: Vec<Vec<Image>>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
-    reported_renders: HashSet<Render>,
+    reported_renders: HashSet<ReportedRender>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_render_errors: Vec<RenderError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1213,7 +1222,7 @@ struct Transcript {
 }
 
 impl Transcript {
-    fn attention_reason(&self, status: Status, chat: &Chat, usage: &Usage, pause_at: f64) -> (Option<Why>, bool) {
+    fn attention_reason(&self, status: Status, chat: &Chat, usage: &Usage, since: u64) -> (Option<Why>, bool) {
         let text = |text: &str| {
             let text = plain_line(text);
             (!text.is_empty()).then_some(Why { text, code: None })
@@ -1224,13 +1233,7 @@ impl Transcript {
         };
         if status == Status::Waiting {
             let why = match self.requests.first().map(|request| &request.kind) {
-                Some(RequestKind::Command { words, powershell, .. }) => {
-                    let command = words.first().map(|words| {
-                        if *powershell { words.join(" ") }
-                        else { shlex::try_join(words.iter().map(String::as_str)).unwrap_or_else(|_| words.join(" ")) }
-                    }).unwrap_or_default();
-                    code("Wants to run", &command)
-                }
+                Some(RequestKind::Command { command, .. }) => code("Wants to run", command.lines().next().unwrap_or_default()),
                 Some(RequestKind::Edit { path, .. }) => code("Wants to edit", path.rsplit(['/', '\\']).next().unwrap_or(path)),
                 Some(RequestKind::Question { questions, .. }) if questions.len() > 1 => text(&format!("Asks {} questions", questions.len())),
                 Some(RequestKind::Question { questions, .. }) => questions.first().and_then(|question| text(&question.question)),
@@ -1250,17 +1253,14 @@ impl Transcript {
                         .filter(|reading| reading.agent == chat.agent
                             && reading.chat_id.as_ref().is_none_or(|id| id == &chat.id)
                             && reading.session_id.as_ref().is_none_or(|id| Some(id) == chat.agent_session.as_ref())
-                            && reading.used.is_some_and(|used| used >= pause_at))
+                            && reading.used.is_some_and(|used| used >= 1.0))
                         .filter_map(|reading| reading.resets_at)
-                        .filter(|&at| at >= chat.status_since)
+                        .filter(|&at| at >= since)
                         .max();
-                    let message = if let Some(at) = reset {
-                        let mins = at / 60_000;
-                        let days = mins / 1440 - chat.status_since / 86_400_000;
-                        let day = if days > 0 { format!(" (+{days}d)") } else { String::new() };
-                        format!("Usage limit reached · resets {:02}:{:02} UTC{day}", mins / 60 % 24, mins % 60)
-                    } else if let Some((_, reset)) = message.split_once("resets ") {
+                    let message = if let Some((_, reset)) = message.split_once("resets ") {
                         format!("Usage limit reached · resets {reset}")
+                    } else if let Some(at) = reset {
+                        format!("Usage limit reached · resets {}", resets_utc(at, since))
                     } else { "Usage limit reached".to_owned() };
                     return (text(&message), false);
                 }
@@ -1363,6 +1363,13 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
+    pub(crate) fn summaries(&self) -> Vec<crate::cloud_link::ChatSummary> {
+        self.chats.lock().unwrap().iter().filter_map(|entry| {
+            let chat = entry.chat.lock().unwrap();
+            chat.parent.is_none().then(|| crate::cloud_link::ChatSummary::from(&*chat))
+        }).collect()
+    }
+
     /// The working Chats a server restart would interrupt: Claude Code's holders, Codex's Unix daemon and OpenCode's
     /// detached daemon carry a turn across one, while Copilot's and Antigravity's processes end with the server, and
     /// delegated Chats close on restoration.
@@ -1444,7 +1451,7 @@ impl Chats {
         let (cut, draft, draft_images) = match index {
             Some(index) => match items.get(index) {
                 Some(Item::User { text, template, image_urls, .. }) => {
-                    let typed = if template.as_deref() == Some("continued") { text.trim_start_matches("/continued").trim_start() } else { text };
+                    let typed = templates::typed(text, template.as_deref());
                     (index, Some(typed.to_owned()).filter(|typed| !typed.is_empty()), image_urls.clone())
                 }
                 _ => return Err(io::Error::other("Choose a user message to fork from.")),
@@ -1927,8 +1934,6 @@ impl Chats {
             handoff_from: None,
             draft: Some(draft),
             side_runs: Vec::new(),
-            reported_renders: HashSet::new(),
-            pending_render_errors: Vec::new(),
             ..source.clone()
         };
         self.reopen(chat, rigs, continuation).await
@@ -1972,8 +1977,8 @@ impl Chats {
                         Some(Item::User { rewind_from, .. }) => rewind_from.unwrap_or(index),
                         _ => return Err(io::Error::other("Choose a user message to fork from.")),
                     };
-                    let Some(Item::User { text, .. }) = transcript.items.get(start) else { return Err(io::Error::other("Choose a user message to fork from.")) };
-                    (Some(start), Some(text.clone()))
+                    let Some(Item::User { text, template, .. }) = transcript.items.get(start) else { return Err(io::Error::other("Choose a user message to fork from.")) };
+                    (Some(start), Some(templates::typed(text, template.as_deref()).to_owned()))
                 }
                 None if transcript.unprompted() => return Err(io::Error::other("The running turn has no checkpoint to fork before yet. Try again in a moment.")),
                 None => (transcript.running_turn(), draft.filter(|draft| !draft.is_empty())),
@@ -2249,7 +2254,7 @@ impl Chats {
                 Event::Item(index, mut item) => {
                     transform_item(&self.data_dir, &cwd, &mut item);
                     if let Item::User { text, template, .. } = &item {
-                        let typed = if template.as_deref() == Some("continued") { text.trim_start_matches("/continued") } else { text };
+                        let typed = templates::typed(text, template.as_deref());
                         self.retitle(&entry, typed, false);
                     }
                     let mut transcript = entry.transcript.lock().unwrap();
@@ -2302,6 +2307,8 @@ impl Chats {
                     chat.queued.clear();
                     chat.queued_images.clear();
                     chat.todos.clear();
+                    chat.reported_renders.retain(|render| matches!(render, ReportedRender::Canvas { .. }));
+                    chat.pending_render_errors.clear();
                     self.queued(&entry, chat);
                     let _ = self.changed.send(Change::Todos { chat_id: id.clone(), todos: Vec::new() });
                     let _ = self.changed.send(Change::Meters { chat_id: id.clone(), context: None, tokens: None });
@@ -2366,7 +2373,8 @@ impl Chats {
         if chat.dormant { return; }
         let changed = chat.status != status;
         if !changed && status == Status::Done && transcript.turns == 0 && chat.attention_why.is_some() { return; }
-        let (why, failed) = transcript.attention_reason(status, &chat, &self.usage, self.config.borrow().pause_at);
+        let since = if changed { now() } else { chat.status_since };
+        let (why, failed) = transcript.attention_reason(status, &chat, &self.usage, since);
         if !changed {
             if (chat.attention_why.as_ref(), chat.attention_failed) != (why.as_ref(), failed) {
                 (chat.attention_why, chat.attention_failed) = (why, failed);
@@ -2377,7 +2385,6 @@ impl Chats {
         }
         (chat.attention_why, chat.attention_failed) = (why, failed);
         chat.status = status;
-        let since = now();
         chat.status_since = since;
         if status == Status::Done {
             chat.activity = None;
@@ -2551,15 +2558,27 @@ impl Chats {
         let Some(entry) = self.get(id) else { return };
         let transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
-        if chat.pending_render_errors.len() >= 5 || chat.reported_renders.contains(&render) { return; }
-        let title = match &render {
-            Render::Card { index } => match transcript.items.get(*index) {
-                Some(Item::Html { title, elided: false, .. }) => title.clone(),
+        if chat.pending_render_errors.len() >= 5 { return; }
+        let (render, title) = match render {
+            Render::Card { index } => match transcript.items.get(index) {
+                Some(Item::Html { title, html, elided: false }) => {
+                    let digest = Base64::encode_string(&Sha256::digest(serde_json::to_vec(&(title, html)).unwrap()));
+                    (ReportedRender::Card { index, digest: Some(digest) }, title.clone())
+                }
                 _ => return,
             },
-            Render::Canvas { canvas, version } if canvases.has_version(id, canvas, *version) => canvas.clone(),
+            Render::Canvas { canvas, version } if canvases.has_version(id, &canvas, version) => (ReportedRender::Canvas { canvas: canvas.clone(), version }, canvas),
             _ => return,
         };
+        if chat.reported_renders.contains(&render) { return; }
+        // A record from before card digests cannot distinguish two cards at the same index.
+        if let ReportedRender::Card { index, .. } = render
+            && chat.reported_renders.remove(&ReportedRender::Card { index, digest: None })
+        {
+            chat.reported_renders.insert(render);
+            self.save(&entry, chat);
+            return;
+        }
         let message = message.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
         chat.reported_renders.insert(render);
         chat.pending_render_errors.push(RenderError { title, message });
@@ -3325,28 +3344,72 @@ pub(crate) fn short_line(text: &str) -> String {
     line.chars().take(119).chain(['…']).collect()
 }
 
+pub(crate) fn resets_utc(at: u64, since: u64) -> String {
+    let mins = at / 60_000;
+    let days = (mins / 1440).saturating_sub(since / 86_400_000);
+    let day = if days > 0 { format!(" (+{days}d)") } else { String::new() };
+    format!("{:02}:{:02} UTC{day}", mins / 60 % 24, mins % 60)
+}
+
 fn plain_line(text: &str) -> String {
     for line in text.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
         let mut line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") { continue; }
         loop {
-            let stripped = line.trim_start_matches(['#', '>', '*', '_', '`', '~', '-', '+', '|', ' ']);
-            let stripped = stripped.strip_prefix("[ ] ").or_else(|| stripped.strip_prefix("[x] ")).or_else(|| stripped.strip_prefix("[X] ")).unwrap_or(stripped);
-            let number = stripped.trim_start_matches(|c: char| c.is_ascii_digit());
-            let stripped = if let Some(rest) = number.strip_prefix(". ").or_else(|| number.strip_prefix(") ")) { rest } else { stripped };
-            if stripped == line { break; }
-            line = stripped;
+            let stripped = line.strip_prefix("[ ] ").or_else(|| line.strip_prefix("[x] ")).or_else(|| line.strip_prefix("[X] "));
+            let stripped = stripped.or_else(|| {
+                let (marker, rest) = line.split_once(char::is_whitespace)?;
+                let heading = marker.len() <= 6 && marker.chars().all(|c| c == '#');
+                let numbered = marker.strip_suffix(['.', ')']).is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()));
+                (heading || numbered || matches!(marker, ">" | "*" | "-" | "+")).then_some(rest)
+            });
+            let Some(stripped) = stripped else { break };
+            line = stripped.trim_start();
         }
+        if let Some(cells) = line.strip_prefix('|').and_then(|line| line.strip_suffix('|')) { line = cells.trim(); }
         let line = if let Some(link) = line.strip_prefix("![").or_else(|| line.strip_prefix('['))
             && let Some((label, rest)) = link.split_once("](")
             && let Some((_, after)) = rest.split_once(')')
         {
             format!("{label}{after}")
         } else { line.to_owned() };
-        let line = line.trim_start_matches(['#', '>', '*', '_', '`', '~', '-', '+', '|', ' ']).replace("**", "").replace("__", "").replace('`', "").replace("~~", "").trim_matches(['*', '_']).trim().to_owned();
+        let line = plain_inline(&line);
+        let line = line.trim();
         if !line.is_empty() { return short_line(&line); }
     }
     String::new()
+}
+
+fn plain_inline(mut line: &str) -> String {
+    let mut text = String::new();
+    while let Some(c) = line.chars().next() {
+        if c == '`' {
+            let ticks = line.bytes().take_while(|&byte| byte == b'`').count();
+            let delimiter = &line[..ticks];
+            if let Some((code, after)) = line[ticks..].split_once(delimiter) {
+                text.push_str(code);
+                line = after;
+                continue;
+            }
+        }
+        if text.chars().next_back().is_none_or(|c| !c.is_alphanumeric() && c != '_')
+            && let Some((inner, after)) = ["**", "__", "~~", "*", "_"].into_iter().find_map(|marker| {
+                let rest = line.strip_prefix(marker)?;
+                let (inner, after) = rest.split_once(marker)?;
+                (!inner.is_empty() && !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace)
+                    && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    && !after.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_alphanumeric)))
+                    .then_some((inner, after))
+            })
+        {
+            text.push_str(&plain_inline(inner));
+            line = after;
+            continue;
+        }
+        text.push(c);
+        line = &line[c.len_utf8()..];
+    }
+    text
 }
 
 fn first_line(text: &str) -> String {
@@ -3538,4 +3601,56 @@ fn epoch_ms(time: &str) -> Option<u64> {
     let minutes = (days * 24 + i64::from(clock.hour)) * 60 + i64::from(clock.minute) - offset;
     let seconds = minutes * 60 + i64::from(clock.second.unwrap_or(0));
     u64::try_from(seconds * 1000 + i64::from(clock.nanosecond.unwrap_or(0) / 1_000_000)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::Window;
+
+    #[test]
+    fn attention_summary_strips_markdown_but_preserves_literal_text() {
+        for (message, expected) in [
+            ("-12% latency change", "-12% latency change"),
+            ("+1 for this", "+1 for this"),
+            ("~/src is clean", "~/src is clean"),
+            ("#include <x>", "#include <x>"),
+            ("_id uses __typename", "_id uses __typename"),
+            ("__init__.py", "__init__.py"),
+            ("Updated `__init__.py`", "Updated __init__.py"),
+            ("## **Result**\nMore details", "Result"),
+            ("- [x] Finished", "Finished"),
+        ] {
+            assert_eq!(plain_line(message), expected);
+        }
+    }
+
+    #[test]
+    fn limit_summary_uses_the_exhausted_window_and_transition_day() {
+        let mut chat = Chat::new("project", Path::new("."), &Rig::starter(Agent::ClaudeCode), String::new(), None).unwrap();
+        chat.status_since = 86_100_000;
+        let since = 86_700_000;
+        let usage = Usage::default();
+        usage.record(vec![
+            Reading::new(chat.agent, Window::FiveHour, 1.0, Some(97_200_000)),
+            Reading::new(chat.agent, Window::Weekly, 0.91, Some(345_600_000)),
+        ]);
+        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), starting: false, settled: None };
+        let summary = |transcript: &Transcript| transcript.attention_reason(Status::Done, &chat, &usage, since).0.unwrap().text;
+        assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
+        transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };
+        assert_eq!(summary(&transcript), "Usage limit reached · resets 04:00 UTC");
+    }
+
+    #[test]
+    fn prompt_reuse_removes_report_and_continuation_wrappers() {
+        for (text, template, typed) in [
+            ("/render-errors /grill Fix this.", "render-errors", "/grill Fix this."),
+            ("/render-errors /continued Fix this.", "render-errors", "Fix this."),
+            ("/continued", "continued", ""),
+            ("/grill Fix this.", "grill", "/grill Fix this."),
+        ] {
+            assert_eq!(templates::typed(text, Some(template)), typed);
+        }
+    }
 }

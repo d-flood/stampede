@@ -12,15 +12,17 @@
 		width?: string;
 		flush?: boolean;
 		portal?: boolean;
+		trapFocus?: boolean;
 		trigger?: Snippet<[Record<string, unknown>]>;
 		/** Positions the popover beside this element instead of a trigger, for popovers opened by other means. */
 		anchor?: HTMLElement;
 		children: Snippet;
 		onopenautofocus?: (event: Event) => void;
 		oncloseautofocus?: (event: Event) => void;
+		oninteractoutside?: (event: PointerEvent) => void;
 	};
 
-	let { label, open = $bindable(false), ref = $bindable(), side = 'bottom', align = 'start', offset = 4, width, flush = false, portal = true, trigger, anchor, children, onopenautofocus, oncloseautofocus }: Props = $props();
+	let { label, open = $bindable(false), ref = $bindable(), side = 'bottom', align = 'start', offset = 4, width, flush = false, portal = true, trapFocus = true, trigger, anchor, children, onopenautofocus, oncloseautofocus, oninteractoutside }: Props = $props();
 </script>
 
 <Popover.Root bind:open>
@@ -32,7 +34,7 @@
 		</Popover.Trigger>
 	{/if}
 	<Popover.Portal disabled={!portal}>
-		<Popover.Content {side} {align} sideOffset={offset} collisionPadding={8} customAnchor={anchor} onOpenAutoFocus={onopenautofocus} onCloseAutoFocus={oncloseautofocus}>
+		<Popover.Content {side} {align} {trapFocus} sideOffset={offset} collisionPadding={8} customAnchor={anchor} onOpenAutoFocus={onopenautofocus} onCloseAutoFocus={oncloseautofocus} onInteractOutside={oninteractoutside}>
 			{#snippet child({ wrapperProps, props })}
 				<div {...wrapperProps}>
 					<div {...props} bind:this={ref} class="popover" class:flush role="dialog" aria-label={label} tabindex="-1" style:width={width && `min(${width}, 100vw - 2 * var(--space-4))`}>

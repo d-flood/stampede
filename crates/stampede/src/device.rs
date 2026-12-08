@@ -283,6 +283,7 @@ async fn connect(
     let mut heard = Instant::now();
     let mut list = projects.subscribe();
     let mut cloud_list = cloud_hosts.subscribe();
+    let mut cloud_chats = cloud_hosts.subscribe_chats();
     let mut cloud_held = cloud_hosts.subscribe_held();
     let mut cloud_failures = cloud_hosts.subscribe_failures();
     let mut setup = cloud_setup.subscribe();
@@ -370,6 +371,7 @@ async fn connect(
                 device.review_projects.retain(|project_id, _| projects.iter().any(|project| project.id == *project_id));
             }
             Ok(()) = cloud_list.changed() => device.projects_changed(),
+            Ok(()) = cloud_chats.changed() => send(&device.outgoing, json!({ "type": "cloud.chats", "hosts": &*cloud_chats.borrow_and_update() })),
             Ok(()) = cloud_held.changed() => device.projects_changed(),
             Ok(()) = cloud_failures.changed() => device.projects_changed(),
             Ok(()) = setup.changed() => {
@@ -554,6 +556,7 @@ impl Device {
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
+                send(&self.outgoing, json!({ "type": "cloud.chats", "hosts": &*self.cloud_hosts.subscribe_chats().borrow() }));
                 self.usage_changed(&self.usage.snapshot());
                 send(&self.outgoing, json!(*self.origin.borrow()));
                 self.send_switches();

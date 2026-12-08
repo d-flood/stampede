@@ -165,6 +165,15 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
     })
 }
 
+pub fn typed<'a>(text: &'a str, template: Option<&str>) -> &'a str {
+    let text = match template {
+        Some("render-errors") => text.strip_prefix("/render-errors ").unwrap_or(text),
+        Some("continued") => text,
+        _ => return text,
+    };
+    if text == "/continued" { "" } else { text.strip_prefix("/continued ").unwrap_or(text) }
+}
+
 /// What was typed after a `continued` opening, whose path varies by Chat; `Some(None)` when nothing was.
 fn continuation(text: &str) -> Option<Option<&str>> {
     let (before, after) = CONTINUED.split_once("{path}")?;

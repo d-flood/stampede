@@ -642,6 +642,7 @@ impl Runs {
     async fn call(&self, slug: &str, called: &mut BTreeMap<String, Attention>) {
         let epic = self.epics.get(slug).ok().filter(|epic| !epic.archived);
         let call = epic.as_ref().and_then(|epic| epic.call.as_ref());
+        let call = if call.is_some() && self.shown(slug) && self.epics.record(slug, Event::Viewed).is_ok() { None } else { call };
         let item = match call {
             None => None,
             Some(call) => {
@@ -652,12 +653,7 @@ impl Runs {
                             Some(Pause::User) => "by hand".to_owned(),
                             Some(Pause::Storage { message }) => message.clone(),
                             Some(Pause::Usage { resets_at, .. }) => match resets_at {
-                                Some(reset) => {
-                                    let mins = reset / 60_000;
-                                    let days = (mins / 1440).saturating_sub(at / 86_400_000);
-                                    let day = if days > 0 { format!(" (+{days}d)") } else { String::new() };
-                                    format!("usage ran out · resets {:02}:{:02} UTC{day}", mins / 60 % 24, mins % 60)
-                                }
+                                Some(reset) => format!("usage ran out · resets {}", chats::resets_utc(*reset, *at)),
                                 None => "usage ran out".to_owned(),
                             },
                             None => String::new(),

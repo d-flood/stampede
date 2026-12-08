@@ -1732,8 +1732,9 @@ impl Transcript {
             Some("item/commandExecution/requestApproval") => {
                 let id = self.ask(message, None);
                 if cfg!(windows) {
+                    let command = params["command"].as_str().unwrap_or_default();
                     self.raise(super::RequestKind::Command {
-                        id, words: super::agent_words(params["command"].as_str().unwrap_or_default()), suggestion: Vec::new(),
+                        id, command: command.to_owned(), words: super::agent_words(command), suggestion: Vec::new(),
                         session_prefixes: false, allow_rules: Some(false), powershell: true,
                     });
                     return;
@@ -1746,7 +1747,8 @@ impl Transcript {
                 };
                 let proposed = params["proposedExecpolicyAmendment"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
                 let suggestion = words.iter().map(|part| if !proposed.is_empty() && part.starts_with(&proposed) { proposed.clone() } else { part.clone() }).collect();
-                self.raise(super::RequestKind::Command { id, words, suggestion, session_prefixes: false, allow_rules: None, powershell: false });
+                let command = params["command"].as_str().map(strip_shell).unwrap_or_else(|| actions.join("\n"));
+                self.raise(super::RequestKind::Command { id, command, words, suggestion, session_prefixes: false, allow_rules: None, powershell: false });
             }
             Some("item/tool/requestUserInput") => {
                 let id = self.ask(message, None);

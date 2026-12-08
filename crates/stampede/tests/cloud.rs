@@ -386,6 +386,29 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     control(&mut setup_socket, json!({ "type": "projects.list" })).await;
     let failed = setup_reaches(&mut setup_socket, project, "failed").await;
     let terminal_id = &failed["cloud"]["setupTerminal"];
+    control(&mut setup_socket, json!({ "type": "hello", "deviceId": "setup" })).await;
+    let failed_item = timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(&mut setup_socket, "attention.changed").await;
+            if let Some(item) = changed["items"].as_array().unwrap().iter().find(|item| item["terminalId"] == *terminal_id) {
+                break item.clone();
+            }
+        }
+    }).await.unwrap();
+    control(&mut setup_socket, json!({ "type": "project.close", "projectId": parent })).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(&mut setup_socket, "attention.changed").await;
+            if changed["items"] == json!([]) { break; }
+        }
+    }).await.expect("closing the parent never withdrew the setup failure");
+    control(&mut setup_socket, json!({ "type": "project.open", "path": repo })).await;
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(&mut setup_socket, "attention.changed").await;
+            if changed["items"] == json!([failed_item]) { break; }
+        }
+    }).await.expect("reopening the parent never restored the setup failure with its age");
     fs::write(&threads, include_str!("fixtures/chats/codex/threads.recorded.json").replace("/tmp/stampede-chat", cloud_repo.to_str().unwrap())).unwrap();
     let rig = json!({ "name": "Linked", "agent": "codex", "mode": "full-access" });
     let saved = client.put(format!("{home_http}/api/rigs")).header("content-type", "application/json").body(rig.to_string()).send().await.unwrap();
@@ -449,12 +472,16 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
         let (mut socket, _) = connect_async(&home_ws).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
         timeout(Duration::from_secs(20), async {
-            loop {
+            let (mut attention, mut summary) = (false, false);
+            while !attention || !summary {
                 let Message::Text(text) = socket.next().await.unwrap().unwrap() else { continue };
                 let message: Value = serde_json::from_str(&text).unwrap();
-                if message["type"] == "attention.changed" && message["items"] == json!([item]) { break; }
+                if message["type"] == "attention.changed" && message["items"] == json!([item]) { attention = true; }
+                if message["type"] == "cloud.chats" && message["hosts"][host].as_array().is_some_and(|chats| chats.iter().any(|chat| chat["id"] == chat_id && chat["status"] == "done" && chat["background"].is_null())) {
+                    summary = true;
+                }
             }
-        }).await.expect("the Home Host never listed the Cloud Host's Chat");
+        }).await.expect("the Home Host never listed the Cloud Host's Chat and its summary");
     };
     listed().await;
     sleep(Duration::from_secs(2)).await;

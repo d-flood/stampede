@@ -9,6 +9,9 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 	if (message.type === 'attention.changed' && !host) {
 		return { ...message, items: message.items.map((item) => ({ ...item, projectId: projectId(item.projectId, item.host) })) };
 	}
+	if (message.type === 'cloud.chats') {
+		return host ? undefined : { ...message, hosts: Object.fromEntries(Object.entries(message.hosts).map(([id, chats]) => [id, chats.map((chat) => ({ ...chat, projectId: projectId(chat.projectId, id) }))])) };
+	}
 	if (!host) return message;
 	const named = (id: string) => projectId(id, host);
 	const chat = (chat: Chat) => ({ ...chat, projectId: named(chat.projectId) });

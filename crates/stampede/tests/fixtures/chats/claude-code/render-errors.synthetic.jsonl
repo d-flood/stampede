@@ -17,3 +17,15 @@
 {"stdin": {"type": "user", "message": {"role": "user", "content": "After restart."}, "parent_tool_use_id": null}}
 {"stdout": {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}}
 {"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-session"}}
+{"stdin": {"type": "user", "uuid": "clear", "message": {"role": "user", "content": "/clear"}, "parent_tool_use_id": null}}
+{"stdout": {"type": "conversation_reset", "new_conversation_id": "render-errors-new-session", "trigger": "clear", "user_message_uuid": "clear", "session_id": "render-errors-session"}}
+{"stdout": {"type": "system", "subtype": "init", "session_id": "render-errors-new-session"}}
+{"stdout": {"type": "result", "subtype": "success", "local_command": "clear", "session_id": "render-errors-new-session"}}
+{"stdin": {"type": "user", "uuid": "new-prompt", "message": {"role": "user", "content": "Render again."}, "parent_tool_use_id": null}}
+{"session": {"type": "user", "uuid": "new-prompt", "parentUuid": null, "sessionId": "render-errors-new-session", "message": {"role": "user", "content": "Render again."}}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "new-render", "name": "mcp__stampede_chat__render_html", "input": {"title": "Flow again", "html": "<script>missingAgain()</script>"}}]}}}
+{"stdout": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "new-render", "content": "Rendered", "is_error": false}]}}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-new-session"}}
+{"stdin": {"type": "user", "message": {"role": "user", "content": "Fix again."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}}
+{"stdout": {"type": "result", "subtype": "success", "session_id": "render-errors-new-session"}}

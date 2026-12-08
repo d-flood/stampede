@@ -5,14 +5,29 @@ import { page } from '$app/state';
 export type Panel = 'projects' | 'sidebar';
 
 let dismissed = $state.raw<App.PageState>();
+let dismissedPeek = $state.raw<App.PageState>();
 
 export function panel(): Panel | undefined {
 	// Closing waits on a history traversal, so the panel hides right away instead of when it lands.
 	return page.state === dismissed ? undefined : page.state.panel;
 }
 
-function entry(panel?: Panel, replace = false) {
-	return goto(page.url.href, { shallow: true, replace, persistState: true, state: { panel, phoneHome: true } });
+function entry(panel?: Panel, replace = false, phonePeek?: string) {
+	return goto(page.url.href, { shallow: true, replace, persistState: true, state: { panel, phoneHome: true, phonePeek } });
+}
+
+export function phonePeek() {
+	return panel() === 'projects' && page.state !== dismissedPeek ? page.state.phonePeek : undefined;
+}
+
+export function openPhonePeek(chatId: string) {
+	if (panel() === 'projects') return entry('projects', !!page.state.phonePeek, chatId);
+}
+
+export function closePhonePeek() {
+	if (!phonePeek()) return;
+	dismissedPeek = page.state;
+	return back();
 }
 
 function back(distance = 1) {
@@ -50,6 +65,6 @@ export function closePanel() {
 	const current = panel();
 	if (!current) return;
 	dismissed = page.state;
-	if (current === 'projects') return entry();
+	if (current === 'projects') return entry(undefined, !!page.state.phonePeek);
 	return back();
 }

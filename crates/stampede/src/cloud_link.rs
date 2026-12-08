@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::TcpStream, sync::{Mutex, broadcast::{Receiver, error::RecvError}, watch}, time::{Instant, interval, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::{Bytes, Message}};
 
-use crate::{AppState, attention::{Attention, Feed, Source}, cloud_hosts::{Reach, Setup}, cloud_logins::Logins, cloud_setup::Run, config, device::{PING_EVERY, SILENT_FOR}, git};
+use crate::{AppState, attention::{Attention, Feed, Source}, cloud_hosts::{Reach, Setup}, cloud_logins::Logins, cloud_setup::Run, chats::{self, Chat}, config, device::{PING_EVERY, SILENT_FOR}, git};
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(60);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -19,6 +19,7 @@ enum CloudLink {
     Tip { commit: String },
     Busy { busy: bool },
     Attention { items: Vec<Attention> },
+    Chats { chats: Vec<ChatSummary> },
     Push { item: Attention, skip: HashSet<String> },
     Setup {
         state: Setup,
@@ -32,6 +33,37 @@ enum CloudLink {
     Config { toml: String },
     Logins { claude: Option<String>, gh: Option<String> },
     LoginsApplied,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatSummary {
+    id: String,
+    project_id: String,
+    rig: String,
+    agent: config::Agent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    status: chats::Status,
+    status_since: u64,
+    activity: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dormant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    closing: bool,
+}
+
+impl From<&Chat> for ChatSummary {
+    fn from(chat: &Chat) -> Self {
+        Self {
+            id: chat.id.clone(), project_id: chat.project_id.clone(), rig: chat.rig.clone(),
+            agent: chat.agent, title: chat.title.clone(), status: chat.status,
+            status_since: chat.status_since, activity: chat.activity.clone(), background: chat.background,
+            dormant: chat.dormant, closing: chat.closing,
+        }
+    }
 }
 
 impl From<&Run> for CloudLink {
@@ -82,6 +114,7 @@ async fn report(mut socket: ws::WebSocket, link: &HomeLink, state: &AppState) ->
     let (mut busy, mut setup, mut attention) = (link.busy.clone(), state.cloud_setup.subscribe(), state.attention.subscribe());
     let mut disk = state.disk.subscribe();
     let mut projects = state.projects.subscribe();
+    let mut chat_changes = state.chats.subscribe();
     let identity = std::fs::read(crate::home().join(".stampede-cloud.json")).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let branch = identity.as_ref().and_then(|identity| identity["branch"].as_str());
@@ -89,6 +122,8 @@ async fn report(mut socket: ws::WebSocket, link: &HomeLink, state: &AppState) ->
     let mut tip = branch_tip(state, branch).await;
     let hello = CloudLink::Hello { build_id: env!("STAMPEDE_BUILD_ID").to_owned(), busy: was, tip: tip.clone() };
     socket.send(ws::Message::Text(hello.text().into())).await?;
+    let mut summaries = state.chats.summaries();
+    socket.send(ws::Message::Text(CloudLink::Chats { chats: summaries.clone() }.text().into())).await?;
     attention.mark_changed();
     if setup.borrow().is_some() {
         setup.mark_changed();
@@ -104,6 +139,17 @@ async fn report(mut socket: ws::WebSocket, link: &HomeLink, state: &AppState) ->
             },
             Ok(()) = attention.changed() => Some(CloudLink::Attention { items: attention.borrow_and_update().clone() }),
             Ok(()) = setup.changed() => setup.borrow_and_update().as_ref().map(CloudLink::from),
+            changed = chat_changes.recv() => match changed {
+                Ok(chats::Change::Chats(_) | chats::Change::Status(..) | chats::Change::Activity(..) | chats::Change::Background(..)) | Err(RecvError::Lagged(_)) => {
+                    let current = state.chats.summaries();
+                    if current == summaries { None } else {
+                        summaries = current;
+                        Some(CloudLink::Chats { chats: summaries.clone() })
+                    }
+                }
+                Err(RecvError::Closed) => return Ok(()),
+                _ => None,
+            },
             changed = disk.recv() => match changed {
                 Ok(changed) if changed.git => tip_change(state, branch, &mut tip).await,
                 Err(RecvError::Lagged(_)) => tip_change(state, branch, &mut tip).await,
@@ -151,8 +197,15 @@ async fn report(mut socket: ws::WebSocket, link: &HomeLink, state: &AppState) ->
         }
         let now = *busy.borrow();
         if now != was {
-            if !now && let Some(message) = tip_change(state, branch, &mut tip).await {
-                socket.send(ws::Message::Text(message.text().into())).await?;
+            if !now {
+                let current = state.chats.summaries();
+                if current != summaries {
+                    summaries = current;
+                    socket.send(ws::Message::Text(CloudLink::Chats { chats: summaries.clone() }.text().into())).await?;
+                }
+                if let Some(message) = tip_change(state, branch, &mut tip).await {
+                    socket.send(ws::Message::Text(message.text().into())).await?;
+                }
             }
             was = now;
             socket.send(ws::Message::Text(CloudLink::Busy { busy: now }.text().into())).await?;
@@ -175,6 +228,7 @@ async fn tip_change(state: &AppState, branch: Option<&str>, tip: &mut Option<Str
 /// Links the Home Host to each of its Cloud Hosts, while they have something to say or a Device is showing them.
 pub fn spawn(state: AppState) {
     let mut records = state.cloud_hosts.subscribe();
+    let mut projects = state.projects.subscribe();
     tokio::spawn(async move {
         let mut linked = HashSet::new();
         loop {
@@ -191,8 +245,13 @@ pub fn spawn(state: AppState) {
                     });
                 }
             }
-            if records.changed().await.is_err() {
-                break;
+            tokio::select! {
+                Ok(()) = records.changed() => {},
+                Ok(()) = projects.changed() => {
+                    projects.mark_unchanged();
+                    state.cloud_hosts.refresh_setup();
+                },
+                else => break,
             }
         }
     });
@@ -294,6 +353,7 @@ async fn follow(state: &AppState, id: &str, reach: &Reach, wait: &mut Duration, 
                             state.attention.publish(Source::Cloud(id.to_owned()), items);
                             listed = true;
                         }
+                        Ok(CloudLink::Chats { chats }) => state.cloud_hosts.publish_chats(id, chats),
                         Ok(CloudLink::Push { mut item, skip }) => {
                             item.host = Some(id.to_owned());
                             state.attention.call(item, skip);

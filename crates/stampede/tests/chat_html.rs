@@ -137,6 +137,23 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     done(&mut socket, &chat).await;
     assert_eq!(prompts().last().unwrap(), "After restart.");
     assert_eq!(prompts().len(), 4);
+
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "/clear" })).await;
+    done(&mut socket, &chat).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Render again." })).await;
+    let next_card = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_control(&mut socket, "chat.item").await;
+            if message["item"]["kind"] == "html" { break message; }
+        }
+    }).await.unwrap();
+    assert_eq!(next_card["index"], card["index"]);
+    assert_eq!(next_card["item"]["title"], "Flow again");
+    done(&mut socket, &chat).await;
+    control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "index": next_card["index"], "message": "ReferenceError: missingAgain" })).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Fix again." })).await;
+    done(&mut socket, &chat).await;
+    assert!(prompts().last().unwrap().contains(r#"["Flow again","ReferenceError: missingAgain"]"#));
     close_chat(&mut socket, server.root.path(), &chat).await;
 }
 

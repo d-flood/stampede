@@ -1275,6 +1275,9 @@ async fn changing_the_rig_does_not_bypass_the_old_agents_usage_reset() {
     let fixture = UsageFixture::new("limit");
     let lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
     let resets_at = fixture.reset_after(Duration::from_secs(15));
+    let path = fixture.root.path().join("usage.jsonl");
+    let entries = fs::read_to_string(&path).unwrap().replace("\"utilization\":0.95", "\"utilization\":1.0");
+    fs::write(path, entries).unwrap();
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;

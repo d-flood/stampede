@@ -415,9 +415,12 @@ impl PermissionHandler for Handlers {
         let id = id.to_string();
         let value = data.extra.get("permissionRequest").unwrap_or(&data.extra);
         let request = match data.kind {
-            Some(PermissionRequestKind::Shell) => RequestKind::Command {
-                id, words: agent_words(value["fullCommandText"].as_str().unwrap_or("Shell command")), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
-            },
+            Some(PermissionRequestKind::Shell) => {
+                let command = value["fullCommandText"].as_str().unwrap_or("Shell command");
+                RequestKind::Command {
+                    id, command: command.to_owned(), words: agent_words(command), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
+                }
+            }
             Some(PermissionRequestKind::Write) => RequestKind::Edit {
                 id, path: value["fileName"].as_str().unwrap_or_default().to_owned(), diff: value["diff"].as_str().unwrap_or_default().to_owned(),
             },

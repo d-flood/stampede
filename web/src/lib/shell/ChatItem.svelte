@@ -50,12 +50,14 @@
 	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
 
 	const Icon = $derived(agent && logos[agent]);
+	const id = $props.id();
+	const description = $derived([(detail || code) && `${id}-why`, age !== undefined && `${id}-age`].filter(Boolean).join(' ') || undefined);
 </script>
 
 {#snippet line()}
 	<span class="title" {title}>{title}</span>
 	{#if status || unseen || failed}<span class="status"><TabMarks {status} {fresh} {unseen} {failed} /></span>{/if}
-	{#if age !== undefined}<span class="age">{age}</span>{/if}
+	{#if age !== undefined}<span class="age" id="{id}-age">{age}</span>{/if}
 	{#if time !== undefined}
 		<span class="meta" class:aligned={!!status} class:scoped={!!project}>
 			{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
@@ -84,7 +86,7 @@
 			{@render leading()}
 			<span class="lines">
 				<span class="line">{@render line()}</span>
-				<span class="detail" class:failed title={[detail, code].filter(Boolean).join(' ')}>{detail}{#if code}{' '}<code>{code}</code>{/if}</span>
+				<span class="detail" id="{id}-why" class:failed title={[detail, code].filter(Boolean).join(' ')}>{detail}{#if code}{' '}<code>{code}</code>{/if}</span>
 			</span>
 		{:else}
 			{@render leading()}
@@ -95,7 +97,7 @@
 
 {#snippet item(context: Record<string, unknown>)}
 	{#if plain}
-		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label }))}
+		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label, 'aria-describedby': label ? description : undefined }))}
 	{:else}
 		<Command.Item {value} {disabled} onSelect={onselect}>
 			{#snippet child({ props })}

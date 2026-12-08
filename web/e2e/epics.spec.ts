@@ -511,6 +511,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await expect(confirm.getByRole('alert')).toHaveText(refusal);
 	const worktree = panel.getByRole('region', { name: 'Integration Worktree' });
 	await expect(worktree).toContainText(`Landing was refused: ${refusal}.`);
+	await expect.poll(() => readFileSync(`${data}/epics/${slug}.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line).kind).slice(-2)).toEqual(['landing.refused', 'epic.viewed']);
 	expect(existsSync(`${root}/work.txt`)).toBe(false);
 	rmSync(`${root}/scratch.txt`);
 	await confirm.getByRole('button', { name: 'Land', exact: true }).click();

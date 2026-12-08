@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
 import type { ServerMessage } from '#lib/device.svelte.ts';
-import { closeSheet, expectCurrent, newTab, openProject, showProjects, showSidebar, touchSwipe } from './shell.ts';
+import { closeSheet, expectCurrent, longPress, newTab, openProject, showProjects, showSidebar, touchSwipe } from './shell.ts';
 
 async function swipeAcross(page: Page, distance: number) {
 	const box = (await page.locator('.phone .page').boundingBox())!;
@@ -97,6 +97,11 @@ test('phone swipes open Projects and the Sidebar over the Tab, and back or a cho
 	await expect(home.getByRole('region', { name: 'Attention list' })).toBeVisible();
 	await home.getByRole('button', { name: '1 more', exact: true }).click();
 	await expect(row).toBeVisible();
+	const peek = fresh.getByRole('dialog', { name: 'Peek' });
+	await longPress(row, () => expect(peek).toBeVisible());
+	await fresh.goBack();
+	await expect(peek).toHaveCount(0);
+	await expect(home).toBeVisible();
 	for (let visit = 0; visit < 10; visit++) {
 		await row.click();
 		await expect(home).toBeHidden();

@@ -120,8 +120,8 @@
 				/>
 			{/each}
 		</ol>
-		<button class="add squircle" title="Open Project" onclick={onpick}>
-			<Plus /><span class="label">Open Project</span>
+		<button class="add squircle" title="Open Project" aria-label="Open Project" onclick={onpick}>
+			<Plus />
 		</button>
 		{#if attention}
 			<span class="fill"></span>
@@ -141,6 +141,7 @@
 		display: flex;
 		flex: none;
 		flex-direction: column;
+		min-height: 0;
 		gap: var(--space-2);
 		box-sizing: border-box;
 		width: calc(var(--tile) + var(--space-4) + var(--space-3));
@@ -165,11 +166,6 @@
 		min-height: 0;
 	}
 
-	.phone nav {
-		min-height: 0;
-		overflow-y: auto;
-	}
-
 	.phone .column {
 		flex: 1;
 		width: auto;
@@ -178,6 +174,7 @@
 
 	.top {
 		display: flex;
+		flex: none;
 		align-self: flex-end;
 		justify-content: center;
 		width: var(--tile);
@@ -187,9 +184,12 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-3);
-		margin: 0;
-		padding: 0;
+		min-height: 0;
+		margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-3)) calc(-1 * var(--space-1)) calc(-1 * var(--space-4));
+		padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
 		list-style: none;
+		overflow-y: auto;
+		scrollbar-width: none;
 	}
 
 	.add {
@@ -198,7 +198,6 @@
 		align-self: flex-start;
 		align-items: center;
 		justify-content: center;
-		gap: 0;
 		box-sizing: border-box;
 		width: var(--tile);
 		height: var(--tile);
@@ -208,7 +207,6 @@
 		background: none;
 		color: var(--muted-fg);
 		font: inherit;
-		white-space: nowrap;
 		cursor: pointer;
 		transition:
 			background var(--dur-fast),
@@ -218,12 +216,6 @@
 	.add :global(svg) {
 		flex: none;
 		font-size: var(--font-size-lg);
-	}
-
-	.label {
-		max-width: 0;
-		overflow: hidden;
-		opacity: 0;
 	}
 
 	.add:hover {
@@ -248,6 +240,7 @@
 
 	.foot {
 		display: flex;
+		flex: none;
 		flex-direction: column;
 		align-items: center;
 		gap: 2px;

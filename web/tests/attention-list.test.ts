@@ -1,10 +1,10 @@
 import type { Attention, Chat, Project, Status } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
-import { arrange, nextAttention, type Group } from '#lib/shell/attention-list.ts';
+import { arrange, nextAttention, visibleRows, type Group } from '#lib/shell/attention-list.ts';
 import { expect, test } from 'vitest';
 
 const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, projectId, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
-const tabs = (groups: Group[]) => groups.map(({ projectId, rows, folded }) => [projectId, rows.map(({ tab }) => tab), folded.map(({ tab }) => tab)]);
+const tabs = (groups: Group[]) => groups.map((group) => [group.projectId, visibleRows(group, false).map(({ tab }) => tab), group.folded]);
 
 test('the Attention list puts the feed above every other Chat, groups by root Project in rail order, and keeps worktrees together', () => {
 	const projects: Project[] = [{ id: 'b', path: '/b' }, { id: 'a', path: '/a' }];
@@ -46,4 +46,5 @@ test('the Attention list puts the feed above every other Chat, groups by root Pr
 		['b', ['c6'], ['c7']],
 		['a', ['c1', 'c5', 'c2', 'c4'], ['c3']]
 	]);
+	expect(visibleRows(zones.others[1], true).map(({ tab }) => tab)).toEqual(['c1', 'c5', 'c3', 'c2', 'c4']);
 });

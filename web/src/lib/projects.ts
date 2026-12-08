@@ -1,6 +1,6 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
 import { basename, separator, splitPath, type HostInfo } from '#lib/paths.ts';
-import type { Chat, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
+import type { ChatSummary, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
 
 export type Cloud = Pick<NonNullable<Project['cloud']>, 'setup' | 'state' | 'inSync'>;
 
@@ -37,7 +37,7 @@ export function monogram(path: string, host: HostInfo, length = 2): string {
 	return (letters[0].toUpperCase() + letters.slice(1).toLowerCase()).slice(0, length);
 }
 
-export function worktrees(projects: Project[], epics: Record<string, Epic[]>, chats: Chat[], statusOf: (chat: Chat) => Status | 'background', needs: Map<string, number>): Map<string, Tile[]> {
+export function worktrees(projects: Project[], epics: Record<string, Epic[]>, chats: ChatSummary[], statusOf: (chat: ChatSummary) => Status | 'background', needs: Map<string, number>): Map<string, Tile[]> {
 	const rank = (worktree: Worktree) => {
 		if (!('epic' in worktree)) return Number.MAX_SAFE_INTEGER;
 		if (worktree.role === 'integration') return 0;
