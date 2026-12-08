@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { form } from '#lib/form.ts';
 	import { getHtmlPreview, sandboxed, type HtmlItem } from '#lib/chat/html.ts';
 	import ScriptError from '#lib/chat/ScriptError.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -19,6 +20,8 @@
 	let applied: string | undefined;
 	// Hold new HTML while hidden: a frame loaded without layout measures everything as zero.
 	const loaded = $derived.by(() => (width ? (applied = srcdoc) : applied));
+	// Remount edited phone frames instead of adding a joint history entry.
+	const phone = form() === 'phone';
 
 	function resize(event: MessageEvent) {
 		if (event.source !== frame?.contentWindow || event.data?.type !== 'stampede-html-size') return;
@@ -42,7 +45,9 @@
 	</div>
 	{#if !item.elided}
 		<ScriptError {frame} doc={loaded} />
-		<iframe bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
+		{#key phone ? loaded : undefined}
+			<iframe bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
+		{/key}
 	{/if}
 </section>
 

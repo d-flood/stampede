@@ -6,6 +6,7 @@ declare global {
 	namespace App {
 		interface PageState {
 			panel?: import('#lib/phone.svelte.ts').Panel;
+			phoneHome?: true;
 		}
 	}
 

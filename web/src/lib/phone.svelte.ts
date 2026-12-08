@@ -11,19 +11,45 @@ export function panel(): Panel | undefined {
 	return page.state === dismissed ? undefined : page.state.panel;
 }
 
-/** Opens a panel as its own history entry, so the system back gesture closes it. */
-export function openPanel(target: Panel) {
-	if (panel() === target) return;
-	return goto(page.url.href, { shallow: true, replace: !!panel(), persistState: true, state: { panel: target } });
+function entry(panel?: Panel, replace = false) {
+	return goto(page.url.href, { shallow: true, replace, persistState: true, state: { panel, phoneHome: true } });
+}
+
+function back(distance = 1) {
+	// Iframes add their own entries to joint session history, so history.back could step a canvas back instead of this page.
+	const previous = 'navigation' in window && navigation.entries()[(navigation.currentEntry?.index ?? 0) - distance];
+	if (previous) return navigation.traverseTo(previous.key).finished;
+	history.go(-distance);
+}
+
+export async function initializePhone(home: boolean) {
+	if (page.state.phoneHome) {
+		if (!home && panel() === 'projects') await closePanel();
+		return;
+	}
+	const sidebar = panel() === 'sidebar';
+	await entry('projects', true);
+	if (!home || sidebar) await closePanel();
+	if (sidebar) await openPanel('sidebar');
+}
+
+export async function openPanel(target: Panel) {
+	const current = panel();
+	if (current === target) return;
+	if (target === 'projects') {
+		if (page.state.phoneHome) await back(current === 'sidebar' ? 2 : 1);
+		else await entry('projects', true);
+	} else {
+		if (current === 'projects') await closePanel();
+		if (!page.state.phoneHome) await initializePhone(false);
+		await entry('sidebar');
+	}
 }
 
 export function closePanel() {
-	if (!panel()) return;
+	const current = panel();
+	if (!current) return;
 	dismissed = page.state;
-	// Iframes add their own entries to joint session history, so history.back could step a canvas back instead of this page.
-	const entries = 'navigation' in window ? navigation.entries() : undefined;
-	const previous = entries?.[(navigation.currentEntry?.index ?? 0) - 1];
-	if (previous) navigation.traverseTo(previous.key);
-	else if (entries) goto(page.url.href, { shallow: true, replace: true, persistState: true, state: {} });
-	else history.back();
+	if (current === 'projects') return entry();
+	return back();
 }

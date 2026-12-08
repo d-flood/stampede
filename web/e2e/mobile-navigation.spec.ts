@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
-import { expectCurrent, newTab, openProject, showSidebar, touchSwipe } from './shell.ts';
+import type { ServerMessage } from '#lib/device.svelte.ts';
+import { closeSheet, expectCurrent, newTab, openProject, showProjects, showSidebar, touchSwipe } from './shell.ts';
 
 async function swipeAcross(page: Page, distance: number) {
 	const box = (await page.locator('.phone .page').boundingBox())!;
@@ -16,18 +17,38 @@ function typing(page: Page) {
 	return page.evaluate(() => !!document.activeElement?.matches('input, textarea, [contenteditable="true"]'));
 }
 
-test('phone swipes open Projects and the Sidebar over the Tab, and back or a choice closes them', { tag: '@phone' }, async ({ page }) => {
+test('phone swipes open Projects and the Sidebar over the Tab, and back or a choice closes them', { tag: '@phone' }, async ({ page, context, baseURL }) => {
+	let report = 'Report';
+	let revise!: (heading: string) => void;
+	await context.routeWebSocket('**/ws', (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((data) => {
+			if (typeof data !== 'string') return socket.send(data);
+			const message: ServerMessage = JSON.parse(data);
+			if (message.type !== 'chat.items') return socket.send(data);
+			revise = (heading) => {
+				report = heading;
+				socket.send(JSON.stringify({ ...message, items: [{ kind: 'html', title: 'Report', html: `<h1>${heading}</h1>` }] }));
+			};
+			revise(report);
+		});
+	});
 	await openProject(page, 'alpha');
 	const projects = page.getByRole('navigation', { name: 'Projects' });
 	const sidebar = page.getByRole('complementary', { name: 'Sidebar' });
 
 	await swipeAcross(page, 180);
 	await expect(projects).toBeVisible();
+	await closeSheet(page);
 	await page.goBack();
-	await expect(projects).toBeHidden();
+	await expect(projects).toBeVisible();
+	await closeSheet(page);
 
 	await swipeAcross(page, -180);
 	await expect(sidebar).toBeVisible();
+	await page.goBack();
+	await expect(sidebar).toBeHidden();
+	await swipeAcross(page, -180);
 	await sidebar.getByRole('button', { name: 'greeting.ts', exact: true }).click();
 	await expect(sidebar).toBeHidden();
 	await expectCurrent(page, 'greeting.ts');
@@ -58,6 +79,57 @@ test('phone swipes open Projects and the Sidebar over the Tab, and back or a cho
 	await touchSwipe(page, box.x + box.width * 0.8, y, -220);
 	await expect.poll(offset).toBeGreaterThan(0);
 	await expect(sidebar).toBeHidden();
+
+	await newTab(page, 'Fake Claude');
+	const chat = page.getByRole('tab', { name: /^Fake Claude/ });
+	await expect(chat).toHaveAttribute('aria-selected', 'true');
+	const chatId = (await chat.getAttribute('data-tab'))!;
+	await newTab(page, 'Terminal');
+	const projectId = (await (await showProjects(page)).locator('[data-project]').first().getAttribute('data-project'))!;
+	await closeSheet(page);
+	await page.close();
+
+	const fresh = await context.newPage();
+	await fresh.goto('data:text/html,Outside');
+	await fresh.goto(baseURL!);
+	const home = fresh.getByRole('region', { name: 'Projects', exact: true });
+	const row = home.locator(`[data-row="${chatId}"] button`);
+	await expect(home.getByRole('region', { name: 'Attention list' })).toBeVisible();
+	await home.getByRole('button', { name: '1 more', exact: true }).click();
+	await expect(row).toBeVisible();
+	for (let visit = 0; visit < 10; visit++) {
+		await row.click();
+		await expect(home).toBeHidden();
+		await expect(fresh.locator(`[data-tab="${chatId}"]`)).toHaveAttribute('aria-selected', 'true');
+		const frame = fresh.frameLocator('iframe[title="Report"]');
+		await expect(frame.getByRole('heading', { name: report })).toBeVisible();
+		if (visit === 1) {
+			revise('Updated report');
+			await expect(frame.getByRole('heading', { name: report })).toBeVisible();
+		}
+		if (visit === 0) {
+			await fresh.reload();
+			await expect(home).toBeHidden();
+			await expect(fresh.locator(`[data-tab="${chatId}"]`)).toHaveAttribute('aria-selected', 'true');
+		}
+		if (visit === 2) {
+			await frame.locator('html').evaluate(() => history.pushState({}, ''));
+			await fresh.getByRole('button', { name: 'Projects', exact: true }).click();
+		} else await fresh.goBack();
+		await expect(home).toBeVisible();
+	}
+	await fresh.goBack();
+	await expect(fresh).toHaveURL('data:text/html,Outside');
+	await fresh.close();
+
+	const notified = await context.newPage();
+	await notified.goto(`${baseURL}/?project=${encodeURIComponent(projectId)}&tab=${encodeURIComponent(chatId)}`);
+	const notificationHome = notified.getByRole('region', { name: 'Projects', exact: true });
+	await expect(notified.locator(`[data-tab="${chatId}"]`)).toHaveAttribute('aria-selected', 'true');
+	await expect(notificationHome).toBeHidden();
+	await notified.goBack();
+	await expect(notificationHome.getByRole('region', { name: 'Attention list' })).toBeVisible();
+	await notified.close();
 });
 
 test('phone Tab strip switches without the keyboard and closes Tabs dragged up unless they ask first', { tag: '@phone' }, async ({ page }) => {
