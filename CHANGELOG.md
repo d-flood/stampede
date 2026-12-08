@@ -1,3 +1,14 @@
+## 0.7.0
+
+- Expanding the Project rail now opens the Attention list beside the Project icons: what needs attention on top, kept together by Project and worktree, then live Runs and every other open Chat, newest first, each on one row that names its Project.
+- Attention rows show why Chats need attention and how long they have been waiting or done. Use the leader key followed by n to step through what needs attention, most urgent first.
+- The Attention list explains paused and finished Runs, refused Landings and failed Cloud Setups, and opens their Tabs.
+- Peek at a Chat from its Attention list row to read its latest message, answer what it waits on, or send a short reply without leaving your Tab. Press Space on a row or use its Peek button; on a phone, long-press the row.
+- On a phone, Stampede opens to the Attention list, and Back from a Tab returns to the list. Notifications still open their Tab directly.
+- A phone's Projects sheet shows the Attention list beside the Project icons, and the Attention list button gives way to a count on the collapsed rail's toggle and on a phone's Projects button. Turn push notifications on or off in Settings, General.
+- HTML an Agent renders in a Chat or a canvas now shows its script error above the frame instead of silently leaving content missing.
+- Script errors in a Chat’s rendered HTML cards and canvases are relayed to its Agent with your next message, once per render.
+
 ## 0.6.0
 
 - **New Chat from here…** now offers Fork and Handoff: Fork continues the conversation with its full context from its latest finished turn, even mid-turn, on any Rig of the same Agent.
