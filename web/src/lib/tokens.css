@@ -146,6 +146,8 @@
 	--tree-row: 22px;
 	--tile: calc(var(--target-min) + 10px);
 	--attention-list: 17rem;
+	--peek: 24rem;
+	--peek-message: 16rem;
 }
 
 :root[data-scheme='dark'] {

@@ -4,12 +4,12 @@
 	import FilePreview from '#lib/chat/FilePreview.svelte';
 	import Activity from '#lib/chat/Activity.svelte';
 	import { same, subagents as flatten } from '#lib/chat/agents.ts';
+	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Queued from '#lib/chat/Queued.svelte';
 	import Rewind from '#lib/chat/Rewind.svelte';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
-	import { clearDraft } from '#lib/chat/questions.ts';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import SideQuestions from '#lib/chat/SideQuestions.svelte';
 	import { commands } from '#lib/chat/shells.ts';
@@ -26,7 +26,7 @@
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
-	import type { Answer, Builtin, Capabilities, Chat, Choice, Device, Ended, Image, Item, Request, ResetCredits, ServerMessage, Setting, Settings, SideProgress, SideQuestion } from '#lib/device.svelte.ts';
+	import type { Answer, Builtin, Chat, Choice, Device, Ended, Image, Item, Request, ResetCredits, ServerMessage, Setting, Settings } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
@@ -65,11 +65,11 @@
 	let forkError = $state('');
 	let forkFailed = $state(false);
 	let failedTitle = $state('Could not fork');
-	let requests = $state<Request[]>([]);
-	let side = $state.raw<{ thread: SideQuestion[]; progress?: SideProgress }>({ thread: [] });
-	let attached = $state(false);
+	const attachment = untrack(() => attach(device, chat.id));
+	const attached = $derived(attachment.attached);
+	const capabilities = $derived(attachment.capabilities);
 	let attending = $state<string>();
-	const request = $derived(requests.find(({ subagent }) => subagent && subagent === attending) ?? requests[0]);
+	const request = $derived(attachment.requests.find(({ subagent }) => subagent && subagent === attending) ?? attachment.requests[0]);
 	const asker = $derived(request?.subagent && subagents.find(({ subagent }) => subagent.id === request.subagent)?.subagent.task);
 	let card = $state<RequestCard>();
 	let composer = $state<ChatComposer>();
@@ -143,7 +143,6 @@
 		if (shelling) return 'Wait for running commands to finish, or interrupt first.';
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
-	let capabilities = $state<Capabilities>({ ready: false, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], rewindsFiles: false, forks: false, rewinds: false, compacts: false, sideQuestions: false });
 	const resumable = $derived(!!chat.dormant && !chat.ended && !chat.gone);
 	const continuable = $derived(!!chat.dormant && (!!chat.ended || !!chat.gone));
 	const targets = $derived(configured().filter(({ agent }) => runsOn(host, agent)));
@@ -196,39 +195,17 @@
 	});
 
 	onMount(() => {
-		device.send({ type: 'chat.attach', chatId: chat.id });
 		const unlisten = device.listen({ message });
 		return () => {
 			unlisten();
-			device.send({ type: 'chat.detach', chatId: chat.id });
+			detach(device, chat.id);
 		};
 	});
 
 	function message(message: ServerMessage) {
 		switch (message.type) {
-			case 'hello':
-				attached = false;
-				device.send({ type: 'chat.attach', chatId: chat.id });
-				break;
 			case 'chat.items':
-				if (message.chatId !== chat.id) break;
-				attached = true;
-				requests = [];
-				if (opened.length) expand(opened, message.items);
-				break;
-			case 'chat.request':
-				if (message.chatId !== chat.id) break;
-				requests = [...requests.filter(({ id }) => id !== message.request.id), message.request];
-				break;
-			case 'chat.resolved':
-				clearDraft(message.requestId);
-				if (message.chatId === chat.id) requests = requests.filter(({ id }) => id !== message.requestId);
-				break;
-			case 'chat.capabilities':
-				if (message.chatId === chat.id) capabilities = message.capabilities;
-				break;
-			case 'chat.sideQuestions':
-				if (message.chatId === chat.id) side = { thread: message.thread, progress: message.progress };
+				if (message.chatId === chat.id && opened.length) expand(opened, message.items);
 				break;
 			case 'chat.unqueued':
 				if (message.chatId === chat.id) composer?.restore(message.text, message.images);
@@ -418,7 +395,7 @@
 		<Tray {items} todos={selected ? [] : chat.todos} {canvases} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} {oncanvas} />
 		{#if !selected}
 			<SideQuestions
-				{...side}
+				{...attachment.side}
 				chatId={chat.id}
 				disabled={!live}
 				forkable={!!handoff?.enabled()}
@@ -447,7 +424,7 @@
 					{/if}
 				</div>
 			{/if}
-			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
 		{/if}

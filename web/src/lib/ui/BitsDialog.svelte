@@ -335,6 +335,10 @@
 		background: var(--border-strong);
 	}
 
+	.bare.sheet::before {
+		margin: var(--space-2) auto 0;
+	}
+
 	@keyframes slide {
 		from {
 			translate: 0 100%;

@@ -5,7 +5,7 @@ import type { Locator, WebSocketRoute } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { closePinned, closeProject, expectCurrent, expectSelected, expectShown, newTab, openProject, pinned, openNewTab, closeSheet, showProjects, showSidebar, showTab, tabCount } from './shell.ts';
+import { closePinned, closeProject, expectCurrent, expectSelected, expectShown, longPress, newTab, openProject, pinned, openNewTab, closeSheet, showProjects, showSidebar, showTab, tabCount } from './shell.ts';
 
 test('a Claude Code Chat streams its reply, shows done, and asks before closing while working', async ({ page }, { project }) => {
 	const name = `chat-${project.name}`;
@@ -732,6 +732,54 @@ test('past sessions of both Agents are listed newest first, searchable, and open
 	await expect(tab.getByTitle('done')).toBeVisible();
 	await closePinned(tab);
 	await expect(tab).toHaveCount(0);
+});
+
+test('allowing a command from a Peek resolves it and leaves the Tab as it was', async ({ page }, { project }) => {
+	const name = `peek-${project.name}`;
+	const other = `peek-other-${project.name}`;
+	for (const project of [name, other]) mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${project}`, { recursive: true });
+	await openProject(page, name);
+	await openProject(page, other);
+	await newTab(page, 'Terminal');
+	const terminalTab = await pinned(page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab').first());
+	const terminalId = (await terminalTab.getAttribute('data-tab')) ?? (await terminalTab.getAttribute('data-current-tab'))!;
+	await page.evaluate(finishElsewhere, { name, rig: 'Claude Approval', status: 'waiting' as const });
+	await page.evaluate(finishElsewhere, { name });
+
+	const phone = project.name === 'pixel';
+	if (phone) await showProjects(page);
+	else await page.getByRole('button', { name: 'Expand project rail' }).click();
+	const list = page.getByRole('region', { name: 'Attention list' });
+	const asking = list.getByRole('button', { name: `in ${name} · waiting` });
+	const finished = list.getByRole('group', { name: 'Needs attention' }).getByRole('listitem').filter({ hasText: 'Hello and welcome!' });
+	const welcomed = finished.getByRole('button', { name: `in ${name} · done` });
+	const peek = page.getByRole('dialog', { name: 'Peek' });
+	const focused = page.locator(`nav[aria-label="Projects"] button[aria-label="${other}"]`);
+
+	if (phone) await longPress(asking, () => expect(peek).toBeVisible());
+	else await asking.press('Space');
+	await peek.getByRole('region', { name: 'Approval' }).getByRole('button', { name: 'Allow', exact: true }).click();
+	await expect(peek).toHaveCount(0);
+	await expect(asking).toHaveCount(0);
+	await expect(focused).toHaveAttribute('aria-current', 'true');
+	await expectShown(page, terminalId);
+
+	if (phone) {
+		await longPress(welcomed, () => expect(peek).toBeVisible());
+		await expect(peek).toContainText('Hello and welcome!');
+		await peek.getByRole('button', { name: 'Close' }).click();
+	} else {
+		await finished.hover();
+		await finished.getByRole('button', { name: 'Peek', exact: true }).click();
+		await expect(peek).toContainText('Hello and welcome!');
+		await page.keyboard.press('Escape');
+		// Leaves the list, which holds its order under the pointer.
+		await page.mouse.move(0, 0);
+	}
+	await expect(peek).toHaveCount(0);
+	await expect(welcomed).toHaveCount(0);
+	await expect(focused).toHaveAttribute('aria-current', 'true');
+	await expectShown(page, terminalId);
 });
 
 /** Runs a Chat's turn to done from a second Device that shows nothing. */
