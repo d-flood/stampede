@@ -56,7 +56,6 @@
 	import { menuItems, tabItems } from '#lib/shell/new-tab.ts';
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
 	import type { Action, Scope } from '#lib/shell/Palette.svelte';
-	import Projects from '#lib/shell/Projects.svelte';
 	import Rail from '#lib/shell/Rail.svelte';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Sidebar, { savedSection, type Section } from '#lib/shell/Sidebar.svelte';
@@ -1159,10 +1158,14 @@
 {#snippet attention()}
 	<SchemeToggle />
 	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
-	<AttentionMenu items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
+	{#if !rail}
+		<AttentionMenu count={attentionList.length}>
+			{#snippet children(close)}{@render list(close)}{/snippet}
+		</AttentionMenu>
+	{/if}
 {/snippet}
 
-{#snippet list()}
+{#snippet list(close?: () => void)}
 	<AttentionList
 		items={attentionList}
 		chats={allChats}
@@ -1172,8 +1175,9 @@
 		{epics}
 		status={chatStatus}
 		shown={activeTab}
-		onattend={attend}
-		onfocus={focus}
+		variant={close ? 'dropdown' : phone ? 'sheet' : 'rail'}
+		onattend={(projectId, tabId) => (close?.(), attend(projectId, tabId))}
+		onfocus={(projectId) => (close?.(), focus(projectId))}
 	/>
 {/snippet}
 
@@ -1651,7 +1655,7 @@
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
-			<AttentionMenu items={attentionList} projects={projectLabels} chats={allChats} onselect={(item) => attend(item.projectId, tabOf(item))} />
+			<AttentionMenu count={attentionList.length} />
 			{#if focused}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />
@@ -1671,7 +1675,8 @@
 				<IconButton label="Drawer" onclick={() => drawer.toggle()}><TerminalWindow /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />
-			<Projects
+			<Rail
+				phone
 				projects={ownProjects}
 				labels={projectLabels}
 				worktrees={nested}
@@ -1681,6 +1686,7 @@
 				{background}
 				focused={focused?.id}
 				onfocus={focus}
+				onreorder={reorder}
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onsetup={runSetupAgain}
@@ -1690,6 +1696,7 @@
 				onicon={(project) => (iconProject = project)}
 				{needs}
 				{trunks}
+				{list}
 			/>
 		{/if}
 	</Sheet>

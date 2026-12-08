@@ -317,7 +317,7 @@ _Avoid_: reviewed, seen, read
 ### Layout
 
 **Project rail**:
-The column of open Projects used to hop between them, collapsed to icons or expanded to show each one's path, each marked when something inside needs attention or a Run is live; its worktree Projects, an Epic's or made by hand, are counted on the Project they belong to and listed under it until deleted. On a phone it slides in from the left over the current Tab.
+The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it shows the Attention list beside the icons. On a phone it slides in from the left over the current Tab.
 _Avoid_: project list, project sidebar
 
 **Tab**:
@@ -361,12 +361,16 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of the setup Terminal of a failed Cloud Setup.
 _Avoid_: unread, alert
 
 **Attention list**:
-The dropdown of every Tab, across all Projects, that needs attention, followed by every other open Chat grouped by Project.
+The list, across all Projects, of every Tab that needs attention followed by every other open Chat, grouped by Project and worktree. With the rail collapsed it is a dropdown of only the Tabs needing attention.
 _Avoid_: notification center, inbox
+
+**Peek**:
+A card opened from an Attention list row that shows a Chat's latest message and any request it is waiting on, and lets the user answer without changing the Focused Project.
+_Avoid_: preview, popover, quick look
 
 **Composer**:
 A native text box for writing input that is sent into a Terminal or a Chat all at once.

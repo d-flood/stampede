@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
+import { openSettings } from './shell.ts';
 
 test('notifications can be disabled, stay off after reload, and be enabled again', { tag: '@desktop' }, async ({ page, request }) => {
 	const { key } = await (await request.get('/api/push/key')).json();
@@ -25,30 +26,29 @@ test('notifications can be disabled, stay off after reload, and be enabled again
 	}, subscription);
 	const saved = () => JSON.parse(readFileSync(join(process.env.STAMPEDE_E2E_ROOT!, 'data/push/subscriptions.json'), 'utf8'))
 		.map((item: { browserId: string }) => item.browserId).sort();
-	const control = (name: string) => page.getByRole('menuitem', { name, exact: true });
+	const control = (name: string) => page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name, exact: true });
 	await page.goto('/');
 	await expect.poll(() => page.evaluate(() => localStorage.getItem('browserId'))).not.toBeNull();
 	const browserId = await page.evaluate(() => localStorage.getItem('browserId'));
 	await expect.poll(saved).toEqual([browserId, 'other-browser'].sort());
-	await page.getByRole('button', { name: 'Attention list', exact: true }).click();
+	await openSettings(page, 'General');
 	await control('Disable notifications').click();
 	await expect.poll(saved).toEqual(['other-browser']);
 	await expect.poll(() => page.evaluate(() => localStorage.getItem('test-push-disabled'))).toBe('true');
 	await page.reload();
-	await page.getByRole('button', { name: 'Attention list', exact: true }).click();
+	await openSettings(page, 'General');
 	await expect(control('Enable notifications')).toBeEnabled();
 	expect(saved()).toEqual(['other-browser']);
 	await control('Enable notifications').click();
 	await expect.poll(saved).toEqual([browserId, 'other-browser'].sort());
 	await page.reload();
-	await page.getByRole('button', { name: 'Attention list', exact: true }).click();
+	await openSettings(page, 'General');
 	await expect(control('Disable notifications')).toBeEnabled();
 	await page.route('**/api/push/subscribe', async (route) => {
 		if (route.request().method() === 'DELETE') await route.fulfill({ status: 503 });
 		else await route.continue();
 	});
 	await control('Disable notifications').click();
-	await page.getByRole('button', { name: 'Attention list', exact: true }).click();
 	await expect(control('Retry disabling notifications')).toBeEnabled();
 	await page.unroute('**/api/push/subscribe');
 	await control('Retry disabling notifications').click();

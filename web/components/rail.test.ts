@@ -33,6 +33,7 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 		tiles,
 		epics: [],
 		root: true,
+		focused: 'p',
 		onfocus: vi.fn(),
 		onclose: vi.fn(),
 		ondelete: vi.fn(),
@@ -44,11 +45,12 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 	const group = view.getByRole('group', { name: 'Worktrees of stampede' });
 	const local = group.getByRole('button', { name: 'local', exact: true });
 	await expect.element(local).toBeVisible();
-	expect(local.element().querySelector('.cloud, .state')).toBeNull();
+	await expect.element(local).toHaveAttribute('title', 'local');
+	expect(local.element().querySelector('.cloud')).toBeNull();
 	for (const { branch, text, hollow } of rows) {
-		const tile = group.getByRole('button', { name: [branch, 'on a Cloud Host', text].filter(Boolean).join(', '), exact: true });
-		if (text) await expect.element(tile.getByText(`· ${text}`, { exact: true })).toBeVisible();
-		else expect(tile.element().querySelector('.state')).toBeNull();
+		const description = [branch, 'on a Cloud Host', text].filter(Boolean).join(', ');
+		const tile = group.getByRole('button', { name: description, exact: true });
+		await expect.element(tile).toHaveAttribute('title', description);
 		const mark = tile.element().querySelector<HTMLElement>('.cloud');
 		await expect.element(mark!).toBeVisible();
 		expect(mark!.classList.contains('hollow'), branch).toBe(hollow);

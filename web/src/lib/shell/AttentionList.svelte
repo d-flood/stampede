@@ -32,11 +32,13 @@
 		status(chat: Chat): Status;
 		/** The Tab shown in the Focused Project's current pane. */
 		shown?: string;
+		/** `sheet` fills the phone's Projects sheet; `dropdown` shows only Needs attention. */
+		variant?: 'rail' | 'sheet' | 'dropdown';
 		onattend(projectId: string, tabId: string): void;
 		onfocus(projectId: string): void;
 	};
 
-	let { items, chats, projects, labels, tiles, epics, status, shown, onattend, onfocus }: Props = $props();
+	let { items, chats, projects, labels, tiles, epics, status, shown, variant = 'rail', onattend, onfocus }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let held = $state.raw<Zones>();
@@ -171,7 +173,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Arrow keys act on the focused row.) -->
 <section
 	bind:this={region}
-	class="list"
+	class={['list', variant]}
 	aria-label="Attention list"
 	onpointerenter={() => ((pointer = true), hold())}
 	onpointerleave={() => ((pointer = false), release())}
@@ -195,7 +197,7 @@
 			<p class="clear"><span class="slot"><CheckBold /></span>All clear</p>
 		{/each}
 	</div>
-	{#if zones.others.length}
+	{#if zones.others.length && variant !== 'dropdown'}
 		<div class="zone others" role="group" aria-label="Other chats">
 			<ListLabel element="h3">Other chats</ListLabel>
 			{#each zones.others as group (group.projectId)}
@@ -217,6 +219,16 @@
 		padding: var(--space-2) var(--space-2) var(--space-2) 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
+	}
+
+	.sheet {
+		width: auto;
+		padding-right: var(--space-3);
+	}
+
+	.dropdown {
+		width: auto;
+		padding: var(--space-1);
 	}
 
 	.zone,
