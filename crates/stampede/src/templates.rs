@@ -57,6 +57,13 @@ pub fn continued(path: &Path, typed: &str) -> String {
     }
 }
 
+const RENDER_ERRORS: &str = include_str!("templates/render-errors.md").trim_ascii_end();
+
+pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
+    let errors = serde_json::to_string(reports).expect("serialize render errors");
+    format!("{text}\n\n{RENDER_ERRORS}\n{errors}")
+}
+
 pub const STAMPEDE: &str = include_str!("templates/stampede.md").trim_ascii_end();
 
 pub mod tools {
@@ -131,6 +138,12 @@ pub fn expand<'a>(text: &'a str, data_dir: &Path) -> Cow<'a, str> {
 
 /// The Template a sent text was expanded from, and the text as it was typed.
 pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> {
+    if let Some((typed, errors)) = text.rsplit_once(&format!("\n\n{RENDER_ERRORS}\n"))
+        && serde_json::from_str::<Vec<(String, String)>>(errors).is_ok()
+    {
+        let typed = recognize(typed, data_dir).map_or_else(|| typed.to_owned(), |(_, typed)| typed);
+        return Some(("render-errors", format!("/render-errors {typed}")));
+    }
     if let Some(typed) = continuation(text) {
         let typed = typed.map(|typed| recognize(typed, data_dir).map_or_else(|| typed.to_owned(), |(_, typed)| typed));
         return Some(("continued", typed.map_or_else(|| "/continued".to_owned(), |typed| format!("/continued {typed}"))));

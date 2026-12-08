@@ -1,12 +1,15 @@
 <script lang="ts">
-	let { frame, doc }: { frame?: HTMLIFrameElement; doc?: string } = $props();
+	let { frame, doc, version, onerror }: { frame?: HTMLIFrameElement; doc?: string; version?: number; onerror?: (message: string) => void } = $props();
 	let failure = $state<{ doc?: string; message: string }>();
 	const message = $derived(failure && failure.doc === doc ? failure.message : undefined);
 
 	function failed(event: MessageEvent) {
-		if (event.source !== frame?.contentWindow || event.data?.type !== 'stampede-script-error' || typeof event.data.message !== 'string') return;
+		if (event.source !== frame?.contentWindow || event.data?.type !== 'stampede-script-error' || typeof event.data.message !== 'string' || event.data.version !== version) return;
 		// Later errors usually follow from the first.
-		if (!failure || failure.doc !== doc) failure = { doc, message: event.data.message };
+		if (!failure || failure.doc !== doc) {
+			failure = { doc, message: event.data.message };
+			onerror?.(event.data.message);
+		}
 	}
 </script>
 

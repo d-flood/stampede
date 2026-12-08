@@ -385,7 +385,7 @@ impl Runs {
             remove_worktree(&integration, Path::new(&worktree)).await;
             return Err(error);
         }
-        self.chats.send(&chat.id, &self.reviewer_prompt(&epic, number), false, &[]);
+        self.chats.send_opening(&chat.id, &self.reviewer_prompt(&epic, number));
         Ok(())
     }
 
@@ -401,7 +401,7 @@ impl Runs {
             self.chats.close(&chat.id);
             return Err(error);
         }
-        self.chats.send(&chat.id, &self.remediator_prompt(&epic), false, &[]);
+        self.chats.send_opening(&chat.id, &self.remediator_prompt(&epic));
         Ok(())
     }
 
@@ -942,7 +942,7 @@ impl Runs {
             Some(_) => self.carry_on(&epic, number, &branch),
             None => self.prompt(&epic, number, &branch),
         };
-        self.chats.send(&chat.id, &text, false, &[]);
+        self.chats.send_opening(&chat.id, &text);
         Ok(chat.id)
     }
 
@@ -1216,7 +1216,7 @@ impl Runs {
             self.chats.close(&chat.id);
             return Err(error);
         }
-        self.chats.send(&chat.id, &self.resolver_prompt(epic, number, commit, files), false, &[]);
+        self.chats.send_opening(&chat.id, &self.resolver_prompt(epic, number, commit, files));
         Ok(())
     }
 

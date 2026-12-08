@@ -3,6 +3,7 @@ import type { Item } from '#lib/device.svelte.ts';
 
 export class OpenCanvas {
 	html = $state<string>();
+	renderedVersion = $state(0);
 	versions = $state(0);
 	version = $state<number>();
 	missing = $state(false);
@@ -27,6 +28,7 @@ export class OpenCanvas {
 		this.missing = html === undefined;
 		if (html === undefined) return;
 		this.versions = Number(response!.headers.get('x-canvas-versions'));
+		this.renderedVersion = Number(response!.headers.get('x-canvas-version'));
 		this.html = html;
 	}
 

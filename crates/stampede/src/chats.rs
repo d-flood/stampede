@@ -876,6 +876,19 @@ pub enum Builtin {
     Rewind(usize),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Render {
+    Card { index: usize },
+    Canvas { canvas: String, version: usize },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RenderError {
+    title: String,
+    message: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chat {
@@ -924,6 +937,10 @@ pub struct Chat {
     pub queue_revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_images: Vec<Vec<Image>>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    reported_renders: HashSet<Render>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_render_errors: Vec<RenderError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     create_epic: Option<usize>,
     #[serde(default)]
@@ -1739,7 +1756,7 @@ impl Chats {
             let text = chat.queued.remove(0);
             let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
             self.queued(entry, chat);
-            self.send_prompt(entry, &mut transcript, &text, &images);
+            self.send_prompt(entry, &mut transcript, &text, &images, true);
         }
         Ok(())
     }
@@ -1910,6 +1927,8 @@ impl Chats {
             handoff_from: None,
             draft: Some(draft),
             side_runs: Vec::new(),
+            reported_renders: HashSet::new(),
+            pending_render_errors: Vec::new(),
             ..source.clone()
         };
         self.reopen(chat, rigs, continuation).await
@@ -1998,6 +2017,8 @@ impl Chats {
             queued: Vec::new(),
             queue_revision: 0,
             queued_images: Vec::new(),
+            reported_renders: HashSet::new(),
+            pending_render_errors: Vec::new(),
             create_epic: None,
             todos: Vec::new(),
             answered_questions: source.answered_questions.iter().filter(|record| cut.is_none_or(|cut| record.after <= cut)).cloned().collect(),
@@ -2169,7 +2190,7 @@ impl Chats {
                         let text = chat.queued.remove(0);
                         let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
                         self.queued(&entry, chat);
-                        self.send_prompt(&entry, &mut transcript, &text, &images);
+                        self.send_prompt(&entry, &mut transcript, &text, &images, true);
                         continue;
                     }
                     drop(chat);
@@ -2526,9 +2547,36 @@ impl Chats {
         if let Some(entry) = self.get(id) { entry.handoff.lock().unwrap().retire(); }
     }
 
+    pub fn render_error(&self, id: &str, render: Render, message: &str, canvases: &crate::canvas::Canvases) {
+        let Some(entry) = self.get(id) else { return };
+        let transcript = entry.transcript.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
+        if chat.pending_render_errors.len() >= 5 || chat.reported_renders.contains(&render) { return; }
+        let title = match &render {
+            Render::Card { index } => match transcript.items.get(*index) {
+                Some(Item::Html { title, elided: false, .. }) => title.clone(),
+                _ => return,
+            },
+            Render::Canvas { canvas, version } if canvases.has_version(id, canvas, *version) => canvas.clone(),
+            _ => return,
+        };
+        let message = message.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+        chat.reported_renders.insert(render);
+        chat.pending_render_errors.push(RenderError { title, message });
+        self.save(&entry, chat);
+    }
+
     /// Sends `text` now, or with `queue` holds it until the running turn ends.
     /// A Dormant Chat holds it until its Agent has started.
     pub fn send(self: &Arc<Self>, id: &str, text: &str, queue: bool, images: &[Image]) {
+        self.send_message(id, text, queue, images, true);
+    }
+
+    pub fn send_opening(self: &Arc<Self>, id: &str, text: &str) {
+        self.send_message(id, text, false, &[], false);
+    }
+
+    fn send_message(self: &Arc<Self>, id: &str, text: &str, queue: bool, images: &[Image], relay_errors: bool) {
         if !Image::all_valid(images) || (text.trim().is_empty() && images.is_empty()) { return; }
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
@@ -2559,24 +2607,30 @@ impl Chats {
             self.queued(&entry, chat);
         } else {
             drop(chat);
-            self.send_prompt(&entry, &mut transcript, text, images);
+            self.send_prompt(&entry, &mut transcript, text, images, relay_errors);
         }
     }
 
-    fn send_prompt(&self, entry: &Entry, transcript: &mut Transcript, text: &str, images: &[Image]) {
+    fn send_prompt(&self, entry: &Entry, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
         let mut chat = entry.chat.lock().unwrap();
         chat.create_epic = text.strip_prefix("/create-epic")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
+        let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
         self.save(entry, chat);
         if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
         transcript.reported = Status::Working;
         transcript.recoverable = false;
         let expanded = templates::expand(text, &self.data_dir);
-        match continuation {
-            Some(path) => entry.driver().send(&templates::continued(&path, &expanded), images),
-            None => entry.driver().send(&expanded, images),
-        }
+        let expanded = match continuation {
+            Some(path) => std::borrow::Cow::Owned(templates::continued(&path, &expanded)),
+            None => expanded,
+        };
+        let prompt = if errors.is_empty() { expanded } else {
+            let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
+            std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
+        };
+        entry.driver().send(&prompt, images);
     }
 
     pub fn shell(&self, id: &str, command: &str) {
@@ -3167,6 +3221,12 @@ pub async fn usage(rig: &Rig) -> io::Result<Option<Snapshot>> {
 }
 
 impl Chat {
+    pub(crate) fn for_device(mut self) -> Self {
+        self.reported_renders.clear();
+        self.pending_render_errors.clear();
+        self
+    }
+
     fn new(project_id: &str, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
         let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         Ok(Self {
@@ -3196,6 +3256,8 @@ impl Chat {
             queued: Vec::new(),
             queue_revision: 0,
             queued_images: Vec::new(),
+            reported_renders: HashSet::new(),
+            pending_render_errors: Vec::new(),
             create_epic: None,
             todos: Vec::new(),
             answered_questions: Vec::new(),

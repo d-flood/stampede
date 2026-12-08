@@ -1,4 +1,4 @@
-import type { Item, ServerMessage } from '#lib/device.svelte.ts';
+import type { ClientMessage, Item, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
@@ -26,9 +26,17 @@ const snippet: Item = {
 };
 
 test('chat HTML is responsive, isolated, interactive, shows its script errors, and is restored on reload', async ({ page }, { project, repeatEachIndex }) => {
-	let chatId: string;
+	let chatId = '';
+	const errors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			if (typeof data === 'string') {
+				const message: ClientMessage = JSON.parse(data);
+				if (message.type === 'chat.render.error') errors.push(message);
+			}
+			server.send(data);
+		});
 		server.onMessage((data) => {
 			if (typeof data !== 'string') return socket.send(data);
 			const message: ServerMessage = JSON.parse(data);
@@ -51,6 +59,7 @@ test('chat HTML is responsive, isolated, interactive, shows its script errors, a
 	await expect(page.locator('body')).not.toHaveAttribute('data-snippet-escaped');
 	await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
 	await expect(block.getByRole('alert')).toContainText("Identifier 'top' has already been declared");
+	await expect.poll(() => errors).toEqual([{ type: 'chat.render.error', chatId, index: 0, message: expect.stringContaining("Identifier 'top' has already been declared") }]);
 	await expect.poll(() => content.locator('.flow').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(project.name === 'pixel' ? 1 : 3);
 	await expect.poll(async () => {
 		const body = await content.locator('body').evaluate((node) => Math.ceil(node.getBoundingClientRect().height));
@@ -68,6 +77,8 @@ test('chat HTML is responsive, isolated, interactive, shows its script errors, a
 	const fullFrame = preview.locator('iframe');
 	const fullContent = fullFrame.contentFrame();
 	await expect(fullContent.getByText('Collect', { exact: true })).toBeVisible();
+	await expect(preview.getByRole('alert')).toContainText("Identifier 'top' has already been declared");
+	expect(errors).toHaveLength(1);
 	await expect(fullFrame).toHaveAttribute('sandbox', 'allow-scripts');
 	await expect(fullContent.locator('body')).toHaveAttribute('data-isolated', 'yes');
 	await expect(fullContent.locator('body')).toHaveAttribute('data-network', 'blocked');

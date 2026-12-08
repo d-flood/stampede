@@ -6,7 +6,7 @@
 	import ArrowsOut from '~icons/ph/arrows-out';
 	import X from '~icons/ph/x';
 
-	let { item, full = false, onclose }: { item: HtmlItem; full?: boolean; onclose?: () => void } = $props();
+	let { item, full = false, onclose, onerror }: { item: HtmlItem; full?: boolean; onclose?: () => void; onerror?: (message: string) => void } = $props();
 	const preview = getHtmlPreview();
 	let frame = $state<HTMLIFrameElement>();
 	let height = $state(240);
@@ -22,6 +22,14 @@
 	const loaded = $derived.by(() => (width ? (applied = srcdoc) : applied));
 	// Remount edited phone frames instead of adding a joint history entry.
 	const phone = form() === 'phone';
+
+	let reported = false;
+	function report(message: string) {
+		if (!reported && onerror) {
+			reported = true;
+			onerror(message);
+		}
+	}
 
 	function resize(event: MessageEvent) {
 		if (event.source !== frame?.contentWindow || event.data?.type !== 'stampede-html-size') return;
@@ -40,11 +48,11 @@
 		{:else if full}
 			<IconButton label="Close full screen" onclick={onclose}><X /></IconButton>
 		{:else}
-			<IconButton label="Full screen" onclick={() => preview(item)}><ArrowsOut /></IconButton>
+			<IconButton label="Full screen" onclick={() => preview(item, report)}><ArrowsOut /></IconButton>
 		{/if}
 	</div>
 	{#if !item.elided}
-		<ScriptError {frame} doc={loaded} />
+		<ScriptError {frame} doc={loaded} onerror={report} />
 		{#key phone ? loaded : undefined}
 			<iframe bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
 		{/key}

@@ -123,6 +123,11 @@ impl Canvases {
         canvases
     }
 
+    pub fn has_version(&self, chat: &str, name: &str, version: usize) -> bool {
+        if !valid(chat) || !valid(name) || name.is_empty() || version == 0 { return false; }
+        self.history.join(chat).join(format!("{name}.html")).join(format!("{version}.html")).is_file()
+    }
+
     fn versions(&self, canvas: &str) -> (PathBuf, usize) {
         let directory = self.history.join(canvas);
         let count = fs::read_dir(&directory).map_or(0, |entries| {
@@ -160,7 +165,13 @@ pub async fn read(State(state): State<AppState>, Param((dir, name)): Param<(Stri
         Some(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let Ok(content) = tokio::fs::read(path).await else { return StatusCode::NOT_FOUND.into_response() };
+    let shown = match version {
+        Some(version) => version,
+        None if versions > 0 && tokio::fs::read(directory.join(format!("{versions}.html"))).await.is_ok_and(|saved| saved == content) => versions,
+        None => 0,
+    };
     ([
+        (HeaderName::from_static("x-canvas-version"), shown.to_string()),
         (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
         (header::CACHE_CONTROL, caching.to_owned()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
