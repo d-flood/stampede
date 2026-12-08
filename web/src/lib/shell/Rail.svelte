@@ -33,9 +33,11 @@
 		attention?: Snippet;
 		/** The Attention list, shown beside the icons while expanded. */
 		list?: Snippet;
+		/** Fills the phone's Projects sheet, always showing the list and never reordering. */
+		phone?: boolean;
 	};
 
-	let { open = $bindable(false), projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention, list }: Props = $props();
+	let { open = $bindable(false), phone = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention, list }: Props = $props();
 
 	let icons: HTMLOListElement;
 	let drag = $state<{ id: string; y: number; order: string[]; moved: boolean }>();
@@ -80,16 +82,18 @@
 	}
 </script>
 
-<div class="rail" class:open>
+<div class="rail" class:open class:phone>
 	<nav aria-label="Projects">
-		<div class="top">
-			{#if projects.length}
-				<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
-					{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
-				</IconButton>
-			{/if}
-		</div>
-		<ol bind:this={icons} onpointerdown={pointerdown}>
+		{#if !phone}
+			<div class="top">
+				{#if projects.length}
+					<IconButton label={open ? 'Collapse project rail' : 'Expand project rail'} aria-expanded={open} onclick={() => (open = !open)}>
+						{#if open}<CaretDoubleLeft />{:else}<CaretDoubleRight />{/if}
+					</IconButton>
+				{/if}
+			</div>
+		{/if}
+		<ol bind:this={icons} onpointerdown={phone ? undefined : pointerdown}>
 			{#each shown as project (project.id)}
 				<ProjectRow
 					{project}
@@ -102,7 +106,6 @@
 					background={background.has(project.id)}
 					needs={needs.get(project.id) ?? 0}
 					trunk={trunks[project.id]}
-					compact
 					{focused}
 					dragging={!!drag?.moved && drag.id === project.id}
 					onfocus={(id) => {
@@ -120,10 +123,12 @@
 		<button class="add squircle" title="Open Project" onclick={onpick}>
 			<Plus /><span class="label">Open Project</span>
 		</button>
-		<span class="fill"></span>
-		<div class="foot">{@render attention?.()}</div>
+		{#if attention}
+			<span class="fill"></span>
+			<div class="foot">{@render attention()}</div>
+		{/if}
 	</nav>
-	<div class="column">{#if open}{@render list?.()}{/if}</div>
+	<div class="column">{#if open || phone}{@render list?.()}{/if}</div>
 </div>
 
 <style>
@@ -153,6 +158,22 @@
 
 	.open .column {
 		width: var(--attention-list);
+	}
+
+	.phone {
+		flex: 1;
+		min-height: 0;
+	}
+
+	.phone nav {
+		min-height: 0;
+		overflow-y: auto;
+	}
+
+	.phone .column {
+		flex: 1;
+		width: auto;
+		min-width: 0;
 	}
 
 	.top {

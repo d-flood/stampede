@@ -89,10 +89,9 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 	const worktrees = row.getByRole('group', { name: 'Worktrees of alpha' });
 	await expect(row.locator('.count')).toHaveText('2');
 	await expect(worktrees.locator('.tile')).toHaveText(['On', 'Tw']);
-	if (phone) await expect(worktrees.locator('.name')).toHaveText(['one', 'two']);
 	const below = async () => {
 		const [top, list] = [await square.boundingBox(), await worktrees.boundingBox()];
-		return !!top && !!list && list.y >= top.y + top.height - 1 && (phone ? list.x > top.x : true);
+		return !!top && !!list && list.y >= top.y + top.height - 1;
 	};
 	await expect.poll(below).toBe(true);
 

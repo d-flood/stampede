@@ -522,21 +522,28 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	const mark = page.locator(`nav[aria-label="Projects"] button[aria-label="${name}"]`).getByText('1', { exact: true });
 	await expect(mark).toBeAttached();
 	const list = page.getByRole('button', { name: 'Attention list' });
-	const entry =
-		project.name === 'pixel'
-			? page.getByRole('dialog', { name: 'Chats' }).getByRole('list', { name: 'Needs attention' }).getByRole('button', { name: `Fake Claude in ${name}` })
-			: page.getByRole('group', { name: 'Needs attention' }).getByRole('menuitem', { name: `Fake Claude in ${name}` });
+	const surface = project.name === 'pixel' ? page.getByRole('region', { name: 'Projects', exact: true }) : page.getByRole('dialog', { name: 'Attention list' });
+	const rows = surface.getByRole('region', { name: 'Attention list' }).getByRole('button', { name: `in ${name}` });
+	const entry = surface.getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: `in ${name}` });
 	await list.click();
 	await entry.click();
 	await expectShown(page, chatId);
 	await list.click();
 	await expect(entry).toHaveCount(0);
 	await expect(mark).toHaveCount(0);
-	await page.keyboard.press('Escape');
+	if (project.name === 'pixel') {
+		await expect(rows).toHaveCount(1);
+		await closeSheet(page);
+	} else {
+		await expect(surface).toContainText('All clear');
+		await expect(rows).toHaveCount(0);
+		await page.keyboard.press('Escape');
+	}
 
 	if (project.name !== 'pixel') {
 		const { chatId: unseen } = await page.evaluate(finishElsewhere, name);
 		await page.getByRole('button', { name: 'Expand project rail' }).click();
+		await expect(list).toHaveCount(0);
 		const row = page.getByRole('region', { name: 'Attention list' }).getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: `in ${name}` });
 		await row.click();
 		await expectShown(page, unseen);

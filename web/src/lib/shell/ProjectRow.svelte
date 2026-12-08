@@ -1,9 +1,7 @@
 <script lang="ts">
-	import { shortenHome } from '#lib/paths.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
 	import type { Epic, Project } from '#lib/device.svelte.ts';
-	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
+	import { form } from '#lib/form.ts';
 	import { failures, perform, progress } from '#lib/git-busy.svelte.ts';
 	import { pullTrunk, type Trunk } from '#lib/git.ts';
 	import { hue, type Cloud, type Tile } from '#lib/projects.ts';
@@ -27,7 +25,6 @@
 		background?: boolean;
 		needs?: number;
 		trunk?: Trunk;
-		compact?: boolean;
 		focused?: string;
 		dragging?: boolean;
 		onfocus(id: string): void;
@@ -39,12 +36,13 @@
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, compact = false, focused, dragging = false, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, dragging = false, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
 	const active = $derived(project.id === focused || tiles.some((tile) => tile.id === focused));
-	const listed = $derived(tiles.length > 0 && (!compact || active));
+	const listed = $derived(tiles.length > 0 && active);
+	const phone = $derived(form() === 'phone');
 	const tint = $derived(hue(project.path));
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
 	const failed = $derived(failures[project.id]?.action === 'trunk' ? failures[project.id].text : undefined);
@@ -58,21 +56,25 @@
 		return {};
 	}
 
+	function named<T>(heading: string, items: T[]) {
+		return phone ? [{ heading, items }] : items;
+	}
+
 	function select(event: MouseEvent & { currentTarget: HTMLElement }, id: string) {
 		// A long-press opens the menu on a timer, and its release still clicks.
 		if (event.currentTarget.dataset.state !== 'open') onfocus(id);
 	}
 </script>
 
-<li class={compact ? 'compact' : 'card'}>
-	<Menu context items={[
+<li>
+	<Menu context items={named(label, [
 		{ label: 'Change project icon…', onselect: () => onicon(project) },
 		...(trunk
 			? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[project.id], onselect: () => perform(project.id, 'trunk', () => pullTrunk(project.id)) }]
 			: []),
 		...(root && !project.host ? [{ label: 'New worktree…', onselect: () => onworktree(project) }] : []),
 		{ label: 'Close', onselect: () => onclose(project.id) }
-	]} onopen={() => onmenu(project.id)}>
+	])} onopen={() => onmenu(project.id)}>
 		{#snippet trigger(props)}
 			<button
 				{...props}
@@ -80,10 +82,11 @@
 				class="project squircle"
 				class:focused={project.id === focused}
 				class:dragging
+				class:phone
 				style:--hue="var(--ansi-{tint})"
 				aria-label={label}
 				aria-current={project.id === focused}
-				title={compact ? label : undefined}
+				title={label}
 				data-project={project.id}
 				onclick={(event) => select(event, project.id)}
 			>
@@ -94,19 +97,10 @@
 					{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
 					{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><ShellMark /></span>{/if}
 				</span>
-				<span class="text">
-					<strong>{label}</strong>
-					<span class="path"><bdi>{shortenHome(project.path, projectHost(project.id))}</bdi></span>
-					{#each runs as epic (epic.slug)}
-						{@const tally = counts(epic)}
-						<span class="run">Run {epic.slug} · <span class="resolved">{tally.merged + tally.skipped} of {epic.tickets.length}</span></span>
-						<Progress {epic} />
-					{/each}
-				</span>
 			</button>
 		{/snippet}
 	</Menu>
-	<div class="unit" class:boxed={compact && listed}>
+	<div class="unit" class:boxed={listed}>
 	{#if tiles.length}
 		<div class="worktrees" class:shut={!listed} role="group" aria-label="Worktrees of {label}">
 			{#each tiles as tile (tile.id)}
@@ -115,10 +109,10 @@
 				{@const description = [name, cloud && 'on a Cloud Host', cloud?.text, tile.status].filter(Boolean).join(', ')}
 				<Menu
 					context
-					items={[
+					items={named(name, [
 						...(tile.cloud?.setup === 'failed' ? [{ label: 'Run Cloud Setup again', onselect: () => onsetup(tile.id) }] : []),
 						{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }
-					]}
+					])}
 				>
 					{#snippet trigger(props)}
 						<button
@@ -137,26 +131,24 @@
 								{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
 								{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><ShellMark /></span>{/if}
 							</span>
-							<span class="name"><span class="label">{name}</span>{#if cloud?.text}<span class="state {cloud.tone ?? ''}">· {cloud.text}</span>{/if}</span>
 						</button>
 					{/snippet}
 				</Menu>
 			{/each}
 		</div>
 	{/if}
-	{#if compact}
-		{#each runs as epic (epic.slug)}
-			{@const tally = counts(epic)}
-			<span class="progress" title="Run {epic.slug}: {tally.merged + tally.skipped} of {epic.tickets.length} resolved">
-				{tally.merged + tally.skipped}/{epic.tickets.length}
-			</span>
-		{/each}
-	{/if}
+	{#each runs as epic (epic.slug)}
+		{@const tally = counts(epic)}
+		<span class="progress" title="Run {epic.slug}: {tally.merged + tally.skipped} of {epic.tickets.length} resolved">
+			{tally.merged + tally.skipped}/{epic.tickets.length}
+		</span>
+	{/each}
 	</div>
 </li>
 
 <style>
 	li {
+		--square: var(--tile);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
@@ -168,20 +160,6 @@
 			padding var(--dur-med) var(--ease-out),
 			background var(--dur-fast),
 			box-shadow var(--dur-fast);
-	}
-
-	.compact {
-		--square: var(--tile);
-	}
-
-	.card {
-		--square: calc(var(--target-min) + 8px);
-	}
-
-	@media (pointer: coarse) {
-		.card {
-			--square: var(--target-min);
-		}
 	}
 
 	/* Lays its worktrees and Run progress out as the Project's own children until it boxes them. */
@@ -232,45 +210,24 @@
 		text-align: start;
 		cursor: pointer;
 		transition:
-			width var(--dur-med) var(--ease-out),
-			height var(--dur-med) var(--ease-out),
-			padding var(--dur-med) var(--ease-out),
-			gap var(--dur-med) var(--ease-out),
-			border-radius var(--dur-med) var(--ease-out),
 			background var(--dur-fast),
 			border-color var(--dur-fast),
 			color var(--dur-fast);
 	}
 
-	.compact .project {
+	/* Frees a phone's touch to scroll, since only the desktop rail reorders by dragging. */
+	.project:not(.phone) {
 		touch-action: none;
 	}
 
-	.compact .project:has(:global(.monogram)) {
+	.project:has(:global(.monogram)) {
 		border-color: var(--border);
-	}
-
-	.card .project {
-		--badge-ring: var(--surface-1);
-		gap: var(--space-3);
-		width: 100%;
-		height: auto;
-		padding: var(--space-2);
-		border-radius: var(--radius-lg);
-		color: var(--color-fg);
 	}
 
 	.project:hover {
 		--tile-base: var(--hover);
 		--badge-ring: var(--hover);
 		background: var(--hover);
-		color: var(--color-fg);
-	}
-
-	.project.focused {
-		--tile-base: var(--selected-bg);
-		border-color: var(--selected-border);
-		background: var(--selected-bg);
 		color: var(--color-fg);
 	}
 
@@ -290,19 +247,20 @@
 			scale var(--dur-med) var(--ease-out);
 	}
 
-	.compact .worktree.focused .tile::before {
+	.worktree.focused .tile::before {
 		opacity: 1;
 		scale: 1;
 	}
 
-	.compact .project.focused {
+	.project.focused {
 		--tile-base: var(--hover);
 		--badge-ring: var(--canvas);
 		border-color: var(--border-strong);
 		background: none;
+		color: var(--color-fg);
 	}
 
-	.compact .project::before {
+	.project::before {
 		content: '';
 		position: absolute;
 		top: 22%;
@@ -318,7 +276,7 @@
 			scale var(--dur-med) var(--ease-out);
 	}
 
-	.compact .project.focused::before {
+	.project.focused::before {
 		opacity: 1;
 		scale: 1;
 	}
@@ -344,25 +302,11 @@
 		height: calc(var(--square) - 2 * var(--border-width));
 		border-radius: calc(var(--radius-tile) - var(--border-width));
 		font-weight: 600;
-		transition:
-			width var(--dur-med) var(--ease-out),
-			height var(--dur-med) var(--ease-out),
-			background var(--dur-med);
-	}
-
-	.card .square {
-		--tile-base: var(--surface-3);
-		width: var(--square);
-		height: var(--square);
-		background: var(--surface-3);
-	}
-
-	.card .focused .square {
-		background: var(--color-bg);
+		transition: background var(--dur-med);
 	}
 
 	@supports (corner-shape: squircle) {
-		.compact .project,
+		.project,
 		.square {
 			border-radius: calc(var(--square) * 0.42);
 		}
@@ -459,7 +403,7 @@
 		color: var(--muted-fg);
 	}
 
-	.compact:has(.count) {
+	li:has(.count) {
 		margin-bottom: var(--space-1);
 	}
 
@@ -488,45 +432,6 @@
 		color: var(--status-background);
 	}
 
-	.text {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 0;
-		overflow: hidden;
-		opacity: 0;
-		transition: opacity calc(var(--dur-fast) / 2) linear;
-	}
-
-	.card .text {
-		opacity: 1;
-		transition: opacity var(--dur-med) var(--dur-fast);
-	}
-
-	strong,
-	.path {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	/* Right-to-left moves the ellipsis to the path's start, keeping its distinguishing tail. */
-	.path {
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
-		direction: rtl;
-		text-align: left;
-	}
-
-	.run {
-		font-size: var(--font-size-sm);
-	}
-
-	.resolved {
-		color: var(--status-done);
-	}
-
 	.progress {
 		align-self: center;
 		color: var(--status-done);
@@ -548,12 +453,6 @@
 			padding var(--dur-med) var(--ease-out),
 			opacity var(--dur-med),
 			visibility var(--dur-med);
-	}
-
-	.card .worktrees {
-		align-items: stretch;
-		margin-left: calc(var(--space-2) + var(--square) / 2);
-		padding-left: var(--space-3);
 	}
 
 	.worktrees.shut {
@@ -580,60 +479,7 @@
 		font: inherit;
 		text-align: start;
 		cursor: pointer;
-		transition:
-			width var(--dur-med) var(--ease-out),
-			min-height var(--dur-med) var(--ease-out),
-			padding var(--dur-med) var(--ease-out),
-			gap var(--dur-med) var(--ease-out),
-			background var(--dur-fast);
-	}
-
-	.card .worktree {
-		gap: var(--space-2);
-		width: 100%;
-		min-height: var(--target-min);
-		padding: 0 var(--space-2) 0 0;
-	}
-
-	.card .worktree::before,
-	.card .worktree:not(:last-child)::after {
-		content: '';
-		position: absolute;
-		left: calc(-1 * var(--space-2));
-		border-left: var(--border-width) solid var(--border-strong);
-		transition:
-			left var(--dur-med) var(--ease-out),
-			width var(--dur-med) var(--ease-out);
-	}
-
-	.worktree::before {
-		top: calc(-1 * var(--space-1));
-		width: var(--space-1);
-		height: calc(50% + var(--space-1));
-		border-bottom: var(--border-width) solid var(--border-strong);
-		border-bottom-left-radius: var(--radius-md);
-	}
-
-	.worktree:not(:last-child)::after {
-		top: 50%;
-		bottom: calc(-1 * var(--space-1));
-	}
-
-	.card .worktree::before,
-	.card .worktree:not(:last-child)::after {
-		left: calc(-1 * var(--space-3));
-	}
-
-	.card .worktree::before {
-		width: calc(var(--space-3) - var(--space-1));
-	}
-
-	.card .worktree:hover {
-		background: var(--hover);
-	}
-
-	.card .worktree.focused {
-		background: var(--surface-3);
+		transition: background var(--dur-fast);
 	}
 
 	.tile {
@@ -649,22 +495,14 @@
 		background: var(--surface-1);
 		font-size: var(--font-size-sm);
 		font-weight: 700;
-		transition:
-			width var(--dur-med) var(--ease-out),
-			height var(--dur-med) var(--ease-out),
-			background var(--dur-fast);
+		transition: background var(--dur-fast);
 	}
 
-	.card .tile {
-		width: 2.2em;
-		height: 2.2em;
-	}
-
-	.compact .worktree:hover .tile {
+	.worktree:hover .tile {
 		background: var(--hover);
 	}
 
-	.compact .worktree.focused .tile {
+	.worktree.focused .tile {
 		border-color: currentColor;
 		background: var(--surface-3);
 	}
@@ -712,39 +550,4 @@
 		color: var(--muted-fg);
 	}
 
-	.name {
-		display: flex;
-		gap: var(--space-1);
-		min-width: 0;
-		overflow: hidden;
-		font-size: var(--font-size-sm);
-		white-space: nowrap;
-		opacity: 0;
-		transition: opacity calc(var(--dur-fast) / 2) linear;
-	}
-
-	.card .name {
-		opacity: 1;
-		transition: opacity var(--dur-med) var(--dur-fast);
-	}
-
-	.label {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.state {
-		flex: none;
-		color: var(--muted-fg);
-		transition: color var(--dur-fast);
-	}
-
-	.state.failed {
-		color: var(--ansi-1);
-	}
-
-	.state.waiting {
-		color: var(--status-waiting);
-	}
 </style>

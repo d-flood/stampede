@@ -486,7 +486,7 @@ test('a Run started from the Epic tab works the Epic through and calls from the 
 	await expect(panel).toHaveCount(0);
 	writeFileSync(gate, '');
 	const list = page.getByRole('button', { name: 'Attention list' });
-	const entry = page.getByRole('menuitem', { name: `Epic ${slug} in ${slug}` });
+	const entry = page.getByRole('dialog', { name: 'Attention list' }).getByRole('button', { name: `Epic ${slug} in ${slug}` });
 	await list.click();
 	await expect(entry).toBeVisible({ timeout: 20000 });
 	await entry.click();
@@ -677,7 +677,7 @@ test('a Run’s worktree Projects sit beside their Project, open on a tap, and s
 	const second = worktrees.getByRole('button', { name: `${slug}/2, working`, exact: true });
 	await expect(worktrees.getByRole('button', { name: `${slug}/1, working`, exact: true })).toBeVisible();
 	await expect(second).toBeVisible();
-	await expect(row).toContainText(phone ? `Run ${slug} · 0 of 2` : '0/2');
+	await expect(row).toContainText('0/2');
 
 	await second.click();
 	if (!phone) await expect(second).toHaveAttribute('aria-current', 'true');
@@ -694,7 +694,7 @@ test('a Run’s worktree Projects sit beside their Project, open on a tap, and s
 	const integration = worktrees.getByRole('button', { name: `Integration ${slug}`, exact: true });
 	await expect.poll(() => (rmSync(gate, { force: true }), worktrees.getByRole('button').count()), { timeout: 20000 }).toBe(1);
 	await expect(integration).toBeVisible();
-	await expect(row).not.toContainText(phone ? `Run ${slug}` : '/2');
+	await expect(row).not.toContainText('/2');
 	await expect(parent).toHaveAttribute('aria-current', 'true');
 	expect(readFileSync(`${data}/worktrees/${slug}/integration/work.txt`, 'utf8')).toBe('Done by the fake.\n');
 	expect(cli('', 'ticket', `${slug}/2`).toString()).toContain('Status: merged');

@@ -1,8 +1,12 @@
 <script lang="ts" module>
+	import { disable, enable, notifications, type Notifications } from '#lib/push.ts';
+
 	type Page = 'general' | 'projects' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'cloud-hosts';
 
 	let open = $state(false);
 	let chosen = $state<Page>();
+	let push = $state<Notifications>('unsupported');
+	notifications().then((state) => (push = state));
 
 	export function openSettings(page: Page) {
 		chosen = page;
@@ -55,6 +59,24 @@
 	import X from '~icons/ph/x';
 
 	let { update, running, device, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void } = $props();
+
+	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
+	let pushPending = $state(false);
+	let pushFailed = $state(false);
+	const pushLabel = $derived(pushFailed ? `Retry ${push === 'on' ? 'disabling' : 'enabling'} notifications` : push === 'unsupported' ? '' : pushLabels[push]);
+
+	async function notify() {
+		if (pushPending) return;
+		pushPending = true;
+		pushFailed = false;
+		try {
+			push = await (push === 'on' ? disable() : enable());
+		} catch {
+			pushFailed = true;
+		} finally {
+			pushPending = false;
+		}
+	}
 
 	type Listed = { id: string; createdAt: string; worktree?: { project: string; branch: string }; state?: 'awake' | 'asleep' | 'unreachable'; home: { name: string; own: boolean } };
 	let hosts = $state<Listed[]>();
@@ -409,6 +431,17 @@
 								</Select>
 							</div>
 						</section>
+						{#if push !== 'unsupported'}
+							<section class="row" aria-labelledby="notifications-label">
+								<div class="text">
+									<span class="label" id="notifications-label">Notifications</span>{@render scope(false)}
+									<p id="notifications-help">Notifies this browser when a Tab needs attention and this browser isn't showing it.</p>
+								</div>
+								<div class="control">
+									<Button disabled={pushPending || push === 'blocked'} onclick={notify} aria-describedby="notifications-help">{pushLabel}</Button>
+								</div>
+							</section>
+						{/if}
 						<section class="row" aria-labelledby="auto-fetch-label">
 							<div class="text">
 								<span class="label" id="auto-fetch-label">Check origin</span>{@render scope(true)}
