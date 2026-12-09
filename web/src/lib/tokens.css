@@ -150,9 +150,12 @@
 	--peek-message: 16rem;
 }
 
-.cm-live-preview {
+.cm-live-preview,
+.markdown-preview {
 	--markdown-font-size: var(--font-size-chat);
 	--markdown-font-prose: var(--font-chat);
+	--markdown-font-serif: 'Literata Variable', serif;
+	--markdown-font-sans: 'Fira Sans', sans-serif;
 	--markdown-font-mono: var(--font-mono);
 	--markdown-font-ui: var(--font-ui);
 	--markdown-font-size-code: var(--font-size-code);

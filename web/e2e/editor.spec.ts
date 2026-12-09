@@ -323,3 +323,25 @@ test('find panel searches, steps, replaces and closes, and Ctrl+Shift+K still de
 	await page.keyboard.press('ControlOrMeta+Shift+K');
 	await expect(editor.locator('.cm-line')).toHaveCount(2);
 });
+
+test('Preview prints only the document, in a document theme remembered across reloads', { tag: '@desktop' }, async ({ page }) => {
+	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/printing`;
+	mkdirSync(root);
+	writeFileSync(`${root}/letter.md`, '# Letter\n\nDear reader.\n');
+	await openProject(page, 'printing');
+	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: 'letter.md', exact: true }).click();
+	const editor = page.getByRole('tabpanel');
+	await editor.getByRole('radio', { name: 'Preview', exact: true }).click();
+	await editor.getByRole('button', { name: 'Document theme: Plain' }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Book' }).click();
+	await expect(editor.getByRole('button', { name: 'Document theme: Book' })).toBeVisible();
+	await page.reload();
+	const document = editor.getByRole('region', { name: 'Markdown preview' }).getByRole('article');
+	await expect(document).toHaveAttribute('data-document-theme', 'book');
+	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true });
+	await expect(tabs).toBeVisible();
+	await page.emulateMedia({ media: 'print' });
+	await expect(document).toBeVisible();
+	await expect(tabs).toBeHidden();
+});

@@ -15,6 +15,7 @@
 	import { documentKind, image, mediaKind, OpenChanges, OpenDiff, type OpenFile } from '#lib/files.svelte.ts';
 	import type { Git } from '#lib/git.ts';
 	import type { MarkdownMode } from '#lib/layout.ts';
+	import type { DocumentTheme } from '#lib/markdown-editor/document-themes.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 
 	type Props = {
@@ -27,11 +28,12 @@
 		displayed: boolean;
 		focused: boolean;
 		markdownMode: MarkdownMode;
+		documentTheme: DocumentTheme;
 		onshowdiff(disk: string, buffer: string): void;
 		onopen(path: string): void;
 	};
 
-	let { file, device, git, reviews, servers, active, displayed, focused, markdownMode = $bindable(), onshowdiff, onopen }: Props = $props();
+	let { file, device, git, reviews, servers, active, displayed, focused, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff, onopen }: Props = $props();
 </script>
 
 {#if file instanceof OpenChanges}
@@ -56,6 +58,6 @@
 	{/await}
 {:else}
 	{#await loadEditor() then { default: Editor }}
-		<Editor {file} {device} {servers} {git} {active} {displayed} {focused} bind:markdownMode {onshowdiff} />
+		<Editor {file} {device} {servers} {git} {active} {displayed} {focused} bind:markdownMode bind:documentTheme {onshowdiff} />
 	{/await}
 {/if}

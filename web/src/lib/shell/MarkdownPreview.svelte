@@ -1,104 +1,56 @@
 <script lang="ts">
 	import { render } from '#lib/chat/markdown.ts';
+	import type { DocumentTheme } from '#lib/markdown-editor/document-themes.ts';
+	import '#lib/markdown-editor/document-themes.css';
 
-	let { text }: { text: string } = $props();
-	const html = $derived(render(text));
+	type Props = { text: string; theme: DocumentTheme; printing?: boolean; image(src: string): string | null };
+
+	let { text, theme, printing = false, image }: Props = $props();
+	const html = $derived(withImages(render(text)));
+
+	function withImages(html: string) {
+		if (!html.includes('<img')) return html;
+		const template = document.createElement('template');
+		template.innerHTML = html;
+		for (const element of template.content.querySelectorAll('img')) {
+			const src = image(element.getAttribute('src') ?? '');
+			if (src) element.setAttribute('src', src);
+		}
+		return template.innerHTML;
+	}
 </script>
 
-<div class="preview" role="region" aria-label="Markdown preview">
-	<article>{@html html}</article>
+<div class="markdown-preview" role="region" aria-label="Markdown preview">
+	<article data-document-theme={theme} data-printing={printing || undefined}>{@html html}</article>
 </div>
 
 <style>
-	.preview {
+	.markdown-preview {
 		box-sizing: border-box;
 		height: 100%;
 		overflow: auto;
 		padding: var(--space-4);
-		font-family: var(--font-chat);
-		font-size: var(--font-size-chat);
-		overflow-wrap: anywhere;
 	}
 
-	article {
-		max-width: 75ch;
-		margin: 0 auto;
-		line-height: 1.6;
+	@page {
+		margin: 2cm;
 	}
 
-	article > :global(:first-child) {
-		margin-top: 0;
-	}
+	@media print {
+		:global(body:has([data-document-theme]:not([hidden] *))) {
+			background: none;
+		}
 
-	article > :global(:last-child) {
-		margin-bottom: 0;
-	}
+		:global(body:has([data-document-theme]:not([hidden] *)) :not(:has([data-document-theme]:not([hidden] *)), [data-document-theme], [data-document-theme] *)) {
+			display: none !important;
+		}
 
-	article :global(:is(h1, h2, h3, h4, h5, h6)) {
-		line-height: 1.25;
-	}
+		:global(body :has([data-document-theme]:not([hidden] *))) {
+			display: contents !important;
+		}
 
-	article :global(code) {
-		padding: 1px var(--space-1);
-		border-radius: var(--radius-md);
-		background: var(--surface-2);
-		font-family: var(--font-mono);
-		font-size: var(--font-size-code);
-	}
-
-	article :global(pre) {
-		overflow-x: auto;
-		padding: var(--space-3);
-		border-radius: var(--radius-lg);
-		background: var(--surface-1);
-	}
-
-	article :global(pre code) {
-		padding: 0;
-		background: none;
-	}
-
-	article :global(blockquote) {
-		margin-left: 0;
-		padding-left: var(--space-3);
-		border-left: var(--border-width) solid var(--border);
-		color: var(--muted-fg);
-	}
-
-	article :global(table) {
-		display: block;
-		width: fit-content;
-		max-width: 100%;
-		overflow-x: auto;
-		overflow-wrap: normal;
-		border-collapse: collapse;
-		border-radius: var(--radius-lg);
-		background: var(--surface-1);
-		box-shadow: var(--shadow-lift);
-	}
-
-	article :global(:is(th, td)) {
-		padding: var(--space-2) var(--space-3);
-		border-bottom: var(--border-width) solid var(--border);
-		vertical-align: top;
-	}
-
-	article :global(th) {
-		background: var(--surface-2);
-		font-weight: 600;
-		text-align: start;
-	}
-
-	article :global(tbody tr:last-child td) {
-		border-bottom: none;
-	}
-
-	article :global(a) {
-		color: var(--accent);
-	}
-
-	article :global(img) {
-		max-width: 100%;
-		height: auto;
+		:global(body:has([data-printing]) [data-document-theme]:not([data-printing])) {
+			display: none !important;
+		}
 	}
 </style>
