@@ -3,7 +3,7 @@ import { browserId } from '#lib/device.svelte.ts';
 export type Notifications = 'unsupported' | 'blocked' | 'off' | 'on';
 
 export async function notifications(): Promise<Notifications> {
-	if (!('PushManager' in window)) return 'unsupported';
+	if (window.stampedeDesktop || !('PushManager' in window)) return 'unsupported';
 	if (Notification.permission === 'denied') return 'blocked';
 	const registration = await navigator.serviceWorker.getRegistration();
 	const subscription = await registration?.pushManager.getSubscription();
@@ -13,6 +13,7 @@ export async function notifications(): Promise<Notifications> {
 }
 
 export async function enable(): Promise<Notifications> {
+	if (window.stampedeDesktop) return 'unsupported';
 	const permission = await Notification.requestPermission();
 	if (permission !== 'granted') return permission === 'denied' ? 'blocked' : 'off';
 	const registration = await navigator.serviceWorker.ready;
@@ -23,6 +24,7 @@ export async function enable(): Promise<Notifications> {
 }
 
 export async function disable(): Promise<Notifications> {
+	if (window.stampedeDesktop) return 'unsupported';
 	const registration = await navigator.serviceWorker.getRegistration();
 	const subscription = await registration?.pushManager.getSubscription();
 	await subscription?.unsubscribe();

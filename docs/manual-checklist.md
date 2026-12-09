@@ -197,3 +197,23 @@ Run on a macOS computer and on a Windows computer that have no Agent installed, 
 - [ ] From Add another Agent (Settings → Agents), install Codex and sign in to it the same way, through `codex login`. Each Terminal Tab closes itself on success.
 - [ ] Cancel a sign-in in the browser. The Terminal Tab stays open and says the Agent is not signed in yet; Enter closes it.
 - [ ] No Stampede file holds a token or password from either sign-in.
+
+## 11. Desktop app
+
+Build and install the platform bundle from `app/README.md`. Use a fresh OS
+user or a disposable Host configuration and storage; do not overwrite a
+working Host. Grant native notifications if the OS asks. Repeat the entire
+checklist on both platforms.
+
+| Check | macOS | Windows |
+| --- | --- | --- |
+| Install from the DMG or NSIS installer and launch normally, without a Terminal or Stampede account. | [ ] | [ ] |
+| First start creates a Work Host; an explicitly set Edition survives a later start. | [ ] | [ ] |
+| Start a Chat; close the window and verify the Chat keeps running. | [ ] | [ ] |
+| The tray menu's Open Stampede Work restores the window and Quit stops the owned Host. | [ ] | [ ] |
+| Launch a second instance with the window hidden; it focuses the first without launching a second Host. | [ ] | [ ] |
+| Hide the window while a Chat works. Its native notification names the Chat and its reason for needing attention; clicking it restores the window on that Chat. Repeat for a different Chat while the window is open, and confirm no notification for the Chat being shown. | [ ] | [ ] |
+| Start with an ordinary Stampede Host already running on loopback; the app attaches without changing its Edition and Quit leaves it running. | [ ] | [ ] |
+| Occupy port 4580 with a non-Stampede server; the app opens its own Host on another loopback port and leaves the other server alone. | [ ] | [ ] |
+| No Web Push permission or subscription is requested in the app. | [ ] | [ ] |
+| Inspect the web client in light and dark themes, at desktop and phone widths and in a Split. | [ ] | [ ] |

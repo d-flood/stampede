@@ -156,7 +156,7 @@ pub fn spawn(push: Arc<Push>, attention: &Feed) {
     tokio::spawn(async move {
         loop {
             match calls.recv().await {
-                Ok((item, except)) => {
+                Ok(crate::attention::Call { item, except, .. }) => {
                     let push = Arc::clone(&push);
                     tokio::spawn(async move { push.send(&item, &except).await });
                 }

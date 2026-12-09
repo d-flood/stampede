@@ -420,6 +420,7 @@ export function claimDeviceId(): Promise<void> {
 }
 
 export function browserId(): string {
+	if (window.stampedeDesktop) return window.stampedeDesktop;
 	let id = localStorage.getItem('browserId');
 	if (!id) {
 		id = crypto.randomUUID();

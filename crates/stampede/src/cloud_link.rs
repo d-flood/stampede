@@ -20,7 +20,7 @@ enum CloudLink {
     Busy { busy: bool },
     Attention { items: Vec<Attention> },
     Chats { chats: Vec<ChatSummary> },
-    Push { item: Attention, skip: HashSet<String> },
+    Push { item: Attention, skip: HashSet<String>, #[serde(default, skip_serializing_if = "Option::is_none")] title: Option<String> },
     Setup {
         state: Setup,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,7 +83,7 @@ impl CloudLink {
 
 /// A Cloud Host's end of the link. Calls made while no link is open wait in `calls` for the next one.
 pub struct HomeLink {
-    calls: Mutex<Receiver<(Attention, HashSet<String>)>>,
+    calls: Mutex<Receiver<crate::attention::Call>>,
     newest: watch::Sender<u64>,
     busy: watch::Receiver<bool>,
 }
@@ -134,7 +134,7 @@ async fn report(mut socket: ws::WebSocket, link: &HomeLink, state: &AppState) ->
             // The Home Host may close the link on hearing the Cloud Host is no longer busy, so that goes last.
             biased;
             call = calls.recv() => match call {
-                Ok((item, skip)) => Some(CloudLink::Push { item, skip }),
+                Ok(crate::attention::Call { item, except: skip, title }) => Some(CloudLink::Push { item, skip, title }),
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return Ok(()),
             },
@@ -355,9 +355,9 @@ async fn follow(state: &AppState, id: &str, reach: &Reach, wait: &mut Duration, 
                             listed = true;
                         }
                         Ok(CloudLink::Chats { chats }) => state.cloud_hosts.publish_chats(id, chats),
-                        Ok(CloudLink::Push { mut item, skip }) => {
+                        Ok(CloudLink::Push { mut item, skip, title }) => {
                             item.host = Some(id.to_owned());
-                            state.attention.call(item, skip);
+                            state.attention.call(item, skip, title);
                         }
                         Ok(CloudLink::Setup { state: setup, terminal_id, started_at, .. }) => {
                             if let Err(error) = state.cloud_hosts.set_setup(id, setup, terminal_id, started_at) {
