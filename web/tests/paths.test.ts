@@ -1,8 +1,8 @@
-import { basename, dirname, fileUri, fromFileUri, isAbsolute, join, projectRelative, relative, shortenHome, type HostInfo } from '#lib/paths.ts';
+import { basename, dirname, fileUri, fromFileUri, isAbsolute, join, projectRelative, relative, shortenHome, type HostPath } from '#lib/paths.ts';
 import { expect, test } from 'vitest';
 
-const windows: HostInfo = { os: 'windows', home: 'C:\\Users\\me' };
-const linux: HostInfo = { os: 'linux', home: '/home/me' };
+const windows: HostPath = { os: 'windows', home: 'C:\\Users\\me' };
+const linux: HostPath = { os: 'linux', home: '/home/me' };
 
 test.each([
 	{

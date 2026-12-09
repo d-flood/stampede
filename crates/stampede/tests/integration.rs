@@ -31,6 +31,7 @@ mod chat_terminals;
 mod chat_transcript;
 mod cloud;
 mod data_compatibility;
+mod edition;
 mod files;
 mod fonts;
 mod git;

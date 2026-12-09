@@ -74,6 +74,8 @@
 	const syntax = new Compartment();
 	const server = new Compartment();
 	const live = new Compartment();
+	const lsp = $derived(supports(projectHost(file.projectId), 'language-servers'));
+	let serverEnabled = false;
 	let loaded: string;
 
 	const wrapExtension = (kind: 'none' | 'plain' | 'indented') => (kind === 'plain' ? EditorView.lineWrapping : kind === 'indented' ? indentedWrap : []);
@@ -112,6 +114,7 @@
 				}
 				if (previewable) content = contents.content;
 				appliedWrap = wrapKind;
+				serverEnabled = lsp;
 				view = new EditorView({
 					parent: container,
 					state: EditorState.create({
@@ -215,6 +218,14 @@
 		language(path).then((extension) => {
 			if (loaded === path) current.dispatch({ effects: [syntax.reconfigure(extension), server.reconfigure(languageServer(servers, file.projectId, path, true))] });
 		});
+	});
+
+	$effect(() => {
+		const [current, enabled] = [view, lsp];
+		if (!current || enabled === serverEnabled) return;
+		serverEnabled = enabled;
+		current.dispatch({ effects: server.reconfigure(enabled ? languageServer(servers, file.projectId, loaded, true) : []) });
+		if (enabled) servers.displayed(current, displayed && !rendered);
 	});
 
 	$effect(() => {

@@ -15,12 +15,13 @@
 </script>
 
 <script lang="ts">
-	import { agentNames, autoFetch, clips, commitInstructions, commitRig, fontNames, hostName, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveHostName, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
+	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
 	import type { Device } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
+	import type { Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
@@ -125,6 +126,7 @@
 	const seenKey = 'stampede.update-seen';
 	let seen = $state(storedSeen());
 	let refusal = $state<string | null>(null);
+	let editionRefusal = $state<string | null>(null);
 	let commitRefusal = $state<string | null>(null);
 	let modesRefusal = $state<string | null>(null);
 	let fetchRefusal = $state<string | null>(null);
@@ -184,6 +186,10 @@
 	const spinnerStyles: { value: SpinnerStyle; label: string }[] = [
 		{ value: 'custom', label: 'Custom' },
 		{ value: 'standard', label: 'Standard' }
+	];
+	const editions: { value: Edition; label: string }[] = [
+		{ value: 'stampede', label: 'Stampede' },
+		{ value: 'work', label: 'Stampede Work' }
 	];
 
 	$effect(() => {
@@ -334,6 +340,15 @@
 			refusal = (error as Error).message;
 		}
 	}
+
+	async function chooseEdition(value: Edition) {
+		try {
+			await saveEdition(value);
+			editionRefusal = null;
+		} catch (error) {
+			editionRefusal = (error as Error).message;
+		}
+	}
 </script>
 
 {#snippet scope(everywhere: boolean)}
@@ -418,6 +433,16 @@
 								{#if refusal}<p role="alert">{refusal}</p>{/if}
 							</div>
 							<div class="control wide"><TextField id="host-name" placeholder="Stampede" value={hostName() ?? ''} onchange={(event) => rename(event.currentTarget)} aria-describedby="host-name-help" /></div>
+						</section>
+						<section class="row" aria-labelledby="edition-label">
+							<div class="text">
+								<span class="label" id="edition-label">Edition</span>{@render scope(true)}
+								<p id="edition-help">Stampede Work leaves out Terminals, language servers and the dev-server Browser. Takes effect when Stampede restarts.</p>
+								{#if editionRefusal}<p role="alert">{editionRefusal}</p>{/if}
+							</div>
+							<div class="control">
+								<Segmented aria-labelledby="edition-label" aria-describedby="edition-help" options={editions} bind:value={edition, chooseEdition} />
+							</div>
 						</section>
 						<section class="row" aria-labelledby="sidebar-side-label">
 							<div class="text">

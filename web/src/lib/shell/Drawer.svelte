@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
+	import { supports } from '#lib/host-features.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { warm } from '#lib/paint.svelte.ts';
 	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
@@ -42,6 +44,7 @@
 
 	const selectable = (terminal: Terminal) => terminal.state !== 'closing';
 	const active = $derived(terminals.find((terminal) => terminal.id === chosen && selectable(terminal)) ?? terminals.findLast(selectable));
+	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
 
 	onMount(() => device.listen({ message }));
 
@@ -85,6 +88,7 @@
 	}
 
 	export function newTab() {
+		if (!canTerminal) return;
 		device.send({ type: 'terminal.create', owner: 'drawer' });
 	}
 
@@ -93,6 +97,7 @@
 	}
 
 	function keydown(event: KeyboardEvent) {
+		if (!canTerminal) return;
 		if (event.code !== 'Backquote' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
 		event.preventDefault();
 		event.stopPropagation();
@@ -141,11 +146,13 @@
 				{/if}
 			{/each}
 		</div>
-		<Menu items={[{ label: 'Terminal', icon: TerminalWindow, onselect: newTab }]}>
-			{#snippet trigger(props)}
-				<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
-			{/snippet}
-		</Menu>
+		{#if canTerminal}
+			<Menu items={[{ label: 'Terminal', icon: TerminalWindow, onselect: newTab }]}>
+				{#snippet trigger(props)}
+					<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
+				{/snippet}
+			</Menu>
+		{/if}
 		<span class="fill"></span>
 		{#if form() === 'desktop' && active && views[active.id]}
 			{@const controls = views[active.id].controls()}

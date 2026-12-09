@@ -94,7 +94,7 @@
 	const from = $derived(git?.changes.find((change) => change.path === diff.path)?.from);
 	const head = $derived(git && headOf(git, diff.path));
 	const compared = $derived(comparing(diff.against) ? comparison(diff.projectId, branches(diff.against)) : undefined);
-	const analyzed = $derived(editable || (!!head && head === compared?.result?.source));
+	const analyzed = $derived((editable || (!!head && head === compared?.result?.source)) && supports(projectHost(diff.projectId), 'language-servers'));
 	const walk = $derived(compared?.result ? ordered(compared.result.files) : []);
 	const at = $derived(walk.findIndex((change) => change.path === diff.path));
 	const pr = $derived(comparing(diff.against) && 'pr' in diff.against ? diff.against.pr : undefined);

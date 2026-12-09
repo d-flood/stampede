@@ -1,6 +1,7 @@
 import type { ITheme } from 'ghostty-web';
 import { projectHost } from '#lib/host-info.svelte.ts';
 import { supports } from '#lib/host-features.ts';
+import type { Edition } from '#lib/paths.ts';
 import { isDark } from '#lib/scheme.svelte.ts';
 import { loadSidebarSide } from '#lib/sidebar.svelte.ts';
 import { loadTextSizes, textSize } from '#lib/typography.svelte.ts';
@@ -43,6 +44,7 @@ let chord = $state('ctrl+;');
 let extras = $state.raw<string[]>([]);
 let scrollback = $state(10_000);
 let named = $state<string | null>(null);
+let chosenEdition = $state<Edition>('stampede');
 let locations = $state.raw<ProjectLocation[]>([]);
 let fetching = $state(true);
 let checking = $state(true);
@@ -68,6 +70,7 @@ async function get<T>(path: string): Promise<T> {
 function fetchConfig() {
 	return Promise.all([
 		get<string | null>('/api/host-name'),
+		get<Edition>('/api/edition'),
 		get<ProjectLocation[]>('/api/project-locations'),
 		get<ThemeResponse>('/api/theme'),
 		get<Font>('/api/font'),
@@ -97,8 +100,9 @@ export async function loadConfig() {
 	loadSidebarSide();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
-	const [name, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
+	const [name, savedEdition, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
 	named = name;
+	chosenEdition = savedEdition;
 	locations = places;
 	fetching = autoFetching;
 	checking = updateChecking;
@@ -326,6 +330,20 @@ export async function saveHostName(name: string | null) {
 	});
 	if (!response.ok) throw new Error(await response.text());
 	named = await response.json();
+}
+
+export function edition(): Edition {
+	return chosenEdition;
+}
+
+export async function saveEdition(value: Edition) {
+	const response = await fetch('/api/edition', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(value)
+	});
+	if (!response.ok) throw new Error(await response.text());
+	chosenEdition = await response.json();
 }
 
 export function projectLocations(): ProjectLocation[] {

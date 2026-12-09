@@ -45,7 +45,7 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 		case 'lsp.state':
 			return { ...message, channel: rename(message.channel, named) };
 		default:
-			return 'projectId' in message ? { ...message, projectId: named(message.projectId) } : message;
+			return 'projectId' in message && message.projectId ? { ...message, projectId: named(message.projectId) } : message;
 	}
 }
 

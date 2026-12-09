@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { leader, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
+	import { supports } from '#lib/host-features.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
 
@@ -34,8 +36,9 @@
 			event.preventDefault();
 			event.stopPropagation();
 			if (event.repeat || (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))) return;
-			if (key === 't') onterminal();
-			else if (key === 'o') onfiles();
+			if (key === 't') {
+				if (supports(hostInfo(host), 'terminals')) onterminal();
+			} else if (key === 'o') onfiles();
 			else if (key === 'f') onsearch();
 			else if (key === 'k') onpalette();
 			else {

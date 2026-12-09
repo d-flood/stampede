@@ -83,7 +83,7 @@
 		{#if items.rigs.length > rigs.length}
 			<div class="all"><Button variant="link" onclick={onrigs}>All {items.rigs.length} Rigs…</Button></div>
 		{/if}
-		<div class="tools">
+		<div class="tools" class:single={items.tools.length === 1}>
 			{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
 				<Card onclick={onselect}>
 					<span class="tool">
@@ -238,7 +238,8 @@
 
 	.tools {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 		gap: var(--space-2);
 		margin-top: var(--space-3);
 	}
@@ -288,6 +289,12 @@
 		flex-direction: column;
 		gap: var(--space-1);
 		font-size: var(--font-size-sm);
+	}
+
+	.phone .tools.single .tool {
+		flex-direction: row;
+		gap: var(--space-2);
+		font-size: var(--font-size-base);
 	}
 
 </style>

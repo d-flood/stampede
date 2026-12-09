@@ -1,5 +1,5 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
-import { isAbsolute, projectRelative, fromFileUri, type HostInfo } from '#lib/paths.ts';
+import { isAbsolute, projectRelative, fromFileUri, type HostPath } from '#lib/paths.ts';
 import { projectUrl } from '#lib/host.ts';
 import type { Project } from '#lib/device.svelte.ts';
 import type { Cursor } from '#lib/files.svelte.ts';
@@ -27,7 +27,7 @@ function exists(projectId: string, path: string): Promise<boolean> {
 	return found;
 }
 
-export function fileLink(href: string, host: HostInfo = { os: 'linux', home: '' }): { path: string; cursor?: Cursor } | undefined {
+export function fileLink(href: string, host: HostPath = { os: 'linux', home: '' }): { path: string; cursor?: Cursor } | undefined {
 	// Split off the line before decoding, so an encoded `:` or `#` stays part of the path.
 	const [, encoded, line, column] = href.match(FILE_LINK) ?? [];
 	if (!encoded) return;

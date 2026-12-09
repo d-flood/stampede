@@ -2,7 +2,6 @@
 	import { version } from '$app/env';
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenCanvas } from '#lib/canvas.svelte.ts';
-	import Browser from '#lib/shell/Browser.svelte';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -37,7 +36,8 @@
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import { hostOf, hostUrl } from '#lib/host.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { supports } from '#lib/host-features.ts';
+	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 	import { projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
@@ -91,6 +91,7 @@
 
 	const loadEditor = cached(() => import('#lib/shell/Editor.svelte'));
 	afterPaint(loadEditor);
+	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
 	const loadCanvasView = cached(() => import('#lib/chat/CanvasView.svelte'));
 	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
 	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
@@ -124,6 +125,7 @@
 	/** Whether each Host, by name (the Home Host's is empty), has any Session to search. */
 	let searchable = $state<Record<string, boolean>>({});
 	let openError = $state<string>();
+	let terminalError = $state<string>();
 	let attentionList = $state<Attention[]>([]);
 	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
 	let peeked = $state<ChatSummary>();
@@ -184,9 +186,13 @@
 	const panel = $derived(preparingHome ? undefined : phonePanel());
 	let pull = $state(0);
 	let starting = $state(false);
-	let drawer: Drawer;
+	let drawer = $state<Drawer>();
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
+	const hasDrawer = $derived(supports(hostInfo(), 'terminals'));
+	$effect(() => {
+		if (!hasDrawer) drawerOpen = false;
+	});
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
 	let runningVersion = $state<{ version: string; released: boolean }>();
@@ -236,7 +242,7 @@
 	const tabs = $derived((focused && terminals[focused.id]) || []);
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	const fileTabs = $derived((focused && files[focused.id]) || []);
-	const browserTabs = $derived((focused && browsers[focused.id]) || []);
+	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
 	const canvasTabs = $derived((focused && canvases[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
@@ -273,7 +279,7 @@
 	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length && known(projectId))]);
 	const tabActions: Action[] = $derived.by(() => {
 		const items = tabTarget === 'drawer'
-			? [{ label: 'Terminal', icon: TerminalWindow, onselect: () => drawer.newTab() }]
+			? (hasDrawer ? [{ label: 'Terminal', icon: TerminalWindow, onselect: () => drawer?.newTab() }] : [])
 			: tabTarget ? menuItems(newTab(tabTarget)) : [];
 		return items.flatMap((entry) => {
 			const group = 'heading' in entry ? entry.heading : 'Tabs';
@@ -419,6 +425,9 @@
 				}
 				break;
 			}
+			case 'terminal.create.error':
+				terminalError = message.error;
+				break;
 			case 'chats.changed': {
 				const selected = activeTab;
 				if (selected && focused?.worktree?.parent === message.projectId && message.chats.some(({ id }) => id === selected)) {
@@ -700,7 +709,7 @@
 	}
 
 	function attend(projectId: string, tabId: string) {
-		if (drawerOpen) drawer.toggle();
+		if (drawerOpen) drawer?.toggle();
 		chosen = projectId;
 		const [kind, , slug] = tabId.split(':');
 		if (kind === 'epic' && slug) openEpic(projectId, slug);
@@ -986,15 +995,18 @@
 	}
 
 	function openTabPicker() {
-		tabTarget = drawer.ownsFocus() ? 'drawer' : focused?.id;
+		tabTarget = drawer?.ownsFocus() ? 'drawer' : focused?.id;
 		if (!tabTarget) return;
 		if (tabTarget !== 'drawer') readSessions(tabTarget);
 		palette = 'tabs';
 	}
 
 	function openTerminal() {
-		if (drawer.ownsFocus()) drawer.newTab();
-		else if (focused) devices.of(focused.id).send({ type: 'terminal.create', projectId: focused.id });
+		if (drawer?.ownsFocus()) {
+			if (hasDrawer) drawer.newTab();
+		} else if (focused && supports(projectHost(focused.id), 'terminals')) {
+			devices.of(focused.id).send({ type: 'terminal.create', projectId: focused.id });
+		}
 	}
 
 	function finishTabSelection(event: Event) {
@@ -1006,7 +1018,7 @@
 	}
 
 	function closeActiveTab() {
-		if (drawer.ownsFocus()) return drawer.closeActiveTab();
+		if (drawer?.ownsFocus()) return drawer.closeActiveTab();
 		if (activeTab) closeAny(activeTab);
 	}
 
@@ -1064,6 +1076,7 @@
 	}
 
 	function openBrowser(projectId: string, url = '') {
+		if (!supports(projectHost(projectId), 'dev-browser')) return;
 		browsers[projectId] ??= [];
 		const open = browsers[projectId];
 		let browser = url ? open.find((browser) => browser.url === url) : undefined;
@@ -1513,9 +1526,15 @@
 		{/if}
 		<div class="tabs" class:unavailable>
 			{#each Object.values(browsers).flat() as browser (browser.id)}
-				<div class="view" hidden={!showing(browser.id)} style:grid-column={column(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
-					{#if showing(browser.id) || warms(browser.projectId)}<Browser {browser} focused={browser.id === activeTab} />{/if}
-				</div>
+				{#if supports(projectHost(browser.projectId), 'dev-browser')}
+					<div class="view" hidden={!showing(browser.id)} style:grid-column={column(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
+						{#if showing(browser.id) || warms(browser.projectId)}
+							{#await loadBrowser() then { default: Browser }}
+								<Browser {browser} focused={browser.id === activeTab} />
+							{/await}
+						{/if}
+					</div>
+				{/if}
 			{/each}
 			{#each Object.values(canvases).flat() as canvas (canvas.id)}
 				<div class="view" hidden={!showing(canvas.id)} style:grid-column={column(canvas.id)} onfocusin={() => choose(canvas.projectId, canvas.id)}>
@@ -1569,7 +1588,7 @@
 								{ended}
 								{project}
 								onopen={(path, cursor) => openFile(projectId, path, cursor)}
-								onbrowse={(url) => openBrowser(projectId, url)}
+								onbrowse={supports(projectHost(projectId), 'dev-browser') ? (url) => openBrowser(projectId, url) : undefined}
 							>
 								{#if ended}
 									<div class="ended" role="status">
@@ -1730,7 +1749,7 @@
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
 				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
-				<IconButton label="Drawer" onclick={() => drawer.toggle()}><TerminalWindow /></IconButton>
+				{#if hasDrawer}<IconButton label="Drawer" onclick={() => drawer?.toggle()}><TerminalWindow /></IconButton>{/if}
 			</div>
 			<Usage readings={usage} {codexResets} />
 			<Rail
@@ -1801,7 +1820,7 @@
 	{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
 {/if}
 
-<Drawer bind:this={drawer} bind:open={drawerOpen} device={home} />
+{#if hasDrawer}<Drawer bind:this={drawer} bind:open={drawerOpen} device={home} />{/if}
 
 {#if phone && focused}
 	{@const projectId = focused.id}
@@ -1956,6 +1975,12 @@
 <Dialog bind:open={() => !!openError, (open) => !open && (openError = undefined)} title="Could not open Session" description={openError}>
 	{#snippet actions()}
 		<Button variant="primary" onclick={() => (openError = undefined)}>OK</Button>
+	{/snippet}
+</Dialog>
+
+<Dialog bind:open={() => !!terminalError, (open) => !open && (terminalError = undefined)} title="Could not open Terminal" description={terminalError}>
+	{#snippet actions()}
+		<Button variant="primary" onclick={() => (terminalError = undefined)}>OK</Button>
 	{/snippet}
 </Dialog>
 
