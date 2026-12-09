@@ -20,6 +20,8 @@
 	import Handoff from '#lib/chat/Handoff.svelte';
 	import { landings, mark, matcher, says } from '#lib/chat/landing.ts';
 	import { listOptions, type Options } from '#lib/chat/options.ts';
+	import { canMove } from '#lib/chat/MoveToProject.svelte';
+	import FolderSimple from '~icons/ph/folder-simple';
 	import MoveToWorktree from '#lib/chat/MoveToWorktree.svelte';
 	import Prompt from '#lib/chat/Prompt.svelte';
 	import SubagentHeader from '#lib/chat/SubagentHeader.svelte';
@@ -45,7 +47,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff = () => {}, onfile = () => {}, oncanvas = () => {}, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff = () => {}, onfile = () => {}, oncanvas = () => {}, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -129,7 +131,7 @@
 	const onhandoff = $derived(handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
 	const branches = $derived([
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
-		...(movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
+		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;

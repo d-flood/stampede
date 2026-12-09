@@ -20,7 +20,7 @@ pub(super) fn publish_upload(staged: StagedUpload, file: fs::File, path: &Path) 
     rename_new(&temporary, path)
 }
 
-pub(super) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     let wide = |path: &Path| -> io::Result<Vec<u16>> {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let path = fs::canonicalize(parent)?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);

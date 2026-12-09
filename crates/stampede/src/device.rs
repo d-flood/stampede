@@ -87,6 +87,8 @@ enum Control {
     CancelHandoff { chat_id: String },
     #[serde(rename = "chat.move")]
     MoveChat { chat_id: String, branch: String, move_changes: Option<bool> },
+    #[serde(rename = "chat.move.project")]
+    MoveChatToProject { chat_id: String, project_id: String },
     #[serde(rename = "chat.fork")]
     ForkChat { chat_id: String, index: Option<usize>, rig: Option<String>, draft: Option<String> },
     #[serde(rename = "chat.rig")]
@@ -692,6 +694,16 @@ impl Device {
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
                     match runs.move_chat(&chat_id, branch.trim(), move_changes.unwrap_or(true)).await {
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat.for_device() })),
+                        Err(error) => send(&outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": error })),
+                    }
+                });
+            }
+            Control::MoveChatToProject { chat_id, project_id } => {
+                let runs = Arc::clone(&self.runs);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match runs.move_chat_to_project(&chat_id, &project_id).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat.for_device() })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": error })),
                     }

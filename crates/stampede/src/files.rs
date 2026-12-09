@@ -583,13 +583,13 @@ pub async fn rename(
 
 /// Renames `from` to `to`, failing rather than replacing an existing `to`.
 #[cfg(target_os = "linux")]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
     Ok(renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE)?)
 }
 
 #[cfg(target_os = "macos")]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let (from, to) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
     match unsafe { nix::libc::renamex_np(from.as_ptr(), to.as_ptr(), nix::libc::RENAME_EXCL) } {
@@ -616,11 +616,11 @@ pub(crate) fn create_private_file(path: &Path, exclusive: bool) -> io::Result<fs
 #[path = "files/windows.rs"]
 mod windows;
 #[cfg(windows)]
-use windows::{stage_upload, publish_upload, rename_new, copy_symlink};
+use windows::{stage_upload, publish_upload, copy_symlink};
 #[cfg(windows)]
-pub(crate) use windows::create_private_file;
+pub(crate) use windows::{create_private_file, rename_new};
 
-fn remove_entry(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_entry(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     {
@@ -632,7 +632,7 @@ fn remove_entry(path: &Path) -> io::Result<()> {
     if metadata.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
 }
 
-fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn copy_entry(source: &Path, destination: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_symlink() {
         return copy_symlink(source, destination);

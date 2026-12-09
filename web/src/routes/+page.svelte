@@ -7,6 +7,7 @@
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
+	import MoveToProject from '#lib/chat/MoveToProject.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
 	import { hostName, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
@@ -188,6 +189,7 @@
 	let drawer = $state<Drawer>();
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
+	let movingDrawerChat = $state<string>();
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
 	let runningVersion = $state<{ version: string; released: boolean }>();
@@ -530,6 +532,10 @@
 				break;
 			}
 			case 'chat.moved': {
+				if (movingDrawerChat === message.chatId) {
+					movingDrawerChat = undefined;
+					drawerOpen = false;
+				}
 				const owner = ownerKey(message.chat);
 				chats[owner] ??= [];
 				const owned = chats[owner];
@@ -1842,6 +1848,7 @@
 				{chat}
 				chats={allChats}
 				movable={false}
+				onmoveproject={() => (movingDrawerChat = chat.id)}
 				onchat={openChat}
 				items={chatItems[chat.id] ?? []}
 				saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
@@ -1855,6 +1862,11 @@
 		{/await}
 	{/snippet}
 </Drawer>
+
+{#if movingDrawerChat}
+	<MoveToProject device={home} chatId={movingDrawerChat} chat={drawerChats.find(({ id }) => id === movingDrawerChat)}
+		projects={projects.filter((project) => !project.host)} onclose={() => (movingDrawerChat = undefined)} />
+{/if}
 
 {#if phone && focused}
 	{@const projectId = focused.id}

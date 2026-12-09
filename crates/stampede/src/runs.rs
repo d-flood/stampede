@@ -30,6 +30,7 @@ use crate::{
     usage::Usage,
 };
 
+mod drawer;
 mod landing;
 mod submodules;
 mod worktrees;
@@ -55,6 +56,7 @@ pub struct Runs {
     attention: Arc<Feed>,
     usage: Arc<Usage>,
     starting: Arc<Mutex<HashSet<(String, Slot)>>>,
+    moving_drawer: tokio::sync::Mutex<()>,
     cutting: tokio::sync::Mutex<()>,
     merges: mpsc::UnboundedSender<String>,
     schedule: mpsc::UnboundedSender<String>,
@@ -93,6 +95,7 @@ impl Runs {
             attention,
             usage,
             starting: Arc::default(),
+            moving_drawer: tokio::sync::Mutex::new(()),
             cutting: tokio::sync::Mutex::new(()),
             merges,
             schedule,
