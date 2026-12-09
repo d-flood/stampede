@@ -5,9 +5,10 @@
 	import type { Component, Snippet } from 'svelte';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
-	type Props = HTMLButtonAttributes & { name: string; depth?: number; open?: boolean; git?: Kind; icon?: Component; letter?: string; muted?: boolean; faded?: boolean; children?: Snippet };
+	/** `detail` is secondary text that gives way before the name, and before anything beside the row. */
+	type Props = HTMLButtonAttributes & { name: string; detail?: string; depth?: number; open?: boolean; git?: Kind; icon?: Component; letter?: string; muted?: boolean; faded?: boolean; children?: Snippet };
 
-	let { name, depth = 0, open, git, icon: Icon, letter, muted = false, faded = false, children, ...rest }: Props = $props();
+	let { name, detail, depth = 0, open, git, icon: Icon, letter, muted = false, faded = false, children, ...rest }: Props = $props();
 </script>
 
 <button
@@ -15,6 +16,7 @@
 	class="entry"
 	class:file={open === undefined}
 	class:muted
+	class:detailed={detail !== undefined}
 	class:deleted={git === 'deleted'}
 	style:--depth={depth}
 	style:--git={git && `var(--git-${git})`}
@@ -23,6 +25,7 @@
 >
 	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<FileIcon path={name} />{/if}</span>{:else}<Caret />{/if}
 	<span class="name" class:faded>{name}</span>
+	{#if detail !== undefined}<span class="detail">{detail}</span>{/if}
 	{@render children?.()}
 	{#if letter}<span class="letter" aria-hidden="true">{letter}</span>{/if}
 </button>
@@ -74,6 +77,26 @@
 
 	.file .name {
 		color: var(--git, currentColor);
+	}
+
+	/* Takes its name's width, up to all of its container, before neighbours get any, so they give way first and the detail fills only what is left. */
+	.detailed {
+		flex: 1 0 auto;
+		max-width: 100%;
+	}
+
+	.detailed .name {
+		flex: 0 1 auto;
+	}
+
+	.detail {
+		flex: 1 1 0;
+		width: 0;
+		overflow: hidden;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.deleted .name {

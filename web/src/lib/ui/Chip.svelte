@@ -1,12 +1,13 @@
 <script lang="ts">
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
-	type Props = HTMLButtonAttributes & { element?: 'button' | 'span'; variant?: 'default' | 'outline' | 'ghost'; pending?: boolean; pressed?: boolean };
+	/** `slim` fits a dense row, such as a tree row: the pill keeps control height while its touch target stays full size, and its focus ring stays inside. */
+	type Props = HTMLButtonAttributes & { element?: 'button' | 'span'; variant?: 'default' | 'outline' | 'ghost'; pending?: boolean; pressed?: boolean; slim?: boolean };
 
-	let { element = 'button', variant = 'default', pending = false, pressed, children, ...rest }: Props = $props();
+	let { element = 'button', variant = 'default', pending = false, pressed, slim = false, children, ...rest }: Props = $props();
 </script>
 
-<svelte:element this={element} type={element === 'button' ? 'button' : undefined} class={['chip', variant, { pending }]} aria-pressed={pressed} {...rest}>
+<svelte:element this={element} type={element === 'button' ? 'button' : undefined} class={['chip', variant, { pending, slim }]} aria-pressed={pressed} {...rest}>
 	{@render children?.()}
 </svelte:element>
 
@@ -43,6 +44,24 @@
 
 	button {
 		cursor: pointer;
+	}
+
+	.slim {
+		min-height: var(--control-min);
+	}
+
+	button.slim {
+		position: relative;
+	}
+
+	button.slim::after {
+		content: '';
+		position: absolute;
+		inset: calc((var(--control-min) - var(--target-min)) / 2) 0;
+	}
+
+	button.slim:focus-visible {
+		outline-offset: var(--focus-inset);
 	}
 
 	/* Keeps the touch target at full size while the pill itself stays slim. */

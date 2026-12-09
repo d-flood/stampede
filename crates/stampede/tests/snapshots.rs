@@ -70,10 +70,15 @@ async fn a_file_a_script_overwrote_during_a_turn_restores_to_its_content_before_
     let project = server.root.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("budget.csv"), "original\n").unwrap();
-    let (_, project_id, _) = turn(&server, &project).await;
+    fs::write(project.join("notes.txt"), "mine\n").unwrap();
+    let (_, project_id, chat_id) = turn(&server, &project).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
 
     let listed = snapshots(&server, &project_id, "budget.csv", 2).await;
+    let url = format!("http://127.0.0.1:{}/api/projects/{project_id}/files", server.port);
+    let files: Vec<Value> = serde_json::from_str(&reqwest::get(&url).await.unwrap().text().await.unwrap()).unwrap();
+    let changer = |path: &str| files.iter().find(|file| file["path"] == path).unwrap_or_else(|| panic!("{path} is not listed: {files:?}")).get("chat").map(|chat| chat["id"].clone());
+    assert_eq!((changer("budget.csv"), changer("notes.txt")), (Some(json!(chat_id)), None));
     assert_eq!(listed.iter().map(|snapshot| (snapshot["phase"].clone(), snapshot["state"].clone())).collect::<Vec<_>>(), [(json!("after"), json!("content")), (json!("before"), json!("content"))]);
     restore(&server, &project_id, &listed[1], Some("budget.csv")).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");

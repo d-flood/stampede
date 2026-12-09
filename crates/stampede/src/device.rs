@@ -269,7 +269,7 @@ struct Device {
 
 async fn connect(
     socket: WebSocket,
-    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
+    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -300,6 +300,7 @@ async fn connect(
     let mut usage_changes = usage.subscribe();
     let mut disk = disk.subscribe();
     let mut canvas_changes = canvases.subscribe();
+    let mut recorded = snapshots.subscribe();
     let mut git = git.subscribe();
     let mut switches = languages.subscribe();
     let mut epic_changes = epics.subscribe();
@@ -411,6 +412,11 @@ async fn connect(
             },
             changed = canvas_changes.recv() => match changed {
                 Ok(changed) => send(&device.outgoing, json!(changed)),
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            },
+            project_id = recorded.recv() => match project_id {
+                Ok(project_id) => send(&device.outgoing, json!({ "type": "snapshots.changed", "projectId": project_id })),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
