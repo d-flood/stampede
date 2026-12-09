@@ -1,7 +1,7 @@
 <script lang="ts" module>
 	import { disable, enable, notifications, type Notifications } from '#lib/push.ts';
 
-	type Page = 'general' | 'projects' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'cloud-hosts';
+	type Page = 'general' | 'projects' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'browser' | 'cloud-hosts';
 
 	let open = $state(false);
 	let chosen = $state<Page>();
@@ -51,15 +51,17 @@
 	import CaretRight from '~icons/ph/caret-right';
 	import Check from '~icons/ph/check-bold';
 	import Cloud from '~icons/ph/cloud';
+	import Copy from '~icons/ph/copy';
 	import FolderSimple from '~icons/ph/folder-simple';
 	import Gear from '~icons/ph/gear';
+	import Globe from '~icons/ph/globe';
 	import PaintBrush from '~icons/ph/paint-brush';
 	import Robot from '~icons/ph/robot';
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { update, running, device, ondeletehost }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void } = $props();
+	let { update, running, device, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
 
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
 	let pushPending = $state(false);
@@ -144,6 +146,91 @@
 	let replacingToken = $state(false);
 	let savingToken = $state(false);
 	let tokenRefusal = $state<string | null>(null);
+	type BrowserStatus = {
+		browseInstalled: boolean;
+		browserName: string | null;
+		browserOpened: boolean;
+		extensionAdded: boolean;
+		paired: boolean;
+		browserId: string | null;
+		storeUrl: string;
+		installCommand: string;
+	};
+	let browser = $state<BrowserStatus>();
+	let browserError = $state(false);
+	let browserBusy = $state<'install' | 'open' | 'extension' | 'pair'>();
+	let browserRefusal = $state<string | null>(null);
+	let pairing = $state<{ code: string; instruction: string }>();
+	let copiedCode = $state(false);
+
+	async function loadBrowser(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/stampede-browser', { signal });
+			if (!response.ok) throw new Error();
+			const status: BrowserStatus = await response.json();
+			if (!signal?.aborted) {
+				browser = status;
+				browserError = false;
+				if (status.paired) pairing = undefined;
+			}
+		} catch {
+			if (!signal?.aborted) browserError = true;
+		}
+	}
+
+	async function installBrowse() {
+		browserBusy = 'install';
+		browserRefusal = null;
+		try {
+			const response = await fetch('/api/stampede-browser/install', { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+			const { terminalId }: { terminalId: string } = await response.json();
+			open = false;
+			onstageterminal?.(terminalId);
+		} catch (error) {
+			browserRefusal = (error as Error).message;
+		} finally {
+			browserBusy = undefined;
+		}
+	}
+
+	async function browserAction(action: 'open' | 'extension') {
+		browserBusy = action;
+		browserRefusal = null;
+		try {
+			const response = await fetch(`/api/stampede-browser/${action}`, { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+			browser = await response.json();
+		} catch (error) {
+			browserRefusal = (error as Error).message;
+		} finally {
+			browserBusy = undefined;
+		}
+	}
+
+	async function pairBrowser() {
+		browserBusy = 'pair';
+		browserRefusal = null;
+		copiedCode = false;
+		try {
+			const response = await fetch('/api/stampede-browser/pair', { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+			pairing = await response.json();
+		} catch (error) {
+			browserRefusal = (error as Error).message;
+		} finally {
+			browserBusy = undefined;
+		}
+	}
+
+	async function copyPairingCode() {
+		if (!pairing) return;
+		try {
+			await navigator.clipboard.writeText(pairing.code);
+			copiedCode = true;
+		} catch {}
+	}
+
 	let docking: ThemeChoice | undefined;
 	const agents = Object.keys(agentNames) as Agent[];
 	const phone = $derived(form() === 'phone');
@@ -164,6 +251,7 @@
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => 'Commit messages and modes' },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
+		{ id: 'browser', label: 'Browser', icon: Globe, summary: () => browser?.paired ? 'Ready' : 'Not set up' },
 		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.cli === 'ready' ? 'Ready' : 'Not set up' }
 	];
 	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || cloudSupported));
@@ -205,21 +293,40 @@
 			claudeToken = '';
 			replacingToken = false;
 			tokenRefusal = null;
+			browserRefusal = null;
+			pairing = undefined;
+			copiedCode = false;
 			return;
 		}
-		if (!cloudSupported) return;
 		const controller = new AbortController();
-		cloud = undefined;
-		cloudError = false;
-		fetch('/api/cloud', { signal: controller.signal }).then((response) => {
-			if (!response.ok) throw new Error();
-			return response.json();
-		}).then((status) => {
-			if (!controller.signal.aborted) cloud = status;
-		}).catch(() => {
-			if (!controller.signal.aborted) cloudError = true;
-		});
+		void loadBrowser(controller.signal);
+		if (cloudSupported) {
+			cloud = undefined;
+			cloudError = false;
+			fetch('/api/cloud', { signal: controller.signal }).then((response) => {
+				if (!response.ok) throw new Error();
+				return response.json();
+			}).then((status) => {
+				if (!controller.signal.aborted) cloud = status;
+			}).catch(() => {
+				if (!controller.signal.aborted) cloudError = true;
+			});
+		}
 		return () => controller.abort();
+	});
+
+	$effect(() => {
+		if (!open || current !== 'browser') return;
+		const controller = new AbortController();
+		const refresh = () => void loadBrowser(controller.signal);
+		refresh();
+		window.addEventListener('focus', refresh);
+		const timer = pairing && !browser?.paired ? setInterval(refresh, 2000) : undefined;
+		return () => {
+			controller.abort();
+			window.removeEventListener('focus', refresh);
+			if (timer) clearInterval(timer);
+		};
 	});
 
 	async function saveClaudeToken(token: string | null) {
@@ -614,6 +721,99 @@
 							</div>
 						</section>
 					</div>
+				{:else if current === 'browser'}
+					<p class="lede">Agents share a Stampede-owned browser profile, leaving your everyday tabs and logins untouched. {@render scope(true)}</p>
+					{#if browserRefusal}<p role="alert" class="browser-alert">{browserRefusal}</p>{/if}
+					{#if browserError && !browser}<p role="alert" class="browser-alert">Could not check the Stampede browser.</p>{/if}
+					<div class="group">
+						<section class="row browser-step" aria-labelledby="browser-step-browse">
+							<div class="text">
+								<div class="step-head">
+									<span class="label" id="browser-step-browse">1. Install Browse</span>
+									{#if browser}
+										{#if browser.browseInstalled}
+											<span class="cloud-status"><span class="ready-dot"></span>Installed</span>
+										{:else}
+											<Badge tone="outline">Not installed</Badge>
+										{/if}
+									{/if}
+								</div>
+								<p>{browser?.browseInstalled ? 'OpenCode Browse is installed on this Host.' : 'Stages the OpenCode Browse installer in a Terminal without editing any Agent settings.'}</p>
+							</div>
+							<div class="control">
+								<Button variant={browser && !browser.browseInstalled ? 'primary' : 'default'} busy={browserBusy === 'install'} disabled={!!browserBusy} onclick={installBrowse}>Install Browse</Button>
+							</div>
+						</section>
+						<section class="row browser-step" aria-labelledby="browser-step-open">
+							<div class="text">
+								<div class="step-head">
+									<span class="label" id="browser-step-open">2. Open Stampede browser</span>
+									{#if browser}
+										{#if !browser.browserName}
+											<Badge tone="outline">Not found</Badge>
+										{:else if browser.browserOpened}
+											<span class="cloud-status"><span class="ready-dot"></span>Opened</span>
+										{:else}
+											<Badge tone="outline">Not opened</Badge>
+										{/if}
+									{/if}
+								</div>
+								{#if browser && !browser.browserName}
+									<p role="alert">No Chrome or Edge browser was found. Install Google Chrome or Microsoft Edge, then try again.</p>
+								{:else}
+									<p>Launches {browser?.browserName ?? 'Chrome or Edge'} with Stampede's own profile. Sign in to websites and add extensions there.</p>
+								{/if}
+							</div>
+							<div class="control">
+								<Button variant={browser?.browseInstalled && browser.browserName && !browser.browserOpened ? 'primary' : 'default'} busy={browserBusy === 'open'} disabled={!!browserBusy || (!!browser && !browser.browserName)} onclick={() => browserAction('open')}>Open Stampede browser</Button>
+							</div>
+						</section>
+						<section class="row browser-step" aria-labelledby="browser-step-extension">
+							<div class="text">
+								<div class="step-head">
+									<span class="label" id="browser-step-extension">3. Add the extension</span>
+									{#if browser}
+										{#if browser.extensionAdded}
+											<span class="cloud-status"><span class="ready-dot"></span>Added</span>
+										{:else}
+											<Badge tone="outline">Not added</Badge>
+										{/if}
+									{/if}
+								</div>
+								<p>{browser?.extensionAdded ? 'The OpenCode Browse extension is installed in the Stampede browser.' : 'Opens the OpenCode Browse extension page in the Stampede browser so you can add it from the Chrome Web Store.'}</p>
+							</div>
+							<div class="control">
+								<Button variant={browser?.browseInstalled && browser.browserOpened && !browser.extensionAdded ? 'primary' : 'default'} busy={browserBusy === 'extension'} disabled={!!browserBusy || (!!browser && !browser.browserName)} onclick={() => browserAction('extension')}>Add the extension</Button>
+							</div>
+						</section>
+						<section class="row browser-step" aria-labelledby="browser-step-pair">
+							<div class="text">
+								<div class="step-head">
+									<span class="label" id="browser-step-pair">4. Pair</span>
+									{#if browser}
+										{#if browser.paired}
+											<span class="cloud-status"><span class="ready-dot"></span>Paired</span>
+										{:else}
+											<Badge tone="outline">Not paired</Badge>
+										{/if}
+									{/if}
+								</div>
+								<p>{browser?.paired ? 'Paired with the Stampede browser. Agents can now use browser tools.' : 'Creates a one-time pairing code to connect the extension in the Stampede browser.'}</p>
+							</div>
+							<div class="control">
+								<Button variant={browser?.browseInstalled && browser.extensionAdded && !browser.paired ? 'primary' : 'default'} busy={browserBusy === 'pair'} disabled={!!browserBusy || !browser?.browseInstalled} onclick={pairBrowser}>Pair</Button>
+							</div>
+							{#if pairing}
+								<div class="field pairing">
+									<div class="pairing-code">
+										<code>{pairing.code}</code>
+										<Button size="sm" onclick={copyPairingCode}><Copy />{copiedCode ? 'Copied' : 'Copy'}</Button>
+									</div>
+									<p>{pairing.instruction}</p>
+								</div>
+							{/if}
+						</section>
+					</div>
 				{:else if cloudSupported && current === 'cloud-hosts'}
 					{#if !phone}<p class="lede">A worktree can run on a Fly.io Sprite that is created for it and destroyed with it.</p>{/if}
 					<div class="group">
@@ -910,6 +1110,38 @@
 		background: var(--status-done);
 	}
 
+	.step-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.browser-alert {
+		margin: 0 0 var(--space-3);
+	}
+
+	.pairing {
+		padding: var(--space-3) var(--space-4);
+		border: var(--border-width) solid var(--border);
+		border-radius: var(--radius-md);
+		background: var(--plane);
+	}
+
+	.pairing-code {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.pairing-code code {
+		font-size: var(--font-size-lg);
+		font-weight: 600;
+		letter-spacing: 0.08em;
+	}
+
 	.control {
 		display: flex;
 		justify-content: flex-end;
@@ -1084,5 +1316,19 @@
 
 	.phone .wide {
 		flex-basis: 100%;
+	}
+
+	.phone .browser-step {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.phone .browser-step .text {
+		flex: none;
+	}
+
+	.phone .browser-step .control {
+		justify-content: flex-start;
+		margin-left: 0;
 	}
 </style>

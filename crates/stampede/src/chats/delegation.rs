@@ -11,6 +11,7 @@ pub const LIST: &str = "list_rigs";
 pub const TOOL: &str = "delegate_to_rig";
 pub const CLAUDE_LIST: &str = "mcp__stampede_chat__list_rigs";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__delegate_to_rig";
+const BROWSER_TOOLS: &str = "$browser_tools";
 const MAX_REPORT: usize = 8 * 1024;
 
 #[derive(Deserialize)]
@@ -145,6 +146,18 @@ fn error(message: impl ToString) -> Value {
     json!({ "content": [{ "type": "text", "text": message.to_string() }], "isError": true })
 }
 
+pub fn browser_tools(data_dir: &Path) -> Vec<Value> {
+    let exchange = || -> io::Result<Value> {
+        let mut stream = ipc::connect_blocking(&socket_path(data_dir))?;
+        let request = json!({ "chat_id": Value::Null, "name": BROWSER_TOOLS, "arguments": {} });
+        writeln!(stream, "{request}")?;
+        let mut reply = String::new();
+        if std::io::BufReader::new(stream).read_line(&mut reply)? == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+        serde_json::from_str(&reply).map_err(io::Error::other)
+    };
+    exchange().ok().and_then(|reply| reply["tools"].as_array().cloned()).unwrap_or_default()
+}
+
 pub fn call(args: &ChatToolsArgs, params: Value) -> Value {
     let exchange = || -> io::Result<Value> {
         let mut stream = ipc::connect_blocking(&socket_path(&args.data_dir))?;
@@ -169,12 +182,12 @@ pub fn bind(data_dir: &Path) -> io::Result<Listener> {
     Listener::bind(&path)
 }
 
-pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::terminals::Terminals>, config: watch::Receiver<Arc<Config>>) {
+pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::terminals::Terminals>, stampede_browser: Arc<crate::stampede_browser::StampedeBrowser>, config: watch::Receiver<Arc<Config>>) {
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok(stream) => {
-                    let (chats, terminals, config) = (Arc::clone(&chats), Arc::clone(&terminals), config.clone());
+                    let (chats, terminals, stampede_browser, config) = (Arc::clone(&chats), Arc::clone(&terminals), Arc::clone(&stampede_browser), config.clone());
                     tokio::spawn(async move {
                         let (reader, mut writer) = stream.into_split();
                         let mut reader = BufReader::new(reader);
@@ -183,7 +196,7 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
                         let result = match serde_json::from_str::<Request>(&line) {
                             Ok(request) => {
                                 let disconnected = async move { let _ = reader.read(&mut [0]).await; };
-                                dispatch(&chats, &terminals, &config, request.chat_id, &request.name, request.arguments, disconnected).await
+                                dispatch(&chats, &terminals, &stampede_browser, &config, request.chat_id, &request.name, request.arguments, disconnected).await
                             }
                             Err(_) => error("Unknown delegation request."),
                         };
@@ -198,10 +211,14 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
 
 /// Answers a call to a tool that needs the running server, stopping a long call once `disconnected` finishes.
 pub async fn dispatch(
-    chats: &Arc<Chats>, terminals: &Arc<crate::terminals::Terminals>, config: &watch::Receiver<Arc<Config>>,
+    chats: &Arc<Chats>, terminals: &Arc<crate::terminals::Terminals>, stampede_browser: &Arc<crate::stampede_browser::StampedeBrowser>, config: &watch::Receiver<Arc<Config>>,
     chat_id: Option<String>, name: &str, arguments: Value, disconnected: impl Future<Output = ()>,
 ) -> Value {
     match name {
+        BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
+        name if name.starts_with(crate::stampede_browser::PREFIX) => {
+            stampede_browser.call(chat_id.as_deref(), name, arguments).await
+        }
         LIST => {
             let rigs: Vec<_> = config.borrow().rigs.iter().map(|rig| json!({
                 "name": rig.name, "agent": rig.agent, "model": rig.model, "effort": rig.effort,

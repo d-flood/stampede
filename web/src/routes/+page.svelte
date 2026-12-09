@@ -1280,7 +1280,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
+	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 {/snippet}
 
 {#snippet list()}
@@ -1815,7 +1815,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
+				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />

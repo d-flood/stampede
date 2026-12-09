@@ -94,6 +94,7 @@ pub(crate) async fn serve(State(state): State<crate::AppState>, method: Method, 
         "ping" => json!({}),
         "tools/list" => {
             let mut tools = html::tools();
+            tools.extend(state.stampede_browser.tools().await);
             tools.push(crate::cli::unified());
             json!({ "tools": tools })
         }
@@ -131,7 +132,10 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
             crate::cli::TOOL | crate::pr_reviews::TOOL => crate::cli::act(&state, &chat, &name, arguments).await,
             delegation::LIST | delegation::TOOL | questions::TOOL | terminal_tools::STAGE | terminal_tools::READ => {
                 let disconnected = async { let _ = hung_up.await; };
-                delegation::dispatch(&state.chats, &state.terminals, &state.config, Some(chat.id), &name, arguments, disconnected).await
+                delegation::dispatch(&state.chats, &state.terminals, &state.stampede_browser, &state.config, Some(chat.id), &name, arguments, disconnected).await
+            }
+            tool if tool.starts_with(crate::stampede_browser::PREFIX) => {
+                state.stampede_browser.call(Some(&chat.id), &name, arguments).await
             }
             _ => error(format!("Stampede has no tool {name}.")),
         }

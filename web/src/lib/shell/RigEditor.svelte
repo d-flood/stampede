@@ -24,7 +24,8 @@
 		['read_terminal', 'Read Terminals'],
 		['render_html', 'Render HTML'],
 		['render_media', 'Render media'],
-		['pr_review', 'PR review comments']
+		['pr_review', 'PR review comments'],
+		['browser', 'Browser']
 	] as const;
 
 	let { editing = $bindable(false) }: { editing?: boolean } = $props();
