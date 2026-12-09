@@ -1,3 +1,6 @@
+pub mod extract;
+pub mod index;
+
 use std::{
     io,
     path::Path,
@@ -7,8 +10,13 @@ use std::{
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
-use ignore::{WalkBuilder, overrides::OverrideBuilder};
+use ignore::{
+    WalkBuilder,
+    overrides::{Override, OverrideBuilder},
+};
 use serde::{Deserialize, Serialize};
+
+pub use index::{Index, Options};
 
 pub const CAP: usize = 10_000;
 const PREVIEW: usize = 200;
@@ -18,20 +26,50 @@ const PREVIEW: usize = 200;
 pub struct Query {
     pub search_id: String,
     pub project_id: String,
-    query: String,
-    regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
-    include: Vec<String>,
-    exclude: Vec<String>,
-    include_ignored: bool,
+    pub query: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub include_ignored: bool,
 }
 
 #[derive(Serialize)]
 pub struct Found {
-    line: u64,
-    column: usize,
-    preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    pub preview: String,
+}
+
+impl Found {
+    pub fn document(preview: String) -> Self {
+        Self { line: None, column: None, preview }
+    }
+}
+
+pub fn build_globs(root: &Path, include: &[String], exclude: &[String]) -> Result<Override, String> {
+    let mut globs = OverrideBuilder::new(root);
+    for glob in include.iter().cloned().chain(exclude.iter().map(|glob| format!("!{glob}"))) {
+        globs.add(&glob).map_err(|error| error.to_string())?;
+    }
+    globs.build().map_err(|error| error.to_string())
+}
+
+pub fn glob_allows(globs: &Override, root: &Path, full: &Path) -> bool {
+    let mut current = full.parent();
+    while let Some(dir) = current {
+        if dir == root || !dir.starts_with(root) {
+            break;
+        }
+        if globs.matched(dir, true).is_ignore() {
+            return false;
+        }
+        current = dir.parent();
+    }
+    !globs.matched(full, false).is_ignore()
 }
 
 pub fn run(
@@ -39,7 +77,7 @@ pub fn run(
     query: &Query,
     cancelled: &AtomicBool,
     mut found: impl FnMut(&str, Vec<Found>),
-) -> Result<bool, String> {
+) -> Result<(bool, usize), String> {
     let matcher = RegexMatcherBuilder::new()
         .case_insensitive(!query.case_sensitive)
         .word(query.whole_word)
@@ -47,11 +85,7 @@ pub fn run(
         .line_terminator(Some(b'\n'))
         .build(&query.query)
         .map_err(|error| error.to_string())?;
-    let mut globs = OverrideBuilder::new(root);
-    for glob in query.include.iter().cloned().chain(query.exclude.iter().map(|glob| format!("!{glob}"))) {
-        globs.add(&glob).map_err(|error| error.to_string())?;
-    }
-    let globs = globs.build().map_err(|error| error.to_string())?;
+    let globs = build_globs(root, &query.include, &query.exclude)?;
     let mut searcher = SearcherBuilder::new()
         .binary_detection(BinaryDetection::quit(0))
         .line_number(true)
@@ -76,6 +110,9 @@ pub fn run(
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
+        if !query.regex && extract::is_document(entry.path()) {
+            continue;
+        }
         let Some(path) = entry.path().strip_prefix(root).ok().and_then(crate::paths::wire) else { continue };
         let mut sink = Collect { matcher: &matcher, cancelled, limit: CAP + 1 - total, matches: Vec::new() };
         if searcher.search_path(&matcher, entry.path(), &mut sink).is_err() || sink.matches.is_empty() {
@@ -88,11 +125,11 @@ pub fn run(
             if !matches.is_empty() {
                 found(&path, matches);
             }
-            return Ok(true);
+            return Ok((true, CAP));
         }
         found(&path, matches);
     }
-    Ok(false)
+    Ok((false, total))
 }
 
 struct Collect<'a> {
@@ -116,7 +153,7 @@ impl Sink for Collect<'_> {
                 let shown: String = line.chars().skip(skip).take(PREVIEW).collect();
                 let preview = if skip > 0 { format!("…{shown}") } else { shown.trim_start().to_owned() };
                 let column = before.encode_utf16().count() + 1;
-                self.matches.push(Found { line: found.line_number().unwrap_or(0), column, preview });
+                self.matches.push(Found { line: Some(found.line_number().unwrap_or(0)), column: Some(column), preview });
                 self.matches.len() < self.limit
             })
             .map_err(io::Error::other)?;

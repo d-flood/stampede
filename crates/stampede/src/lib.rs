@@ -131,6 +131,7 @@ struct AppState {
     config_path: PathBuf,
     disk: broadcast::Sender<watcher::Changed>,
     opened: watcher::Opened,
+    search_index: Arc<search::Index>,
     git: git::Git,
     push: Arc<Push>,
     languages: Arc<LanguageServers>,
@@ -375,6 +376,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         }
     });
     let (disk, opened) = watcher::spawn(projects.subscribe());
+    let search_index = Arc::new(search::Index::new(&args.data_dir, Arc::clone(&projects)));
+    search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
     let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
@@ -382,7 +385,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin };
+    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin };
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {

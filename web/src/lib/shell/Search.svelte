@@ -14,7 +14,7 @@
 	import UploadSimple from '~icons/ph/upload-simple';
 	import X from '~icons/ph/x';
 
-	type Props = { projectId: string; device: Device; query: string; includeIgnored: boolean; uploading: boolean; onupload(): void; onignored(): void; onopen(path: string, cursor: Cursor): void };
+	type Props = { projectId: string; device: Device; query: string; includeIgnored: boolean; uploading: boolean; onupload(): void; onignored(): void; onopen(path: string, cursor?: Cursor): void };
 	type Result = { file: string; matches: Found[] };
 
 	let { projectId, device, query = $bindable(), includeIgnored, uploading, onupload, onignored, onopen }: Props = $props();
@@ -220,8 +220,8 @@
 			<ul aria-label={file}>
 				{#each matches as { line, column, preview }, index (index)}
 					<li>
-						<button title={`${file}:${line}:${column}`} onclick={() => onopen(file, { line, column })}>
-							<span class="line">{line}</span>
+						<button title={line != null ? `${file}:${line}:${column}` : file} onclick={() => onopen(file, line != null && column != null ? { line, column } : undefined)}>
+							{#if line != null}<span class="line">{line}</span>{/if}
 							<span class="preview">{preview}</span>
 						</button>
 					</li>
