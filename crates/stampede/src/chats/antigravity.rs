@@ -802,6 +802,11 @@ impl Live {
             _ if let Some(change) = diff(&call) => RequestKind::Edit {
                 id: id.clone(), path: relative(&self.transcript.cwd, change["path"].as_str().unwrap_or_default()),
                 diff: unified(change["oldText"].as_str().unwrap_or_default(), change["newText"].as_str().unwrap_or_default()),
+                targets: if params["options"].as_array().is_some_and(|options| options.iter().any(|option| option["kind"] == "allow_once")) {
+                    call["content"].as_array().into_iter().flatten().filter(|entry| entry["type"] == "diff")
+                        .chain(call["locations"].as_array().into_iter().flatten())
+                        .map(|entry| entry["path"].as_str().unwrap_or_default().to_owned()).collect()
+                } else { Vec::new() },
             },
             _ => RequestKind::Other {
                 id: id.clone(), title: "Google Antigravity requests permission".to_owned(),

@@ -539,7 +539,7 @@ pub enum RequestKind {
     },
     Question { id: String, questions: Vec<Question> },
     Plan { id: String, plan: String },
-    Edit { id: String, path: String, diff: String },
+    Edit { id: String, path: String, diff: String, #[serde(skip)] targets: Vec<String> },
     Other { id: String, title: String, detail: String },
 }
 
@@ -550,6 +550,10 @@ impl Request {
 }
 
 impl RequestKind {
+    fn edit(id: String, path: String, diff: String) -> Self {
+        Self::Edit { id, targets: vec![path.clone()], path, diff }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             RequestKind::Command { id, .. } | RequestKind::Edit { id, .. } | RequestKind::Other { id, .. }
@@ -2125,6 +2129,7 @@ impl Chats {
     async fn follow(self: Arc<Self>, entry: Arc<Entry>, mut events: UnboundedReceiver<Event>, caught_up: oneshot::Sender<()>) {
         let (id, cwd) = { let chat = entry.chat.lock().unwrap(); (chat.id.clone(), chat.cwd.clone()) };
         let mut caught_up = Some(caught_up);
+        let mut auto_allowed_edit = false;
         loop {
             let event = match events.try_recv() {
                 Ok(event) => event,
@@ -2194,7 +2199,9 @@ impl Chats {
                         let _ = self.lifecycle.send(Lifecycle::Session(id.clone(), session));
                     }
                 }
+                Event::Status(Status::Waiting) if auto_allowed_edit => {}
                 Event::Status(status) => {
+                    auto_allowed_edit = false;
                     let mut transcript = entry.transcript.lock().unwrap();
                     if status == Status::Done { transcript.settled = Some(transcript.items.len()); }
                     let mut chat = entry.chat.lock().unwrap();
@@ -2239,6 +2246,17 @@ impl Chats {
                     self.settle(&entry, &transcript);
                 }
                 Event::Request(request) => {
+                    auto_allowed_edit = false;
+                    if let RequestKind::Edit { id, targets, .. } = &request.kind {
+                        let owner = entry.chat.lock().unwrap().owner.clone();
+                        if let Owner::Project(project) = owner
+                            && self.snapshots.protects_edit(&project, &cwd, targets).await
+                        {
+                            auto_allowed_edit = true;
+                            entry.driver().answer(id, Answer::Allow);
+                            continue;
+                        }
+                    }
                     let mut transcript = entry.transcript.lock().unwrap();
                     transcript.recoverable = false;
                     transcript.requests.retain(|other| other.id() != request.id());

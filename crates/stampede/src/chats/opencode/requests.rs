@@ -21,7 +21,10 @@ pub(super) fn permission(request: &Value, cwd: &Path) -> Option<RequestKind> {
         "edit" => {
             let file = &request["metadata"]["files"][0];
             let path = file["file"].as_str().or(resources.first().copied()).unwrap_or_default();
-            RequestKind::Edit { id, path: relative(cwd, path), diff: file["patch"].as_str().map(hunks).unwrap_or_default() }
+            let targets = request["metadata"]["files"].as_array().into_iter().flatten().map(|file| &file["file"])
+                .chain(request["resources"].as_array().into_iter().flatten())
+                .map(|path| path.as_str().unwrap_or_default().to_owned()).collect();
+            RequestKind::Edit { id, path: relative(cwd, path), diff: file["patch"].as_str().map(hunks).unwrap_or_default(), targets }
         }
         _ => {
             let detail = request["message"].as_str().into_iter().chain(resources).collect::<Vec<_>>().join("\n");

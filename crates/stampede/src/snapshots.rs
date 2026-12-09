@@ -161,6 +161,20 @@ impl Snapshots {
         self.recorded.subscribe()
     }
 
+    pub(crate) async fn protects_edit(&self, project: &str, cwd: &Path, targets: &[String]) -> bool {
+        let projects = self.projects.list();
+        let Some(project) = projects.iter().find(|open| open.id == project) else { return false };
+        let root = Path::new(&project.path);
+        if targets.is_empty() || !cwd.starts_with(root) || crate::git::common_dir(root).await.is_some() { return false; }
+        targets.iter().all(|path| {
+            if path.is_empty() { return false; }
+            let Some(resolved) = edit_target(&cwd.join(paths::from_wire(path))) else { return false };
+            let Ok(relative) = resolved.strip_prefix(root) else { return false };
+            !relative.as_os_str().is_empty() && !relative.components().any(|part| part.as_os_str() == ".git")
+                && !(self.data_dir.starts_with(root) && self.data_dir != root && resolved.starts_with(&self.data_dir))
+        })
+    }
+
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
         let mut lifecycle = chats.lifecycle();
         let snapshots = Arc::clone(self);
@@ -240,10 +254,8 @@ impl Snapshots {
             let Ok(metadata) = entry.metadata() else { continue };
             let previous = history.head.get(&path);
             let (size, modified) = (metadata.len(), modified(&metadata));
-            let state = if online_only(&metadata) {
-                FileState::Skipped { reason: Reason::OnlineOnly }
-            } else if size > LIMIT {
-                FileState::Skipped { reason: Reason::TooLarge }
+            let state = if let Some(reason) = skipped_reason(&metadata) {
+                FileState::Skipped { reason }
             } else {
                 if let Some(FileState::Content { size: known, modified: when, .. }) = previous && (*known, *when) == (size, modified) {
                     seen.insert(path);
@@ -550,6 +562,31 @@ fn inside(root: &Path, relative: &Path) -> Result<PathBuf, Failure> {
         return Err((StatusCode::CONFLICT, format!("{} is not a file", relative.display())));
     }
     Ok(target)
+}
+
+fn edit_target(target: &Path) -> Option<PathBuf> {
+    for existing in target.ancestors() {
+        match fs::symlink_metadata(existing) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+            Ok(_) => {}
+        }
+        let resolved = paths::canonicalize(existing).ok()?;
+        let metadata = fs::metadata(&resolved).ok()?;
+        if existing == target {
+            return (metadata.is_file() && skipped_reason(&metadata).is_none()).then_some(resolved);
+        }
+        let suffix = target.strip_prefix(existing).ok()?;
+        return (metadata.is_dir() && suffix.components().all(|part| matches!(part, Component::Normal(_))))
+            .then(|| resolved.join(suffix));
+    }
+    None
+}
+
+fn skipped_reason(metadata: &fs::Metadata) -> Option<Reason> {
+    if online_only(metadata) { Some(Reason::OnlineOnly) }
+    else if metadata.len() > LIMIT { Some(Reason::TooLarge) }
+    else { None }
 }
 
 #[cfg(windows)]
