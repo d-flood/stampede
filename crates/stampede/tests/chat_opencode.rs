@@ -18,7 +18,7 @@ fn rig(name: &str, extra: &str) -> String {
     format!("[[rig]]\nname = '{name}'\nagent = 'opencode'\n{extra}")
 }
 
-async fn start(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, Value) {
+pub(super) async fn start(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, Value) {
     let server = Server::with_env("opencode", config, env).await;
     let mut socket = device(server.port).await;
     control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
@@ -34,7 +34,7 @@ async fn device(port: u16) -> Socket {
 }
 
 /// Creates a Chat on `rig` and attaches to it, returning it with its items so far.
-async fn open(socket: &mut Socket, project: &Value, rig: &str) -> (Value, Vec<Value>) {
+pub(super) async fn open(socket: &mut Socket, project: &Value, rig: &str) -> (Value, Vec<Value>) {
     control(socket, json!({ "type": "chat.create", "projectId": project, "rig": rig })).await;
     let chat = timeout(Duration::from_secs(20), next_control(socket, "chat.created")).await.expect("the Chat was not created")["chat"].clone();
     assert_eq!(chat["agent"], "opencode");
@@ -300,7 +300,7 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     assert!(received(&server).iter().all(|call| call["method"] != "DELETE"));
 }
 
-fn calls_of(server: &Server, name: &str) -> Vec<Value> {
+pub(super) fn calls_of(server: &Server, name: &str) -> Vec<Value> {
     lines(&server.root.path().join("opencode/calls.jsonl")).into_iter().filter(|call| call["name"] == name).collect()
 }
 
@@ -371,7 +371,7 @@ async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
         "timeout": { "execution": 86_400_000 },
     }));
     let tools: Vec<&str> = registered[0]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "render_html", "render_media", "pr_review", "epic"]);
+    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review", "epic"]);
     let client = reqwest::Client::new();
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
     for authorization in [None, Some("Bearer wrong".to_owned()), Some(format!("Basic {token}"))] {

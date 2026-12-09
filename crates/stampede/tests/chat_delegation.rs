@@ -89,7 +89,7 @@ async fn review(agent: &str, target: &str, finding: &str) {
 
     let catalog = catalog(&server, &child).await;
     let names: Vec<_> = catalog["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "render_html", "render_media", "pr_review"]);
+    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review"]);
     for name in ["list_rigs", "delegate_to_rig"] {
         assert_eq!(call(&server, &child, name, json!({ "rig": "source", "task": TASK })).await["isError"], true);
     }
@@ -282,7 +282,7 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
     let limited = next_control(&mut socket, "chat.created").await["chat"].clone();
     let catalog = catalog(&server, &limited).await;
     let names: Vec<_> = catalog["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "render_media", "pr_review"]);
+    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "search_project", "render_media", "pr_review"]);
     let refused = call(&server, &limited, "render_html", json!({ "title": "Flow", "html": "<svg></svg>" })).await;
     assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("This tool is turned off for this Rig.")));
     control(&mut socket, json!({ "type": "chat.close", "chatId": limited["id"] })).await;

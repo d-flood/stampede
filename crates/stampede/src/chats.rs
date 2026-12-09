@@ -9,6 +9,7 @@ mod html;
 pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
+mod project_search;
 mod shell;
 mod side_run;
 mod websites;

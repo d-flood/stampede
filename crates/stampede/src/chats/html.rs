@@ -47,8 +47,8 @@ fn record(args: &ChatToolsArgs) -> Option<super::Chat> {
     args.chat_id.as_deref().and_then(|id| super::read_record(&super::record_path(&args.data_dir, id)).ok())
 }
 
-const TOGGLEABLE: [&str; 8] = [
-    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL, crate::stampede_browser::TOOL,
+const TOGGLEABLE: [&str; 9] = [
+    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, super::project_search::TOOL, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL, crate::stampede_browser::TOOL,
 ];
 
 fn off(disabled: &[String], name: &str) -> bool {
@@ -121,7 +121,7 @@ pub fn refusal(chat: &super::Chat, name: &str, arguments: &Value) -> Option<Stri
 
 /// Every Stampede chat tool but `epic`, whose actions depend on the Chat.
 pub fn tools() -> Vec<Value> {
-    vec![super::delegation::list_tool(), super::delegation::tool(), super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), json!({
+    vec![super::delegation::list_tool(), super::delegation::tool(), super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), super::project_search::tool(), json!({
         "name": TOOL,
         "description": crate::templates::tools::RENDER_HTML,
         "inputSchema": {
@@ -186,7 +186,7 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
         Some("tools/call") if let Some(reason) = record(args).and_then(|chat| refusal(&chat, name, &request["params"]["arguments"])) => {
             json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
         }
-        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ)
+        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ | super::project_search::TOOL)
             || name.starts_with(crate::stampede_browser::PREFIX) => {
             super::delegation::call(args, request["params"].clone())
         }

@@ -233,3 +233,23 @@ async fn searches_documents_and_rebuilds_deleted_index() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn agent_finds_word_document_in_its_project() {
+    use crate::chat_opencode::{calls_of, open, start};
+
+    let config = "edition = 'work'\n[[rig]]\nname = 'Searcher'\nagent = 'opencode'\nenv = { STAMPEDE_FAKE_FIXTURE = 'project-search' }";
+    let (server, mut socket, project) = start(config, Vec::new()).await;
+    let home = server.root.path().join("home");
+    fs::create_dir(home.join("docs")).unwrap();
+    write_docx(&home.join("docs/proposal.docx"), "The saffron lantern illuminates the northern harbor.");
+
+    let (chat, _) = open(&mut socket, &project, "Searcher").await;
+    common::chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Find the saffron lantern.").await;
+    let calls = calls_of(&server, "search_project");
+    let result = &calls[0]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let hits: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(hits[0]["path"], "docs/proposal.docx");
+    assert!(hits[0]["snippet"].as_str().unwrap().contains("saffron lantern"));
+}
