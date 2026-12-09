@@ -5,6 +5,7 @@
 	"license": "MIT OR Apache-2.0",
 	"type": "module",
 	"imports": {
+		"#lib/markdown-editor": "./src/lib/markdown-editor/index.ts",
 		"#lib/*": "./src/lib/*"
 	},
 	"scripts": {

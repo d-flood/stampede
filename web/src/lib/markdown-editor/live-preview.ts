@@ -452,7 +452,7 @@ function buildDecorations(state: EditorState, tree = syntaxTree(state)): Decorat
 						ranges.push(hidden.range(start, end));
 					} else {
 						const ordered = ref.node.parent?.parent?.name === 'OrderedList';
-						const widget = new MarkerWidget(ordered ? state.sliceDoc(from, to) : BULLET, ordered ? 'cm-lp-ordinal' : 'cm-lp-bullet');
+						const widget = new MarkerWidget(ordered ? state.sliceDoc(from, to) : BULLET, ordered ? 'cm-lp-ordinal' : `cm-lp-bullet cm-lp-bullet-${Math.min(listLevel, 3)}`);
 						ranges.push(Decoration.replace({ widget }).range(start, end));
 					}
 					return;
@@ -591,42 +591,42 @@ const previewField = StateField.define<DecorationSet>({
 	provide: (field) => EditorView.decorations.from(field)
 });
 
-const indent = (extra = '0px') => `calc(var(--space-2) + var(--quote, 0) * 0.85em + var(--list, 0) * 1.5em + ${extra})`;
+const indent = (extra = '0px') => `calc(var(--markdown-space-2) + var(--quote, 0) * 0.85em + var(--list, 0) * 1.5em + ${extra})`;
 
 const styles = EditorView.theme({
-	'&.cm-live-preview': { fontSize: 'var(--font-size-chat)' },
-	'&.cm-live-preview .cm-scroller': { fontFamily: 'var(--font-chat)', lineHeight: '1.6' },
+	'&.cm-live-preview': { fontSize: 'var(--markdown-font-size)' },
+	'&.cm-live-preview .cm-scroller': { fontFamily: 'var(--markdown-font-prose)', lineHeight: '1.6' },
 
 	'.cm-lp-h1, .cm-lp-h2, .cm-lp-h3': { lineHeight: '1.25' },
-	'.cm-lp-h1': { paddingTop: 'var(--space-4)', fontSize: '1.6em' },
-	'.cm-lp-h2': { paddingTop: 'var(--space-3)', fontSize: '1.35em' },
-	'.cm-lp-h3': { paddingTop: 'var(--space-2)', fontSize: '1.15em' },
+	'.cm-lp-h1': { paddingTop: 'var(--markdown-space-4)', fontSize: '1.6em' },
+	'.cm-lp-h2': { paddingTop: 'var(--markdown-space-3)', fontSize: '1.35em' },
+	'.cm-lp-h3': { paddingTop: 'var(--markdown-space-2)', fontSize: '1.15em' },
 
-	'.cm-lp-link': { color: 'var(--accent)', textDecoration: 'underline', textUnderlineOffset: '0.14em' },
-	'.cm-lp-unlinked, .cm-lp-unlinked *': { color: 'var(--color-fg)', textDecoration: 'none' },
+	'.cm-lp-link': { color: 'var(--markdown-accent)', textDecoration: 'underline', textUnderlineOffset: '0.14em' },
+	'.cm-lp-unlinked, .cm-lp-unlinked *': { color: 'var(--markdown-foreground)', textDecoration: 'none' },
 	'.cm-lp-inline-code': {
-		padding: '1px var(--space-1)',
-		borderRadius: 'var(--radius-md)',
-		background: 'var(--surface-2)',
-		fontFamily: 'var(--font-mono)',
+		padding: '1px var(--markdown-space-1)',
+		borderRadius: 'var(--markdown-radius-medium)',
+		background: 'var(--markdown-surface-raised)',
+		fontFamily: 'var(--markdown-font-mono)',
 		fontSize: '0.875em'
 	},
 	'.cm-lp-image': { maxWidth: '100%', height: 'auto', verticalAlign: 'bottom' },
-	'.cm-lp-image-alt': { color: 'var(--muted-fg)', fontStyle: 'italic' },
+	'.cm-lp-image-alt': { color: 'var(--markdown-muted)', fontStyle: 'italic' },
 
 	'.cm-lp-quote': {
 		paddingLeft: indent(),
-		color: 'var(--muted-fg)',
-		backgroundImage: 'repeating-linear-gradient(to right, var(--border) 0 var(--border-width), transparent var(--border-width) 0.85em)',
-		backgroundPosition: 'var(--space-2) 0',
+		color: 'var(--markdown-muted)',
+		backgroundImage: 'repeating-linear-gradient(to right, var(--markdown-border) 0 var(--markdown-border-width), transparent var(--markdown-border-width) 0.85em)',
+		backgroundPosition: 'var(--markdown-space-2) 0',
 		backgroundSize: 'calc(var(--quote, 1) * 0.85em) 100%',
 		backgroundRepeat: 'no-repeat'
 	},
 	'.cm-lp-li, .cm-lp-li-rest': { paddingLeft: indent() },
 	'.cm-lp-li': { textIndent: '-1.5em' },
 	'.cm-lp-bullet, .cm-lp-ordinal, .cm-lp-task-box': { display: 'inline-block', width: '1.5em', textIndent: '0' },
-	'.cm-lp-bullet': { color: 'var(--muted-fg)' },
-	'.cm-lp-ordinal': { color: 'var(--muted-fg)', fontVariantNumeric: 'lining-nums tabular-nums' },
+	'.cm-lp-bullet': { color: 'var(--markdown-muted)' },
+	'.cm-lp-ordinal': { color: 'var(--markdown-muted)', fontVariantNumeric: 'lining-nums tabular-nums' },
 	'.cm-lp-task-box': {
 		position: 'relative',
 		isolation: 'isolate',
@@ -640,9 +640,9 @@ const styles = EditorView.theme({
 		content: '""',
 		position: 'absolute',
 		top: '50%',
-		left: 'calc(1.5em - var(--target-min))',
-		width: 'var(--target-min)',
-		height: 'var(--target-min)',
+		left: 'calc(1.5em - var(--markdown-target-min))',
+		width: 'var(--markdown-target-min)',
+		height: 'var(--markdown-target-min)',
 		zIndex: '-1',
 		transform: 'translateY(-50%)'
 	},
@@ -653,45 +653,45 @@ const styles = EditorView.theme({
 		width: '0.75em',
 		height: '0.75em',
 		margin: '0',
-		border: '1.5px solid var(--accent)',
+		border: '1.5px solid var(--markdown-accent)',
 		borderRadius: '3px',
 		background: 'transparent',
 		cursor: 'pointer'
 	},
-	'.cm-lp-task-box input:checked': { background: 'var(--accent)' },
-	'.cm-lp-done': { color: 'var(--muted-fg)' },
+	'.cm-lp-task-box input:checked': { background: 'var(--markdown-accent)' },
+	'.cm-lp-done': { color: 'var(--markdown-muted)' },
 
 	'.cm-lp-hr': { position: 'relative' },
 	'.cm-lp-hr::after': {
 		content: '""',
 		position: 'absolute',
 		top: '50%',
-		right: 'var(--space-2)',
-		left: 'var(--space-2)',
-		borderTop: 'var(--border-width) solid var(--border-strong)'
+		right: 'var(--markdown-space-2)',
+		left: 'var(--markdown-space-2)',
+		borderTop: 'var(--markdown-border-width) solid var(--markdown-border-strong)'
 	},
 
-	'.cm-lp-code, .cm-lp-frontmatter, .cm-lp-table-raw': { fontFamily: 'var(--font-mono)', fontSize: 'var(--font-size-code)' },
-	'.cm-lp-code': { paddingInline: 'var(--space-3)', background: 'var(--surface-1)' },
-	'.cm-lp-li-rest.cm-lp-code, .cm-lp-quote.cm-lp-code': { paddingLeft: indent('var(--space-3)') },
-	'.cm-lp-fence-raw': { color: 'var(--muted-fg)' },
-	'.cm-lp-frontmatter': { paddingInline: 'var(--space-3)', background: 'var(--surface-1)', color: 'var(--muted-fg)' },
-	'.cm-lp-chip-row': { padding: '0 0 var(--space-3)' },
+	'.cm-lp-code, .cm-lp-frontmatter, .cm-lp-table-raw': { fontFamily: 'var(--markdown-font-mono)', fontSize: 'var(--markdown-font-size-code)' },
+	'.cm-lp-code': { paddingInline: 'var(--markdown-space-3)', background: 'var(--markdown-surface)' },
+	'.cm-lp-li-rest.cm-lp-code, .cm-lp-quote.cm-lp-code': { paddingLeft: indent('var(--markdown-space-3)') },
+	'.cm-lp-fence-raw': { color: 'var(--markdown-muted)' },
+	'.cm-lp-frontmatter': { paddingInline: 'var(--markdown-space-3)', background: 'var(--markdown-surface)', color: 'var(--markdown-muted)' },
+	'.cm-lp-chip-row': { padding: '0 0 var(--markdown-space-3)' },
 	'.cm-lp-chip': {
 		display: 'inline-flex',
 		alignItems: 'center',
-		gap: 'var(--space-2)',
-		minHeight: 'var(--target-min)',
-		padding: '0 var(--space-2)',
+		gap: 'var(--markdown-space-2)',
+		minHeight: 'var(--markdown-target-min)',
+		padding: '0 var(--markdown-space-2)',
 		border: '0',
-		borderRadius: 'var(--radius-sm)',
+		borderRadius: 'var(--markdown-radius-small)',
 		background: 'transparent',
-		color: 'var(--muted-fg)',
-		fontFamily: 'var(--font-ui)',
-		fontSize: 'var(--font-size-sm)',
+		color: 'var(--markdown-muted)',
+		fontFamily: 'var(--markdown-font-ui)',
+		fontSize: 'var(--markdown-font-size-small)',
 		cursor: 'pointer'
 	},
-	'.cm-lp-chip:hover': { background: 'var(--hover)' },
+	'.cm-lp-chip:hover': { background: 'var(--markdown-hover)' },
 	'.cm-lp-chip::before': {
 		content: '""',
 		width: '0.45em',
@@ -701,40 +701,40 @@ const styles = EditorView.theme({
 	},
 	'.cm-lp-chip[aria-expanded="true"]::before': { rotate: '90deg' },
 
-	'.cm-lp-table-wrap': { padding: 'var(--space-3) var(--space-2)', overflowX: 'auto', cursor: 'text' },
+	'.cm-lp-table-wrap': { padding: 'var(--markdown-space-3) var(--markdown-space-2)', overflowX: 'auto', cursor: 'text' },
 	'.cm-lp-table': {
 		borderCollapse: 'collapse',
-		borderRadius: 'var(--radius-lg)',
-		background: 'var(--surface-1)',
-		boxShadow: 'var(--shadow-lift)',
+		borderRadius: 'var(--markdown-radius-large)',
+		background: 'var(--markdown-surface)',
+		boxShadow: 'var(--markdown-shadow)',
 		fontVariantNumeric: 'lining-nums tabular-nums',
 		lineHeight: '1.35'
 	},
 	'.cm-lp-table th, .cm-lp-table td': {
-		padding: 'var(--space-2) var(--space-3)',
-		borderBottom: 'var(--border-width) solid var(--border)',
+		padding: 'var(--markdown-space-2) var(--markdown-space-3)',
+		borderBottom: 'var(--markdown-border-width) solid var(--markdown-border)',
 		textAlign: 'start',
 		verticalAlign: 'top',
 		whiteSpace: 'normal'
 	},
-	'.cm-lp-table th': { background: 'var(--surface-2)', fontWeight: '600' },
+	'.cm-lp-table th': { background: 'var(--markdown-surface-raised)', fontWeight: '600' },
 	'.cm-lp-table tbody tr:last-child td': { borderBottom: 'none' },
 
-	'.cm-lp-fnref': { verticalAlign: 'super', color: 'var(--accent)', fontSize: '0.7em', lineHeight: '0' },
-	'.cm-lp-fndef': { color: 'var(--muted-fg)', fontSize: '0.9em' },
-	'.cm-lp-fndef-first': { position: 'relative', paddingTop: 'var(--space-3)' },
+	'.cm-lp-fnref': { verticalAlign: 'super', color: 'var(--markdown-accent)', fontSize: '0.7em', lineHeight: '0' },
+	'.cm-lp-fndef': { color: 'var(--markdown-muted)', fontSize: '0.9em' },
+	'.cm-lp-fndef-first': { position: 'relative', paddingTop: 'var(--markdown-space-3)' },
 	'.cm-lp-fndef-first::before': {
 		content: '""',
 		position: 'absolute',
 		top: '0',
-		left: 'var(--space-2)',
+		left: 'var(--markdown-space-2)',
 		width: '5rem',
-		borderTop: 'var(--border-width) solid var(--border-strong)'
+		borderTop: 'var(--markdown-border-width) solid var(--markdown-border-strong)'
 	},
-	'.cm-lp-fnnum': { marginRight: '0.4em', color: 'var(--accent)', fontSize: '0.8em', verticalAlign: 'super', lineHeight: '0' },
+	'.cm-lp-fnnum': { marginRight: '0.4em', color: 'var(--markdown-accent)', fontSize: '0.8em', verticalAlign: 'super', lineHeight: '0' },
 
 	'@media (pointer: coarse)': {
-		'.cm-lp-task': { paddingBlock: 'var(--space-2)' },
+		'.cm-lp-task': { paddingBlock: 'var(--markdown-space-2)' },
 		'.cm-lp-task-box input': { width: '1.1em', height: '1.1em' }
 	}
 });

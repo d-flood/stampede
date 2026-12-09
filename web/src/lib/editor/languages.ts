@@ -21,7 +21,7 @@ const markdown: Load = async () => {
 	const [{ markdown, markdownLanguage }, { yamlFrontmatter }, { footnotes }] = await Promise.all([
 		import('@codemirror/lang-markdown'),
 		import('@codemirror/lang-yaml'),
-		import('./live-preview.ts')
+		import('#lib/markdown-editor')
 	]);
 	return yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages, extensions: [footnotes] }) });
 };
