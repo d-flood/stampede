@@ -1,6 +1,6 @@
 export type Edition = 'stampede' | 'work';
 export type Tool = 'terminals' | 'language-servers' | 'dev-browser';
-export type HostInfo = { os: 'linux' | 'macos' | 'windows'; home: string; edition: Edition; tools: Tool[] };
+export type HostInfo = { os: 'linux' | 'macos' | 'windows'; home: string; edition: Edition; tools: Tool[]; local: boolean };
 export type HostPath = Pick<HostInfo, 'os' | 'home'>;
 
 export function separator(host: HostPath): string {

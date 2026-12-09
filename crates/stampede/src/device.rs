@@ -15,6 +15,7 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
+    http::HeaderMap,
     response::Response,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -200,8 +201,9 @@ fn apply_update(version: &str, ends_terminals: bool) {
     }
 }
 
-pub async fn upgrade(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(|socket| connect(socket, state))
+pub async fn upgrade(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let local = state.cloud.is_none() && crate::addresses::loopback(&headers);
+    upgrade.on_upgrade(move |socket| connect(socket, state, local))
 }
 
 /// How many Device WebSockets are open, for background work that only matters while someone is looking.
@@ -230,6 +232,7 @@ impl Drop for Connected {
 
 struct Device {
     edition: Edition,
+    local: bool,
     cloud: Option<Service>,
     id: String,
     browser: Option<String>,
@@ -267,6 +270,7 @@ struct Device {
 async fn connect(
     socket: WebSocket,
     AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
+    local: bool,
 ) {
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
@@ -302,6 +306,7 @@ async fn connect(
     let mut review_changes = pr_reviews.subscribe();
     let mut device = Device {
         edition,
+        local,
         cloud,
         id: Uuid::new_v4().to_string(),
         browser: None,
@@ -558,6 +563,7 @@ impl Device {
                         "home": crate::home(),
                         "edition": self.edition,
                         "tools": self.edition.tools(),
+                        "local": self.local,
                     },
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),

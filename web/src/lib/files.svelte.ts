@@ -24,6 +24,12 @@ export function mediaKind(path: string): 'audio' | 'video' | undefined {
 	if (/\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|weba)$/i.test(path)) return 'audio';
 }
 
+export function documentKind(path: string): 'pdf' | 'word' | 'sheet' | undefined {
+	if (/\.pdf$/i.test(path)) return 'pdf';
+	if (/\.docx$/i.test(path)) return 'word';
+	if (/\.(xlsx|csv)$/i.test(path)) return 'sheet';
+}
+
 export function imageSource(projectId: string, path: string, src: string): string | null {
 	if (/^(https?|data):/i.test(src)) return src;
 	const host = projectHost(projectId);
@@ -262,6 +268,15 @@ export function download(projectId: string, path: string) {
 	link.href = projectUrl(projectId, `file/transfer?${new URLSearchParams({ path })}`);
 	link.download = path.split('/').at(-1) ?? path;
 	link.click();
+}
+
+export async function openWithDefaultApp(projectId: string, path: string): Promise<void> {
+	const response = await fetch(projectUrl(projectId, 'open'), {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ path })
+	});
+	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 
 export async function copy(projectId: string, path: string, destination: string): Promise<{ path: string }> {

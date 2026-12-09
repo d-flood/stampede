@@ -171,6 +171,15 @@ fn asked(headers: &HeaderMap) -> Option<(Address, Option<(Address, u16)>)> {
     Some((host, origin))
 }
 
+/// Whether the browser itself reached this Host at a loopback address, rather than through Tailscale Serve or a
+/// reverse proxy that connects from loopback on its behalf.
+pub fn loopback(headers: &HeaderMap) -> bool {
+    let local = |address: &Address| matches!(address.host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+    let forwarded = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login"];
+    asked(headers).is_some_and(|(host, origin)| local(&host) && origin.is_none_or(|(origin, _)| local(&origin)))
+        && !forwarded.iter().any(|name| headers.contains_key(*name))
+}
+
 // Tailscale Serve keeps the client's Host but always replaces X-Forwarded-For with the peer's tailnet address.
 fn forwarded_from_tailnet(headers: &HeaderMap) -> bool {
     headers.get_all("x-forwarded-for").iter()
