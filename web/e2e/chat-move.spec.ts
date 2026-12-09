@@ -55,3 +55,38 @@ for (const moveChanges of [true, false]) {
 		await expect(sidebar.getByRole('paragraph').filter({ has: page.getByRole('img', { name: 'Branch' }) })).toHaveText('moved');
 	});
 }
+
+test.describe('Drawer Chat', () => {
+	test.use({ edition: 'work' });
+
+	test('moving to a Project focuses it with the moved Chat selected', { tag: '@desktop' }, async ({ page }) => {
+		const name = 'beta';
+		await openProject(page, name);
+		await openProject(page, 'alpha');
+		await page.keyboard.press('Control+Backquote');
+		const drawer = page.getByRole('region', { name: 'Drawer' });
+		await drawer.getByRole('button', { name: 'New Drawer Tab' }).click();
+		await page.getByRole('menuitem', { name: 'Fake Claude', exact: true }).click();
+		await drawer.getByRole('textbox', { name: 'Composer' }).fill('Review sources');
+		await drawer.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(drawer.getByText(/^Hello and welcome!/)).toBeVisible();
+		await drawer.getByRole('button', { name: 'More', exact: true }).click();
+		await expect(page.getByRole('menuitem', { name: 'Move to new worktree…' })).toHaveCount(0);
+		await page.getByRole('menuitem', { name: 'Move to Project…' }).click();
+		const dialog = page.getByRole('dialog', { name: 'Move to Project' });
+		await dialog.getByRole('button', { name: /^beta / }).click();
+		await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+
+		await expect(dialog).toBeHidden();
+		await expect(page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'true');
+		await expect(page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab', { name: 'Review sources' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('textbox', { name: 'Composer' })).toHaveValue(/^FYI: Stampede moved this Chat from the Drawer/);
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		await expect(page.getByRole('menu')).toBeVisible();
+		await expect(page.getByRole('menuitem', { name: 'Move to Project…' })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Control+Backquote');
+		await expect(drawer.getByRole('button', { name: 'New Drawer Tab' })).toBeVisible();
+		await expect(drawer.getByRole('tab')).toHaveCount(0);
+	});
+});

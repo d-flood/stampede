@@ -33,7 +33,7 @@ async fn a_copilot_chat_moves_to_a_new_worktree_with_its_uncommitted_changes() {
 }
 
 async fn moves(agent: &str, fixture: &str) {
-    let (server, mut socket, repo, project, source) = launch(agent, fixture).await;
+    let (server, mut socket, repo, project, source) = launch(agent, fixture, false).await;
     let source_id = source["id"].as_str().unwrap();
     chat_turn(&mut socket, source_id, &source["status"], "Say hello").await;
     let session = record(&server, source_id)["agentSession"].clone();
@@ -83,7 +83,7 @@ async fn moves(agent: &str, fixture: &str) {
 
 #[tokio::test]
 async fn a_clean_checkout_moves_without_touching_older_stashes() {
-    let (server, mut socket, repo, project, source) = launch("claude-code", "simple-turn").await;
+    let (server, mut socket, repo, project, source) = launch("claude-code", "simple-turn", false).await;
     fs::write(repo.join("tracked.txt"), "stashed long ago\n").unwrap();
     git(&repo, &["stash", "push", "-q", "-m", "older"]);
 
@@ -98,7 +98,7 @@ async fn a_clean_checkout_moves_without_touching_older_stashes() {
 
 #[tokio::test]
 async fn a_refused_move_leaves_the_chat_and_its_changes_in_place() {
-    let (server, mut socket, repo, project, source) = launch("claude-code", "simple-turn").await;
+    let (server, mut socket, repo, project, source) = launch("claude-code", "simple-turn", false).await;
     let source_id = source["id"].as_str().unwrap();
     fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
     let taken = stampede::paths::canonicalize(server.root.path()).unwrap().join("data").join("worktrees").join("_branches").join(&project).join("taken");
@@ -119,7 +119,57 @@ async fn a_refused_move_leaves_the_chat_and_its_changes_in_place() {
     close_chat(&mut socket, server.root.path(), source_id).await;
 }
 
-async fn launch(agent: &str, fixture: &str) -> (Server, Socket, PathBuf, String, Value) {
+#[tokio::test]
+async fn a_drawer_chat_moves_its_files_and_resumes_in_the_project() {
+    let fixture = format!("{}/tests/fixtures/chats/codex/move.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let (server, mut socket, project_dir, project, source) = launch("codex", &fixture, true).await;
+    let id = source["id"].as_str().unwrap();
+    let scratch = Path::new(source["cwd"].as_str().unwrap());
+    chat_turn(&mut socket, id, &source["status"], "Say hello").await;
+    let session = record(&server, id)["agentSession"].clone();
+    fs::write(scratch.join("report.md"), "report").unwrap();
+    fs::create_dir(scratch.join("sources")).unwrap();
+    fs::write(scratch.join("sources/notes"), "notes").unwrap();
+
+    control(&mut socket, json!({ "type": "chat.move.project", "chatId": id, "projectId": project })).await;
+    let chat = moved_reply(&mut socket, id).await;
+    assert_ne!(chat["id"], id);
+    assert_eq!(chat["owner"]["project"], project);
+    assert_eq!(chat["draft"], format!("FYI: Stampede moved this Chat from the Drawer to the Project at {}. Its files are now there.", project_dir.display()));
+    assert_eq!(fs::read_to_string(project_dir.join("report.md")).unwrap(), "report");
+    assert_eq!(fs::read_to_string(project_dir.join("sources/notes")).unwrap(), "notes");
+    assert!(!scratch.exists());
+    let resumed = received(&server, "home/.codex/fake-daemon/received.jsonl", "thread/resume");
+    assert_eq!((&resumed["params"]["threadId"], &resumed["params"]["cwd"]), (&session, &json!(project_dir)));
+    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_drawer_name_clash_leaves_both_folders_and_the_chat_untouched() {
+    let (server, mut socket, project_dir, project, source) = launch("claude-code", "simple-turn", true).await;
+    let id = source["id"].as_str().unwrap();
+    let scratch = Path::new(source["cwd"].as_str().unwrap());
+    fs::write(scratch.join("tracked.txt"), "drawer").unwrap();
+    fs::write(scratch.join("free.txt"), "also drawer").unwrap();
+    fs::create_dir(scratch.join(".git")).unwrap();
+
+    control(&mut socket, json!({ "type": "chat.move.project", "chatId": id, "projectId": project })).await;
+    let reply = next_control(&mut socket, "chat.move.error").await;
+    assert_eq!(reply["chatId"], id);
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("tracked.txt") && error.contains(".git"), "{error}");
+    assert_eq!(fs::read_to_string(project_dir.join("tracked.txt")).unwrap(), "original\n");
+    assert!(!project_dir.join("free.txt").exists());
+    assert_eq!(fs::read_to_string(scratch.join("tracked.txt")).unwrap(), "drawer");
+    assert_eq!(fs::read_to_string(scratch.join("free.txt")).unwrap(), "also drawer");
+    assert!(scratch.join(".git").is_dir());
+    let chat = record(&server, id);
+    assert_eq!((&chat["owner"], &chat["cwd"], &chat["draft"]), (&source["owner"], &source["cwd"], &source["draft"]));
+    chat_turn(&mut socket, id, &source["status"], "Still here?").await;
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+async fn launch(agent: &str, fixture: &str, drawer: bool) -> (Server, Socket, PathBuf, String, Value) {
     let config = format!("[[rig]]\nname = 'rig'\nagent = '{agent}'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}\n");
     let server = Server::with_config("chat-move", &config).await;
     let repo = init(&stampede::paths::canonicalize(server.root.path()).unwrap(), "repo");
@@ -133,7 +183,9 @@ async fn launch(agent: &str, fixture: &str) -> (Server, Socket, PathBuf, String,
     next_control(&mut socket, "hello").await;
     control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
     let project = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
-    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "rig" })).await;
+    let create = if drawer { json!({ "type": "chat.create", "owner": "drawer", "rig": "rig" }) }
+        else { json!({ "type": "chat.create", "projectId": project, "rig": "rig" }) };
+    control(&mut socket, create).await;
     let source = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the Chat never started")["chat"].clone();
     control(&mut socket, json!({ "type": "chat.attach", "chatId": source["id"] })).await;
     next_control(&mut socket, "chat.items").await;
@@ -142,6 +194,10 @@ async fn launch(agent: &str, fixture: &str) -> (Server, Socket, PathBuf, String,
 
 async fn moved(socket: &mut Socket, chat_id: &str, branch: &str) -> Value {
     control(socket, json!({ "type": "chat.move", "chatId": chat_id, "branch": branch })).await;
+    moved_reply(socket, chat_id).await
+}
+
+async fn moved_reply(socket: &mut Socket, chat_id: &str) -> Value {
     timeout(Duration::from_secs(20), async {
         loop {
             let message = next(socket).await;
