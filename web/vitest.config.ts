@@ -31,7 +31,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: 'components',
-					include: ['components/**/*.test.ts'],
+					include: ['components/**/*.test.ts', 'src/lib/markdown-editor/**/*.test.ts'],
 					setupFiles: ['components/setup.ts'],
 					browser: {
 						enabled: true,

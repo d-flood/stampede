@@ -8,7 +8,7 @@
 
 <script lang="ts">
 	import { keybarExtras } from '#lib/config.svelte.ts';
-	import { on } from 'svelte/events';
+	import { dock } from '#lib/form.ts';
 	import Copy from '~icons/ph/copy';
 
 	type Props = {
@@ -28,22 +28,8 @@
 		['→', 'Right', 'C']
 	];
 
-	let below = $state(0);
-
 	function press(data: string) {
 		if (!disabled) onkey(data);
-	}
-
-	function dock(bar: HTMLElement) {
-		const viewport = window.visualViewport;
-		const panel = bar.parentElement;
-		if (!viewport || !panel) return;
-		const measure = () => {
-			below = Math.max(0, panel.getBoundingClientRect().bottom - viewport.offsetTop - viewport.height);
-		};
-		measure();
-		const off = [on(viewport, 'resize', measure), on(viewport, 'scroll', measure)];
-		return () => off.forEach((listener) => listener());
 	}
 </script>
 
@@ -52,7 +38,6 @@
 	role="toolbar"
 	aria-label="Keys"
 	tabindex="-1"
-	style:margin-bottom="{below}px"
 	onmousedown={(event) => event.preventDefault()}
 	{@attach dock}
 >
