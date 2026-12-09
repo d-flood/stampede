@@ -2,7 +2,7 @@ import { claimDeviceId, deviceId, earlyLayout, type Chat, type Terminal } from '
 import { OpenBrowser } from '#lib/browser.svelte.ts';
 import { OpenCanvas } from '#lib/canvas.svelte.ts';
 import { OpenEpic } from '#lib/epics.svelte.ts';
-import { OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Layout as DiffMode, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+import { OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Arrangement, type Layout as DiffMode, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 import type { Section } from '#lib/shell/Sidebar.svelte';
 import { grouped, type Split, type TabGroup } from '#lib/split.ts';
 
@@ -30,6 +30,7 @@ export type Layout = {
 	diffModes: Record<string, DiffMode>;
 	markdownMode: MarkdownMode;
 	compare: Record<string, Selection | Reviewing>;
+	arrangements?: Record<string, Arrangement>;
 };
 
 export type Workspace = {
@@ -46,6 +47,7 @@ export type Workspace = {
 	rail?: Layout['rail'];
 	markdownMode: MarkdownMode;
 	compare: Record<string, Selection | Reviewing>;
+	arrangements: Record<string, Arrangement>;
 };
 
 let saved: Layout | null = null;
@@ -151,7 +153,7 @@ export function capture(workspace: Workspace): Layout {
 		};
 		for (const file of files) if (file instanceof OpenDiff) diffModes[file.id] = file.layout;
 	}
-	return { focusedProject: workspace.chosen ?? null, projects, sidebar: workspace.sidebar, rail: workspace.rail, diffModes, markdownMode: workspace.markdownMode, compare: workspace.compare };
+	return { focusedProject: workspace.chosen ?? null, projects, sidebar: workspace.sidebar, rail: workspace.rail, diffModes, markdownMode: workspace.markdownMode, compare: workspace.compare, arrangements: workspace.arrangements };
 }
 
 export function restore() {
@@ -198,6 +200,7 @@ export function restore() {
 		sidebar: saved?.sidebar,
 		rail: saved?.rail,
 		markdownMode: saved?.markdownMode ?? 'live',
-		compare: saved?.compare ?? {}
+		compare: saved?.compare ?? {},
+		arrangements: saved?.arrangements ?? {}
 	};
 }

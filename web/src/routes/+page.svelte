@@ -31,7 +31,7 @@
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
-	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Arrangement, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
@@ -156,6 +156,7 @@
 	let rail = $state(restored.rail?.open ?? false);
 	let markdownMode = $state(restored.markdownMode);
 	let comparisons = $state<Record<string, Selection | Reviewing>>(restored.compare);
+	let arrangements = $state<Record<string, Arrangement>>(restored.arrangements);
 	const plainComparisons: Record<string, Selection> = {};
 	for (const [projectId, chosen] of Object.entries(restored.compare)) if ('target' in chosen) plainComparisons[projectId] = chosen;
 	let prReviews = $state.raw<Record<string, PrReview[]>>({});
@@ -305,7 +306,8 @@
 			sidebar: { open: sidebar, section },
 			rail: { open: rail },
 			markdownMode,
-			compare: comparisons
+			compare: comparisons,
+			arrangements
 		})
 	);
 
@@ -1274,6 +1276,7 @@
 	<Sidebar
 		bind:this={sidebarView}
 		open={phone || (sidebar && !!focused)}
+		visible={phone ? panel === 'sidebar' || pull < 0 : sidebar && !!focused}
 		project={focused}
 		{label}
 		git={focused && git.get(focused.id)}
@@ -1284,9 +1287,13 @@
 		{codexResets}
 		epics={focused && epics[focused.id]}
 		comparison={focused && comparisons[focused.id]}
+		arrangement={focused && arrangements[focused.id]}
+		chats={focused && chats[focused.id]}
 		reviews={focused && prReviews[focused.id]}
 		{activeDiff}
 		oncompare={(selection) => focused && compare(focused.id, selection)}
+		onarrange={(arrangement) => focused && (arrangements[focused.id] = arrangement)}
+		onchat={(chatId) => focused && attend(focused.id, chatId)}
 		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
 		ondiff={(change, against, draft, replace) => focused && openDiff(focused.id, change, against, draft, replace)}

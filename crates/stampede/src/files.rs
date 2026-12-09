@@ -1,7 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use axum::{
@@ -95,6 +96,57 @@ pub async fn tree(
 pub async fn paths(State(state): State<AppState>, Param(id): Param<String>) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || Ok(Json(walk(&root)).into_response())).await
+}
+
+const RECENT: usize = 5_000;
+
+#[derive(Serialize)]
+struct Recent {
+    path: String,
+    modified: u64,
+    size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat: Option<Changer>,
+}
+
+#[derive(Clone, Serialize)]
+struct Changer {
+    id: String,
+    title: String,
+}
+
+/// The Project's newest files, each with the Chat whose turn last changed it.
+pub async fn recent(State(state): State<AppState>, Param(id): Param<String>) -> Result<Response, Failure> {
+    let root = root(&state, &id)?;
+    blocking(move || {
+        let mut files: Vec<Recent> = WalkBuilder::new(&root)
+            .hidden(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build()
+            .flatten()
+            .filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()))
+            .filter_map(|entry| {
+                let path = paths::wire(entry.path().strip_prefix(&root).ok()?)?;
+                let metadata = entry.metadata().ok()?;
+                let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+                Some(Recent { path, modified, size: metadata.len(), chat: None })
+            })
+            .collect();
+        files.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+        files.truncate(RECENT);
+        let changers = state.snapshots.changers(&id);
+        let mut titled = HashMap::new();
+        for file in &mut files {
+            let Some((chat, title)) = changers.get(&file.path) else { continue };
+            let changer = titled.entry(chat).or_insert_with(|| Changer {
+                id: chat.clone(),
+                title: state.chats.session_chat(chat).and_then(|chat| chat.title).unwrap_or_else(|| title.clone()),
+            });
+            file.chat = Some(changer.clone());
+        }
+        Ok(Json(files).into_response())
+    })
+    .await
 }
 
 pub async fn read(

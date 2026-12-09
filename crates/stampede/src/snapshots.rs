@@ -10,7 +10,7 @@ use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{AppState, chats::{Chats, Lifecycle, Status}, files::{self, Failure}, paths, projects::Projects};
 
@@ -114,6 +114,8 @@ pub struct Snapshots {
     projects: Arc<Projects>,
     histories: Mutex<HashMap<String, Arc<Mutex<History>>>>,
     pending: Mutex<HashMap<String, Pending>>,
+    /// The Project of each "after" Snapshot recorded.
+    recorded: broadcast::Sender<String>,
 }
 
 #[derive(Serialize)]
@@ -152,7 +154,11 @@ struct Kept {
 impl Snapshots {
     pub fn new(data_dir: &Path, projects: Arc<Projects>) -> Self {
         let data_dir = paths::canonicalize(data_dir).unwrap_or_else(|_| std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_owned()));
-        Self { root: data_dir.join("snapshots"), data_dir, projects, histories: Mutex::default(), pending: Mutex::default() }
+        Self { root: data_dir.join("snapshots"), data_dir, projects, histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0 }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.recorded.subscribe()
     }
 
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
@@ -172,6 +178,7 @@ impl Snapshots {
                 tokio::task::spawn_blocking(move || {
                     let turn = Turn { title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
                     let Some(Ok(skipped)) = snapshots.around(&chat.project_id, &chat.cwd, turn, Phase::After) else { return };
+                    let _ = snapshots.recorded.send(chat.project_id.clone());
                     if let Some(text) = pending.skipped.and_then(|before| unprotected(&before, skipped)) { chats.notice(&chat.id, text); }
                 });
             }
@@ -331,6 +338,20 @@ impl Snapshots {
             };
             Some(Listed { id: snapshot.id, at: snapshot.at, phase: snapshot.phase, chat: snapshot.chat.clone(), title: snapshot.title.clone(), state, reason })
         }).collect()
+    }
+
+    /// The Chat id and title of the newest "after" Snapshot that lists each file.
+    pub fn changers(&self, project: &str) -> HashMap<String, (String, String)> {
+        let history = self.history(project);
+        let history = history.lock().unwrap();
+        let mut changers = HashMap::new();
+        for snapshot in history.snapshots.iter().rev().filter(|snapshot| snapshot.phase == Phase::After) {
+            let (Some(chat), Some(title)) = (&snapshot.chat, &snapshot.title) else { continue };
+            for file in &snapshot.files {
+                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone()));
+            }
+        }
+        changers
     }
 
     /// The newest "before" Snapshot of each of a Chat's turns.

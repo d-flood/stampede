@@ -29,8 +29,8 @@
 </script>
 
 <script lang="ts">
-	import type { Device, Epic, Project, Reading, ResetCredits } from '#lib/device.svelte.ts';
-	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
+	import type { Chat, Device, Epic, Project, Reading, ResetCredits } from '#lib/device.svelte.ts';
+	import type { Against, Arrangement, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
@@ -51,6 +51,8 @@
 
 	type Props = {
 		open: boolean;
+		/** Whether the Sidebar is on screen, which a phone's always-open one is only while its Sheet shows. */
+		visible: boolean;
 		project?: Project;
 		label?: string;
 		git?: Git;
@@ -61,9 +63,13 @@
 		codexResets?: ResetCredits | null;
 		epics?: Epic[];
 		comparison?: Selection | Reviewing;
+		arrangement?: Arrangement;
+		chats?: Chat[];
 		reviews?: PrReview[];
 		activeDiff?: OpenDiff;
 		oncompare(selection?: Selection | Reviewing): void;
+		onarrange(arrangement: Arrangement): void;
+		onchat(chatId: string): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
 		ondiff(change: Change, against: Against, draft?: string, replace?: boolean): void;
@@ -75,6 +81,7 @@
 
 	let {
 		open,
+		visible,
 		project,
 		label,
 		git,
@@ -85,9 +92,13 @@
 		codexResets,
 		epics,
 		comparison,
+		arrangement = 'folders',
+		chats = [],
 		reviews,
 		activeDiff,
 		oncompare,
+		onarrange,
+		onchat,
 		onopen,
 		onrename,
 		ondiff,
@@ -170,7 +181,7 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} {onopen} {onrename} />
+					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} visible={visible && current === 'files'} {arrangement} {chats} {onarrange} {onchat} {onopen} {onrename} />
 				{/key}
 				{#if current === 'git'}
 					{#key project.id}

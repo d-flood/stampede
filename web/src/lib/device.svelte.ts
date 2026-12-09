@@ -288,6 +288,7 @@ export type ServerMessage =
 	| { type: 'picker.listed'; directories: string[] }
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true }
 	| { type: 'canvas.changed'; canvas: string; versions: number }
+	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
 	| { type: 'usage.changed'; readings: Reading[]; codexResets?: ResetCredits | null }
 	| { type: 'git.changed'; projectId: string }

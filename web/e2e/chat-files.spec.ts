@@ -70,7 +70,7 @@ test('@ shows progress while the file list loads and recovers from a failed load
 	let fail = true;
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => (release = resolve));
-	await page.route('**/api/projects/*/files', async (route) => {
+	await page.route('**/api/projects/*/paths', async (route) => {
 		if (fail) return route.fulfill({ status: 500, body: 'walk failed' });
 		await held;
 		await route.continue();

@@ -1,20 +1,24 @@
 <script lang="ts">
-	import type { Device } from '#lib/device.svelte.ts';
-	import { copy, create, download, list, openWithDefaultApp, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
+	import { age } from '#lib/chat/sessions.ts';
+	import type { Chat, Device } from '#lib/device.svelte.ts';
+	import { copy, create, download, fileKind, fileKinds, list, openWithDefaultApp, recent, remove, upload, RequestError, type Arrangement, type Cursor, type Entry, type FileKind, type Recent } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
-	import { letters, type Change } from '#lib/git.ts';
+	import { letters, split, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Restore from '#lib/shell/Restore.svelte';
 	import Search from '#lib/shell/Search.svelte';
 	import Button from '#lib/ui/Button.svelte';
+	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
+	import Segmented from '#lib/ui/Segmented.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import TreeRow from '#lib/ui/TreeRow.svelte';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
+	import ChatCircle from '~icons/ph/chat-circle';
 	import ClockCounterClockwise from '~icons/ph/clock-counter-clockwise';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
@@ -26,9 +30,23 @@
 	import Trash from '~icons/ph/trash';
 	import UploadSimple from '~icons/ph/upload-simple';
 
-	type Props = { projectId: string; device: Device; changes: Change[]; hidden: boolean; onopen(path: string, cursor?: Cursor): void; onrename(from: string, to: string): void };
+	type Props = {
+		projectId: string;
+		device: Device;
+		changes: Change[];
+		hidden: boolean;
+		/** Whether Files is on screen, which the Kinds arrangement waits for before fetching. */
+		visible: boolean;
+		arrangement: Arrangement;
+		/** The Project's open Chats, whose titles a file changed in one leads to. */
+		chats: Chat[];
+		onarrange(arrangement: Arrangement): void;
+		onchat(chatId: string): void;
+		onopen(path: string, cursor?: Cursor): void;
+		onrename(from: string, to: string): void;
+	};
 
-	let { projectId, device, changes, hidden, onopen, onrename }: Props = $props();
+	let { projectId, device, changes, hidden, visible, arrangement, chats, onarrange, onchat, onopen, onrename }: Props = $props();
 
 	let query = $state('');
 	let includeIgnored = $state(false);
@@ -60,18 +78,59 @@
 	const expanded = new SvelteSet<string>();
 	const kinds = $derived(new Map(changes.map((change) => [change.path, change.kind])));
 	const marked = $derived(new Set(changes.flatMap(({ path, from }) => [...parents(path), ...parents(from ?? '')])));
+	let recents = $state.raw<Recent[]>([]);
+	let recentsError = $state(false);
+	let stale = true;
+	let requests = 0;
+	let now = $state(Date.now());
+	const collapsed = new SvelteSet<FileKind>();
+	const groups = $derived(fileKinds.map((kind) => ({ kind, files: recents.filter((file) => fileKind(file.path) === kind) })).filter(({ files }) => files.length));
+	const openChats = $derived(new Set(chats.map(({ id }) => id)));
+	const showingKinds = $derived(visible && arrangement === 'kinds');
 
 	onMount(() => {
 		load('');
 		return device.listen({
 			message(message) {
-				if (message.type === 'hello') return reload();
+				if (message.type === 'hello') {
+					refresh();
+					return reload();
+				}
+				if (message.type === 'snapshots.changed' && message.projectId === projectId) refresh();
 				if (message.type !== 'fs.changed' || message.projectId !== projectId) return;
+				refresh();
 				const dirs = new Set(message.paths.map((path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0))));
 				for (const dir of dirs) if (dir === '' || expanded.has(dir)) load(dir);
 			}
 		});
 	});
+
+	$effect(() => {
+		if (!showingKinds) return;
+		if (stale) refresh();
+		now = Date.now();
+		const timer = setInterval(() => (now = Date.now()), 60_000);
+		return () => clearInterval(timer);
+	});
+
+	/** Fetches the files by kind when they show, and otherwise leaves the fetch until they do. */
+	async function refresh() {
+		stale = true;
+		if (!showingKinds) return;
+		stale = false;
+		const request = ++requests;
+		try {
+			const listed = await recent(projectId);
+			if (request !== requests) return;
+			recents = listed;
+			recentsError = false;
+			now = Date.now();
+		} catch {
+			if (request !== requests) return;
+			stale = true;
+			recentsError = true;
+		}
+	}
 
 	function parents(path: string) {
 		const parts = path.split('/');
@@ -110,6 +169,18 @@
 		target = entry;
 		error = '';
 		confirming = true;
+	}
+
+	function entryItems(entry: Entry, path: string) {
+		return [
+			...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
+			{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
+			...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
+			...creationItems(entry.dir ? entry.path : path),
+			...(!entry.dir ? [{ label: 'Restore…', icon: ClockCounterClockwise, onselect: () => restorer.start(entry.path) }] : []),
+			{ label: 'Rename', icon: PencilSimple, onselect: () => renamer.start(entry.path, entry.dir) },
+			{ label: 'Delete', icon: Trash, onselect: () => confirm(entry) }
+		];
 	}
 
 	function creationItems(path: string) {
@@ -301,21 +372,71 @@
 
 <svelte:window onkeydown={keydown} />
 
+{#snippet actions(path: string, items: ReturnType<typeof entryItems>)}
+	<Menu {items}>
+		{#snippet trigger(props)}
+			<IconButton {...props} label={`Actions for ${path}`}><DotsThree /></IconButton>
+		{/snippet}
+	</Menu>
+{/snippet}
+
+{#snippet byKind()}
+	{#each groups as { kind, files } (kind)}
+		{@const shown = !collapsed.has(kind)}
+		<div class="row heading">
+			<TreeRow name={kind} open={shown} muted onclick={() => collapsed.delete(kind) || collapsed.add(kind)}><span class="count">{files.length}</span></TreeRow>
+		</div>
+		{#if shown}
+			<ul aria-label={kind}>
+				{#each files as file (file.path)}
+					{@const { name, dir } = split(file.path)}
+					{@const entry = { name, path: file.path, dir: false, ignored: false }}
+					{@const items = entryItems(entry, dir.slice(0, -1))}
+					{@const change = kinds.get(file.path)}
+					<li class="row" onfocusin={() => (focused = entry)}>
+						<span class="main">
+							<Menu context {items}>
+								{#snippet trigger(props)}
+									<TreeRow
+										{...props}
+										tabindex={0}
+										{name}
+										detail={dir}
+										git={change}
+										title={change ? `${file.path} (${change})` : file.path}
+										onclick={(event) => {
+											if (event.currentTarget.dataset.state !== 'open') onopen(file.path);
+										}}
+									/>
+								{/snippet}
+							</Menu>
+							{#if file.chat}
+								{@const chat = file.chat}
+								<span class="chat">
+									{#if openChats.has(chat.id)}
+										<Chip slim variant="ghost" title={`Go to ${chat.title}`} onclick={() => onchat(chat.id)}><ChatCircle /><span class="title">{chat.title}</span></Chip>
+									{:else}
+										<Chip element="span" slim variant="ghost" title={`Last changed in ${chat.title}`}><ChatCircle /><span class="title">{chat.title}</span></Chip>
+									{/if}
+								</span>
+							{/if}
+						</span>
+						<time datetime={new Date(file.modified).toISOString()} title={new Date(file.modified).toLocaleString()}>{age(file.modified, now)}</time>
+						{@render actions(file.path, items)}
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	{/each}
+{/snippet}
+
 {#snippet tree(path: string, depth: number)}
 	<ul>
 		{#each listings[path] ?? [] as entry (entry.path)}
 			{@const open = entry.dir && expanded.has(entry.path)}
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
-			{@const items = [
-				...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
-				{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
-				...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
-				...creationItems(entry.dir ? entry.path : path),
-				...(!entry.dir ? [{ label: 'Restore…', icon: ClockCounterClockwise, onselect: () => restorer.start(entry.path) }] : []),
-				{ label: 'Rename', icon: PencilSimple, onselect: () => renamer.start(entry.path, entry.dir) },
-				{ label: 'Delete', icon: Trash, onselect: () => confirm(entry) }
-			]}
+			{@const items = entryItems(entry, path)}
 			<li>
 				<div class="row" class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
 					<Menu context {items}>
@@ -339,11 +460,7 @@
 							/>
 						{/snippet}
 					</Menu>
-					<Menu {items}>
-						{#snippet trigger(props)}
-							<IconButton {...props} label={`Actions for ${entry.path}`}><DotsThree /></IconButton>
-						{/snippet}
-					</Menu>
+					{@render actions(entry.path, items)}
 				</div>
 				{#if open}{@render tree(entry.path, depth + 1)}{/if}
 			</li>
@@ -353,13 +470,21 @@
 
 <section aria-label="Files" {hidden} ondragover={dragover} ondragleave={dragleave} ondrop={drop}>
 	<input type="file" multiple hidden bind:this={picker} onchange={picked} />
+	<div class="arrangement">
+		<Segmented aria-label="Arrangement" options={[{ value: 'folders', label: 'Folders' }, { value: 'kinds', label: 'Kinds' }]} bind:value={() => arrangement, onarrange} />
+	</div>
 	<Search bind:this={search} {projectId} {device} bind:query {includeIgnored} {uploading} onupload={() => chooseUpload('')} onignored={showIgnored} {onopen} />
 	{#if !query}
 		<Menu context items={creationItems('')}>
 			{#snippet trigger(props)}
-				<div {...props} bind:this={treeElement} class="tree" class:dropTarget={dropDirectory === ''} role="group" aria-label="File tree" aria-busy={pasting || uploading}>{@render tree('', 0)}</div>
+				{#if arrangement === 'kinds'}
+					<div {...props} bind:this={treeElement} class="tree" class:dropTarget={dropDirectory === ''} role="group" aria-label="Files by kind" aria-busy={pasting || uploading}>{@render byKind()}</div>
+				{:else}
+					<div {...props} bind:this={treeElement} class="tree" class:dropTarget={dropDirectory === ''} role="group" aria-label="File tree" aria-busy={pasting || uploading}>{@render tree('', 0)}</div>
+				{/if}
 			{/snippet}
 		</Menu>
+		{#if arrangement === 'kinds' && recentsError}<p class="notice" role="alert">Could not read files</p>{/if}
 		{#if pasteError}<p class="notice" role="alert">{pasteError}</p>{/if}
 		{#if openError}<p class="notice" role="alert">{openError}</p>{/if}
 		{#if uploadStatus}<p class="notice" role="status">{uploadStatus}</p>{/if}
@@ -411,10 +536,57 @@
 		display: none;
 	}
 
+	.arrangement {
+		margin: 0 var(--space-2) var(--space-2);
+	}
+
 	.tree {
 		flex: 1;
 		overflow: auto;
 		padding: 0 var(--space-2) var(--space-3);
+	}
+
+	.heading {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		background: var(--chrome);
+	}
+
+	.count,
+	time {
+		flex: none;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		font-variant-numeric: tabular-nums;
+	}
+
+	time {
+		min-width: 3ch;
+		padding: 0 var(--space-2) 0 var(--space-1);
+		text-align: right;
+	}
+
+	.main {
+		display: flex;
+		flex: 1;
+		align-self: stretch;
+		align-items: center;
+		min-width: 0;
+	}
+
+	/* Clips rather than overlapping the time once the name leaves no room at all. */
+	.chat {
+		display: flex;
+		align-self: stretch;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
+	}
+
+	.title {
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.notice {
