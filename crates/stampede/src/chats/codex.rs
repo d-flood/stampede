@@ -1412,7 +1412,10 @@ impl Transcript {
     }
 
     fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, .. } = &item else { return };
+        let Item::Subagent { id, .. } = &item else {
+            self.push(item);
+            return;
+        };
         if let Some(&index) = self.delegated.get(id) {
             let _ = self.events.send(Event::Item(index, item));
         } else {

@@ -556,9 +556,12 @@ impl Transcript {
         replay.recover(&input(&part["state"]), &self.items)
     }
 
-    /// Shows a delegation's Subagent in place of its call, or updates the one shown.
+    /// Shows a delegation's Subagent in place of its call, or updates the one shown; adds any other Item last.
     pub(super) fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else { return };
+        let Item::Subagent { id, name, prompt, .. } = &item else {
+            self.push(item);
+            return;
+        };
         let index = self.items.iter().position(|shown| matches!(shown, Item::Subagent { id: other, .. } if other == id)).or_else(|| {
             self.messages.iter().find_map(|(message, info)| {
                 info["content"].as_array()?.iter().enumerate().find_map(|(part, content)| {

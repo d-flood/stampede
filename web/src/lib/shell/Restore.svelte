@@ -69,7 +69,7 @@
 			{#each listed as snapshot (snapshot.id)}
 				<li>
 					<div class="about">
-						<span class="title">{snapshot.chat === null ? 'Before a restore' : snapshot.title}</span>
+						<span class="title">{snapshot.chat === null ? (snapshot.phase === 'before' ? 'Before a restore' : 'After a restore') : snapshot.title}</span>
 						<span class="detail">
 							<time datetime={new Date(snapshot.at).toISOString()} title={full.format(snapshot.at)}>{when(snapshot.at)}</time>
 							{#if detail(snapshot)}· {detail(snapshot)}{/if}

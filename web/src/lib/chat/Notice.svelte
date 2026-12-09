@@ -50,7 +50,8 @@
 		border-top: var(--border-width) solid var(--border);
 	}
 
-	.speed {
+	.speed,
+	.unprotected {
 		padding: var(--space-2) var(--space-3);
 		border-left: 2px solid var(--status-waiting);
 		border-radius: var(--radius-md);

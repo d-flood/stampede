@@ -1000,7 +1000,10 @@ impl Transcript {
     fn changed(&self, index: usize) { let _ = self.events.send(Event::Item(index, self.items[index].clone())); }
 
     fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else { return };
+        let Item::Subagent { id, name, prompt, .. } = &item else {
+            self.push(item);
+            return;
+        };
         let index = self.items.iter().position(|item| matches!(item, Item::Subagent { id: existing, .. } if existing == id))
             .or_else(|| self.tools.values().find_map(|(index, start)| {
                 (start["mcpServerName"] == html::SERVER && start["mcpToolName"] == super::delegation::TOOL
