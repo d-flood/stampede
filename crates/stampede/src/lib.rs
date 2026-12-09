@@ -349,7 +349,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if let Some(cloud::Service::Sprite) = args.cloud {
         keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed())?;
     }
-    chats::listen_delegations(delegations, Arc::clone(&chats), Arc::clone(&terminals), Arc::clone(&stampede_browser), config.clone());
     memory::trim_periodically();
     let runs = Runs::new(
         &args.data_dir,
@@ -386,6 +385,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
     let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin };
+    chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {

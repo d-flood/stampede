@@ -1,0 +1,1 @@
+Search the text of this Project's documents, including PDF, Word and Excel files, which you cannot read with a text search. Returns matching files with a snippet. Use it to find a source by what it says before opening it.

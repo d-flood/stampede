@@ -22,6 +22,7 @@
 		['ask_questions', 'Ask questions'],
 		['stage_command', 'Stage commands'],
 		['read_terminal', 'Read Terminals'],
+		['search_project', 'Search Project'],
 		['render_html', 'Render HTML'],
 		['render_media', 'Render media'],
 		['pr_review', 'PR review comments'],

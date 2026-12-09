@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::{sync::{oneshot, watch}, time::timeout};
 
 use super::pool::{self, Daemon};
-use crate::chats::{delegation, html, questions, terminal_tools};
+use crate::chats::{delegation, html, project_search, questions, terminal_tools};
 
 const PATH: &str = "/mcp/opencode";
 const SESSION: &str = "ai.opencode/sessionID";
@@ -130,9 +130,9 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
                 tokio::task::spawn_blocking(move || crate::media::call(&data_dir, &arguments)).await.unwrap_or_else(|cause| error(cause))
             }
             crate::cli::TOOL | crate::pr_reviews::TOOL => crate::cli::act(&state, &chat, &name, arguments).await,
-            delegation::LIST | delegation::TOOL | questions::TOOL | terminal_tools::STAGE | terminal_tools::READ => {
+            delegation::LIST | delegation::TOOL | questions::TOOL | terminal_tools::STAGE | terminal_tools::READ | project_search::TOOL => {
                 let disconnected = async { let _ = hung_up.await; };
-                delegation::dispatch(&state.chats, &state.terminals, &state.stampede_browser, &state.config, Some(chat.id), &name, arguments, disconnected).await
+                delegation::dispatch(&state, Some(chat.id), &name, arguments, disconnected).await
             }
             tool if tool.starts_with(crate::stampede_browser::PREFIX) => {
                 let disconnected = async { let _ = hung_up.await; };

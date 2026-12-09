@@ -2,10 +2,10 @@ use std::{fs, io::{self, BufRead, Write}, path::{Path, PathBuf}, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::{broadcast, watch}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::broadcast};
 
 use super::{ChatToolsArgs, Chats, Entry, Item, Notice, Outcome, Phase, RequestKind, Status, ToolKind, Totals};
-use crate::{config::Config, ipc::{self, Listener}};
+use crate::{AppState, ipc::{self, Listener}};
 
 pub const LIST: &str = "list_rigs";
 pub const TOOL: &str = "delegate_to_rig";
@@ -182,12 +182,12 @@ pub fn bind(data_dir: &Path) -> io::Result<Listener> {
     Listener::bind(&path)
 }
 
-pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::terminals::Terminals>, stampede_browser: Arc<crate::stampede_browser::StampedeBrowser>, config: watch::Receiver<Arc<Config>>) {
+pub fn listen(listener: Listener, state: AppState) {
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok(stream) => {
-                    let (chats, terminals, stampede_browser, config) = (Arc::clone(&chats), Arc::clone(&terminals), Arc::clone(&stampede_browser), config.clone());
+                    let state = state.clone();
                     tokio::spawn(async move {
                         let (reader, mut writer) = stream.into_split();
                         let mut reader = BufReader::new(reader);
@@ -196,7 +196,7 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
                         let result = match serde_json::from_str::<Request>(&line) {
                             Ok(request) => {
                                 let disconnected = async move { let _ = reader.read(&mut [0]).await; };
-                                dispatch(&chats, &terminals, &stampede_browser, &config, request.chat_id, &request.name, request.arguments, disconnected).await
+                                dispatch(&state, request.chat_id, &request.name, request.arguments, disconnected).await
                             }
                             Err(_) => error("Unknown delegation request."),
                         };
@@ -211,10 +211,12 @@ pub fn listen(listener: Listener, chats: Arc<Chats>, terminals: Arc<crate::termi
 
 /// Answers a call to a tool that needs the running server, stopping a long call once `disconnected` finishes.
 pub async fn dispatch(
-    chats: &Arc<Chats>, terminals: &Arc<crate::terminals::Terminals>, stampede_browser: &Arc<crate::stampede_browser::StampedeBrowser>, config: &watch::Receiver<Arc<Config>>,
+    state: &AppState,
     chat_id: Option<String>, name: &str, arguments: Value, disconnected: impl Future<Output = ()>,
 ) -> Value {
+    let AppState { chats, terminals, stampede_browser, config, .. } = state;
     match name {
+        super::project_search::TOOL => super::project_search::call(state, chat_id.as_deref(), arguments).await,
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
         name if name.starts_with(crate::stampede_browser::PREFIX) => {
             stampede_browser.call(chats, chat_id.as_deref(), name, arguments, disconnected).await
