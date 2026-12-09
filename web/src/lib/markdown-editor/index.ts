@@ -12,3 +12,17 @@
  */
 export { livePreview, footnotes } from './live-preview.ts';
 export { imageSource, type ImageSource } from './preview-widgets.ts';
+export {
+	cycleHeading,
+	insertLink,
+	insertPipe,
+	toggleBold,
+	toggleBullets,
+	toggleCode,
+	toggleItalic,
+	toggleNumbers,
+	toggleQuote,
+	toggleTasks
+} from './markup.ts';
+export { addColumn, caretInTable, nextCell, previousCell, tableHelper } from './tables.ts';
+export { smartQuotes } from './smart-quotes.ts';

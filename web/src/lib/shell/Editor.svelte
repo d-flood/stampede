@@ -5,7 +5,7 @@
 	import { find } from '#lib/editor/find.ts';
 	import { keybindings } from '#lib/editor/keymap.ts';
 	import { language } from '#lib/editor/languages.ts';
-	import { livePreview } from '#lib/markdown-editor';
+	import { caretInTable, livePreview, smartQuotes, tableHelper } from '#lib/markdown-editor';
 	import { languageServer } from '#lib/editor/lsp-editor.ts';
 	import type { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { Sync } from '#lib/editor/sync.svelte.ts';
@@ -21,12 +21,13 @@
 	import Conflict from '#lib/shell/Conflict.svelte';
 	import HtmlPreview from '#lib/shell/HtmlPreview.svelte';
 	import ImagePreview from '#lib/shell/ImagePreview.svelte';
+	import MarkdownToolbar from '#lib/shell/MarkdownToolbar.svelte';
 	import MarkdownPreview from '#lib/shell/MarkdownPreview.svelte';
 	import ServerSwitch from '#lib/shell/ServerSwitch.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
-	import { Compartment, EditorState } from '@codemirror/state';
+	import { Compartment, EditorState, Prec } from '@codemirror/state';
 	import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
 	import { onMount, untrack } from 'svelte';
@@ -67,13 +68,14 @@
 	let rendered = $state(false);
 	let mode = $state<MarkdownMode>('source');
 	let content = $state<string>();
+	let inTable = $state(false);
 	const sync = new Sync(() => file, () => view);
 	const keys = new Compartment();
 	const wrapping = new Compartment();
 	const spelling = new Compartment();
 	const syntax = new Compartment();
 	const server = new Compartment();
-	const live = new Compartment();
+	const writing = new Compartment();
 	const lsp = $derived(supports(projectHost(file.projectId), 'language-servers'));
 	let serverEnabled = false;
 	let loaded: string;
@@ -135,7 +137,7 @@
 								if (update.docChanged) content = update.state.doc.toString();
 							}) : [],
 							server.of(languageServer(servers, file.projectId, loaded, true)),
-							live.of(liveExtension())
+							writing.of(writingExtension())
 						]
 					})
 				});
@@ -151,14 +153,23 @@
 		};
 	});
 
-	function liveExtension() {
-		return mode === 'live' && markdown ? livePreview({ image: (src) => imageSource(file.projectId, file.path, src) }) : [];
+	function writingExtension() {
+		if (!markdown) return [];
+		const tools = [
+			tableHelper,
+			// closeBrackets would otherwise pair a straight quote before it could curl.
+			Prec.high(smartQuotes),
+			EditorView.updateListener.of((update) => {
+				if (update.docChanged || update.selectionSet) inTable = caretInTable(update.state);
+			})
+		];
+		return mode === 'live' ? [tools, livePreview({ image: (src) => imageSource(file.projectId, file.path, src) })] : tools;
 	}
 
 	function show(next: MarkdownMode) {
 		mode = next;
 		rendered = next === 'preview';
-		if (next !== 'preview') view?.dispatch({ effects: live.reconfigure(liveExtension()) });
+		if (next !== 'preview') view?.dispatch({ effects: writing.reconfigure(writingExtension()) });
 	}
 
 	function choose(next: MarkdownMode) {
@@ -271,6 +282,7 @@
 		{#if (form() === 'phone' || rendered) && view}
 			<IconButton label="Save" title="Save" onclick={() => sync.write()} disabled={!file.dirty}><FloppyDisk /></IconButton>
 		{/if}
+		{#if markdown && view && !rendered && form() === 'desktop'}<MarkdownToolbar {view} {inTable} />{/if}
 	</Toolbar>
 	<Conflict {sync} onshowdiff={(disk) => view && onshowdiff(disk, view.state.doc.toString())} />
 	{#if file instanceof OpenConfig && file.invalid}
@@ -283,6 +295,7 @@
 	<div class="content" hidden={rendered} bind:this={container}>
 		{#if note}<p>{note}</p>{/if}
 	</div>
+	{#if markdown && view && !rendered && form() === 'phone'}<MarkdownToolbar {view} {inTable} docked />{/if}
 	{#if rendered}
 		<div class="content">
 			{#if note}<p role="alert">{note}</p>
