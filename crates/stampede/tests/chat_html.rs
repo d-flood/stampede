@@ -34,6 +34,27 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
     assert_eq!(responses[5], json!({ "jsonrpc": "2.0", "id": 6, "result": {} }));
 }
 
+#[test]
+fn plain_folder_chats_receive_document_instructions() {
+    use std::fs;
+    use crate::chat_canvas::instructions;
+
+    let root = tempfile::tempdir().unwrap();
+    let repo = crate::common::init(root.path(), "repo");
+    let nested = repo.join("documents");
+    fs::create_dir(&nested).unwrap();
+    fs::create_dir(root.path().join("chats")).unwrap();
+    for (cwd, plain) in [(root.path(), true), (nested.as_path(), false)] {
+        let chat = json!({
+            "id": "0123abcd", "owner": { "project": "docs" }, "rig": "agent", "agent": "claude-code",
+            "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd
+        });
+        fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
+        let text = instructions(root.path(), Some("0123abcd"));
+        assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn script_errors_accompany_the_next_prompt_once_across_devices_and_restarts() {
     use crate::common::{Server, control, next_control, next, close_chat};

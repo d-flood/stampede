@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 
-fn instructions(data_dir: &Path, chat_id: Option<&str>) -> String {
+pub(super) fn instructions(data_dir: &Path, chat_id: Option<&str>) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_stampede"));
     command.arg("chat-tools").arg("--data-dir").arg(data_dir);
     if let Some(chat_id) = chat_id { command.args(["--chat-id", chat_id]); }
@@ -76,4 +76,28 @@ async fn chat_canvases_stream_changes_and_keep_versions_across_restarts() {
         let response = client.get(format!("http://127.0.0.1:{}/api/canvases/{path}", server.port)).send().await.unwrap();
         assert_eq!(response.status(), 404, "{path}");
     }
+}
+
+#[tokio::test]
+async fn keeping_a_canvas_copies_current_content_without_replacing_a_kept_file() {
+    let server = Server::start("stampede-keep-").await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let folder = server.root.path().join("home");
+    let canvas = server.root.path().join("data/canvases/0123abcd");
+    fs::create_dir_all(&canvas).unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/canvases/0123abcd/page.html/keep", server.port);
+    for (html, path) in [("<p>First</p>", "page.html"), ("<p>Edited</p>", "page-2.html")] {
+        fs::write(canvas.join("page.html"), html).unwrap();
+        let response = client.post(&url).header("Content-Type", "application/json").body(json!({ "projectId": project }).to_string()).send().await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({ "path": path }));
+        assert_eq!(fs::read_to_string(folder.join(path)).unwrap(), html);
+    }
+    assert_eq!(fs::read_to_string(folder.join("page.html")).unwrap(), "<p>First</p>");
+    assert_eq!(fs::read_to_string(canvas.join("page.html")).unwrap(), "<p>Edited</p>");
 }

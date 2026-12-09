@@ -3,6 +3,8 @@
 	import type { OpenCanvas } from '#lib/canvas.svelte.ts';
 	import { sandboxed } from '#lib/chat/html.ts';
 	import ScriptError from '#lib/chat/ScriptError.svelte';
+	import { DRAWER } from '#lib/owner.ts';
+	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import { onMount } from 'svelte';
 	import CaretLeft from '~icons/ph/caret-left';
@@ -52,6 +54,22 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 		}
 	}
 
+	let keeping = $state(false);
+	let kept = $state('');
+	let keepError = $state('');
+
+	async function keep() {
+		keeping = true;
+		kept = keepError = '';
+		try {
+			kept = await canvas.keep();
+		} catch (error) {
+			keepError = error instanceof Error ? error.message : String(error);
+		} finally {
+			keeping = false;
+		}
+	}
+
 	function step(by: number) {
 		const version = shown + by;
 		canvas.load(version < canvas.versions ? version : undefined);
@@ -63,19 +81,28 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 
 <section class="canvas" aria-label={canvas.name} bind:this={section} bind:clientWidth={width}>
 	<div class="heading">
-		<div class="title">{canvas.name}</div>
-		{#if canvas.versions > 1}
-			<IconButton label="Previous version" disabled={shown <= 1} onclick={() => step(-1)}><CaretLeft /></IconButton>
-			<span class="version" class:past={canvas.version !== undefined}>v{shown} of {canvas.versions}</span>
-			<IconButton label="Next version" disabled={canvas.version === undefined} onclick={() => step(1)}><CaretRight /></IconButton>
-		{/if}
-		<IconButton label="Desktop view" title="Desktop view" pressed={desktop} onclick={() => (desktop = !desktop)}><Desktop /></IconButton>
-		{#if document.fullscreenEnabled}
-			<IconButton label={fullscreen ? 'Exit full screen' : 'Full screen'} title={fullscreen ? 'Exit full screen' : 'Full screen'} onclick={toggleFullscreen}>
-				{#if fullscreen}<ArrowsIn />{:else}<ArrowsOut />{/if}
-			</IconButton>
-		{/if}
+		<div class="identity">
+			<div class="title">{canvas.name}</div>
+			{#if canvas.projectId !== DRAWER}
+				<Button size="sm" disabled={canvas.missing || keeping} onclick={keep}>Keep in Project</Button>
+			{/if}
+		</div>
+		<div class="controls">
+			{#if canvas.versions > 1}
+				<IconButton label="Previous version" disabled={shown <= 1} onclick={() => step(-1)}><CaretLeft /></IconButton>
+				<span class="version" class:past={canvas.version !== undefined}>v{shown} of {canvas.versions}</span>
+				<IconButton label="Next version" disabled={canvas.version === undefined} onclick={() => step(1)}><CaretRight /></IconButton>
+			{/if}
+			<IconButton label="Desktop view" title="Desktop view" pressed={desktop} onclick={() => (desktop = !desktop)}><Desktop /></IconButton>
+			{#if document.fullscreenEnabled}
+				<IconButton label={fullscreen ? 'Exit full screen' : 'Full screen'} title={fullscreen ? 'Exit full screen' : 'Full screen'} onclick={toggleFullscreen}>
+					{#if fullscreen}<ArrowsIn />{:else}<ArrowsOut />{/if}
+				</IconButton>
+			{/if}
+		</div>
 	</div>
+	{#if kept}<div class="notice" role="status">Kept {kept}</div>{/if}
+	{#if keepError}<div class="notice" role="alert">Could not keep Canvas. {keepError}</div>{/if}
 	{#if canvas.missing}
 		<p class="missing">This canvas is no longer on disk.</p>
 	{:else if srcdoc}
@@ -112,12 +139,36 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-canvas-scr
 	.heading {
 		display: flex;
 		flex-shrink: 0;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
 		padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
 		border-bottom: var(--border-width) solid var(--border);
 		background: var(--surface-2);
 		font-size: 0.92em;
+	}
+
+	.identity {
+		display: flex;
+		flex: 1 1 auto;
+		max-width: 100%;
+		min-width: 0;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.controls {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		margin-left: auto;
+	}
+
+	.notice {
+		padding: var(--space-1) var(--space-4);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		overflow-wrap: anywhere;
 	}
 
 	.title {

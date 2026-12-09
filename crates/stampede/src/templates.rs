@@ -66,6 +66,8 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
 
 pub const STAMPEDE: &str = include_str!("templates/stampede.md").trim_ascii_end();
 
+pub const WORK: &str = include_str!("templates/work.md").trim_ascii_end();
+
 pub mod tools {
     pub const RENDER_HTML: &str = include_str!("templates/tools/render_html.md").trim_ascii_end();
     pub const RENDER_MEDIA: &str = include_str!("templates/tools/render_media.md").trim_ascii_end();
