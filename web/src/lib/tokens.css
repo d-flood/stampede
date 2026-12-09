@@ -150,6 +150,33 @@
 	--peek-message: 16rem;
 }
 
+.cm-live-preview {
+	--markdown-font-size: var(--font-size-chat);
+	--markdown-font-prose: var(--font-chat);
+	--markdown-font-mono: var(--font-mono);
+	--markdown-font-ui: var(--font-ui);
+	--markdown-font-size-code: var(--font-size-code);
+	--markdown-font-size-small: var(--font-size-sm);
+	--markdown-accent: var(--accent);
+	--markdown-foreground: var(--color-fg);
+	--markdown-muted: var(--muted-fg);
+	--markdown-surface: var(--surface-1);
+	--markdown-surface-raised: var(--surface-2);
+	--markdown-border: var(--border);
+	--markdown-border-strong: var(--border-strong);
+	--markdown-border-width: var(--border-width);
+	--markdown-space-1: var(--space-1);
+	--markdown-space-2: var(--space-2);
+	--markdown-space-3: var(--space-3);
+	--markdown-space-4: var(--space-4);
+	--markdown-radius-small: var(--radius-sm);
+	--markdown-radius-medium: var(--radius-md);
+	--markdown-radius-large: var(--radius-lg);
+	--markdown-target-min: var(--target-min);
+	--markdown-hover: var(--hover);
+	--markdown-shadow: var(--shadow-lift);
+}
+
 :root[data-scheme='dark'] {
 	--color-bg: var(--dark-bg);
 	--color-fg: var(--dark-fg);

@@ -3,7 +3,7 @@
 	import { find } from '#lib/editor/find.ts';
 	import { keybindings } from '#lib/editor/keymap.ts';
 	import { language } from '#lib/editor/languages.ts';
-	import { livePreview } from '#lib/editor/live-preview.ts';
+	import { livePreview } from '#lib/markdown-editor';
 	import { theme } from '#lib/editor/theme.ts';
 	import { form } from '#lib/form.ts';
 	import { Compartment, EditorState } from '@codemirror/state';

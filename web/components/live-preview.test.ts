@@ -1,5 +1,5 @@
 import { language } from '#lib/editor/languages.ts';
-import { livePreview } from '#lib/editor/live-preview.ts';
+import { livePreview } from '#lib/markdown-editor';
 import { theme } from '#lib/editor/theme.ts';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';

@@ -69,6 +69,7 @@ export class MarkerWidget extends WidgetType {
 		const marker = document.createElement('span');
 		marker.className = this.className;
 		marker.textContent = this.text;
+		if (this.className === 'cm-lp-ordinal') marker.dataset.number = this.text.slice(0, -1);
 		return marker;
 	}
 }
