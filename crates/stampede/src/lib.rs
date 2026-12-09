@@ -50,6 +50,7 @@ mod themes;
 mod usage;
 mod update;
 mod watcher;
+mod website_access;
 
 use std::{net::Ipv4Addr, path::{Path as FsPath, PathBuf}, sync::{Arc, LazyLock}, time::UNIX_EPOCH};
 
@@ -210,6 +211,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/stampede-browser/open", post(stampede_browser::open))
         .route("/api/stampede-browser/extension", post(stampede_browser::extension))
         .route("/api/stampede-browser/pair", post(stampede_browser::pair))
+        .route("/api/website-access", get(website_access::list).put(website_access::change))
         .route("/api/projects/{id}/export", post(converter::export))
         .route("/api/cloud", get(cloud::status))
         .route("/api/cloud/claude-token", axum::routing::put(cloud_logins::set_claude))
@@ -324,7 +326,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let converter = Arc::new(converter::Converter::new(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
-    let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone()));
+    let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects)));
     let sites = Arc::new(sites::Sites::load(&args.data_dir, &cloud_hosts.home_id, config.clone())?);
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
@@ -335,6 +337,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects)));
     let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
+    stampede_browser.grants.follow(&chats);
     let rigs = config.borrow().rigs.clone();
     let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;

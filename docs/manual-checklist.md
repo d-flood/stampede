@@ -181,3 +181,7 @@ The override points the installer at the downloaded folder through loopback HTTP
 - [ ] Install another extension (such as a password manager) from the Chrome Web Store in the Stampede browser and confirm it persists after closing and reopening the Stampede browser.
 - [ ] Sign in to a website in the Stampede browser.
 - [ ] Have two different Agents (for example, Claude Code and Codex) act on that signed-in website and confirm both share the session while your everyday browser stays untouched.
+- [ ] Put a folder of receipts in a plain-folder Project and ask an Agent to file them as an expense report on your expense website. Confirm it writes a table of the receipts into the Project and asks you to review it before it opens the website.
+- [ ] When the Agent first opens the expense website, confirm the Chat asks "Let Agents in this Project use <website>?" in plain words, with no tool names. Choose Allow acting.
+- [ ] Confirm the Agent asks you before it submits the report.
+- [ ] Start a new Chat in the same Project and confirm it uses the expense website without asking. In Settings → Browser → Website access, change the grant to Reading, confirm the next form fill asks again, then revoke it.

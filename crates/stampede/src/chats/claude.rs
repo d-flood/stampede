@@ -427,7 +427,7 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                         let original = transcript.inputs.remove(&id).unwrap_or_default();
                         transcript.unblock(&id);
                         let response = match answer {
-                            Answer::Responses { .. } | Answer::Redirect { .. } => continue,
+                            Answer::Responses { .. } | Answer::Redirect { .. } | Answer::Grant(_) => continue,
                             Answer::Allow => json!({ "behavior": "allow" }),
                             Answer::Rules(rules) => {
                                 let command = original["input"]["command"].as_str().unwrap_or_default();

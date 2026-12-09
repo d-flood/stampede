@@ -72,14 +72,17 @@ export type Request = (
 	| { kind: 'plan'; id: string; plan: string }
 	| { kind: 'edit'; id: string; path: string; diff: string }
 	| { kind: 'other'; id: string; title: string; detail: string }
+	| { kind: 'website'; id: string; website: string; level: WebsiteLevel; drawer?: true }
 ) & { subagent?: string };
+
+export type WebsiteLevel = 'read' | 'act';
 
 export type QuestionImage = { title: string; asset: string };
 export type Question = { id: string; header: string; question: string; type?: 'single' | 'multiple' | 'text'; image?: QuestionImage; options: { id?: string; label: string; description: string; preview?: string; image?: QuestionImage; recommended?: boolean }[]; multiSelect: boolean };
 export type QuestionResponse = { selected: string[]; text: string; skipped: boolean };
 export type AnsweredQuestions = { source?: string; after: number; questions: Question[]; answers: string[][]; responses?: Record<string, QuestionResponse>; cancelled?: boolean; instruction?: string; images?: QuestionImage[] };
 export type Image = { mediaType: string; data: string };
-export type Answer = { allow: true; rule?: { prefix: string[]; scope: 'chat' | 'always' }[] } | { allow: false; instead?: string; responses?: Record<string, QuestionResponse>; images?: Image[] } | { answers: string[][] } | { responses: Record<string, QuestionResponse>; images?: Image[] };
+export type Answer = { allow: true; rule?: { prefix: string[]; scope: 'chat' | 'always' }[]; grant?: WebsiteLevel } | { allow: false; instead?: string; responses?: Record<string, QuestionResponse>; images?: Image[] } | { answers: string[][] } | { responses: Record<string, QuestionResponse>; images?: Image[] };
 export type Todo = { text: string; status: 'pending' | 'active' | 'done' };
 
 export type Cache = { expires: number; then: 'probably-warm' | 'probably-cold' | 'cold'; settles?: number };

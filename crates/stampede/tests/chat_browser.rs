@@ -86,6 +86,9 @@ if args[:1] == ['mcp']:
                     }},
                 }}],
             }}
+        elif method == 'tools/call' and req['params']['name'] == 'tabs':
+            tabs = {{'tabs': [{{'tab': 1, 'url': 'https://app.example.com/report', 'title': 'Report'}}]}}
+            result = {{'content': [{{'type': 'text', 'text': json.dumps(tabs)}}], 'isError': False}}
         elif method == 'tools/call':
             params = req.get('params', {{}})
             with log.open('a', encoding='utf-8') as f:
@@ -164,6 +167,75 @@ async fn connect(port: u16) -> Socket {
     socket
 }
 
+async fn attach(socket: &mut Socket, chat: &str) {
+    control(socket, json!({ "type": "chat.attach", "chatId": chat })).await;
+    next_control(socket, "chat.items").await;
+}
+
+async fn create(socket: &mut Socket, owner: Value) -> String {
+    let mut message = json!({ "type": "chat.create", "rig": "with-browser" });
+    message.as_object_mut().unwrap().extend(owner.as_object().unwrap().clone());
+    control(socket, message).await;
+    let chat = next_control(socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    attach(socket, &chat).await;
+    chat
+}
+
+async fn call(server: &Server, bin: &Path, chat_id: &str, name: &str, arguments: Value) -> tokio::process::Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
+        .arg("chat-tools")
+        .arg("--data-dir")
+        .arg(server.root.path().join("data"))
+        .arg("--chat-id")
+        .arg(chat_id)
+        .env("PATH", test_path(bin))
+        .env("HOME", server.root.path().join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let request = json!({ "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    child.stdin.take().unwrap().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+    child
+}
+
+async fn result(child: tokio::process::Child) -> Value {
+    let output = timeout(Duration::from_secs(15), child.wait_with_output()).await.unwrap().unwrap();
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+async fn answer(socket: &mut Socket, chat: &str, request: &Value, answer: Value) {
+    control(socket, json!({ "type": "chat.answer", "chatId": chat, "requestId": request["id"], "answer": answer })).await;
+}
+
+fn forwarded(log: &Path) -> Vec<String> {
+    fs::read_to_string(log).unwrap_or_default().lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["name"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A Server with a paired fake Browse, connected and with its home folder open as a Project.
+async fn browsing() -> (tempfile::TempDir, PathBuf, Server, Socket, Value) {
+    let scratch = tempfile::tempdir().unwrap();
+    let bin = scratch.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    write_fake_browse(&bin, &scratch.path().join("browse-calls.jsonl"));
+    write_fake_browser(&bin, &scratch.path().join("browser-args.json"));
+    let config = format!("[[rig]]\nname = \"with-browser\"\nagent = \"{}\"\n", shell_command("claude-code", "antigravity"));
+    let server = Server::with_prepared_root(
+        "chat-browser-access-",
+        vec![("PATH", test_path(&bin)), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())],
+        |root| {
+            fs::write(root.join("config.toml"), &config).unwrap();
+            seed_paired_profile(&root.join("data"));
+        },
+    )
+    .await;
+    let mut socket = connect(server.port).await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    (scratch, bin, server, socket, project)
+}
+
 async fn mcp_exchange(server: &Server, bin: &Path, chat_id: &str, requests: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .arg("chat-tools")
@@ -234,10 +306,14 @@ async fn prefixed_browser_tools_are_listed_and_forwarded_with_their_arguments() 
         &[
             json!({ "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }),
             json!({ "id": 2, "method": "tools/list" }),
-            json!({ "id": 3, "method": "tools/call", "params": { "name": "browser_visit", "arguments": args } }),
         ],
     )
     .await;
+    attach(&mut socket, &chat).await;
+    let visit = call(&server, &bin, &chat, "browser_visit", args.clone()).await;
+    let request = next_control(&mut socket, "chat.request").await["request"].clone();
+    answer(&mut socket, &chat, &request, json!({ "allow": true, "grant": "act" })).await;
+    let visited = result(visit).await;
 
     assert!(responses[0]["result"]["instructions"].as_str().unwrap().contains("browser_*"));
     let names: Vec<_> = responses[1]["result"]["tools"]
@@ -247,7 +323,7 @@ async fn prefixed_browser_tools_are_listed_and_forwarded_with_their_arguments() 
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"browser_visit"), "expected browser_visit in {names:?}");
-    assert_eq!(responses[2]["result"]["isError"], false, "{}", responses[2]);
+    assert_eq!(visited["isError"], false, "{visited}");
 
     let recorded: Value = serde_json::from_str(fs::read_to_string(&browse_log).unwrap().trim()).unwrap();
     assert_eq!(recorded["name"], "visit");
@@ -309,4 +385,64 @@ async fn opening_stampede_browser_uses_profile_under_host_data_dir() {
         launched.iter().any(|arg| arg == &user_data_flag),
         "expected {user_data_flag} in {launched:?}"
     );
+}
+
+#[tokio::test]
+async fn a_website_is_forwarded_only_once_allowed_for_every_chat_of_its_project() {
+    let (scratch, bin, server, mut socket, project) = browsing().await;
+    let log = scratch.path().join("browse-calls.jsonl");
+    let first = create(&mut socket, json!({ "projectId": project })).await;
+
+    let navigate = call(&server, &bin, &first, "browser_navigate", json!({ "url": "https://www.example.com/" })).await;
+    let request = next_control(&mut socket, "chat.request").await["request"].clone();
+    assert_eq!((&request["kind"], &request["website"], &request["level"]), (&json!("website"), &json!("example.com"), &json!("read")));
+    assert!(forwarded(&log).is_empty());
+    answer(&mut socket, &first, &request, json!({ "allow": true, "grant": "read" })).await;
+    assert_eq!(result(navigate).await["isError"], false);
+    assert_eq!(forwarded(&log), ["navigate"]);
+
+    let next_month = create(&mut socket, json!({ "projectId": project })).await;
+    let navigate = call(&server, &bin, &next_month, "browser_navigate", json!({ "url": "https://app.example.com/report" })).await;
+    assert_eq!(result(navigate).await["isError"], false);
+    assert_eq!(forwarded(&log), ["navigate", "navigate"]);
+    assert!(server.root.path().join("data/website-access.json").is_file());
+}
+
+#[tokio::test]
+async fn a_read_grant_still_asks_before_acting_and_not_now_forwards_nothing() {
+    let (scratch, bin, server, mut socket, project) = browsing().await;
+    let log = scratch.path().join("browse-calls.jsonl");
+    let chat = create(&mut socket, json!({ "projectId": project })).await;
+    let navigate = call(&server, &bin, &chat, "browser_navigate", json!({ "url": "https://example.com/" })).await;
+    let request = next_control(&mut socket, "chat.request").await["request"].clone();
+    answer(&mut socket, &chat, &request, json!({ "allow": true, "grant": "read" })).await;
+    assert_eq!(result(navigate).await["isError"], false);
+
+    let click = call(&server, &bin, &chat, "browser_click", json!({ "tab": 1, "ref": "e12" })).await;
+    let request = next_control(&mut socket, "chat.request").await["request"].clone();
+    assert_eq!((&request["website"], &request["level"]), (&json!("app.example.com"), &json!("act")));
+    answer(&mut socket, &chat, &request, json!({ "allow": false })).await;
+    let refused = result(click).await;
+    assert_eq!(refused["isError"], false);
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("did not allow Agents in this Project to act on app.example.com"), "{refused}");
+    assert_eq!(forwarded(&log), ["navigate"]);
+}
+
+#[tokio::test]
+async fn a_drawer_chats_grant_is_its_own() {
+    let (scratch, bin, server, mut socket, _) = browsing().await;
+    let log = scratch.path().join("browse-calls.jsonl");
+    let first = create(&mut socket, json!({ "owner": "drawer" })).await;
+    let navigate = call(&server, &bin, &first, "browser_navigate", json!({ "url": "https://example.com/" })).await;
+    let request = next_control(&mut socket, "chat.request").await["request"].clone();
+    assert_eq!(request["drawer"], true);
+    answer(&mut socket, &first, &request, json!({ "allow": true, "grant": "act" })).await;
+    assert_eq!(result(navigate).await["isError"], false);
+
+    let other = create(&mut socket, json!({ "owner": "drawer" })).await;
+    let navigate = call(&server, &bin, &other, "browser_navigate", json!({ "url": "https://example.com/" })).await;
+    let message = next_control(&mut socket, "chat.request").await;
+    assert_eq!((&message["chatId"], &message["request"]["website"]), (&json!(other), &json!("example.com")));
+    drop(navigate);
+    assert_eq!(forwarded(&log), ["navigate"]);
 }
