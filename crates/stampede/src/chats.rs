@@ -2445,12 +2445,12 @@ impl Chats {
         if status == Status::Done {
             chat.viewed_since_done = self.shown(&id);
         }
-        let item = (chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background)).then(|| chat.attention());
+        let item = (chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background)).then(|| (chat.attention(), chat.title.clone()));
         self.save(entry, chat);
         let _ = self.changed.send(Change::Status(id.clone(), status, since));
         let _ = self.lifecycle.send(Lifecycle::Status(id.clone(), status));
-        if status != Status::Working && let Some(item) = item {
-            self.attention.call(item, self.showing(&id));
+        if status != Status::Working && let Some((item, title)) = item {
+            self.attention.call(item, self.showing(&id), title);
         }
         self.refresh();
     }
@@ -3267,9 +3267,9 @@ impl Chats {
         if chat.status != Status::Done || chat.background || chat.parent.is_some() || chat.closing || chat.dormant {
             return;
         }
-        let (item, id) = (chat.attention(), chat.id.clone());
+        let (item, id, title) = (chat.attention(), chat.id.clone(), chat.title.clone());
         drop(chat);
-        self.attention.call(item, self.showing(&id));
+        self.attention.call(item, self.showing(&id), title);
     }
 
     fn refresh(&self) {

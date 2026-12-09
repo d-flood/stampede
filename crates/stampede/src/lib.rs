@@ -238,6 +238,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/project-icons/{asset}", get(project_icons::read))
         .route("/api/project-icons/website", post(project_icons::website))
         .route("/api/push/key", get(push::key))
+        .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))
         .route("/api/devices/{id}/closing", post(layouts::closing))

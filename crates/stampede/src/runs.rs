@@ -506,7 +506,7 @@ impl Runs {
 
     async fn push(&self, slug: &str, status: chats::Status) {
         if let Ok(item) = self.item(slug, status).await {
-            self.attention.call(item, self.showing(slug));
+            self.attention.call(item, self.showing(slug), None);
         }
         if self.shown(slug) {
             let _ = self.epics.record(slug, Event::Viewed);

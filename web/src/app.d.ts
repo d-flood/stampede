@@ -13,6 +13,7 @@ declare global {
 
 	interface Window {
 		terminal?: Terminal;
+		stampedeDesktop?: string;
 	}
 }
 

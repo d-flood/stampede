@@ -1,6 +1,9 @@
-use std::{collections::{BTreeMap, HashSet}, sync::Mutex};
+use std::{collections::{BTreeMap, HashSet}, convert::Infallible, sync::Mutex};
 
+use axum::{extract::{Path, State}, response::sse::{Event, KeepAlive, Sse}};
+use futures_util::{Stream, stream};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::{broadcast, watch};
 
 use crate::chats::Status;
@@ -56,10 +59,17 @@ pub enum Source {
     CloudSetup(String),
 }
 
+#[derive(Clone)]
+pub struct Call {
+    pub item: Attention,
+    pub except: HashSet<String>,
+    pub title: Option<String>,
+}
+
 pub struct Feed {
     sources: Mutex<BTreeMap<Source, Vec<Attention>>>,
     items: watch::Sender<Vec<Attention>>,
-    calls: broadcast::Sender<(Attention, HashSet<String>)>,
+    calls: broadcast::Sender<Call>,
 }
 
 impl Default for Feed {
@@ -77,7 +87,7 @@ impl Feed {
         self.items.borrow().clone()
     }
 
-    pub fn calls(&self) -> broadcast::Receiver<(Attention, HashSet<String>)> {
+    pub fn calls(&self) -> broadcast::Receiver<Call> {
         self.calls.subscribe()
     }
 
@@ -92,7 +102,23 @@ impl Feed {
         });
     }
 
-    pub fn call(&self, item: Attention, except: HashSet<String>) {
-        let _ = self.calls.send((item, except));
+    pub fn call(&self, item: Attention, except: HashSet<String>, title: Option<String>) {
+        let _ = self.calls.send(Call { item, except, title });
     }
+}
+
+pub async fn calls(State(state): State<crate::AppState>, Path(browser_id): Path<String>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let calls = stream::unfold((state.attention.calls(), browser_id), |(mut calls, browser_id)| async move {
+        loop {
+            match calls.recv().await {
+                Ok(Call { item, except, title }) => {
+                    let event = Event::default().json_data(json!({ "item": item, "title": title, "showing": except.contains(&browser_id) })).unwrap();
+                    return Some((Ok(event), (calls, browser_id)));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(calls).keep_alive(KeepAlive::default())
 }
