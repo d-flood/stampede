@@ -63,7 +63,7 @@ async fn staged_commands_wait_for_user_submission_and_survive_restart() {
     let id = staged["structuredContent"]["terminal_id"].as_str().unwrap();
     let changed = next_control(&mut socket, "terminals.changed").await;
     assert_eq!(changed["terminals"][0]["pending"], command);
-    assert_eq!(changed["projectId"], chat["projectId"]);
+    assert_eq!(changed["projectId"], chat["owner"]["project"]);
     let mut view = View::open(server.port, "observer", Some(id)).await;
     view.settle(shell_prompt).await;
     drop(view);
@@ -109,7 +109,7 @@ async fn terminal_tools_read_hidden_scrollback_and_reject_unrelated_or_invalid_r
     }
     let staged = call(&server, &chat, "stage_command", json!({ "command": "sudo example" })).await;
     let id = staged["structuredContent"]["terminal_id"].as_str().unwrap();
-    let other = create_chat(&mut socket, &chat["projectId"]).await;
+    let other = create_chat(&mut socket, &chat["owner"]["project"]).await;
     assert_eq!(call(&server, &other, "read_terminal", json!({ "terminal_id": id })).await["isError"], true);
     assert_eq!(call(&server, &json!({ "id": "missing" }), "stage_command", json!({ "command": "echo hi" })).await["isError"], true);
     for arguments in [json!({ "terminal_id": id, "lines": 0 }), json!({ "terminal_id": id, "lines": 2001 }),

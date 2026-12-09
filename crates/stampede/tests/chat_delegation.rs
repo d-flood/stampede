@@ -60,7 +60,7 @@ async fn review(agent: &str, target: &str, finding: &str) {
     }).await.expect("delegated Chat has no Session");
     assert_eq!(child["agent"], target);
     assert_eq!(child["cwd"], source["cwd"]);
-    assert_eq!(child["projectId"], source["projectId"]);
+    assert_eq!(child["owner"], source["owner"]);
     assert_eq!(child["parent"], source["id"]);
     if target == "claude-code" {
         let home = server.root.path().join("home");
@@ -74,7 +74,7 @@ async fn review(agent: &str, target: &str, finding: &str) {
         }
         let visible = "past-visible";
         fs::write(directory.join(format!("{visible}.jsonl")), format!("{}\n", json!({ "cwd": home, "customTitle": "Past conversation" }))).unwrap();
-        control(&mut socket, json!({ "type": "sessions.list", "projectId": source["projectId"] })).await;
+        control(&mut socket, json!({ "type": "sessions.list", "projectId": source["owner"]["project"] })).await;
         let rows = timeout(Duration::from_secs(15), async {
             loop {
                 let listed = next_control(&mut socket, "sessions.listed").await;
@@ -278,7 +278,7 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
         assert_eq!(call(&server, &source, "delegate_to_rig", arguments).await["isError"], true);
     }
     assert_eq!(fs::read_dir(server.root.path().join("data/chats")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "json")).count(), 1);
-    control(&mut socket, json!({ "type": "chat.create", "projectId": source["projectId"], "rig": "Limited" })).await;
+    control(&mut socket, json!({ "type": "chat.create", "projectId": source["owner"]["project"], "rig": "Limited" })).await;
     let limited = next_control(&mut socket, "chat.created").await["chat"].clone();
     let catalog = catalog(&server, &limited).await;
     let names: Vec<_> = catalog["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();

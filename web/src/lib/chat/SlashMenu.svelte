@@ -15,6 +15,8 @@
 		choices: Record<Setting, Choice[]>;
 		working: boolean;
 		cloud?: boolean;
+		/** The Chat is in the Drawer, so it has no Project. */
+		drawer?: boolean;
 		replace(text: string): void;
 		onrun(command: Builtin, value?: string | number): void;
 	};
@@ -29,7 +31,8 @@
 		choose(): void;
 	};
 
-	let { text, projectId, agent, settings, capabilities, choices, working, cloud = false, replace: replaceText, onrun }: Props = $props();
+	let { text, projectId, agent, settings, capabilities, choices, working, cloud = false, drawer = false, replace: replaceText, onrun }: Props = $props();
+	/** Templates that need a Project on the Home Host. */
 	const homeOnly = ['create-epic', 'cloud-setup'];
 	let browsing = $state<string>();
 	const query = $derived(browsing === text ? '/' : text);
@@ -66,7 +69,7 @@
 		}
 		if (typed === undefined) return [];
 		const model = choices.model.find((choice) => choice.value === settings.model);
-		const usable = templates(projectId).filter(({ name }) => !cloud || !homeOnly.includes(name));
+		const usable = templates(projectId).filter(({ name }) => (!cloud && !drawer) || !homeOnly.includes(name));
 		const stampede: Row[] = [
 			{ key: '/effort', label: '/effort', choices: choices.effort, current: settings.effort, choose: () => replace('/effort ') },
 			{ key: '/model', label: '/model', detail: model?.label ?? settings.model ?? '', choose: () => replace('/model ') },

@@ -1,6 +1,7 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
 import { basename, separator, splitPath, type HostPath } from '#lib/paths.ts';
 import type { ChatSummary, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
+import { ownerKey } from '#lib/owner.ts';
 
 export type Cloud = Pick<NonNullable<Project['cloud']>, 'setup' | 'state' | 'inSync'>;
 
@@ -47,7 +48,7 @@ export function worktrees(projects: Project[], epics: Record<string, Epic[]>, ch
 	const nested = projects.flatMap(({ id, path, worktree, cloud }) => (worktree ? [{ id, path, worktree, cloud }] : []));
 	const tiles = new Map<string, Tile[]>();
 	for (const { id, path, worktree, cloud } of nested.sort((a, b) => rank(a.worktree) - rank(b.worktree))) {
-		const statuses = chats.filter(({ projectId }) => projectId === id).map(statusOf);
+		const statuses = chats.filter((chat) => ownerKey(chat) === id).map(statusOf);
 		// Waiting shows through the attention count, so it yields to the activity marks.
 		const active = (['working', 'background', 'waiting'] as const).find((status) => statuses.includes(status));
 		if (!('epic' in worktree)) {

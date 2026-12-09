@@ -3,7 +3,7 @@ import type { Tile } from '#lib/projects.ts';
 import { arrange, nextAttention } from '#lib/shell/attention-list.ts';
 import { expect, test } from 'vitest';
 
-const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, projectId, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
+const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, owner: { project: projectId }, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
 const epic = (slug: string, rest: Partial<Epic> = {}) => ({ slug, archived: false, tickets: [], run: {}, ...rest }) as Epic;
 
 test('the Attention list groups the feed by root Project with the most urgent first and keeps worktrees together, then lists live Runs and every other Chat newest first', () => {

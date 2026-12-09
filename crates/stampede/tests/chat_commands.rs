@@ -195,14 +195,14 @@ env = {{ STAMPEDE_FAKE_FIXTURE = "side-question-copy" }}
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 
     let key = json!({ "agent": "claude-code", "store": source["sessionStore"], "sessionId": source["agentSession"] });
-    control(&mut socket, json!({ "type": "sessions.list", "projectId": source["projectId"] })).await;
+    control(&mut socket, json!({ "type": "sessions.list", "projectId": source["owner"]["project"] })).await;
     timeout(Duration::from_secs(20), async {
         loop {
             let listed = next_control(&mut socket, "sessions.listed").await;
             if listed["sessions"].as_array().unwrap().iter().any(|session| session["key"] == key) { break; }
         }
     }).await.expect("the Session was never listed");
-    control(&mut socket, json!({ "type": "chat.open", "projectId": source["projectId"], "key": key })).await;
+    control(&mut socket, json!({ "type": "chat.open", "projectId": source["owner"]["project"], "key": key })).await;
     let dormant = timeout(Duration::from_secs(20), next_control(&mut socket, "chat.created")).await.expect("the Dormant Chat never opened")["chat"].clone();
     assert_eq!(dormant["dormant"], true);
     let id = dormant["id"].as_str().unwrap();

@@ -1,12 +1,13 @@
 import { tabOf, type Attention } from '#lib/attention.ts';
 import type { ChatSummary, Epic, Project } from '#lib/device.svelte.ts';
+import { DRAWER, ownerKey } from '#lib/owner.ts';
 import type { Tile } from '#lib/projects.ts';
 
 export type Status = 'working' | 'waiting' | 'background' | 'done';
 
 export type Row = {
 	tab: string;
-	/** The Project that owns the Tab: a root Project or one of its worktrees. */
+	/** The Project that owns the Tab, a root Project or one of its worktrees, or else `DRAWER`. */
 	projectId: string;
 	/** The root Project the row is named for. */
 	root: string;
@@ -19,7 +20,7 @@ export type Row = {
 	run?: Epic;
 };
 
-/** One root Project's rows in Needs attention. */
+/** One root Project's rows in Needs attention, or the Drawer's. */
 export type Group = { projectId: string; rows: Row[] };
 
 /** `others` leads with live Runs, then every other Chat. */
@@ -56,9 +57,10 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 
 	const groups = new Map<string, Row[]>();
 	for (const item of items) {
-		const { root, tile } = place(item.projectId);
+		const projectId = item.projectId ?? DRAWER;
+		const { root, tile } = place(projectId);
 		const chat = 'chatId' in item ? byId.get(item.chatId) : undefined;
-		groups.set(root, [...(groups.get(root) ?? []), { tab: tabOf(item), projectId: item.projectId, root, chat, item, tile }]);
+		groups.set(root, [...(groups.get(root) ?? []), { tab: tabOf(item), projectId, root, chat, item, tile }]);
 	}
 	const attention = [...groups]
 		.map(([projectId, rows]) => ({
@@ -66,7 +68,7 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 			rows: rows.sort((a, b) => place(a.projectId).slot - place(b.projectId).slot || urgency(a.item!, b.item!)),
 			first: rows.map(({ item }) => item!).reduce((first, item) => (urgency(item, first) < 0 ? item : first))
 		}))
-		.sort((a, b) => urgency(a.first, b.first) || (rail.get(a.projectId) ?? rail.size) - (rail.get(b.projectId) ?? rail.size))
+		.sort((a, b) => Number(a.projectId === DRAWER) - Number(b.projectId === DRAWER) || urgency(a.first, b.first) || (rail.get(a.projectId) ?? rail.size) - (rail.get(b.projectId) ?? rail.size))
 		.map(({ projectId, rows }) => ({ projectId, rows }));
 
 	const listed = new Set(items.map(tabOf));
@@ -79,7 +81,7 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 	const order = { working: 0, background: 1, waiting: 2, done: 2 };
 	const others = chats
 		.filter(({ id }) => !listed.has(id))
-		.map((chat) => ({ tab: chat.id, projectId: chat.projectId, chat, ...place(chat.projectId) }))
+		.map((chat) => ({ tab: chat.id, projectId: ownerKey(chat), chat, ...place(ownerKey(chat)) }))
 		.sort((a, b) => order[status(a.chat)] - order[status(b.chat)] || (b.chat.statusSince ?? 0) - (a.chat.statusSince ?? 0))
 		.map(({ tab, projectId, root, chat, tile }) => ({ tab, projectId, root, chat, tile }));
 	return { attention, others: [...runs, ...others] };

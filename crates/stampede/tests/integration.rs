@@ -13,6 +13,7 @@ mod chat_commands;
 mod chat_copilot;
 mod chat_create_epic;
 mod chat_delegation;
+mod chat_drawer;
 mod chat_handoff;
 mod chat_html;
 mod chat_input;

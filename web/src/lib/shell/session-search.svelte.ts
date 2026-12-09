@@ -16,7 +16,9 @@ export function sessionKey({ key }: Session): string {
 }
 
 export function projectName(session: Session, labels?: Map<string, string>): string {
-	return labels?.get(session.project.id) ?? (basename(session.project.path, projectHost(session.project.id)) || session.project.path);
+	const { project } = session;
+	if (!project) return 'Drawer';
+	return labels?.get(project.id) ?? (basename(project.path, projectHost(project.id)) || project.path);
 }
 
 /** Names the Agents whose Sessions the Host couldn't list or index. */
@@ -111,6 +113,6 @@ export function grouped(found: FoundSession[], held: Session[], query: string, f
 	const titled = fuzzysort
 		.go(query, held.filter((session) => !returned.has(sessionKey(session))), { key: 'title', limit: 0, threshold: 0 })
 		.map(({ obj }): FoundSession => ({ ...obj, matches: 0 }));
-	const here = (session: Session) => session.project.id === focus;
+	const here = (session: Session) => session.project?.id === focus;
 	return { here: [...found.filter(here), ...titled.filter(here)], other: [...found.filter((session) => !here(session)), ...titled.filter((session) => !here(session))] };
 }

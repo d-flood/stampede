@@ -193,7 +193,7 @@ async fn reviewers_take_the_runs_slots_in_turn_then_one_remediator_judges_and_fi
     let nested = projects.iter().find(|project| project["path"] == json!(review)).expect("Reviewer 1 opens as a nested worktree Project");
     let nested_id = nested["id"].as_str().unwrap().to_owned();
     assert_eq!(nested["worktree"], json!({ "parent": main, "epic": "work", "role": { "reviewer": 1 } }));
-    assert_eq!(lp.chat(&first[0]["chat"])["projectId"], json!(nested_id), "Reviewer 1's Chat lives in its worktree Project");
+    assert_eq!(lp.chat(&first[0]["chat"])["owner"]["project"], json!(nested_id), "Reviewer 1's Chat lives in its worktree Project");
     assert_eq!(lp.delete_worktree(&nested_id).await, (400, "work's Reviewer 1 is reviewing in it.".to_owned()));
     let finding = &lp.entries("finding.added")[0];
     assert_eq!((&finding["finding"], &finding["rig"], &finding["body"]), (&json!(1), &json!("Reviewer A"), &json!("work.txt is all capitals.\n")));

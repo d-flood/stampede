@@ -5,6 +5,8 @@ import type { Page, WebSocketRoute } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { expectSelected, newTab, openProject, pinned, showProjects, showSidebar } from './shell.ts';
 
+const projectOf = (chat: Chat) => (chat.owner as { project: string }).project;
+
 const alpha = () => join(process.env.STAMPEDE_E2E_ROOT!, 'projects', 'alpha');
 const git = (...args: string[]) => execFileSync('git', ['-C', alpha(), ...args], { encoding: 'utf8' }).trim();
 
@@ -180,14 +182,14 @@ test('a worktree tile carries the shell and attention marks of its Chats, and it
 	route!.send(JSON.stringify({ type: 'chat.background', chatId: chat!.id, background: false }));
 	await expect(tile.getByTitle('background')).toHaveCount(0);
 
-	route!.send(JSON.stringify({ type: 'attention.changed', items: [{ projectId: chat!.projectId, chatId: chat!.id, label: 'Fake Claude', status: 'waiting' }] }));
+	route!.send(JSON.stringify({ type: 'attention.changed', items: [{ projectId: projectOf(chat!), chatId: chat!.id, label: 'Fake Claude', status: 'waiting' }] }));
 	await expect(tile.locator('.attention')).toHaveText('1');
 
-	const { parent } = projects!.find(({ id }) => id === chat!.projectId)!.worktree!;
-	route!.send(JSON.stringify({ type: 'projects.changed', projects: projects!.filter(({ id }) => id !== chat!.projectId) }));
+	const { parent } = projects!.find(({ id }) => id === projectOf(chat!))!.worktree!;
+	route!.send(JSON.stringify({ type: 'projects.changed', projects: projects!.filter(({ id }) => id !== projectOf(chat!)) }));
 	await expect(tile).toHaveCount(0);
 	await expectSelected(terminal);
-	route!.send(JSON.stringify({ type: 'chats.changed', projectId: parent, chats: [{ ...chat!, projectId: parent }] }));
+	route!.send(JSON.stringify({ type: 'chats.changed', projectId: parent, chats: [{ ...chat!, owner: { project: parent } }] }));
 	await expectSelected(tab);
 });
 
@@ -214,7 +216,7 @@ test('a Launchpad lists Chats waiting in its worktrees and opens the chosen one'
 	await rail.getByRole('button', { name: 'alpha', exact: true }).click();
 	const waiting = page.getByRole('region', { name: 'alpha', exact: true }).getByRole('region', { name: 'Waiting' });
 	await expect(waiting).toHaveCount(0);
-	route!.send(JSON.stringify({ type: 'attention.changed', items: [{ projectId: chat!.projectId, chatId: chat!.id, label: 'Fake Claude', status: 'done' }] }));
+	route!.send(JSON.stringify({ type: 'attention.changed', items: [{ projectId: projectOf(chat!), chatId: chat!.id, label: 'Fake Claude', status: 'done' }] }));
 	await waiting.getByRole('button', { name: /waits/ }).click();
 	await expectSelected(tab);
 	await expect(rail.getByRole('group', { name: 'Worktrees of alpha' }).getByRole('button', { name: /^waits/ })).toHaveAttribute('aria-current', 'true');

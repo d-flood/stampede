@@ -1,5 +1,6 @@
 import { hostOf, projectId as hostedId, projectUrl } from '#lib/host.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
+import type { Owner } from '#lib/owner.ts';
 
 export type Kind = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
 
@@ -41,7 +42,7 @@ export type Update =
 			endsTerminals: boolean;
 			state: ReleaseState;
 			failure?: string;
-			interrupts: { chatId: string; projectId: string; title: string }[];
+			interrupts: { chatId: string; owner: Owner; title: string }[];
 	  };
 
 export type Stash = { message: string; date: string };

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{AppState, chats::{Chats, Lifecycle, Status}, files::{self, Failure}, paths, projects::Projects};
+use crate::{AppState, chats::{Chats, Lifecycle, Status}, files::{self, Failure}, holder::Owner, paths, projects::Projects};
 
 const LIMIT: u64 = 50 * 1024 * 1024;
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -173,12 +173,13 @@ impl Snapshots {
                     Err(RecvError::Closed) => break,
                 };
                 let Some(chat) = chat else { continue };
+                let Owner::Project(project) = chat.owner.clone() else { continue };
                 let Some(pending) = snapshots.pending.lock().unwrap().remove(&chat.id) else { continue };
                 let (snapshots, chats) = (Arc::clone(&snapshots), Arc::clone(&chats));
                 tokio::task::spawn_blocking(move || {
                     let turn = Turn { title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
-                    let Some(Ok(skipped)) = snapshots.around(&chat.project_id, &chat.cwd, turn, Phase::After) else { return };
-                    let _ = snapshots.recorded.send(chat.project_id.clone());
+                    let Some(Ok(skipped)) = snapshots.around(&project, &chat.cwd, turn, Phase::After) else { return };
+                    let _ = snapshots.recorded.send(project);
                     if let Some(text) = pending.skipped.and_then(|before| unprotected(&before, skipped)) { chats.notice(&chat.id, text); }
                 });
             }

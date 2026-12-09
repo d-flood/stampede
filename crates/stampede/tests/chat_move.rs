@@ -47,7 +47,7 @@ async fn moves(agent: &str, fixture: &str) {
     let chat = moved(&mut socket, source_id, "feat/moved").await;
     let worktree = stampede::paths::canonicalize(server.root.path()).unwrap().join("data").join("worktrees").join("_branches").join(&project).join("feat-moved");
     assert_ne!(chat["id"], source["id"]);
-    assert_ne!(chat["projectId"], project);
+    assert_ne!(chat["owner"]["project"], project);
     assert_eq!((&chat["cwd"], &chat["rig"], &chat["agent"]), (&json!(worktree), &source["rig"], &source["agent"]));
     assert_eq!(chat["agentSession"], session);
     let draft = chat["draft"].as_str().unwrap();
@@ -56,7 +56,7 @@ async fn moves(agent: &str, fixture: &str) {
     assert!(draft.contains(&format!("under `{}` are now under `{}`", repo.display(), worktree.display())), "{draft}");
     assert_eq!(record(&server, chat["id"].as_str().unwrap())["draft"], draft);
     assert!(!server.root.path().join(format!("data/chats/{source_id}.json")).exists());
-    let git_status = reqwest::get(format!("http://127.0.0.1:{}/api/projects/{}/git", server.port, chat["projectId"].as_str().unwrap())).await.unwrap();
+    let git_status = reqwest::get(format!("http://127.0.0.1:{}/api/projects/{}/git", server.port, chat["owner"]["project"].as_str().unwrap())).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&git_status.text().await.unwrap()).unwrap()["branch"], "feat/moved");
 
     assert_eq!(output(&repo, &["status", "--porcelain"]), "");

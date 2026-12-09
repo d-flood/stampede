@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { agentNames, rigs, runsOn } from '#lib/config.svelte.ts';
-	import type { Capabilities, Chat, Device } from '#lib/device.svelte.ts';
+	import { ownerKey, type Capabilities, type Chat, type Device } from '#lib/device.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -22,7 +22,7 @@
 	let forking = $state(false);
 	let error = $state('');
 	const live = $derived(device.connection === 'connected');
-	const configured = $derived(rigs().filter((rig) => runsOn(hostOf(chat.projectId), rig.agent)));
+	const configured = $derived(rigs().filter((rig) => runsOn(hostOf(ownerKey(chat)), rig.agent)));
 	const siblings = $derived([...new Set([chat.rig, ...configured.filter(({ agent }) => agent === chat.agent).map(({ name }) => name)])]);
 	const working = $derived(chat.status !== 'done');
 	const unforkable = $derived(chat.agent === 'antigravity' ? 'Google Antigravity can’t fork Chats.' : capabilities.forks ? '' : 'This Chat can’t be forked.');

@@ -1,25 +1,37 @@
 <script lang="ts">
-	import type { Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
+	import { rigs, type Rig } from '#lib/config.svelte.ts';
+	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { warm } from '#lib/paint.svelte.ts';
 	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
+	import { drawerItems } from '#lib/shell/new-tab.ts';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
-	import { onMount, tick } from 'svelte';
+	import type { Status } from '#lib/ui/TabMarks.svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
-	import TerminalWindow from '~icons/ph/terminal-window';
 	import X from '~icons/ph/x';
 
-	let { device, open = $bindable(false) }: { device: Device; open?: boolean } = $props();
+	type Props = {
+		device: Device;
+		open?: boolean;
+		chats: Chat[];
+		status(chat: Chat): Status;
+		/** Renders a Chat's view: `active` while it's the current Tab, `focused` while that Tab is open. */
+		chatView: Snippet<[chat: Chat, active: boolean, focused: boolean]>;
+		onclosechat(chat: Chat): void;
+	};
+
+	let { device, open = $bindable(false), chats, status, chatView, onclosechat }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
@@ -42,9 +54,11 @@
 		event.preventDefault();
 	}
 
-	const selectable = (terminal: Terminal) => terminal.state !== 'closing';
-	const active = $derived(terminals.find((terminal) => terminal.id === chosen && selectable(terminal)) ?? terminals.findLast(selectable));
+	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...terminals.map((terminal) => ({ id: terminal.id, terminal }))]);
+	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
+	const active = $derived(tabs.find((tab) => tab.id === chosen && selectable(tab)) ?? tabs.findLast(selectable));
 	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
+	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
 
 	onMount(() => device.listen({ message }));
 
@@ -79,17 +93,36 @@
 		returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
 		open = true;
 		await tick();
-		if (active) views[active.id]?.focus();
-		else panel.focus();
+		if (active && 'terminal' in active) views[active.id]?.focus();
+		else if (!active || form() === 'phone') panel.focus();
+	}
+
+	/** Opens the Drawer on one of its Tabs. */
+	export async function show(id: string) {
+		chosen = id;
+		if (!open) await toggle();
+	}
+
+	/** The Chat the Drawer shows, while it's open. */
+	export function shownChat() {
+		return open && active && 'chat' in active ? active.id : undefined;
 	}
 
 	export function ownsFocus() {
 		return open && panel.contains(document.activeElement);
 	}
 
-	export function newTab() {
+	export function menu() {
+		return items;
+	}
+
+	export function newTerminal() {
 		if (!canTerminal) return;
 		device.send({ type: 'terminal.create', owner: 'drawer' });
+	}
+
+	function launch(rig: Rig) {
+		device.send({ type: 'chat.create', owner: 'drawer', rig: rig.name });
 	}
 
 	export function closeActiveTab() {
@@ -97,14 +130,16 @@
 	}
 
 	function keydown(event: KeyboardEvent) {
-		if (!canTerminal) return;
 		if (event.code !== 'Backquote' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
 		event.preventDefault();
 		event.stopPropagation();
 		toggle();
 	}
 
-	function closeTab(terminalId: string, confirmed = false) {
+	function closeTab(id: string, confirmed = false) {
+		const chat = chats.find((chat) => chat.id === id);
+		if (chat) return onclosechat(chat);
+		const terminalId = id;
 		const terminal = terminals.find((terminal) => terminal.id === terminalId);
 		if (!confirmed && terminal && running(terminal)) {
 			closing = terminal;
@@ -112,8 +147,8 @@
 		}
 		closing = undefined;
 		if (terminalId === active?.id) {
-			const index = terminals.findIndex((terminal) => terminal.id === terminalId);
-			const neighbor = terminals.slice(index + 1).find(selectable) ?? terminals.slice(0, index).findLast(selectable);
+			const index = tabs.findIndex((tab) => tab.id === terminalId);
+			const neighbor = tabs.slice(index + 1).find(selectable) ?? tabs.slice(0, index).findLast(selectable);
 			if (neighbor) chosen = neighbor.id;
 			else panel.focus();
 		}
@@ -126,15 +161,38 @@
 <section aria-label="Drawer" tabindex="-1" class:open class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined}>
 	<div class="strip">
 		<div role="tablist" aria-label="Drawer Tabs">
-			{#each terminals as tab (tab.id)}
-				{#if selectable(tab)}
+			{#each tabs as tab (tab.id)}
+				{#if 'chat' in tab}
+					{@const chat = tab.chat}
+					{#if selectable(tab)}
+						<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
+							{#snippet trigger(props)}
+								<Tab
+									{...props}
+									variant="agent"
+									agent={chat.agent}
+									dormant={chat.dormant}
+									status={chat.dormant ? undefined : status(chat)}
+									fresh={!chat.title}
+									label={chat.title ?? chat.rig}
+									tooltip={chat.title && `${chat.title}\n${chat.rig}`}
+									active={tab.id === active?.id}
+									onclose={() => closeTab(tab.id)}
+									onclick={() => (chosen = tab.id)}
+								/>
+							{/snippet}
+						</Menu>
+					{:else}
+						<Tab variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} closing />
+					{/if}
+				{:else if selectable(tab)}
 					<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
 						{#snippet trigger(props)}
 							<Tab
 								{...props}
 								variant="terminal"
-								label={tab.label}
-								ended={tab.state === 'ended'}
+								label={tab.terminal.label}
+								ended={tab.terminal.state === 'ended'}
 								active={tab.id === active?.id}
 								onclose={() => closeTab(tab.id)}
 								onclick={() => (chosen = tab.id)}
@@ -142,19 +200,19 @@
 						{/snippet}
 					</Menu>
 				{:else}
-					<Tab variant="terminal" label={tab.label} closing />
+					<Tab variant="terminal" label={tab.terminal.label} closing />
 				{/if}
 			{/each}
 		</div>
-		{#if canTerminal}
-			<Menu items={[{ label: 'Terminal', icon: TerminalWindow, onselect: newTab }]}>
+		{#if items.length}
+			<Menu {items}>
 				{#snippet trigger(props)}
 					<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
 				{/snippet}
 			</Menu>
 		{/if}
 		<span class="fill"></span>
-		{#if form() === 'desktop' && active && views[active.id]}
+		{#if form() === 'desktop' && active && 'terminal' in active && views[active.id]}
 			{@const controls = views[active.id].controls()}
 			{#if controls.ended}
 				<IconButton label="Copy mode" onclick={controls.copy}><Copy /></IconButton>
@@ -170,6 +228,9 @@
 	</div>
 	<div class="tabs">
 		{#if open || warm()}
+			{#each chats as chat (chat.id)}
+				{@render chatView(chat, chat.id === active?.id, open && chat.id === active?.id)}
+			{/each}
 			{#each terminals as terminal (terminal.id)}
 				<TerminalView
 					bind:this={views[terminal.id]}

@@ -7,14 +7,14 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 		return host ? undefined : { ...message, projects: message.projects.map((project) => ({ ...project, id: projectId(project.id, project.host) })) };
 	}
 	if (message.type === 'attention.changed' && !host) {
-		return { ...message, items: message.items.map((item) => ({ ...item, projectId: projectId(item.projectId, item.host) })) };
+		return { ...message, items: message.items.map((item) => (item.projectId ? { ...item, projectId: projectId(item.projectId, item.host) } : item)) };
 	}
 	if (message.type === 'cloud.chats') {
-		return host ? undefined : { ...message, hosts: Object.fromEntries(Object.entries(message.hosts).map(([id, chats]) => [id, chats.map((chat) => ({ ...chat, projectId: projectId(chat.projectId, id) }))])) };
+		return host ? undefined : { ...message, hosts: Object.fromEntries(Object.entries(message.hosts).map(([id, chats]) => [id, chats.map((chat) => (chat.owner === 'drawer' ? chat : { ...chat, owner: { project: projectId(chat.owner.project, id) } }))])) };
 	}
 	if (!host) return message;
 	const named = (id: string) => projectId(id, host);
-	const chat = (chat: Chat) => ({ ...chat, projectId: named(chat.projectId) });
+	const chat = (chat: Chat) => (chat.owner === 'drawer' ? chat : { ...chat, owner: { project: named(chat.owner.project) } });
 	const terminal = (terminal: Terminal) => (terminal.owner === 'drawer' ? terminal : { ...terminal, owner: { project: named(terminal.owner.project) } });
 	switch (message.type) {
 		case 'config.changed':
@@ -34,11 +34,11 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 		case 'chat.moved':
 			return { ...message, chat: chat(message.chat) };
 		case 'sessions.listed':
-			return { ...message, projectId: named(message.projectId), sessions: message.sessions.map(session => ({ ...session, project: { ...session.project, id: named(session.project.id) } })) };
+			return { ...message, projectId: named(message.projectId), sessions: message.sessions.map(session => (session.project ? { ...session, project: { ...session.project, id: named(session.project.id) } } : session)) };
 		case 'sessions.found':
-			return { ...message, results: message.results.map((found) => ({ ...found, project: { ...found.project, id: named(found.project.id) } })) };
+			return { ...message, results: message.results.map((found) => (found.project ? { ...found, project: { ...found.project, id: named(found.project.id) } } : found)) };
 		case 'chats.changed':
-			return { ...message, projectId: named(message.projectId), chats: message.chats.map(chat) };
+			return message.projectId ? { ...message, projectId: named(message.projectId), chats: message.chats.map(chat) } : undefined;
 		case 'origin.changed':
 			return { ...message, trunks: Object.fromEntries(Object.entries(message.trunks).map(([id, trunk]) => [named(id), trunk])) };
 		case 'lsp':

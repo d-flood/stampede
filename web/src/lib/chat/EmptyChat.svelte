@@ -4,14 +4,14 @@
 	import Kbd from '#lib/ui/Kbd.svelte';
 	import GitBranch from '~icons/ph/git-branch';
 
-	let { rig, agent, project, branch }: { rig: string; agent: Agent; project?: string; branch?: string } = $props();
+	let { rig, agent, project, branch, files = true }: { rig: string; agent: Agent; project?: string; branch?: string; files?: boolean } = $props();
 	const Logo = $derived(logos[agent]);
-	const hints = [
+	const hints = $derived([
 		['/', 'Commands'],
-		['@', 'Files'],
+		...(files ? [['@', 'Files']] : []),
 		['!', 'Shell'],
 		[';', 'Clips']
-	];
+	]);
 </script>
 
 <section class="empty" aria-label="New Chat">

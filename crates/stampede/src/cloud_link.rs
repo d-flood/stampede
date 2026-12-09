@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::TcpStream, sync::{Mutex, broadcast::{Receiver, error::RecvError}, watch}, time::{Instant, interval, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::{Bytes, Message}};
 
-use crate::{AppState, attention::{Attention, Feed, Source}, cloud_hosts::{Reach, Setup}, cloud_logins::Logins, cloud_setup::Run, chats::{self, Chat}, config, device::{PING_EVERY, SILENT_FOR}, git};
+use crate::{AppState, attention::{Attention, Feed, Source}, cloud_hosts::{Reach, Setup}, cloud_logins::Logins, cloud_setup::Run, chats::{self, Chat}, config, holder::Owner, device::{PING_EVERY, SILENT_FOR}, git};
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(60);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -39,7 +39,8 @@ enum CloudLink {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatSummary {
     id: String,
-    project_id: String,
+    #[serde(alias = "projectId", deserialize_with = "crate::chats::stored_owner")]
+    owner: Owner,
     rig: String,
     agent: config::Agent,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,7 +59,7 @@ pub(crate) struct ChatSummary {
 impl From<&Chat> for ChatSummary {
     fn from(chat: &Chat) -> Self {
         Self {
-            id: chat.id.clone(), project_id: chat.project_id.clone(), rig: chat.rig.clone(),
+            id: chat.id.clone(), owner: chat.owner.clone(), rig: chat.rig.clone(),
             agent: chat.agent, title: chat.title.clone(), status: chat.status,
             status_since: chat.status_since, activity: chat.activity.clone(), background: chat.background,
             dormant: chat.dormant, closing: chat.closing,

@@ -89,7 +89,7 @@ pub struct Available {
 #[serde(rename_all = "camelCase")]
 pub struct Interrupt {
     pub chat_id: String,
-    pub project_id: String,
+    pub owner: crate::holder::Owner,
     pub title: String,
 }
 

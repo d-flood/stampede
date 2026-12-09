@@ -10,7 +10,9 @@ use crate::chats::Status;
 pub struct Attention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    pub project_id: String,
+    /// None for a Chat in the Drawer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     #[serde(flatten)]
     pub tab: Tab,
     pub label: String,

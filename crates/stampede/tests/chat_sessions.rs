@@ -160,7 +160,7 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     assert_eq!(rows[0]["project"]["id"], worktree_id);
     control(&mut socket, json!({ "type": "chat.open", "projectId": worktree_id, "key": rows[0]["key"] })).await;
     let chat = opened(&mut socket).await;
-    assert_eq!((&chat["projectId"], &chat["cwd"], &chat["dormant"]), (&worktree_id, &json!(worktree), &json!(true)));
+    assert_eq!((&chat["owner"]["project"], &chat["cwd"], &chat["dormant"]), (&worktree_id, &json!(worktree), &json!(true)));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
 
@@ -589,7 +589,7 @@ async fn an_ended_session_continues_in_a_new_chat_with_its_messages_as_context()
 
     control(&mut socket, json!({ "type": "chat.continue", "chatId": source_id, "rig": "fresh codex", "text": "Carry on" })).await;
     let continued = next_control(&mut socket, "chat.created").await["chat"].clone();
-    assert_eq!((&continued["rig"], &continued["forkedFrom"], &continued["projectId"]), (&json!("fresh codex"), &source["id"], &project_id));
+    assert_eq!((&continued["rig"], &continued["forkedFrom"], &continued["owner"]["project"]), (&json!("fresh codex"), &source["id"], &project_id));
     assert_eq!(Path::new(continued["continuation"].as_str().unwrap()).file_name().unwrap(), "continued.md");
     let written = context(&continued);
     for said in ["First prompt", "firstreply", "Second prompt", "secondreply"] { assert!(written.contains(said), "{said} missing from {written}"); }

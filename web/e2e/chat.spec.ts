@@ -49,6 +49,30 @@ test('a Claude Code Chat streams its reply, shows done, and asks before closing 
 	await expect(square.getByTitle('working')).toHaveCount(0);
 });
 
+test('a Drawer Chat answers without changing the Focused Project or its Tabs', { tag: '@desktop' }, async ({ page }) => {
+	const name = 'drawer-chat';
+	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
+	await openProject(page, name);
+	await newTab(page, 'Terminal');
+	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
+	await expect(tabs).toHaveCount(1);
+	const before = await tabs.evaluateAll((found) => found.map((tab) => [tab.dataset.tab, tab.getAttribute('aria-selected')]));
+
+	await page.keyboard.press('Control+Backquote');
+	const drawer = page.getByRole('region', { name: 'Drawer' });
+	await drawer.getByRole('button', { name: 'New Drawer Tab' }).click();
+	await page.getByRole('menuitem', { name: 'Fake Claude', exact: true }).click();
+	await expectSelected(drawer.getByRole('tab', { name: /^Fake Claude/ }));
+	await drawer.getByRole('textbox', { name: 'Composer' }).fill('Greet the reader');
+	await drawer.getByRole('button', { name: 'Send' }).click();
+	await expect(drawer.getByText(/^Hello and welcome!/)).toBeVisible();
+
+	await page.keyboard.press('Control+Backquote');
+	await expect(drawer).toHaveAttribute('inert', '');
+	await expect(page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'true');
+	expect(await tabs.evaluateAll((found) => found.map((tab) => [tab.dataset.tab, tab.getAttribute('aria-selected')]))).toEqual(before);
+});
+
 test('a closed Chat stays disabled until its Agent exits', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `chat-closing-${project.name}`;
 	const directory = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
