@@ -3344,6 +3344,7 @@ dependencies = [
  "uuid",
  "web-push-native",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

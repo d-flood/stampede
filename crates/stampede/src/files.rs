@@ -714,7 +714,7 @@ pub(crate) async fn blocking(
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
-fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
+pub(crate) fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     let outside = || (StatusCode::FORBIDDEN, format!("{rel} is outside the Project"));
     let relative = |component| matches!(component, Component::Normal(_) | Component::CurDir);
     let rel_path = paths::from_wire(rel);

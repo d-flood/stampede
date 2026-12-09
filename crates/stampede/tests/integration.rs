@@ -33,6 +33,7 @@ mod chat_transcript;
 mod cloud;
 mod data_compatibility;
 mod edition;
+mod export;
 mod files;
 mod fonts;
 mod git;
