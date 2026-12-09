@@ -12,6 +12,8 @@
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
 		deviceId,
+		DRAWER,
+		ownerKey,
 		tabOf,
 		type Attention,
 		type Chat,
@@ -37,7 +39,7 @@
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { supports } from '#lib/host-features.ts';
-	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
@@ -86,7 +88,7 @@
 	import SidebarSimple from '~icons/ph/sidebar-simple';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import Swatches from '~icons/ph/swatches';
-	import TerminalWindow from '~icons/ph/terminal-window';
+	import Tray from '~icons/ph/tray';
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
 
@@ -166,7 +168,7 @@
 	let closingTerminal = $state<Terminal>();
 	let deletion = $state<{ projectId: string; unmerged?: string; error?: string }>();
 	let deleting = $state(false);
-	const closingTicket = $derived(closingChat && heldBy(epics[closingChat.projectId] ?? [], closingChat.id));
+	const closingTicket = $derived(closingChat && heldBy(epics[ownerKey(closingChat)] ?? [], closingChat.id));
 	const closingWork = $derived(closingChat && { working: 'Its Agent is working. ', waiting: 'Its Agent is waiting on you. ', background: '', done: '' }[chatStatus(closingChat)]);
 	let picking = $state(false);
 	let iconProject = $state<Project>();
@@ -186,10 +188,6 @@
 	let drawer = $state<Drawer>();
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
-	const hasDrawer = $derived(supports(hostInfo(), 'terminals'));
-	$effect(() => {
-		if (!hasDrawer) drawerOpen = false;
-	});
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
 	let runningVersion = $state<{ version: string; released: boolean }>();
@@ -204,19 +202,23 @@
 	const ownProjects = $derived(projects.filter((project) => !project.worktree));
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
-	const attentionChats = $derived(projects.flatMap(({ id, host }) => {
-		if (host && devices.at(host)?.connection !== 'connected' && cloudChats[host]) {
-			return cloudChats[host].filter((chat) => chat.projectId === id);
-		}
-		return chats[id] ?? [];
-	}));
+	const drawerChats = $derived(chats[DRAWER] ?? []);
+	const attentionChats = $derived([
+		...projects.flatMap(({ id, host }) => {
+			if (host && devices.at(host)?.connection !== 'connected' && cloudChats[host]) {
+				return cloudChats[host].filter((chat) => ownerKey(chat) === id);
+			}
+			return chats[id] ?? [];
+		}),
+		...drawerChats
+	]);
 	const working = $derived(
 		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'working')).map((project) => project.worktree?.parent ?? project.id))
 	);
 	const background = $derived(
 		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'background')).map((project) => project.worktree?.parent ?? project.id))
 	);
-	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId, (map.get(item.projectId) ?? 0) + 1), new Map<string, number>()));
+	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId ?? DRAWER, (map.get(item.projectId ?? DRAWER) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
@@ -270,14 +272,13 @@
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
 	const phone = $derived(form() === 'phone');
 	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
-	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
+	const drawerShown = $derived(visible ? drawer?.shownChat() : undefined);
+	const shownChats = $derived([...(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []), ...(drawerShown ? [drawerShown] : [])]);
 	const shownEpics = $derived(foreground ? openEpics.filter((epic) => showing(epic.id)).map((epic) => epic.slug) : []);
 	const label = $derived(focused && projectLabels.get(focused.id));
 	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length && known(projectId))]);
 	const tabActions: Action[] = $derived.by(() => {
-		const items = tabTarget === 'drawer'
-			? (hasDrawer ? [{ label: 'Terminal', icon: TerminalWindow, onselect: () => drawer?.newTab() }] : [])
-			: tabTarget ? menuItems(newTab(tabTarget)) : [];
+		const items = tabTarget === DRAWER ? (drawer?.menu() ?? []) : tabTarget ? menuItems(newTab(tabTarget)) : [];
 		return items.flatMap((entry) => {
 			const group = 'heading' in entry ? entry.heading : 'Tabs';
 			const items = 'items' in entry ? entry.items : [entry];
@@ -314,7 +315,7 @@
 	$effect(() => {
 		if (connectableHost && visible) return devices.show(connectableHost);
 	});
-	const peekHost = $derived(peeked && hostOf(peeked.projectId));
+	const peekHost = $derived(peeked && hostOf(ownerKey(peeked)));
 	$effect(() => {
 		if (peekHost && visible && projects.some((project) => project.host === peekHost && project.cloud?.state !== 'gone')) return devices.show(peekHost);
 	});
@@ -335,8 +336,9 @@
 	if (queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
+		if (!queryProject && queryTab) attend(DRAWER, queryTab);
 		const unlisten = home.listen({ message: (heard) => message(heard) });
-		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId, tabOf(data));
+		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));
 		navigator.serviceWorker?.addEventListener('message', notified);
 		return () => {
 			unlisten();
@@ -357,7 +359,7 @@
 				}
 				terminals = { ...elsewhere(terminals, host), ...owned };
 				const chatsOwned: Record<string, Chat[]> = {};
-				for (const chat of message.chats) (chatsOwned[chat.projectId] ??= []).push(chat);
+				for (const chat of message.chats) (chatsOwned[ownerKey(chat)] ??= []).push(chat);
 				chats = { ...elsewhere(chats, host), ...chatsOwned };
 				const others = Object.values(elsewhere(chats, host)).flat();
 				for (const canvas of saved) if (!others.some(({ id }) => canvas.startsWith(`${id}/`))) saved.delete(canvas);
@@ -427,21 +429,22 @@
 				terminalError = message.error;
 				break;
 			case 'chats.changed': {
+				const owner = message.projectId ?? DRAWER;
 				const selected = activeTab;
-				if (selected && focused?.worktree?.parent === message.projectId && message.chats.some(({ id }) => id === selected)) {
-					chosenTabs[message.projectId] = selected;
+				if (selected && focused?.worktree?.parent === owner && message.chats.some(({ id }) => id === selected)) {
+					chosenTabs[owner] = selected;
 				}
-				if (adopting?.projectId === message.projectId) {
+				if (adopting?.projectId === owner) {
 					const { tabId } = adopting;
-					if (message.chats.some(({ id }) => id === tabId)) chosenTabs[message.projectId] = tabId;
+					if (message.chats.some(({ id }) => id === tabId)) chosenTabs[owner] = tabId;
 					adopting = undefined;
 				}
 				const listed = (chat: Chat) => message.chats.some(({ id }) => id === chat.id);
-				const gone = (chats[message.projectId] ?? []).filter((chat) => !listed(chat));
+				const gone = (chats[owner] ?? []).filter((chat) => !listed(chat));
 				for (const projectId in chats) {
-					if (projectId !== message.projectId && chats[projectId].some(listed)) chats[projectId] = chats[projectId].filter((chat) => !listed(chat));
+					if (projectId !== owner && chats[projectId].some(listed)) chats[projectId] = chats[projectId].filter((chat) => !listed(chat));
 				}
-				chats[message.projectId] = message.chats;
+				chats[owner] = message.chats;
 				for (const chat of gone) {
 					if (Object.values(chats).flat().some(({ id }) => id === chat.id)) continue;
 					delete chatItems[chat.id];
@@ -511,24 +514,28 @@
 				}
 				break;
 			case 'chat.created': {
-				if (message.opened) {
-					landings.add(message.chat.id);
-					focus(message.chat.projectId);
-				}
-				chats[message.chat.projectId] ??= [];
-				const owned = chats[message.chat.projectId];
+				const owner = ownerKey(message.chat);
+				if (message.opened) landings.add(message.chat.id);
+				chats[owner] ??= [];
+				const owned = chats[owner];
 				if (!owned.some((chat) => chat.id === message.chat.id)) owned.push(message.chat);
-				place(message.chat.projectId, message.chat.id);
-				choose(message.chat.projectId, message.chat.id);
-				if (message.chat.projectId === focused?.id) closePanel();
+				if (owner === DRAWER) {
+					void drawer?.show(message.chat.id);
+					break;
+				}
+				if (message.opened) focus(owner);
+				place(owner, message.chat.id);
+				choose(owner, message.chat.id);
+				if (owner === focused?.id) closePanel();
 				break;
 			}
 			case 'chat.moved': {
-				chats[message.chat.projectId] ??= [];
-				const owned = chats[message.chat.projectId];
+				const owner = ownerKey(message.chat);
+				chats[owner] ??= [];
+				const owned = chats[owner];
 				if (!owned.some((chat) => chat.id === message.chat.id)) owned.push(message.chat);
-				chosen = message.chat.projectId;
-				choose(message.chat.projectId, message.chat.id);
+				chosen = owner;
+				choose(owner, message.chat.id);
 				closePanel();
 				break;
 			}
@@ -655,7 +662,7 @@
 					if (canvas.canvas === message.canvas) canvas.changed(message.versions);
 				}
 				const chat = allChats.find((chat) => message.canvas.startsWith(`${chat.id}/`));
-				if (message.versions === 1 && chat && showing(chat.id) && !offered.has(message.canvas)) openCanvas(chat.projectId, message.canvas, chat.id, true);
+				if (message.versions === 1 && chat && showing(chat.id) && !offered.has(message.canvas)) openCanvas(ownerKey(chat), message.canvas, chat.id, true);
 				break;
 			}
 			case 'picker.listed':
@@ -691,7 +698,7 @@
 
 	function view(on?: string) {
 		const here = on === host;
-		const peek = peeked && visible && hostOf(peeked.projectId) === on ? [peeked.id] : [];
+		const peek = peeked && visible && hostOf(ownerKey(peeked)) === on ? [peeked.id] : [];
 		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...peek])], epics: here ? shownEpics : [] });
 	}
 
@@ -707,6 +714,11 @@
 	}
 
 	function attend(projectId: string, tabId: string) {
+		if (projectId === DRAWER) {
+			closePanel();
+			void drawer?.show(tabId);
+			return;
+		}
 		if (drawerOpen) drawer?.toggle();
 		chosen = projectId;
 		const [kind, , slug] = tabId.split(':');
@@ -789,7 +801,7 @@
 
 	function stopping(projectId: string) {
 		const owned = (id: string) => id === projectId || projects.some((project) => project.id === id && !project.host && project.worktree?.parent === projectId);
-		return stoppedBy(allChats.filter((chat) => owned(chat.projectId)), Object.entries(terminals).flatMap(([id, open]) => (owned(id) ? open : [])));
+		return stoppedBy(allChats.filter((chat) => owned(ownerKey(chat))), Object.entries(terminals).flatMap(([id, open]) => (owned(id) ? open : [])));
 	}
 
 	/** What closing these would stop: busy Chats, then commands still running in Terminals. */
@@ -840,7 +852,9 @@
 	}
 
 	function reopen(projectId: string, session: Session | FoundSession, query?: string) {
-		devices.of(projectId).send({ type: 'chat.open', projectId, key: session.key, item: query && 'item' in session ? session.item : undefined, query });
+		const item = query && 'item' in session ? session.item : undefined;
+		if (projectId === DRAWER) home.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
+		else devices.of(projectId).send({ type: 'chat.open', projectId, key: session.key, item, query });
 	}
 
 	function searching(projectId: string): Searching {
@@ -850,28 +864,31 @@
 
 	/** Whether a Session a finder found can be resumed: a Cloud Host can't reopen a closed Project from here. */
 	function selectable({ project, key }: Session) {
+		if (!project) return true;
 		return runsOn(hostOf(project.id), key.agent) && (!hostOf(project.id) || projects.some((open) => open.id === project.id));
 	}
 
 	/** Focuses the Chat driving a Session, or resumes it in its Project, opening that first if it's closed. */
 	function resume(session: Session | FoundSession, query?: string) {
 		const chat = session.chatId ? allChats.find((chat) => chat.id === session.chatId) : undefined;
-		if (chat) return attend(chat.projectId, chat.id);
+		if (chat) return attend(ownerKey(chat), chat.id);
+		if (!session.project) return reopen(DRAWER, session, query);
 		const projectId = session.project.id;
 		if (projects.some((project) => project.id === projectId)) {
 			chosen = projectId;
 			return reopen(projectId, session, query);
 		}
 		if (hostOf(projectId)) return;
-		open(session.project.path).then((opened) => {
+		const { path } = session.project;
+		open(path).then((opened) => {
 			if (opened.error) openError = opened.error;
 			else if (opened.projectId) reopen(opened.projectId, session, query);
 		});
 	}
 
-	function launch(rig: Rig, projectId = focused?.id) {
-		if (!projectId) return;
-		devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name });
+	function launch(rig: Rig, projectId = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		if (projectId === DRAWER) home.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
+		else if (projectId) devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name });
 	}
 
 	function jump(index: number) {
@@ -993,15 +1010,15 @@
 	}
 
 	function openTabPicker() {
-		tabTarget = drawer?.ownsFocus() ? 'drawer' : focused?.id;
+		tabTarget = drawer?.ownsFocus() ? DRAWER : focused?.id;
 		if (!tabTarget) return;
-		if (tabTarget !== 'drawer') readSessions(tabTarget);
+		if (tabTarget !== DRAWER) readSessions(tabTarget);
 		palette = 'tabs';
 	}
 
 	function openTerminal() {
 		if (drawer?.ownsFocus()) {
-			if (hasDrawer) drawer.newTab();
+			drawer.newTerminal();
 		} else if (focused && supports(projectHost(focused.id), 'terminals')) {
 			devices.of(focused.id).send({ type: 'terminal.create', projectId: focused.id });
 		}
@@ -1045,14 +1062,23 @@
 		return [close, { label: 'Rename', onselect: () => renamer?.start(file.path, false) }];
 	}
 
+	function openChat(chat: Chat) {
+		const owner = ownerKey(chat);
+		if (owner === DRAWER) return attend(DRAWER, chat.id);
+		chosen = owner;
+		choose(owner, chat.id);
+		closePanel();
+	}
+
 	function closeChat(chat: Chat, confirmed = false) {
-		if (!confirmed && (chatStatus(chat) !== 'done' || heldBy(epics[chat.projectId] ?? [], chat.id))) {
+		const owner = ownerKey(chat);
+		if (!confirmed && (chatStatus(chat) !== 'done' || heldBy(epics[owner] ?? [], chat.id))) {
 			closingChat = chat;
 			return;
 		}
 		closingChat = undefined;
-		leave(chat.projectId, chat.id);
-		devices.of(chat.projectId).send({ type: 'chat.close', chatId: chat.id });
+		if (owner !== DRAWER) leave(owner, chat.id);
+		devices.of(owner).send({ type: 'chat.close', chatId: chat.id });
 	}
 
 	function openTab<T extends OpenFile>(tab: T): T {
@@ -1262,12 +1288,12 @@
 			search={searching(project.id)}
 			searchable={!!searchable[project.host ?? '']}
 			{selectable}
-			waiting={allChats.filter((chat) => waitingChats.has(chat.id) && projects.find((other) => other.id === chat.projectId)?.worktree?.parent === project.id)}
+			waiting={allChats.filter((chat) => waitingChats.has(chat.id) && projects.find((other) => other.id === ownerKey(chat))?.worktree?.parent === project.id)}
 			labels={projectLabels}
 			onread={() => readSessions(project.id)}
 			onrigs={() => (phone ? (starting = true) : openTabPicker())}
 			onsession={resume}
-			onchat={(chat) => attend(chat.projectId, chat.id)}
+			onchat={(chat) => attend(ownerKey(chat), chat.id)}
 		/>
 	{/key}
 {/snippet}
@@ -1562,7 +1588,7 @@
 								oncompare={(selection) => showComparison(epic.projectId, selection)}
 								onchat={(chatId) => {
 									const chat = allChats.find(({ id }) => id === chatId);
-									if (chat) attend(chat.projectId, chatId);
+									if (chat) attend(ownerKey(chat), chatId);
 								}}
 							/>
 						{/await}
@@ -1617,42 +1643,44 @@
 					</div>
 				{/each}
 			{/each}
-			{#each Object.values(chats).flat() as chat (chat.id)}
-				<div
-					class="view"
-					hidden={!showing(chat.id)}
-					style:grid-column={column(chat.id)}
-					onfocusin={() => choose(chat.projectId, chat.id)}
-				>
-					{#if showing(chat.id) || warm()}
-						{#await loadChatView() then { default: ChatView }}
-							<ChatView
-								bind:this={chatViews[chat.id]}
-								device={devices.of(chat.projectId)}
-								{chat}
-								chats={allChats}
-								movable={!hostOf(chat.projectId) && !chat.dormant}
-								onchat={(target) => { chosen = target.projectId; choose(target.projectId, target.id); closePanel(); }}
-								items={chatItems[chat.id] ?? []}
-								saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
-								opened={openSubagents[chat.id] ?? []}
-								bind:scroller={transcripts[chat.id]}
-								onopen={(path) => (openSubagents[chat.id] = path)}
-								active={showing(chat.id)}
-								focused={chat.id === activeTab}
-								project={projectLabels.get(chat.projectId)}
-								root={projects.find(({ id }) => id === chat.projectId)?.path}
-								branch={git.get(chat.projectId)?.branch}
-								changes={git.get(chat.projectId)?.changes.length ?? 0}
-								onchanges={() => openTab(new OpenChanges(chat.projectId))}
-								{codexResets}
-								ondiff={(path) => openTab(new OpenDiff(chat.projectId, path, 'HEAD'))}
-								onfile={(path, cursor) => openFile(chat.projectId, path, cursor)}
-								oncanvas={(canvas) => openCanvas(chat.projectId, canvas, chat.id)}
-							/>
-						{/await}
-					{/if}
-				</div>
+			{#each Object.entries(chats) as [projectId, owned] (projectId)}
+				{#each projectId === DRAWER ? [] : owned as chat (chat.id)}
+					<div
+						class="view"
+						hidden={!showing(chat.id)}
+						style:grid-column={column(chat.id)}
+						onfocusin={() => choose(projectId, chat.id)}
+					>
+						{#if showing(chat.id) || warm()}
+							{#await loadChatView() then { default: ChatView }}
+								<ChatView
+									bind:this={chatViews[chat.id]}
+									device={devices.of(projectId)}
+									{chat}
+									chats={allChats}
+									movable={!hostOf(projectId) && !chat.dormant}
+									onchat={openChat}
+									items={chatItems[chat.id] ?? []}
+									saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
+									opened={openSubagents[chat.id] ?? []}
+									bind:scroller={transcripts[chat.id]}
+									onopen={(path) => (openSubagents[chat.id] = path)}
+									active={showing(chat.id)}
+									focused={chat.id === activeTab}
+									project={projectLabels.get(projectId)}
+									root={projects.find(({ id }) => id === projectId)?.path}
+									branch={git.get(projectId)?.branch}
+									changes={git.get(projectId)?.changes.length ?? 0}
+									onchanges={() => openTab(new OpenChanges(projectId))}
+									{codexResets}
+									ondiff={(path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
+									onfile={(path, cursor) => openFile(projectId, path, cursor)}
+									oncanvas={(canvas) => openCanvas(projectId, canvas, chat.id)}
+								/>
+							{/await}
+						{/if}
+					</div>
+				{/each}
 			{/each}
 			{#each Object.values(files) as open}
 				{#each open as file (file)}
@@ -1734,7 +1762,7 @@
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
 				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
-				{#if hasDrawer}<IconButton label="Drawer" onclick={() => drawer?.toggle()}><TerminalWindow /></IconButton>{/if}
+				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />
 			<Rail
@@ -1805,7 +1833,28 @@
 	{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
 {/if}
 
-{#if hasDrawer}<Drawer bind:this={drawer} bind:open={drawerOpen} device={home} />{/if}
+<Drawer bind:this={drawer} bind:open={drawerOpen} device={home} chats={drawerChats} status={chatStatus} onclosechat={closeChat}>
+	{#snippet chatView(chat, active, focused)}
+		{#await loadChatView() then { default: ChatView }}
+			<ChatView
+				bind:this={chatViews[chat.id]}
+				device={home}
+				{chat}
+				chats={allChats}
+				movable={false}
+				onchat={openChat}
+				items={chatItems[chat.id] ?? []}
+				saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
+				opened={openSubagents[chat.id] ?? []}
+				bind:scroller={transcripts[chat.id]}
+				onopen={(path) => (openSubagents[chat.id] = path)}
+				{active}
+				{focused}
+				{codexResets}
+			/>
+		{/await}
+	{/snippet}
+</Drawer>
 
 {#if phone && focused}
 	{@const projectId = focused.id}
@@ -1872,7 +1921,7 @@
 					onproject={(projectId) => ((chosen = projectId), (palette = undefined))}
 					onrig={(launcher) => (launch(launcher), (palette = undefined))}
 					onfile={(path) => focused && (openFile(focused.id, path), (palette = undefined))}
-					onchat={(chat) => ((afterPalette = () => attend(chat.projectId, chat.id)), (palette = undefined))}
+					onchat={(chat) => ((afterPalette = () => attend(ownerKey(chat), chat.id)), (palette = undefined))}
 					onsession={(session, query) => ((afterPalette = () => resume(session, query)), (palette = undefined))}
 					bind:wide={paletteWide}
 				/>

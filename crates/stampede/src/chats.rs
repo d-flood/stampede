@@ -35,6 +35,7 @@ use crate::{
     attention::{Attention, Feed, Source, Tab, Why},
     cloud::Service,
     config::{Agent, AgentSettings, Config, Rig},
+    holder::Owner,
     projects::Project,
     templates,
     usage::{Reading, Snapshot, Usage},
@@ -904,7 +905,8 @@ struct RenderError {
 #[serde(rename_all = "camelCase")]
 pub struct Chat {
     pub id: String,
-    pub project_id: String,
+    #[serde(alias = "projectId", deserialize_with = "stored_owner")]
+    pub owner: Owner,
     pub rig: String,
     pub agent: Agent,
     pub cwd: PathBuf,
@@ -1084,7 +1086,7 @@ pub enum Running {
 
 #[derive(Clone)]
 pub enum Change {
-    Chats(String),
+    Chats(Owner),
     Status(String, Status, u64),
     Background(String, Vec<Running>),
     Activity(String, Option<String>),
@@ -1389,7 +1391,7 @@ impl Chats {
             chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
-        chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, project_id: chat.project_id, title: chat.title.unwrap_or(chat.rig) }).collect()
+        chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, owner: chat.owner, title: chat.title.unwrap_or(chat.rig) }).collect()
     }
 
     pub fn rename_rig(&self, original: &str, name: &str) -> io::Result<()> {
@@ -1402,7 +1404,7 @@ impl Chats {
                 let _writing = entry.writing.lock().unwrap();
                 write_record(&self.data_dir, &renamed)?;
                 *chat = renamed;
-                let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
+                let _ = self.changed.send(Change::Chats(chat.owner.clone()));
             }
         }
         self.refresh();
@@ -1416,31 +1418,37 @@ impl Chats {
         }).collect()
     }
 
-    pub fn owned(&self, project_id: &str) -> Vec<Chat> {
-        self.list().into_iter().filter(|chat| chat.project_id == project_id).collect()
+    pub fn owned(&self, owner: &Owner) -> Vec<Chat> {
+        self.list().into_iter().filter(|chat| chat.owner == *owner).collect()
     }
 
     pub fn hand_over(&self, from: &str, to: &str) {
         let entries = self.chats.lock().unwrap().clone();
         for entry in entries {
             let mut chat = entry.chat.lock().unwrap();
-            if chat.project_id == from {
-                to.clone_into(&mut chat.project_id);
+            if chat.owner == Owner::Project(from.to_owned()) {
+                chat.owner = Owner::Project(to.to_owned());
                 self.save(&entry, chat);
             }
         }
-        let _ = self.changed.send(Change::Chats(to.to_owned()));
-        let _ = self.changed.send(Change::Chats(from.to_owned()));
+        let _ = self.changed.send(Change::Chats(Owner::Project(to.to_owned())));
+        let _ = self.changed.send(Change::Chats(Owner::Project(from.to_owned())));
         self.refresh();
     }
 
     /// Starts a Chat owned by `project` that runs in `cwd`: the Project's own directory, or a Ticket Worktree.
     pub async fn create(self: &Arc<Self>, project: &Project, cwd: &Path, rig: &Rig, session: Option<&str>, duty: Option<Duty>) -> io::Result<Chat> {
-        self.start(&project.id, cwd, rig, session, Seed::default(), None, duty).await
+        self.start(Owner::Project(project.id.clone()), Some(cwd), rig, session, Seed::default(), None, duty).await
     }
 
-    pub async fn create_handoff(self: &Arc<Self>, project: &Project, source: &Chat, rig: &Rig, text: String) -> io::Result<Chat> {
-        self.start(&project.id, &source.cwd, rig, None, Seed { handoff_from: Some(source.id.clone()), draft: Some(text), ..Seed::default() }, None, None).await
+    /// Starts a Chat owned by the Drawer in a scratch folder of its own.
+    pub async fn create_in_drawer(self: &Arc<Self>, rig: &Rig) -> io::Result<Chat> {
+        self.start(Owner::Drawer, None, rig, None, Seed::default(), None, None).await
+    }
+
+    /// Starts a Chat beside `source`, with its owner and working directory, from a brief of it.
+    pub async fn create_handoff(self: &Arc<Self>, source: &Chat, rig: &Rig, text: String) -> io::Result<Chat> {
+        self.start(source.owner.clone(), Some(&source.cwd), rig, None, Seed { handoff_from: Some(source.id.clone()), draft: Some(text), ..Seed::default() }, None, None).await
     }
 
     /// Starts a Chat on `rig` that receives an Ended or gone Session's messages as context: those before its user message at `index`,
@@ -1467,22 +1475,27 @@ impl Chats {
             None if Image::all_valid(images) && (!text.trim().is_empty() || !images.is_empty()) => (items.len(), None, Vec::new()),
             None => return Err(io::Error::other("Type a message to continue with.")),
         };
-        let project = projects.iter().find(|project| project.id == source.project_id).ok_or_else(|| io::Error::other("The Session's Project is no longer open."))?;
-        let (project, cwd) = if gone {
-            let parent = project.worktree.as_ref().and_then(|worktree| projects.iter().find(|other| other.id == worktree.parent)).unwrap_or(project);
-            (parent, PathBuf::from(&parent.path))
-        } else {
-            (project, source.cwd.clone())
+        let (owner, cwd) = match &source.owner {
+            Owner::Project(id) => {
+                let project = projects.iter().find(|project| project.id == *id).ok_or_else(|| io::Error::other("The Session's Project is no longer open."))?;
+                let project = if gone { project.worktree.as_ref().and_then(|worktree| projects.iter().find(|other| other.id == worktree.parent)).unwrap_or(project) } else { project };
+                (Owner::Project(project.id.clone()), if gone { PathBuf::from(&project.path) } else { source.cwd.clone() })
+            }
+            Owner::Drawer => {
+                fs::create_dir_all(&source.cwd)?;
+                (Owner::Drawer, source.cwd.clone())
+            }
         };
         let title = source.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "an earlier Session".to_owned());
         let context = context(&title, source.agent, &items[..cut], &self.data_dir);
         let seed = Seed { forked_from: Some(source.id.clone()), continued_from: Some(title), draft, draft_images, context: Some(context), ..Seed::default() };
-        let chat = self.start(&project.id, &cwd, rig, None, seed, None, None).await?;
+        let chat = self.start(owner, Some(&cwd), rig, None, seed, None, None).await?;
         if index.is_none() { self.send(&chat.id, text, false, images); }
         Ok(chat)
     }
 
-    async fn start(self: &Arc<Self>, project_id: &str, cwd: &Path, rig: &Rig, session: Option<&str>, seed: Seed, parent: Option<String>, duty: Option<Duty>) -> io::Result<Chat> {
+    /// Starts a Chat in `cwd`, or with none, in a scratch folder of its own under the Drawer's.
+    async fn start(self: &Arc<Self>, owner: Owner, cwd: Option<&Path>, rig: &Rig, session: Option<&str>, seed: Seed, parent: Option<String>, duty: Option<Duty>) -> io::Result<Chat> {
         if self.cloud.is_some() && !matches!(rig.agent, Agent::ClaudeCode | Agent::Codex) {
             return Err(io::Error::other("A Cloud Host runs only Claude Code and Codex."));
         }
@@ -1493,12 +1506,16 @@ impl Chats {
         }
         let mut chat = Chat {
             handoff_from: seed.handoff_from, forked_from: seed.forked_from, continued_from: seed.continued_from, draft: seed.draft, draft_images: seed.draft_images,
-            parent, duty, ..Chat::new(project_id, cwd, rig, session_store, session)?
+            parent, duty, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
         };
+        if cwd.is_none() {
+            chat.cwd = drawer_dir(&self.data_dir, &chat.id);
+            fs::create_dir_all(&chat.cwd)?;
+        }
         fs::create_dir_all(self.data_dir.join("chats"))?;
         let mut env = rig.env.clone();
         sessions::apply_store(rig.agent, &chat.session_store, &mut env);
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
         if let Some(context) = seed.context {
             let path = storage.scratch().join("continued.md");
             fs::write(&path, context)?;
@@ -1528,22 +1545,22 @@ impl Chats {
             let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
         })?;
         let _ = self.adopt(chat.clone(), driver, events, storage).await;
-        let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         Ok(chat)
     }
 
     /// Opens a Dormant Chat on a past Session, showing `items` without starting its Agent.
-    pub(crate) fn open_dormant(self: &Arc<Self>, project_id: &str, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
+    pub(crate) fn open_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
         if self.session_keys().contains(key) {
             return Err(io::Error::other("Another Chat is still running that conversation."));
         }
         let title = Some(snapshot.title).filter(|title| !title.trim().is_empty());
-        let chat = Chat { title, dormant: true, rigs, ended: snapshot.ended, gone, answered_questions: snapshot.answered, landing, ..Chat::new(project_id, cwd, rig, key.store.clone(), Some(&key.session_id))? };
+        let chat = Chat { title, dormant: true, rigs, ended: snapshot.ended, gone, answered_questions: snapshot.answered, landing, ..Chat::new(owner, cwd, rig, key.store.clone(), Some(&key.session_id))? };
         fs::create_dir_all(self.data_dir.join("chats"))?;
         write_record(&self.data_dir, &chat)?;
         let entry = self.adopt_dormant(chat.clone(), snapshot.items);
         if !snapshot.current { self.fill(entry, key.clone(), Arc::clone(sessions), true); }
-        let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         Ok(chat)
     }
 
@@ -1615,11 +1632,11 @@ impl Chats {
         chat.settings = Settings { chosen: rig.settings(), pending: Vec::new() };
         chat.rig = rig.name;
         chat.disabled_tools = rig.disabled_tools;
-        let (settings, project_id) = (chat.settings.clone(), chat.project_id.clone());
+        let (settings, owner) = (chat.settings.clone(), chat.owner.clone());
         self.save(&entry, chat);
         drop(transcript);
         let _ = self.changed.send(Change::Settings(id.to_owned(), settings));
-        let _ = self.changed.send(Change::Chats(project_id));
+        let _ = self.changed.send(Change::Chats(owner));
         Ok(())
     }
 
@@ -1692,10 +1709,10 @@ impl Chats {
             .inspect_err(|error| eprintln!("cannot cache a queued image: {error}")).ok()).collect();
         chat.draft_images.extend(images);
         if !waiting.is_empty() { chat.draft = Some(waiting.join("\n\n")); }
-        let (id, project_id, key) = (chat.id.clone(), chat.project_id.clone(), chat.session_key());
+        let (id, owner, key) = (chat.id.clone(), chat.owner.clone(), chat.session_key());
         self.queued(entry, chat);
         self.reoffer(entry, &entry.transcript.lock().unwrap());
-        let _ = self.changed.send(Change::Chats(project_id));
+        let _ = self.changed.send(Change::Chats(owner));
         if let (Unresumable::Missing, Some(key)) = (reason, key) {
             let _ = self.lifecycle.send(Lifecycle::Missing(id, key));
         }
@@ -1735,12 +1752,12 @@ impl Chats {
             (!chat.closing).then(|| {
                 chat.dormant = false;
                 chat.rigs.clear();
-                let project_id = chat.project_id.clone();
+                let owner = chat.owner.clone();
                 self.save(entry, chat);
-                project_id
+                owner
             })
         };
-        let Some(project_id) = committed else {
+        let Some(owner) = committed else {
             entry.driver().close();
             let entry = Arc::clone(entry);
             tokio::spawn(async move {
@@ -1760,7 +1777,7 @@ impl Chats {
         *entry.capabilities.lock().unwrap() = Capabilities::default();
         let _ = self.changed.send(Change::Capabilities(source.id.clone(), Capabilities::default()));
         let _ = self.changed.send(Change::Truncated(source.id.clone()));
-        let _ = self.changed.send(Change::Chats(project_id));
+        let _ = self.changed.send(Change::Chats(owner));
         let (caught_up, applied) = oneshot::channel();
         tokio::spawn(Arc::clone(self).follow(Arc::clone(entry), events, caught_up));
         let _ = applied.await;
@@ -1934,7 +1951,7 @@ impl Chats {
         let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         let chat = Chat {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
-            project_id: project_id.to_owned(),
+            owner: Owner::Project(project_id.to_owned()),
             cwd: cwd.to_owned(),
             created,
             status_since: (created / 1_000_000) as u64,
@@ -2082,7 +2099,7 @@ impl Chats {
             let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
         })?;
         let _ = self.adopt(chat.clone(), driver, events, storage).await;
-        let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         Ok(chat)
     }
 
@@ -2135,9 +2152,9 @@ impl Chats {
                 Event::QuestionsTruncated(after) => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.answered_questions.retain(|record| record.after <= after);
-                    let project_id = chat.project_id.clone();
+                    let owner = chat.owner.clone();
                     self.save(&entry, chat);
-                    let _ = self.changed.send(Change::Chats(project_id));
+                    let _ = self.changed.send(Change::Chats(owner));
                 }
                 Event::QuestionsRecovered(record) => {
                     let mut chat = entry.chat.lock().unwrap();
@@ -2151,9 +2168,9 @@ impl Chats {
                     } else {
                         chat.answered_questions.push(record);
                     }
-                    let project_id = chat.project_id.clone();
+                    let owner = chat.owner.clone();
                     self.save(&entry, chat);
-                    let _ = self.changed.send(Change::Chats(project_id));
+                    let _ = self.changed.send(Change::Chats(owner));
                 }
                 Event::ResumeAt(at) => {
                     let mut chat = entry.chat.lock().unwrap();
@@ -2171,9 +2188,9 @@ impl Chats {
                         if chat.agent_session.is_some() && !chat.forking { chat.answered_questions.clear(); }
                         chat.agent_session = Some(session.clone());
                         chat.forking = false;
-                        let project_id = chat.project_id.clone();
+                        let owner = chat.owner.clone();
                         self.save(&entry, chat);
-                        let _ = self.changed.send(Change::Chats(project_id));
+                        let _ = self.changed.send(Change::Chats(owner));
                         let _ = self.lifecycle.send(Lifecycle::Session(id.clone(), session));
                     }
                 }
@@ -2370,7 +2387,7 @@ impl Chats {
             chat.clone()
         };
         let _ = fs::remove_dir(crate::canvas::dir(&self.data_dir, &chat.id));
-        let _ = self.changed.send(Change::Chats(chat.project_id.clone()));
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         self.refresh();
         let _ = self.lifecycle.send(Lifecycle::Ended(Box::new(chat)));
     }
@@ -2430,9 +2447,9 @@ impl Chats {
         let mut chat = entry.chat.lock().unwrap();
         if title.is_empty() || chat.title.as_ref().is_some_and(|old| !replace || *old == title) { return; }
         chat.title = Some(title);
-        let project_id = chat.project_id.clone();
+        let owner = chat.owner.clone();
         self.save(entry, chat);
-        let _ = self.changed.send(Change::Chats(project_id));
+        let _ = self.changed.send(Change::Chats(owner));
     }
 
     /// Writes the Chat's record once its lock is released, in the order its changes were made.
@@ -2622,9 +2639,9 @@ impl Chats {
             return;
         }
         if chat.draft.take().is_some() | !std::mem::take(&mut chat.draft_images).is_empty() {
-            let project_id = chat.project_id.clone();
+            let owner = chat.owner.clone();
             self.save(&entry, chat);
-            let _ = self.changed.send(Change::Chats(project_id));
+            let _ = self.changed.send(Change::Chats(owner));
             chat = entry.chat.lock().unwrap();
         }
         if queue && chat.status != Status::Done {
@@ -2644,7 +2661,7 @@ impl Chats {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
-        let (project, cwd) = (chat.project_id.clone(), chat.cwd.clone());
+        let (owner, cwd) = (chat.owner.clone(), chat.cwd.clone());
         let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: transcript.items.len() };
         self.save(entry, chat);
         if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
@@ -2659,7 +2676,7 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
-        self.snapshots.before(&project, &cwd, turn);
+        if let Owner::Project(project) = owner { self.snapshots.before(&project, &cwd, turn); }
         entry.driver().send(&prompt, images);
     }
 
@@ -3047,9 +3064,9 @@ impl Chats {
             if let Some(answered) = answered {
                 let mut chat = entry.chat.lock().unwrap();
                 chat.answered_questions.push(answered);
-                let project_id = chat.project_id.clone();
+                let owner = chat.owner.clone();
                 self.save(&entry, chat);
-                let _ = self.changed.send(Change::Chats(project_id));
+                let _ = self.changed.send(Change::Chats(owner));
             }
             if let Some(pending) = pending {
                 let reply = match answer {
@@ -3118,9 +3135,9 @@ impl Chats {
         }
         if !chat.closing {
             chat.closing = true;
-            let project_id = chat.project_id.clone();
+            let owner = chat.owner.clone();
             self.save(&entry, chat);
-            let _ = self.changed.send(Change::Chats(project_id));
+            let _ = self.changed.send(Change::Chats(owner));
             self.refresh();
         }
         entry.driver().close();
@@ -3257,11 +3274,11 @@ impl Chat {
         self
     }
 
-    fn new(project_id: &str, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
+    fn new(owner: Owner, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
         let created = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         Ok(Self {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
-            project_id: project_id.to_owned(),
+            owner,
             rig: rig.name.clone(),
             agent: rig.agent,
             cwd: cwd.to_owned(),
@@ -3327,7 +3344,7 @@ impl Chat {
     fn attention(&self) -> Attention {
         Attention {
             host: None,
-            project_id: self.project_id.clone(),
+            project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None },
             tab: Tab::Chat { chat_id: self.id.clone() },
             label: self.rig.clone(),
             status: self.status,
@@ -3525,6 +3542,22 @@ fn readable(data_dir: &Path, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     env.get("STAMPEDE_SCRATCH").map(PathBuf::from).into_iter().chain([media]).collect()
 }
 
+/// Reads a bare Project id, as older records store it, as Project-owned.
+pub(crate) fn stored_owner<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Owner, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored { Owner(Owner), Project(String) }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Owner(owner) => owner,
+        Stored::Project(id) => Owner::Project(id),
+    })
+}
+
+/// The scratch folder a Drawer Chat started in.
+fn drawer_dir(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("drawer").join(id)
+}
+
 fn record_path(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("chats").join(format!("{id}.json"))
 }
@@ -3638,7 +3671,7 @@ mod tests {
 
     #[test]
     fn limit_summary_uses_the_exhausted_window_and_transition_day() {
-        let mut chat = Chat::new("project", Path::new("."), &Rig::starter(Agent::ClaudeCode), String::new(), None).unwrap();
+        let mut chat = Chat::new(Owner::Project("project".to_owned()), Path::new("."), &Rig::starter(Agent::ClaudeCode), String::new(), None).unwrap();
         chat.status_since = 86_100_000;
         let since = 86_700_000;
         let usage = Usage::default();

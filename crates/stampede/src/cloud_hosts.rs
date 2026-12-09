@@ -238,7 +238,7 @@ impl CloudHosts {
 
     fn publish_setup(&self, host: &CloudHost) {
         let item = host.setup_terminal.as_ref().filter(|_| matches!(host.setup, Setup::Failed) && !self.gone(&host.id) && self.projects.list().iter().any(|project| project.id == host.parent)).map(|terminal_id| Attention {
-            host: Some(host.id.clone()), project_id: host.project.clone(),
+            host: Some(host.id.clone()), project_id: Some(host.project.clone()),
             tab: Tab::Terminal { terminal_id: terminal_id.clone() }, label: "Cloud Setup".to_owned(),
             status: Status::Waiting, since: host.setup_failed_at,
             why: Some(Why { text: "Cloud Setup failed".to_owned(), code: None }), failed: true,

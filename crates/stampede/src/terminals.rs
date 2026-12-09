@@ -263,14 +263,14 @@ impl Terminals {
 
     pub async fn stage(
         self: &Arc<Self>,
-        project_id: &str,
+        owner: Owner,
         cwd: &Path,
         chat_id: &str,
         command: String,
         scrollback: usize,
     ) -> io::Result<Terminal> {
         let staged = Staged { chat_id: chat_id.to_owned(), command: Some(command) };
-        self.create_at(Owner::Project(project_id.to_owned()), cwd, scrollback, "", Some(staged)).await
+        self.create_at(owner, cwd, scrollback, "", Some(staged)).await
     }
 
     async fn create_at(

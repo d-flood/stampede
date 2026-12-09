@@ -1,4 +1,5 @@
 import type { Attention } from '#lib/attention.ts';
+import type { Owner } from '#lib/owner.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
@@ -10,6 +11,7 @@ import type { PrReview } from '#lib/pr-reviews.ts';
 import { on } from 'svelte/events';
 
 export { tabOf, type Attention } from '#lib/attention.ts';
+export { DRAWER, ownerKey, type Owner } from '#lib/owner.ts';
 
 export type Project = { id: string; host?: string; path: string; icon?: string; worktree?: Worktree; cloud?: { setup: 'creating' | CloudSetup['state']; setupTerminal: string | null; state: 'awake' | 'asleep' | 'unreachable' | 'gone'; reason: string | null; tip: string | null; inSync: boolean } };
 
@@ -21,7 +23,7 @@ export type Status = 'working' | 'waiting' | 'done';
 
 export type Terminal = {
 	id: string;
-	owner: { project: string } | 'drawer';
+	owner: Owner;
 	label: string;
 	state: 'live' | 'closing' | 'ended';
 	running?: string[];
@@ -121,7 +123,7 @@ export type Running = { kind: 'command' | 'subagent'; label: string };
 
 export type Chat = {
 	id: string;
-	projectId: string;
+	owner: Owner;
 	rig: string;
 	agent: Agent;
 	status: Status;
@@ -159,7 +161,7 @@ export type Chat = {
 	draftImages?: string[];
 };
 
-export type ChatSummary = Pick<Chat, 'id' | 'projectId' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
+export type ChatSummary = Pick<Chat, 'id' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
 
 export type Reading = { agent: Agent; window: 'five-hour' | 'weekly' | 'monthly' | 'session'; group?: { name: string; short: string }; used?: number; consumption?: { amount: number; unit: 'credits' | 'requests' | 'tokens' }; chatId?: string; sessionId?: string; partial?: boolean; startsAt?: number; resetsAt?: number; readAt: number };
 
@@ -168,7 +170,8 @@ export type ResetCredits = { availableCount: number; expiresAt?: number; creditI
 export type SessionKey = { agent: Agent; store: string; sessionId: string };
 export type Coverage = { indexed: number; total: number; stale: Agent[]; ended: number; bytes: { index: number; archive: number } };
 export type Ended = 'aged' | 'cloud' | 'missing';
-export type Session = { key: SessionKey; project: { id: string; path: string }; title: string; updatedAt: number; ended?: Ended; chatId?: string };
+/** `project` is absent for a Session that ran in the Drawer. */
+export type Session = { key: SessionKey; project?: { id: string; path: string }; title: string; updatedAt: number; ended?: Ended; chatId?: string };
 export type FoundSession = Session & { item?: number; matches: number; excerpt?: { who: 'user' | 'agent'; text: string; ranges: [number, number][] } };
 
 export type TicketStatus = 'not-started' | 'in-progress' | 'merging' | 'merged' | 'skipped';
@@ -254,12 +257,12 @@ export type ServerMessage =
 	| { type: 'terminal.resized'; terminalId: string; cols: number; rows: number }
 	| { type: 'chat.created'; chat: Chat; opened?: boolean }
 	| { type: 'chat.handoff.error'; chatId: string; error: string }
-	| { type: 'chat.open.error'; projectId: string; error: string }
+	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
 	| { type: 'chat.continue.error'; chatId: string; error: string }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
-	| { type: 'chats.changed'; projectId: string; chats: Chat[] }
+	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }
 	| { type: 'chat.items'; chatId: string; items: Item[] }
 	| { type: 'chat.item'; chatId: string; index: number; item: Item }
 	| { type: 'chat.append'; chatId: string; index: number; text: string }
@@ -316,13 +319,14 @@ export type ClientMessage =
 	| { type: 'terminal.focus'; terminalId: string }
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
+	| { type: 'chat.create'; owner: 'drawer'; rig: string }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
 	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }
 	| { type: 'chat.continue'; chatId: string; rig: string; index?: number; text?: string; images?: Image[] }
-	| { type: 'chat.open'; projectId: string; key: SessionKey; item?: number; query?: string }
+	| ({ type: 'chat.open'; key: SessionKey; item?: number; query?: string } & ({ projectId: string } | { owner: 'drawer' }))
 	| { type: 'sessions.list'; projectId: string }
 	| { type: 'sessions.search'; searchId: string; projectId: string; query: string }
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; item?: number }

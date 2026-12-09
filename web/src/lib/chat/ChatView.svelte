@@ -27,7 +27,7 @@
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
-	import type { Answer, Builtin, Chat, Choice, Device, Ended, Image, Item, Request, ResetCredits, ServerMessage, Setting, Settings } from '#lib/device.svelte.ts';
+	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
@@ -45,7 +45,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, oncanvas, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff(path: string): void; onfile(path: string, cursor?: Cursor): void; oncanvas(canvas: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff = () => {}, onfile = () => {}, oncanvas = () => {}, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -53,8 +53,9 @@
 		cloud: 'Its Cloud Host was destroyed',
 		missing: "Its Agent no longer has this Session's history"
 	};
-	setChatHost(() => chat.projectId);
-	const host = $derived(hostOf(chat.projectId));
+	const owner = $derived(ownerKey(chat));
+	setChatHost(() => owner);
+	const host = $derived(hostOf(owner));
 	const subagents = $derived(flatten(items));
 	const canvases = $derived([...new Set([...written(items), ...saved])]);
 	const shell = $derived(chat.background ? commands(items).findLast(({ item }) => item.status === 'running')?.item.command : undefined);
@@ -145,9 +146,9 @@
 	let restorable = $state.raw(new Map<number, number>());
 	const prompt = $derived(items.findLastIndex((item) => item.kind === 'user'));
 	$effect(() => {
-		if (!active || prompt < 0) return;
+		if (!active || prompt < 0 || chat.owner === 'drawer') return;
 		let current = true;
-		turns(chat.projectId, chat.id).then((found) => current && (restorable = found), () => {});
+		turns(chat.owner.project, chat.id).then((found) => current && (restorable = found), () => {});
 		return () => (current = false);
 	});
 	const rewindUnavailable = $derived.by(() => {
@@ -286,8 +287,8 @@
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
-			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(chat.projectId));
-			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(chat.projectId)), cursor: file.cursor, canvas: canvases.find((canvas) => splitPath(file.path, projectHost(chat.projectId)).join('/').endsWith(`/canvases/${canvas}`)) };
+			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(owner));
+			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(owner)), cursor: file.cursor, canvas: canvases.find((canvas) => splitPath(file.path, projectHost(owner)).join('/').endsWith(`/canvases/${canvas}`)) };
 		};
 		const hide = () => {
 			clearTimeout(timer);
@@ -377,7 +378,7 @@
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
-				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} />{/if}
+				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
 				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {oncanvas} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
@@ -445,7 +446,7 @@
 		{/if}
 	</div>
 </div>
-{#if preview && active}<FilePreview projectId={chat.projectId} {...preview} />{/if}
+{#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
 <Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && items.some((item) => item.kind === 'user')} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
@@ -453,7 +454,7 @@
 	{#snippet actions()}<Button onclick={() => (forkFailed = false)}>Close</Button>{/snippet}
 </Dialog>
 <Rewind bind:open={rewinding} bind:target={rewindTarget} {chat} {items} {capabilities} unavailable={rewindUnavailable} onrewind={(index) => device.send({ type: 'chat.run', chatId: chat.id, command: 'rewind', value: index })} />
-<RestoreFiles bind:this={restorer} projectId={chat.projectId} {items} />
+<RestoreFiles bind:this={restorer} projectId={owner} {items} />
 
 <style>
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }

@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
 
 use super::{Chat, Chats, Item, Landing, Lifecycle, Status, antigravity, claude, codex, copilot, opencode};
-use crate::{config::{Agent, Config, Rig}, epics::Epics, projects::{Project, Projects}};
+use crate::{config::{Agent, Config, Rig}, epics::Epics, holder::Owner, projects::{Project, Projects}};
+
+/// The catalogue's stand-in Project for Sessions that ran in the Drawer; no Project id looks like it.
+const DRAWER: &str = "drawer";
 
 #[cfg_attr(unix, path = "sessions/unix.rs")]
 #[cfg_attr(windows, path = "sessions/windows.rs")]
@@ -72,7 +75,9 @@ pub struct SessionProject {
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub key: SessionKey,
-    project: SessionProject,
+    /// None for a Session that ran in the Drawer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<SessionProject>,
     title: String,
     updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -635,7 +640,8 @@ impl Sessions {
         let data = self.dir.parent().unwrap();
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
-        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).collect();
+        let drawer = fs::read_dir(data.join("drawer")).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path().to_str()?.to_owned()));
+        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(drawer).collect();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue), OpenCode(opencode::Catalogue) }
         let mut catalogue = match key.0 {
             // Listing no directories needs no daemon.
@@ -775,7 +781,7 @@ impl Sessions {
                     let agent = Agent::ALL.into_iter().find(|agent| agent.name() == agent_name).ok_or(rusqlite::Error::InvalidQuery)?;
                     Ok(Session {
                         key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                        project: SessionProject { id: project.id.clone(), path: project.path.clone() },
+                        project: Some(SessionProject { id: project.id.clone(), path: project.path.clone() }),
                         title: row.get(3)?, updated_at: row.get(4)?, chat_id: None, ended: None,
                     })
                 }).map_err(io::Error::other)?;
@@ -795,7 +801,7 @@ impl Sessions {
     }
 
     /// Opens a past Session as a Dormant Chat, or answers with the top-level Chat already driving it.
-    pub async fn open(self: &Arc<Self>, key: SessionKey, project: String, landing: Option<Landing>, chats: Arc<Chats>) -> io::Result<Chat> {
+    pub async fn open(self: &Arc<Self>, key: SessionKey, owner: Owner, landing: Option<Landing>, chats: Arc<Chats>) -> io::Result<Chat> {
         if self.cloud && !matches!(key.agent, Agent::ClaudeCode | Agent::Codex) {
             return Err(io::Error::other("A Cloud Host runs only Claude Code and Codex."));
         }
@@ -813,13 +819,14 @@ impl Sessions {
             snapshot.answered = tokio::task::spawn_blocking(move || claude::answered(&store, &session, &cwd)).await.map_err(io::Error::other)?;
         }
         let projects = self.projects.list();
+        let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
             && entry.worktree.as_ref().is_some_and(|worktree| worktree.parent == snapshot.project)) {
             return Err(io::Error::other("Session is not in the catalogue."));
         }
         let config = self.config.borrow().clone();
         let (directory, ended, agent, store) = (snapshot.directory.clone(), snapshot.ended, key.agent, key.store.clone());
-        let (rig, rigs, cwd, project, gone) = tokio::task::spawn_blocking(move || {
+        let (rig, rigs, cwd, owner, gone) = tokio::task::spawn_blocking(move || {
             let cwd = PathBuf::from(directory);
             let gone = !cwd.is_dir();
             let resumable = ended.is_none() && !gone;
@@ -827,16 +834,20 @@ impl Sessions {
                 .or_else(|| (!resumable).then(|| config.rigs.iter().find(|rig| rig.agent == agent).cloned().unwrap_or_else(|| Rig::starter(agent))))
                 .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
             let rigs = if resumable { eligible_rigs(&config.rigs, agent, &store, &rig.name) } else { Vec::new() };
-            let project = projects.iter().find(|entry| entry.path == cwd.to_string_lossy())
-                .or_else(|| projects.iter().find(|entry| entry.id == project)).cloned()
-                .ok_or_else(|| io::Error::other("The Project is not open."))?;
-            Ok::<_, io::Error>((rig, rigs, cwd, project, gone))
+            let owner = match owner {
+                Owner::Drawer => Owner::Drawer,
+                Owner::Project(_) => projects.iter().find(|entry| entry.path == cwd.to_string_lossy())
+                    .or_else(|| projects.iter().find(|entry| entry.id == project))
+                    .map(|project| Owner::Project(project.id.clone()))
+                    .ok_or_else(|| io::Error::other("The Project is not open."))?,
+            };
+            Ok::<_, io::Error>((rig, rigs, cwd, owner, gone))
         }).await.map_err(io::Error::other)??;
         let landing = landing.map(|landing| match (&snapshot.positions, landing.item) {
             (Some(positions), Some(item)) => Landing { item: positions.iter().position(|&at| at >= item), ..landing },
             _ => landing,
         });
-        chats.open_dormant(&project.id, &cwd, &rig, rigs, &key, snapshot, landing, gone, self)
+        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, landing, gone, self)
     }
 
     /// The Session's snapshot, rebuilt first when it is missing or stale.
@@ -1001,6 +1012,9 @@ fn known_projects(archive: &Connection) -> io::Result<Vec<KnownProject>> {
 }
 
 fn attribute(directory: &str, known: &[KnownProject], data: &Path, epics: &Epics) -> Option<String> {
+    if Path::new(directory).starts_with(data.join("drawer")) {
+        return Some(DRAWER.to_owned());
+    }
     if let Some(project) = known.iter().find(|project| project.path == directory) {
         return Some(project.parent.as_ref().unwrap_or(&project.id).clone());
     }
@@ -1195,7 +1209,10 @@ fn insert_messages(db: &Connection, session: i64, items: &[Item]) -> io::Result<
 /// Archives a missing Session as its Dormant Chat shows it.
 fn archive_dormant(archive: &mut Connection, key: &SessionKey, chat: &Chat, items: &[Item], data: &Path, epics: &Epics) -> io::Result<()> {
     let directory = chat.cwd.to_string_lossy().into_owned();
-    let project = attribute(&directory, &known_projects(archive)?, data, epics).unwrap_or_else(|| chat.project_id.clone());
+    let project = attribute(&directory, &known_projects(archive)?, data, epics).unwrap_or_else(|| match &chat.owner {
+        Owner::Project(id) => id.clone(),
+        Owner::Drawer => DRAWER.to_owned(),
+    });
     let encoded = serde_json::to_vec(items).map_err(io::Error::other)?;
     let now = super::now() as i64;
     let transaction = archive.transaction().map_err(io::Error::other)?;
@@ -1362,7 +1379,7 @@ fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: boo
             let project: String = row.get(3)?;
             Ok(Session {
                 key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                project: SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project },
+                project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
                 title: row.get(4)?, updated_at: row.get(5)?, chat_id: None, ended: row.get(6)?,
             })
         }).map_err(io::Error::other)?;
@@ -1403,7 +1420,8 @@ impl Sessions {
                 session.chat_id = top.get(&session.key).cloned();
                 !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
             });
-            found.sort_by(|(a, sa, _), (b, sb, _)| (b.session.project.id == *focus).cmp(&(a.session.project.id == *focus))
+            let here = |session: &Session| session.project.as_ref().is_some_and(|project| project.id == *focus);
+            found.sort_by(|(a, sa, _), (b, sb, _)| here(&b.session).cmp(&here(&a.session))
                 .then_with(|| sb.total_cmp(sa)).then_with(|| b.session.updated_at.cmp(&a.session.updated_at)).then_with(|| a.session.key.cmp(&b.session.key)));
             let mut results = Vec::new();
             for (mut found, _, message) in found.into_iter().take(50) {

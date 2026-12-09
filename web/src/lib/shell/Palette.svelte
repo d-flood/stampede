@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { logos } from '#lib/chat/sessions.ts';
 	import { rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
-	import type { Chat, Coverage, FoundSession, Project, Session } from '#lib/device.svelte.ts';
+	import { DRAWER, type Chat, type Coverage, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
 	import { formatSize } from '#lib/size.ts';
 	import { listing } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
@@ -79,7 +79,7 @@
 	let highlighted = $state('');
 	const covered = $derived(found ? host.coverage : coverage);
 	const paned = $derived(!!found && width >= PANE_MIN && found.here.length + found.other.length > 0);
-	const previewed = $derived(paned && found ? [...found.here, ...found.other].find((session) => `session:${session.project.id}:${sessionKey(session)}` === highlighted) : undefined);
+	const previewed = $derived(paned && found ? [...found.here, ...found.other].find((session) => `session:${session.project?.id ?? DRAWER}:${sessionKey(session)}` === highlighted) : undefined);
 
 	$effect(() => {
 		wide = !!found;
@@ -184,7 +184,7 @@
 {#snippet session(session: Session | FoundSession, project?: string)}
 	{@const disabled = selectable?.(session) === false}
 	<ChatItem
-		value="session:{session.project.id}:{sessionKey(session)}"
+		value="session:{session.project?.id ?? DRAWER}:{sessionKey(session)}"
 		agent={session.key.agent}
 		title={session.title}
 		time={session.updatedAt}
@@ -202,7 +202,7 @@
 		<Command.Group class="group">
 			{@render heading(text)}
 			<Command.GroupItems>
-				{#each listed as item (`${item.project.id}:${sessionKey(item)}`)}
+				{#each listed as item (`${item.project?.id ?? DRAWER}:${sessionKey(item)}`)}
 					{@render session(item, labelled ? projectName(item, labels) : undefined)}
 				{/each}
 			</Command.GroupItems>
@@ -235,7 +235,7 @@
 									{@render heading('Open Chats')}
 									<Command.GroupItems>
 										{#each open as chat (chat.id)}
-											<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(chat.projectId)} status={status?.(chat)} fresh={!chat.title} onselect={() => onchat?.(chat)} />
+											<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} onselect={() => onchat?.(chat)} />
 										{/each}
 									</Command.GroupItems>
 								</Command.Group>

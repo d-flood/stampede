@@ -13,7 +13,7 @@ test('a Release lists what changed and names the Chats it interrupts before appl
 		entries: [{ version: '0.3.1', notes: ['Chats stream faster.'] }, { version: '0.3.0', notes: ['Update from Settings.'] }],
 		endsTerminals: false,
 		state: 'available',
-		interrupts: [{ chatId: 'chat', projectId: 'project', title: 'Port the parser' }]
+		interrupts: [{ chatId: 'chat', owner: { project: 'project' }, title: 'Port the parser' }]
 	};
 	render(Settings, { update, device: { send } as unknown as Device });
 	openSettings('general');

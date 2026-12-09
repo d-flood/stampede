@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { shortenHome } from '#lib/paths.ts';
-	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
+	import { ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
 	import type { Git } from '#lib/git.ts';
 	import { form } from '#lib/form.ts';
 	import ChatFinder from '#lib/shell/ChatFinder.svelte';
@@ -99,7 +99,7 @@
 				<h3 id="{id}-waiting">Waiting</h3>
 				<div class="waiting">
 					{#each waiting as chat (chat.id)}
-						<ChatItem plain value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(chat.projectId)} status={chat.status} fresh={!chat.title} size="md" onselect={() => onchat(chat)} />
+						<ChatItem plain value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(ownerKey(chat))} status={chat.status} fresh={!chat.title} size="md" onselect={() => onchat(chat)} />
 					{/each}
 				</div>
 			</section>

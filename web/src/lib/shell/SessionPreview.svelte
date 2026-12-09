@@ -2,7 +2,7 @@
 	import { setChatHost } from '#lib/chat/host-context.ts';
 	import { ago, logos } from '#lib/chat/sessions.ts';
 	import Transcript from '#lib/chat/Transcript.svelte';
-	import type { Device, FoundSession, Item, ServerMessage, Session } from '#lib/device.svelte.ts';
+	import { DRAWER, type Device, type FoundSession, type Item, type ServerMessage, type Session } from '#lib/device.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { sessionKey } from '#lib/shell/session-search.svelte.ts';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
@@ -13,7 +13,7 @@
 	let { device, session }: { device: Device; session?: Session | FoundSession } = $props();
 
 	let shown = $state.raw<{ session: Session; items: Item[]; focus: number }>();
-	setChatHost(() => shown?.session.project.id ?? session?.project.id ?? '');
+	setChatHost(() => shown?.session.project?.id ?? session?.project?.id ?? DRAWER);
 	let latest: { id: string; session: Session } | undefined;
 	let scroller = $state<HTMLElement>();
 	let transcript = $state<Transcript>();
@@ -64,7 +64,7 @@
 		</header>
 		<div class="scroller" bind:this={scroller}>
 			{#if shown.items.length}
-				<Transcript bind:this={transcript} host={hostOf(shown.session.project.id)} items={shown.items} active={false} agent={shown.session.key.agent} outlined={shown.focus} onopen={inert} onattend={inert} ondiff={inert} oncanvas={inert} />
+				<Transcript bind:this={transcript} host={hostOf(shown.session.project?.id ?? DRAWER)} items={shown.items} active={false} agent={shown.session.key.agent} outlined={shown.focus} onopen={inert} onattend={inert} ondiff={inert} oncanvas={inert} />
 			{:else}
 				<ListLabel element="p">Nothing to preview yet</ListLabel>
 			{/if}

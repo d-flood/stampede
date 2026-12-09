@@ -78,7 +78,7 @@ pub async fn call(chats: &Chats, terminals: &Arc<Terminals>, chat_id: Option<Str
                 _ => return error("Provide only a nonempty command up to 64 KiB, without terminal control characters."),
             };
             let chat = entry.chat.lock().unwrap().clone();
-            match terminals.stage(&chat.project_id, &chat.cwd, &chat_id, input.command, scrollback).await {
+            match terminals.stage(chat.owner, &chat.cwd, &chat_id, input.command, scrollback).await {
                 Ok(terminal) => result(json!({ "terminal_id": terminal.id, "pending": true, "cwd": chat.cwd })),
                 Err(cause) => error(format!("Could not stage the command: {cause}")),
             }

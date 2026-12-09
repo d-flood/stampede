@@ -80,7 +80,7 @@ enum Control {
     #[serde(rename = "terminal.detach")]
     Detach { channel: u32 },
     #[serde(rename = "chat.create")]
-    CreateChat { project_id: String, rig: String },
+    CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
     #[serde(rename = "chat.handoff.cancel")]
@@ -94,7 +94,7 @@ enum Control {
     #[serde(rename = "chat.continue")]
     ContinueChat { chat_id: String, rig: String, index: Option<usize>, #[serde(default)] text: String, #[serde(default)] images: Vec<chats::Image> },
     #[serde(rename = "chat.open")]
-    OpenChat { project_id: String, key: SessionKey, item: Option<usize>, query: Option<String> },
+    OpenChat { project_id: Option<String>, owner: Option<Owner>, key: SessionKey, item: Option<usize>, query: Option<String> },
     #[serde(rename = "sessions.list")]
     ListSessions { project_id: String },
     #[serde(rename = "sessions.search")]
@@ -421,7 +421,7 @@ async fn connect(
                 Err(RecvError::Closed) => break,
             },
             changed = chat_changes.recv() => match changed {
-                Ok(chats::Change::Chats(project_id)) => device.chats_changed(&project_id),
+                Ok(chats::Change::Chats(owner)) => device.chats_changed(&owner),
                 Ok(chats::Change::Status(chat_id, status, since)) => {
                     send(&device.outgoing, json!({ "type": "chat.status", "chatId": chat_id, "status": status, "since": since }));
                 }
@@ -484,8 +484,9 @@ async fn connect(
                 }
                 Err(RecvError::Lagged(_)) => {
                     for project in device.projects.list().iter() {
-                        device.chats_changed(&project.id);
+                        device.chats_changed(&Owner::Project(project.id.clone()));
                     }
+                    device.chats_changed(&Owner::Drawer);
                     for chat_id in device.attached.keys().cloned().collect::<Vec<_>>() {
                         device.attach_chat(chat_id);
                     }
@@ -633,15 +634,22 @@ impl Device {
                     attachment.abort();
                 }
             }
-            Control::CreateChat { project_id, rig } => {
-                let projects = self.projects.list();
-                let Some(project) = projects.iter().find(|project| project.id == project_id) else {
-                    return eprintln!("cannot create a chat in {project_id}: not open");
-                };
+            Control::CreateChat { project_id, owner, rig } => {
                 let Some(rig) = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned() else {
                     return eprintln!("cannot launch rig {rig} as a chat: not in the config");
                 };
-                match self.chats.create(project, Path::new(&project.path), &rig, None, None).await {
+                let created = match (project_id, owner) {
+                    (Some(project_id), None) => {
+                        let projects = self.projects.list();
+                        let Some(project) = projects.iter().find(|project| project.id == project_id) else {
+                            return eprintln!("cannot create a chat in {project_id}: not open");
+                        };
+                        self.chats.create(project, Path::new(&project.path), &rig, None, None).await
+                    }
+                    (None, Some(Owner::Drawer)) => self.chats.create_in_drawer(&rig).await,
+                    _ => return eprintln!("chat.create needs a projectId or owner \"drawer\""),
+                };
+                match created {
                     Ok(chat) => send(&self.outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
                     Err(error) => eprintln!("cannot create a chat: {error}"),
                 }
@@ -663,9 +671,10 @@ impl Device {
                 tokio::spawn(async move {
                     let result = async {
                         let text = result.await.map_err(|_| std::io::Error::other("The source Chat closed before the handoff finished."))??;
-                        let project = projects.list().iter().find(|project| project.id == source.project_id).cloned()
-                            .ok_or_else(|| std::io::Error::other("The source Project is no longer open."))?;
-                        chats.create_handoff(&project, &source, &rig, text).await
+                        if let Owner::Project(id) = &source.owner && !projects.list().iter().any(|project| project.id == *id) {
+                            return Err(std::io::Error::other("The source Project is no longer open."));
+                        }
+                        chats.create_handoff(&source, &rig, text).await
                     }.await;
                     match result {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
@@ -714,13 +723,19 @@ impl Device {
                     }
                 });
             }
-            Control::OpenChat { project_id, key, item, query } => {
+            Control::OpenChat { project_id, owner, key, item, query } => {
+                let owner = match (project_id, owner) {
+                    (Some(project_id), None) => Owner::Project(project_id),
+                    (None, Some(Owner::Drawer)) => Owner::Drawer,
+                    _ => return eprintln!("chat.open needs a projectId or owner \"drawer\""),
+                };
                 let sessions = self.sessions.clone();
                 let chats = self.chats.clone();
                 let outgoing = self.outgoing.clone();
                 let landing = (item.is_some() || query.is_some()).then_some(chats::Landing { item, query });
                 tokio::spawn(async move {
-                    match sessions.open(key, project_id.clone(), landing, chats).await {
+                    let project_id = match &owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None };
+                    match sessions.open(key, owner, landing, chats).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.open.error", "projectId": project_id, "error": error.to_string() })),
                     }
@@ -1060,9 +1075,13 @@ impl Device {
         }));
     }
 
-    fn chats_changed(&self, project_id: &str) {
-        let chats: Vec<_> = self.chats.owned(project_id).into_iter().map(chats::Chat::for_device).collect();
-        send(&self.outgoing, json!({ "type": "chats.changed", "projectId": project_id, "chats": chats }));
+    fn chats_changed(&self, owner: &Owner) {
+        let chats: Vec<_> = self.chats.owned(owner).into_iter().map(chats::Chat::for_device).collect();
+        let changed = match owner {
+            Owner::Project(project_id) => json!({ "type": "chats.changed", "projectId": project_id, "chats": chats }),
+            Owner::Drawer => json!({ "type": "chats.changed", "drawer": true, "chats": chats }),
+        };
+        send(&self.outgoing, changed);
     }
 
     async fn subscribe_epics(&mut self, project_id: String) {

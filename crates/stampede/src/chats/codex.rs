@@ -2519,7 +2519,7 @@ mod tests {
         let env = BTreeMap::from([("PATH".to_owned(), path)]);
 
         let chat = Chat {
-            id: "early".to_owned(), project_id: "p".to_owned(), rig: "Codex".to_owned(), agent: Agent::Codex,
+            id: "early".to_owned(), owner: crate::holder::Owner::Project("p".to_owned()), rig: "Codex".to_owned(), agent: Agent::Codex,
             cwd: root.path().to_owned(), created: 0, agent_session: None, session_store: String::new(), title: None, resume_at: None,
             plan_resolved: None, status: Status::Done, status_since: 0, attention_why: None, attention_failed: false, closing: false, activity: None, background: false,
             running: Vec::new(), viewed_since_done: true, context: None, tokens: None, settings: Settings::default(),

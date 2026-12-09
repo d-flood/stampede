@@ -12,7 +12,7 @@
 	import { ago } from '#lib/chat/sessions.ts';
 	import SlashMenu from '#lib/chat/SlashMenu.svelte';
 	import TurnRing from '#lib/chat/TurnRing.svelte';
-	import type { Builtin, Capabilities, Chat, Choice, Device, Image, Request, Setting, Settings } from '#lib/device.svelte.ts';
+	import { ownerKey, type Builtin, type Capabilities, type Chat, type Choice, type Device, type Image, type Request, type Setting, type Settings } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { attachmentUrl, hostOf } from '#lib/host.ts';
 	import Composer from '#lib/shell/Composer.svelte';
@@ -88,7 +88,7 @@
 		reading = true;
 		try {
 			const restored = await Promise.all(urls.map(async (url, index) => {
-				const blob = await (await fetch(attachmentUrl(hostOf(chat.projectId), url))).blob();
+				const blob = await (await fetch(attachmentUrl(hostOf(ownerKey(chat)), url))).blob();
 				const data = await new Promise<string>((resolve, reject) => {
 					const reader = new FileReader();
 					reader.onload = () => resolve(String(reader.result).split(',')[1]);
@@ -138,7 +138,8 @@
 	const working = $derived(chat.status !== 'done' && !request);
 	const stoppable = $derived(working || shelling);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
-	const command = (text: string) => recognize(text, chat.projectId, capabilities, choices);
+	const drawer = $derived(chat.owner === 'drawer');
+	const command = (text: string) => recognize(text, ownerKey(chat), capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (!live || reading || (!text.trim() && !images.length)) return false;
@@ -297,9 +298,9 @@
 		{/if}
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
-		<SlashMenu bind:this={slash} {text} projectId={chat.projectId} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(chat.projectId)} {replace} {onrun} />
-		{#if !slash?.isOpen()}
-			<FileMenu bind:this={files} {text} {caret} projectId={chat.projectId} {replace} />
+		<SlashMenu bind:this={slash} {text} projectId={ownerKey(chat)} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
+		{#if !slash?.isOpen() && chat.owner !== 'drawer'}
+			<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
 		{/if}
 	{/snippet}
 	{#snippet actions(text: string, clear: () => void)}
@@ -321,7 +322,7 @@
 							heading: 'Insert',
 							items: [
 								{ label: 'Commands', icon: Terminal, hint: '/', onselect: () => { focusComposer = true; slash?.toggle(); } },
-								{ label: 'Reference file', icon: At, hint: '@', onselect: () => { focusComposer = true; if (files?.isOpen()) files.dismiss(); else composer.insert('@'); } }
+								...(drawer ? [] : [{ label: 'Reference file', icon: At, hint: '@', onselect: () => { focusComposer = true; if (files?.isOpen()) files.dismiss(); else composer.insert('@'); } }])
 							]
 						},
 						{

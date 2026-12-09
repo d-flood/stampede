@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
-	import type { Attention, ChatSummary, Device, Epic, Item, Project } from '#lib/device.svelte.ts';
+	import { DRAWER, ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import type { Tile } from '#lib/projects.ts';
@@ -67,6 +67,7 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
+	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
 	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status, shown });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
@@ -272,7 +273,7 @@
 			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
 			lead={isEpic ? epic : row.tile ? worktree : undefined}
 			{title}
-			project={labels.get(row.root) ?? row.root}
+			project={named(row.root)}
 			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
 			code={row.item?.why?.code}
 			failed={row.item?.failed}
@@ -281,7 +282,7 @@
 			fresh={!!chat && !chat.title}
 			unseen={row.item?.status === 'done'}
 			current={row.tab === shown}
-			label="{title} in {labels.get(row.projectId) ?? row.projectId}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
+			label="{title} in {named(row.projectId)}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
 			onselect={() => attend(row)}
 			onpeek={variant === 'rail' && peekable ? () => peek(row) : undefined}
 		/>
@@ -292,7 +293,7 @@
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	{@const project = labels.get(row.root) ?? row.root}
+	{@const project = named(row.root)}
 	<li data-row={row.tab}>
 		<ListItem element="button" aria-current={row.tab === shown || undefined} aria-label="Run {epic.slug} in {project} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
 			<span class="slot"><Article /></span>
@@ -329,7 +330,7 @@
 		<ListLabel element="h3">Needs attention{#if items.length}<Badge tone="waiting" small>{items.length}</Badge>{/if}</ListLabel>
 		{#each zones.attention as group (group.projectId)}
 			<div class="group">
-				<NavList element="ul" aria-label={labels.get(group.projectId) ?? group.projectId}>
+				<NavList element="ul" aria-label={named(group.projectId)}>
 					{#each group.rows as row, index (row.tab)}
 						{@render entry(row, group.rows, index)}
 					{/each}
@@ -358,12 +359,12 @@
 		{#key peekedChat.id}
 		<Peek
 			bind:this={card}
-			device={device(peekedChat.projectId)}
+			device={device(ownerKey(peekedChat))}
 			chat={peekedChat}
 			items={transcripts[peekedChat.id] ?? []}
 			status={markOf(row)}
 			failed={row.item?.failed}
-			project={labels.get(row.projectId) ?? row.projectId}
+			project={named(row.projectId)}
 			age={ageOf(row)}
 			lead={row.tile ? worktree : undefined}
 			onopen={() => attend(row)}

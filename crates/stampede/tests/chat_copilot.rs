@@ -68,7 +68,7 @@ async fn copilot_distinguishes_unavailable_and_partial_session_costs() {
 #[tokio::test]
 async fn copilot_tracks_costs_for_each_chat_and_keeps_closed_chats() {
     let (server, mut socket, first) = launch("usage-missing", "default").await;
-    control(&mut socket, json!({ "type": "chat.create", "projectId": first["projectId"], "rig": "Copilot" })).await;
+    control(&mut socket, json!({ "type": "chat.create", "projectId": first["owner"]["project"], "rig": "Copilot" })).await;
     let second = next_control(&mut socket, "chat.created").await["chat"].clone();
     control(&mut socket, json!({ "type": "chat.attach", "chatId": second["id"] })).await;
     next_control(&mut socket, "chat.items").await;
@@ -400,7 +400,7 @@ async fn copilot_lists_models_and_saved_sessions() {
     assert_eq!(response["models"][0]["value"], "claude-sonnet-4.6");
     assert_eq!(response["models"][0]["efforts"], json!(["low", "medium", "high"]));
     assert_eq!(response["settings"]["model"], "claude-sonnet-4.6");
-    control(&mut socket, json!({ "type": "sessions.list", "projectId": chat["projectId"] })).await;
+    control(&mut socket, json!({ "type": "sessions.list", "projectId": chat["owner"]["project"] })).await;
     let sessions = timeout(Duration::from_secs(15), async {
         loop {
             let listed = next_control(&mut socket, "sessions.listed").await["sessions"].clone();
@@ -412,7 +412,7 @@ async fn copilot_lists_models_and_saved_sessions() {
     assert_eq!(saved["title"], "A saved Copilot conversation");
     assert_eq!(saved["updatedAt"], 1792411200000_u64);
     assert_eq!(saved["key"]["store"], json!(stampede::paths::canonicalize(server.root.path().join("home")).unwrap().join(".copilot")));
-    control(&mut socket, json!({ "type": "sessions.search", "searchId": "copilot-reply", "projectId": chat["projectId"], "query": "narwhal" })).await;
+    control(&mut socket, json!({ "type": "sessions.search", "searchId": "copilot-reply", "projectId": chat["owner"]["project"], "query": "narwhal" })).await;
     let found = timeout(Duration::from_secs(15), async {
         loop {
             let message = next_control(&mut socket, "sessions.found").await;
@@ -431,7 +431,7 @@ async fn copilot_lists_models_and_saved_sessions() {
     fs::write(server.root.path().join("config.toml"), "[[rig]]\nname = 'Copilot'\nagent = 'copilot'\nenv = { COPILOT_CLI_PATH = '/nonexistent/copilot' }\n").unwrap();
     server.restart().await;
     let mut socket = device(server.port).await;
-    control(&mut socket, json!({ "type": "sessions.search", "searchId": "stale-copilot", "projectId": chat["projectId"], "query": "narwhal" })).await;
+    control(&mut socket, json!({ "type": "sessions.search", "searchId": "stale-copilot", "projectId": chat["owner"]["project"], "query": "narwhal" })).await;
     let found = timeout(Duration::from_secs(15), async {
         loop {
             let message = next_control(&mut socket, "sessions.found").await;

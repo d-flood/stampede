@@ -5,7 +5,7 @@ import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 const chat = (id: string, status: Chat['status'], title: string): Chat => ({
-	id, projectId: 'p', rig: 'Claude', agent: 'claude-code', status, created: Date.now() * 1e6, title,
+	id, owner: { project: 'p' }, rig: 'Claude', agent: 'claude-code', status, created: Date.now() * 1e6, title,
 	context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
 });
 const sessions: Session[] = [{ key: { agent: 'claude-code', store: '/claude', sessionId: 's' }, project: { id: 'p', path: '/project' }, title: 'Past work', updatedAt: Date.now() }];

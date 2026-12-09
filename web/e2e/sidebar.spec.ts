@@ -135,7 +135,11 @@ test.describe('Stampede Work', () => {
 		await page.keyboard.press('Escape');
 
 		await page.keyboard.press('Control+Backquote');
-		await expect(page.getByRole('region', { name: 'Drawer' })).toHaveCount(0);
+		await page.getByRole('region', { name: 'Drawer' }).getByRole('button', { name: 'New Drawer Tab' }).click();
+		await expect(menu.getByRole('menuitem', { name: 'Fake Claude', exact: true })).toBeVisible();
+		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Control+Backquote');
 
 		await openProject(page, 'alpha');
 		await expect(sections.getByRole('radio', { name: 'Git', exact: true })).toBeVisible();

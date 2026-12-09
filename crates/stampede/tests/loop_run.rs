@@ -905,7 +905,7 @@ async fn an_epics_worktrees_open_as_projects_beside_its_own_and_close_once_resol
         assert_eq!(project["path"], lp.worktree(&number.to_string()).display().to_string());
         assert_eq!(project["worktree"], json!({ "parent": lp.project_id, "epic": "work", "role": { "ticket": number } }));
         let chat = lp.chat_record(&lp.chat_of(number)).unwrap();
-        assert_eq!(chat["projectId"], project["id"], "work/{number}'s Chat belongs to its worktree Project");
+        assert_eq!(chat["owner"]["project"], project["id"], "work/{number}'s Chat belongs to its worktree Project");
     }
 
     let first = lp.chat_of(1);

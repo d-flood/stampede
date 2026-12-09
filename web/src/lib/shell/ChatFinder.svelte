@@ -85,7 +85,7 @@
 {/snippet}
 
 {#snippet session(session: Session | FoundSession)}
-	{@const here = !query || session.project.id === search.focus}
+	{@const here = !query || session.project?.id === search.focus}
 	{@const disabled = selectable?.(session) === false}
 	<ChatItem
 		value="session:{sessionKey(session)}"

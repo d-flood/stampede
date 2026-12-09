@@ -296,7 +296,7 @@ async fn a_conflicted_merge_is_resolved_by_a_resolver_chat_while_later_merges_wa
     let mut device = connect(lp.server.port).await;
     let hello = received(&mut device, "hello").await;
     let listed = chat(&hello["chats"], &resolver);
-    assert_eq!((&listed["projectId"], &listed["cwd"], &listed["rig"]), (&json!(lp.project_id), &json!(integration), &json!("Resolver")));
+    assert_eq!((&listed["owner"]["project"], &listed["cwd"], &listed["rig"]), (&json!(lp.project_id), &json!(integration), &json!("Resolver")));
     let attention = received(&mut device, "attention.changed").await;
     let item = json!({ "projectId": lp.project_id, "chatId": resolver, "label": "Resolver", "status": "done", "since": listed["statusSince"], "why": {"text": "Both Tickets rewrote README's only line, one to one and one to two. Should the merge keep both lines?"} });
     assert!(attention["items"].as_array().unwrap().contains(&item), "a stuck Resolver Needs attention: {attention}");

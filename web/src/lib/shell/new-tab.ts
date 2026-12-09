@@ -53,3 +53,10 @@ export function menuItems({ rigs, tools, sessions, search }: TabItems) {
 		{ heading: 'Sessions', items: [...sessions, search] }
 	];
 }
+
+/** A new Drawer Tab: a Chat from any Rig, or a Terminal where the Home Host offers them. */
+export function drawerItems(rigs: Rig[], actions: Pick<Actions, 'launch' | 'terminal'>) {
+	const launchers = rigs.map((rig) => ({ label: rig.name, icon: logos[rig.agent], onselect: () => actions.launch(rig) }));
+	const terminal = supports(hostInfo(), 'terminals') ? [{ label: 'Terminal', icon: TerminalWindow, onselect: actions.terminal }] : [];
+	return [...(launchers.length ? [{ heading: 'Rigs', items: launchers }] : []), ...(terminal.length ? [{ heading: 'Open', items: terminal }] : [])];
+}

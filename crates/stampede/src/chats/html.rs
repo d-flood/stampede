@@ -73,6 +73,7 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, disabled: &[String])
 
 const OFF: &str = "This tool is turned off for this Rig.";
 const DELEGATED: &str = "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.";
+const NO_PROJECT: &str = "This Chat is in the Drawer, which has no Project to review pull requests in.";
 
 /// Why `chat` may not call `name` at all, if it may not.
 fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
@@ -82,6 +83,8 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
         Some(DELEGATED)
     } else if name == crate::cli::TOOL && chat.duty.is_none() {
         Some(crate::cli::NO_RUN)
+    } else if name == crate::pr_reviews::TOOL && chat.owner == crate::holder::Owner::Drawer {
+        Some(NO_PROJECT)
     } else {
         None
     }

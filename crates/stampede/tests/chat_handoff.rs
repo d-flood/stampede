@@ -55,7 +55,7 @@ async fn handoff(agent: &str, target: &str, focus: &str) {
     assert_eq!(chat["agent"], target);
     assert_eq!(chat["handoffFrom"], source["id"]);
     assert_eq!(chat["cwd"], source["cwd"]);
-    assert_eq!(chat["projectId"], source["projectId"]);
+    assert_eq!(chat["owner"], source["owner"]);
     assert_eq!(chat["draft"], SUMMARY);
     assert_eq!(chat["status"], "done");
     assert_eq!(record(&server, chat)["draft"], SUMMARY);
@@ -135,7 +135,7 @@ async fn a_dormant_antigravity_chat_hands_off_from_a_snapshot() {
     let saved = record(&server, &live);
     let key = json!({ "agent": "antigravity", "store": saved["sessionStore"], "sessionId": saved["agentSession"] });
     close_chat(&mut socket, server.root.path(), live["id"].as_str().unwrap()).await;
-    control(&mut socket, json!({ "type": "chat.open", "projectId": live["projectId"], "key": key })).await;
+    control(&mut socket, json!({ "type": "chat.open", "projectId": live["owner"]["project"], "key": key })).await;
     let source = next_control(&mut socket, "chat.created").await["chat"].clone();
     assert_eq!(source["dormant"], true);
     assert_eq!(items(&mut socket, &source).await, before);
