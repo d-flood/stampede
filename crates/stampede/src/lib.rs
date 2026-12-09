@@ -317,7 +317,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let converter = Arc::new(converter::Converter::new(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
-    let sites = Arc::new(sites::Sites::load(&args.data_dir)?);
+    let sites = Arc::new(sites::Sites::load(&args.data_dir, &cloud_hosts.home_id, config.clone())?);
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
     if home_link.is_none() {

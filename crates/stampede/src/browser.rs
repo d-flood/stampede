@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt, TryStreamExt};
 use lol_html::{HtmlRewriter, Settings, element, html_content::ContentType};
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -470,24 +470,34 @@ fn console_body(response: reqwest::Response, proxy: &Proxy) -> Body {
         r#"<script src="{}{CONSOLE_PATH}" data-parent-origin="{parent_origin}"></script>"#,
         proxy.origin
     );
+    script_body(response.bytes_stream().map_err(std::io::Error::other), script)
+}
+
+pub(crate) fn script_body(stream: impl Stream<Item = std::io::Result<Bytes>> + Unpin + Send + 'static, script: String) -> Body {
     let output = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&output);
+    let pending = Arc::new(std::sync::Mutex::new(Some(script)));
+    let first = Arc::clone(&pending);
     let mut injected = false;
     let rewriter = HtmlRewriter::new(
         Settings::new_send().append_element_content_handler(element!("*", move |element| {
-            if !injected
-                && !["html", "head", "meta", "base", "title", "link", "style"]
-                    .contains(&element.tag_name().as_str())
+            if !injected && !["html", "head", "meta", "base", "title", "link", "style"].contains(&element.tag_name().as_str())
+                && let Some(script) = first.lock().unwrap().take()
             {
                 element.before(&script, ContentType::Html);
                 injected = true;
+            }
+            Ok(())
+        })).append_document_content_handler(lol_html::end!(move |end| {
+            if let Some(script) = pending.lock().unwrap().take() {
+                end.append(&script, ContentType::Html);
             }
             Ok(())
         })),
         move |chunk: &[u8]| sink.lock().unwrap().extend_from_slice(chunk),
     );
     let stream = futures_util::stream::try_unfold(
-        (response.bytes_stream(), Some(rewriter)),
+        (stream, Some(rewriter)),
         move |(mut stream, mut rewriter)| {
             let output = Arc::clone(&output);
             async move {
@@ -495,7 +505,7 @@ fn console_body(response: reqwest::Response, proxy: &Proxy) -> Body {
                     match stream.next().await {
                         Some(chunk) => {
                             active
-                                .write(&chunk.map_err(std::io::Error::other)?)
+                                .write(&chunk?)
                                 .map_err(std::io::Error::other)?;
                             rewriter = Some(active);
                         }

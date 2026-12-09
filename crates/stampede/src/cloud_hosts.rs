@@ -43,7 +43,7 @@ pub struct CloudHosts {
     attention: Arc<Feed>,
     projects: Arc<Projects>,
     chats: watch::Sender<HashMap<String, Vec<cloud_link::ChatSummary>>>,
-    home_id: String,
+    pub(crate) home_id: String,
     file: PathBuf,
     records: watch::Sender<Vec<CloudHost>>,
     saving: sync::Mutex<()>,
