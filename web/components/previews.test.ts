@@ -1,0 +1,26 @@
+import type { Device } from '#lib/device.svelte.ts';
+import type { LanguageServers } from '#lib/editor/lsp.svelte.ts';
+import { OpenFile } from '#lib/files.svelte.ts';
+import FileView from '#lib/shell/FileView.svelte';
+import { expect, test } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+
+test('PDF, Word, Excel and CSV files open their previews rather than the editor', async () => {
+	const device = { listen: () => () => {} } as unknown as Device;
+	for (const [path, preview] of [['report.pdf', 'PDF preview'], ['draft.DOCX', 'Word preview'], ['budget.xlsx', 'Sheet preview'], ['figures.csv', 'Sheet preview']]) {
+		const view = await render(FileView, {
+			file: new OpenFile('project', path),
+			device,
+			servers: {} as LanguageServers,
+			active: true,
+			displayed: true,
+			focused: true,
+			markdownMode: 'live',
+			onshowdiff() {},
+			onopen() {}
+		});
+		await expect.element(view.getByRole('tabpanel', { name: preview })).toBeVisible();
+		expect(view.getByRole('tabpanel').elements()).toHaveLength(1);
+		view.unmount();
+	}
+});

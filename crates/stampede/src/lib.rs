@@ -222,6 +222,8 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/files", get(files::paths))
         .route("/api/projects/{id}/image", get(files::image))
         .route("/api/projects/{id}/media", get(files::media))
+        .route("/api/projects/{id}/document", get(files::document))
+        .route("/api/projects/{id}/open", post(files::open))
         .route("/api/projects/{id}/file/copy", post(files::copy))
         .route("/api/projects/{id}/file/transfer", get(files::download).post(files::upload))
         .route("/api/projects/{id}/file/rename", post(files::rename))

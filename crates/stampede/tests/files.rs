@@ -155,6 +155,38 @@ async fn image_previews_return_bytes_with_image_types_and_stay_within_the_projec
     assert_eq!(contents["content"], svg);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_in_the_usual_app_runs_the_opener_only_for_loopback_requests_inside_the_project() {
+    let bin = tempfile::tempdir().unwrap();
+    let opener = bin.path().join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    fs::write(&opener, "#!/bin/sh\nprintf '%s' \"$1\" > \"$STAMPEDE_FAKE_OPENED\"\n").unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let opened = bin.path().join("opened");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let env = vec![("PATH", path), ("STAMPEDE_FAKE_OPENED", opened.clone().into_os_string())];
+    let server = Server::with_env("open-files-", "addresses = [\"stampede.example.com\"]\n", env).await;
+    let root = server.root.path().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("report & notes.docx"), "draft").unwrap();
+    fs::write(server.root.path().join("outside.docx"), "secret").unwrap();
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "open-files" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": root })).await;
+    let opened_project = next_control(&mut socket, "project.opened").await;
+    let id = opened_project["projectId"].as_str().unwrap();
+    let api = format!("http://127.0.0.1:{}/api/projects/{id}/open", server.port);
+    let client = reqwest::Client::new();
+    let open = |path: &str| client.post(&api).header("content-type", "application/json").body(json!({ "path": path }).to_string());
+
+    assert_eq!(open("report & notes.docx").header("host", "stampede.example.com").send().await.unwrap().status(), 403);
+    assert_eq!(open("../outside.docx").send().await.unwrap().status(), 403);
+    assert!(!opened.exists());
+    assert_eq!(open("report & notes.docx").send().await.unwrap().status(), 204);
+    assert_eq!(fs::read_to_string(&opened).unwrap(), fs::canonicalize(root.join("report & notes.docx")).unwrap().to_str().unwrap());
+}
+
 #[tokio::test]
 async fn creation_is_confined_to_the_project_and_never_overwrites_entries() {
     let server = Server::start("create-files-").await;

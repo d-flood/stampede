@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Device } from '#lib/device.svelte.ts';
-	import { copy, create, download, list, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
+	import { copy, create, download, list, openWithDefaultApp, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
+	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Search from '#lib/shell/Search.svelte';
@@ -12,6 +13,7 @@
 	import TreeRow from '#lib/ui/TreeRow.svelte';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
+	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
 	import DotsThree from '~icons/ph/dots-three';
@@ -41,6 +43,7 @@
 	let copied = $state<Entry>();
 	let pasting = $state(false);
 	let pasteError = $state('');
+	let openError = $state('');
 	let picker: HTMLInputElement;
 	let uploadDirectory = '';
 	let uploading = $state(false);
@@ -113,6 +116,15 @@
 			{ label: 'Upload Files…', icon: UploadSimple, disabled: uploading, onselect: () => chooseUpload(path) },
 			{ label: 'Paste', icon: Clipboard, disabled: !copied || pasting, onselect: () => paste(path) }
 		];
+	}
+
+	async function openOutside(path: string) {
+		openError = '';
+		try {
+			await openWithDefaultApp(projectId, path);
+		} catch (cause) {
+			openError = cause instanceof Error ? cause.message : String(cause);
+		}
 	}
 
 	function chooseUpload(path: string) {
@@ -293,6 +305,7 @@
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
 			{@const items = [
+				...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
 				{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
 				...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
 				...creationItems(entry.dir ? entry.path : path),
@@ -344,6 +357,7 @@
 			{/snippet}
 		</Menu>
 		{#if pasteError}<p class="notice" role="alert">{pasteError}</p>{/if}
+		{#if openError}<p class="notice" role="alert">{openError}</p>{/if}
 		{#if uploadStatus}<p class="notice" role="status">{uploadStatus}</p>{/if}
 		{#if uploadError}<p class="notice" role="alert">{uploadError}</p>{/if}
 	{/if}

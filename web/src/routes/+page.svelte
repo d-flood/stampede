@@ -31,7 +31,7 @@
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
-	import { comparing, image, mediaKind, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
@@ -53,6 +53,7 @@
 	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
 	import Stopping, { type Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
+	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
 	import NewTab from '#lib/shell/NewTab.svelte';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
@@ -89,16 +90,11 @@
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
 
-	const loadEditor = cached(() => import('#lib/shell/Editor.svelte'));
 	afterPaint(loadEditor);
 	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
 	const loadCanvasView = cached(() => import('#lib/chat/CanvasView.svelte'));
 	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
 	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
-	const loadChangesTab = cached(() => import('#lib/shell/ChangesTab.svelte'));
-	const loadDiff = cached(() => import('#lib/shell/Diff.svelte'));
-	const loadMediaView = cached(() => import('#lib/shell/MediaView.svelte'));
-	const loadImageView = cached(() => import('#lib/shell/ImageView.svelte'));
 	const loadProjectIconPicker = cached(() => import('#lib/shell/ProjectIconPicker.svelte'));
 	const loadNewWorktree = cached(() => import('#lib/shell/NewWorktree.svelte'));
 	const loadPalette = cached(() => import('#lib/shell/Palette.svelte'));
@@ -1663,37 +1659,19 @@
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
 						{#if active || (warm() && known(file.projectId))}
-							{#if file instanceof OpenChanges}
-								{#await loadChangesTab() then { default: ChangesTab }}
-									<ChangesTab tab={file} git={git.get(file.projectId)} {active} onopen={(path) => openFile(file.projectId, path)} />
-								{/await}
-							{:else if file instanceof OpenDiff}
-								{#await loadDiff() then { default: Diff }}
-									<Diff diff={file} git={git.get(file.projectId)} reviews={prReviews[file.projectId]} {device} {servers} {active} displayed={active && foreground} focused={file.id === activeTab} {onshowdiff} />
-								{/await}
-							{:else if mediaKind(file.path)}
-								{#await loadMediaView() then { default: MediaView }}
-									<MediaView {file} {device} {active} />
-								{/await}
-							{:else if image(file.path) && !/\.svg$/i.test(file.path)}
-								{#await loadImageView() then { default: ImageView }}
-									<ImageView {file} {device} {active} />
-								{/await}
-							{:else}
-								{#await loadEditor() then { default: Editor }}
-									<Editor
-										{file}
-										{device}
-										{servers}
-										git={git.get(file.projectId)}
-										{active}
-										displayed={active && foreground}
-										focused={file.id === activeTab}
-										bind:markdownMode
-										{onshowdiff}
-									/>
-								{/await}
-							{/if}
+							<FileView
+								{file}
+								{device}
+								git={git.get(file.projectId)}
+								reviews={prReviews[file.projectId]}
+								{servers}
+								{active}
+								displayed={active && foreground}
+								focused={file.id === activeTab}
+								bind:markdownMode
+								{onshowdiff}
+								onopen={(path) => openFile(file.projectId, path)}
+							/>
 						{/if}
 					</div>
 				{/each}

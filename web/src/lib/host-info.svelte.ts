@@ -3,7 +3,7 @@ import type { HostInfo, Tool } from '#lib/paths.ts';
 
 const allTools: Tool[] = ['terminals', 'language-servers', 'dev-browser'];
 let facts = $state.raw<Record<string, HostInfo>>({});
-const unknown: HostInfo = { os: 'linux', home: '', edition: 'stampede', tools: allTools };
+const unknown: HostInfo = { os: 'linux', home: '', edition: 'stampede', tools: allTools, local: false };
 
 export function rememberHost(host: string | undefined, info: Partial<HostInfo> & Pick<HostInfo, 'os' | 'home'>) {
 	const key = host ?? '';
@@ -11,7 +11,8 @@ export function rememberHost(host: string | undefined, info: Partial<HostInfo> &
 		os: info.os,
 		home: info.home,
 		edition: info.edition ?? 'stampede',
-		tools: info.tools ?? allTools
+		tools: info.tools ?? allTools,
+		local: info.local ?? false
 	};
 	const previous = facts[key];
 	if (
@@ -19,6 +20,7 @@ export function rememberHost(host: string | undefined, info: Partial<HostInfo> &
 		previous.os === next.os &&
 		previous.home === next.home &&
 		previous.edition === next.edition &&
+		previous.local === next.local &&
 		previous.tools.length === next.tools.length &&
 		previous.tools.every((tool, index) => tool === next.tools[index])
 	) return;

@@ -178,6 +178,92 @@ pub async fn media(
     Ok(response)
 }
 
+pub async fn document(
+    State(state): State<AppState>,
+    Param(id): Param<String>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response, Failure> {
+    let root = root(&state, &id)?;
+    let extension = Path::new(&query.path).extension().map(|extension| extension.to_ascii_lowercase());
+    let content_type = match extension.as_ref().and_then(|extension| extension.to_str()) {
+        Some("pdf") => "application/pdf",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("csv") => "text/csv",
+        _ => return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not a PDF, Word, Excel or CSV file".to_owned())),
+    };
+    blocking(move || {
+        let path = resolve(&root, &query.path)?;
+        if !fs::metadata(&path).map_err(failure)?.is_file() {
+            return Err((StatusCode::BAD_REQUEST, "Not a file".to_owned()));
+        }
+        let _ = state.opened.send((id, path.clone()));
+        let file = fs::File::open(path).map_err(failure)?;
+        let length = file.metadata().map_err(failure)?.len();
+        Ok(([
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::CONTENT_LENGTH, length.to_string()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_owned()),
+        ], Body::from_stream(ReaderStream::with_capacity(tokio::fs::File::from_std(file).take(length), 64 * 1024))).into_response())
+    })
+    .await
+}
+
+/// Opens a Project file in the app the operating system chooses for it, for a person at the Host's own computer.
+pub async fn open(
+    State(state): State<AppState>,
+    Param(id): Param<String>,
+    headers: HeaderMap,
+    Json(query): Json<FileQuery>,
+) -> Result<Response, Failure> {
+    if state.cloud.is_some() || !crate::addresses::loopback(&headers) {
+        return Err((StatusCode::FORBIDDEN, "Files open in their usual app only on the Host's own computer".to_owned()));
+    }
+    let root = root(&state, &id)?;
+    let path = tokio::task::spawn_blocking(move || {
+        let path = resolve(&root, &query.path)?;
+        if !fs::metadata(&path).map_err(failure)?.is_file() {
+            return Err((StatusCode::BAD_REQUEST, "Only files can be opened".to_owned()));
+        }
+        Ok(path)
+    }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    launch(path).await.map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(unix)]
+async fn launch(path: PathBuf) -> io::Result<()> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let mut child = tokio::process::Command::new(opener)
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| io::Error::new(error.kind(), format!("Cannot run {opener}: {error}")))?;
+    // Some openers stay in the foreground with the app they start; treat those as opened.
+    match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+        Ok(Ok(status)) if !status.success() => Err(io::Error::other(format!("No app opened {}", path.display()))),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(_)) | Err(_) => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+async fn launch(path: PathBuf) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    tokio::task::spawn_blocking(move || {
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let result = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+        if result as isize > 32 { Ok(()) } else { Err(io::Error::other(format!("No app opened {} ({})", path.display(), result as isize))) }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub async fn write(
     State(state): State<AppState>,
     Param(id): Param<String>,
