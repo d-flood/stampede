@@ -1,0 +1,141 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use axum::{Json, extract::State, http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response}};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use super::{Failure, Site};
+use crate::{config::Config, files, paths};
+
+const LIMIT: usize = 1024 * 1024;
+type Versions = BTreeMap<String, BTreeMap<String, Value>>;
+
+pub(super) struct Store {
+    data_dir: PathBuf,
+    suffix: String,
+    config: watch::Receiver<Arc<Config>>,
+    writes: Mutex<()>,
+}
+
+impl Store {
+    pub(super) fn new(data_dir: &Path, host_id: &str, config: watch::Receiver<Arc<Config>>) -> io::Result<Self> {
+        let id = host_id.get(..6).filter(|id| id.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid host-id"))?;
+        Ok(Self { data_dir: data_dir.to_owned(), suffix: format!("-{id}.json"), config, writes: Mutex::new(()) })
+    }
+
+    fn path(&self, site: &Site) -> Result<PathBuf, Failure> {
+        let dir = site.root.with_added_extension("state");
+        let parent = dir.parent().unwrap();
+        if paths::canonicalize(parent).map_err(files::failure)? != parent || !parent.starts_with(&site.project) {
+            return Err(forbidden());
+        }
+        let config = self.config.borrow();
+        let name: String = config.name.as_deref().unwrap_or("Stampede").chars().take(48)
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+        let file = dir.join(format!("{name}{}", self.suffix));
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() && paths::canonicalize(&dir).map_err(files::failure)? == dir => {}
+            Ok(_) => return Err(forbidden()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(files::failure(e)),
+        }
+        Ok(file)
+    }
+}
+
+pub(super) fn within_state(root: &Path, file: &Path) -> bool {
+    file.strip_prefix(root).is_ok_and(|rel| rel.components().any(|part| {
+        Path::new(part.as_os_str()).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("state"))
+    }))
+}
+
+fn forbidden() -> Failure { (StatusCode::FORBIDDEN, "Cannot access this Site's store.".into()) }
+fn too_large() -> Failure { (StatusCode::PAYLOAD_TOO_LARGE, "Site state exceeds 1 MB.".into()) }
+
+fn read(path: &Path) -> Result<Versions, Failure> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() || paths::canonicalize(path).map_err(files::failure)? != path => return Err(forbidden()),
+        Ok(meta) if meta.len() > LIMIT as u64 => return Err(too_large()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Versions::new()),
+        Err(e) => return Err(files::failure(e)),
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut bytes)).map_err(files::failure)?;
+    if bytes.len() > LIMIT { return Err(too_large()); }
+    serde_json::from_slice(&bytes).map_err(|e| files::failure(e.into()))
+}
+
+fn save(site: &Site, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap();
+    if !dir.exists() {
+        if dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "A Site store needs a visible state folder."));
+        }
+        fs::create_dir(dir)?;
+    }
+    // Stage outside the Project so partial writes never reach its watcher or sync service.
+    let publish = |staging: &Path| -> io::Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(staging)?;
+        temp.write_all(bytes)?;
+        temp.persist(path)?;
+        Ok(())
+    };
+    if site.store.data_dir.starts_with(&site.project) {
+        return publish(site.project.parent().ok_or_else(|| io::Error::other("No staging directory outside the Project."))?);
+    }
+    match publish(&site.store.data_dir) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => publish(site.project.parent().ok_or(e)?),
+        result => result,
+    }
+}
+
+pub(super) async fn script() -> impl IntoResponse {
+    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"),
+      ("cross-origin-resource-policy", "same-origin")], include_str!("store.js"))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Key { version: String, key: String }
+
+#[derive(Deserialize)]
+pub(super) struct Set { #[serde(flatten)] key: Key, value: Value }
+
+fn same_origin(site: &Site, headers: &HeaderMap) -> Result<(), Failure> {
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(&site.origin) { return Err(forbidden()); }
+    Ok(())
+}
+
+pub(super) async fn get(State(site): State<Arc<Site>>, headers: HeaderMap, Json(key): Json<Key>) -> Result<Response, Failure> {
+    same_origin(&site, &headers)?;
+    files::blocking(move || {
+        let state = read(&site.store.path(&site)?)?;
+        Ok(match state.get(&key.version).and_then(|version| version.get(&key.key)) {
+            Some(value) => Json(value).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        })
+    }).await
+}
+
+pub(super) async fn set(State(site): State<Arc<Site>>, headers: HeaderMap, Json(input): Json<Set>) -> Result<Response, Failure> {
+    same_origin(&site, &headers)?;
+    files::blocking(move || {
+        let _write = site.store.writes.lock().unwrap();
+        let path = site.store.path(&site)?;
+        let mut state = read(&path)?;
+        state.entry(input.key.version).or_default().insert(input.key.key, input.value);
+        let mut bytes = serde_json::to_vec_pretty(&state).map_err(|e| files::failure(e.into()))?;
+        bytes.push(b'\n');
+        if bytes.len() > LIMIT { return Err(too_large()); }
+        save(&site, &path, &bytes).map_err(files::failure)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }).await
+}

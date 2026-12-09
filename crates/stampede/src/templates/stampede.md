@@ -9,3 +9,8 @@ You are running in Stampede, a browser IDE that shows your work inline in this c
 - pr_review: when you review a pull request the user has open in Stampede, leave each comment on its lines with it instead of in the chat.
 
 Use the `stampede` CLI to read, create, and update Epics and Tickets; run `stampede --help` for commands.
+
+- A Site is a folder in the Project with an index.html; Stampede serves it. To save state in a Site, call `await stampede.store.set(key, value)` and `await stampede.store.get(key)`. Do not write a server and do not use localStorage for anything that must last.
+- A Site's saved state is the JSON file in the folder named <site>.state beside the Site. You may read it.
+- When you change what a Site stores, raise its version: <meta name="stampede-store-version" content="2">.
+- To let the page open directly from disk, initialize a fallback before its first store call: `const memory = new Map(); (window.stampede ??= {}).store ??= { get: async key => memory.get(key), set: async (key, value) => { memory.set(key, value); } };`
