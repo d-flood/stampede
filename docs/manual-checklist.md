@@ -185,3 +185,15 @@ The override points the installer at the downloaded folder through loopback HTTP
 - [ ] When the Agent first opens the expense website, confirm the Chat asks "Let Agents in this Project use <website>?" in plain words, with no tool names. Choose Allow acting.
 - [ ] Confirm the Agent asks you before it submits the report.
 - [ ] Start a new Chat in the same Project and confirm it uses the expense website without asking. In Settings → Browser → Website access, change the grant to Reading, confirm the next form fill asks again, then revoke it.
+
+## 10. Guided setup
+
+Run on a macOS computer and on a Windows computer that have no Agent installed, with Stampede Work installed.
+
+- [ ] With no Project open, the first screen reads "Open a folder to start", and Open Project lists the folders in Documents.
+- [ ] Open a Project. Its Launchpad shows "Set up an Agent to start a Chat" with Claude Code and Codex first, each "Not installed", and More Agents lists the other three.
+- [ ] Click Install for Claude Code. A Terminal Tab runs Anthropic's installer and closes itself when it succeeds; the card then shows Claude Code "Not signed in".
+- [ ] Click Sign in for Claude Code. A Terminal Tab runs `claude auth login`; finish sign-in in the browser. The Tab closes itself, and the Launchpad shows the Claude Code Rig with "Add another Agent". Start a Chat with it.
+- [ ] From Add another Agent (Settings → Agents), install Codex and sign in to it the same way, through `codex login`. Each Terminal Tab closes itself on success.
+- [ ] Cancel a sign-in in the browser. The Terminal Tab stays open and says the Agent is not signed in yet; Enter closes it.
+- [ ] No Stampede file holds a token or password from either sign-in.

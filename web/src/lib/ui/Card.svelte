@@ -1,10 +1,11 @@
 <script lang="ts">
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
-	let { primary = false, children, ...rest }: HTMLButtonAttributes & { primary?: boolean } = $props();
+	/** A `div` card holds its own controls, which a `button` card cannot nest. */
+	let { primary = false, element = 'button', children, ...rest }: HTMLButtonAttributes & { primary?: boolean; element?: 'button' | 'div' } = $props();
 </script>
 
-<button type="button" class="card" class:primary {...rest}>{@render children?.()}</button>
+<svelte:element this={element} type={element === 'button' ? 'button' : undefined} class="card" class:primary {...rest}>{@render children?.()}</svelte:element>
 
 <style>
 	.card {
@@ -19,13 +20,16 @@
 		color: var(--color-fg);
 		font: inherit;
 		text-align: start;
-		cursor: pointer;
 		transition:
 			background var(--dur-fast),
 			border-color var(--dur-fast);
 	}
 
-	.card:hover:not(:disabled) {
+	button.card {
+		cursor: pointer;
+	}
+
+	button.card:hover:not(:disabled) {
 		border-color: var(--border-strong);
 		background: var(--hover);
 	}
@@ -41,7 +45,7 @@
 	}
 
 	.primary,
-	.primary:hover:not(:disabled) {
+	button.primary:hover:not(:disabled) {
 		border-color: var(--selected-border);
 	}
 </style>

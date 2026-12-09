@@ -22,7 +22,7 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast::error::RecvError, mpsc, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast::{self, error::RecvError}, mpsc, watch},
     task::{AbortHandle, JoinSet},
     time::{Instant, interval_at, timeout},
 };
@@ -36,7 +36,7 @@ use crate::{
     cloud::{self, Service},
     cloud_hosts::CloudHosts,
     cloud_setup::Run,
-    config::{Config, Edition, Tool},
+    config::{Agent, Config, Edition, Tool},
     epics::Epics,
     git,
     holder::Owner,
@@ -48,6 +48,7 @@ use crate::{
     runs::Runs,
     search,
     terminals::{Attachment, Terminals},
+    toolkit,
     usage::{Snapshot, Usage},
 };
 
@@ -79,6 +80,10 @@ enum Control {
     Focus { terminal_id: String },
     #[serde(rename = "terminal.detach")]
     Detach { channel: u32 },
+    #[serde(rename = "setup.install")]
+    SetupInstall { agent: Agent, project_id: String },
+    #[serde(rename = "setup.signin")]
+    SetupSignIn { agent: Agent, project_id: String },
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "chat.handoff")]
@@ -268,11 +273,12 @@ struct Device {
     review_projects: HashMap<String, PathBuf>,
     runs: Arc<Runs>,
     origin: watch::Receiver<Origin>,
+    toolkit: broadcast::Sender<Vec<toolkit::Entry>>,
 }
 
 async fn connect(
     socket: WebSocket,
-    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
+    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -308,6 +314,7 @@ async fn connect(
     let mut switches = languages.subscribe();
     let mut epic_changes = epics.subscribe();
     let mut review_changes = pr_reviews.subscribe();
+    let mut toolkit_changes = toolkit.subscribe();
     let mut device = Device {
         edition,
         local,
@@ -344,6 +351,7 @@ async fn connect(
         review_projects: HashMap::new(),
         runs,
         origin: origin.clone(),
+        toolkit,
     };
     config.mark_unchanged();
     origin.mark_unchanged();
@@ -416,6 +424,11 @@ async fn connect(
             },
             changed = canvas_changes.recv() => match changed {
                 Ok(changed) => send(&device.outgoing, json!(changed)),
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            },
+            agents = toolkit_changes.recv() => match agents {
+                Ok(agents) => send(&device.outgoing, json!({ "type": "toolkit.changed", "agents": agents })),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
@@ -622,6 +635,8 @@ impl Device {
                     Err(error) => eprintln!("cannot create a terminal: {error}"),
                 }
             }
+            Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,
+            Control::SetupSignIn { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::SignIn).await,
             Control::Close { terminal_id } => self.terminals.close(&terminal_id),
             Control::Submit { terminal_id, text } => {
                 if let Err(error) = self.terminals.submit(&terminal_id, &self.id, text) {
@@ -1119,6 +1134,30 @@ impl Device {
             && self.terminals.live(terminal_id)
         {
             self.attach(terminal_id.clone()).await;
+        }
+    }
+
+    /// Opens a Terminal for an Agent's own installer or sign-in, which Work Hosts allow too.
+    async fn set_up(&self, agent: Agent, project_id: &str, step: toolkit::Step) {
+        let Some(project) = self.projects.list().iter().find(|project| project.id == project_id).cloned() else {
+            return eprintln!("cannot set up {} in {project_id}: not open", agent.name());
+        };
+        let config = self.config.borrow().clone();
+        match toolkit::open(&self.terminals, &project, agent, step, &config).await {
+            Ok(terminal) => {
+                send(&self.outgoing, json!({ "type": "terminal.created", "terminal": terminal }));
+                let (terminals, changed, config) = (Arc::clone(&self.terminals), self.toolkit.clone(), self.config.clone());
+                tokio::spawn(async move {
+                    terminals.exited(&terminal.id).await;
+                    let config = config.borrow().clone();
+                    let _ = changed.send(toolkit::current(config).await);
+                });
+            }
+            Err(error) => send(&self.outgoing, json!({
+                "type": "terminal.create.error",
+                "projectId": project_id,
+                "error": format!("Cannot open a Terminal to set up {}: {error}", toolkit::name(agent)),
+            })),
         }
     }
 

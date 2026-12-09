@@ -1,8 +1,61 @@
-use std::{fs, process::Command};
+use std::{fs, process::Command, time::Duration};
 #[cfg(unix)]
 use std::{os::unix::fs::PermissionsExt, path::Path};
 
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::time::timeout;
+use tokio_tungstenite::connect_async;
+
+use crate::common::{Server, control, next_control};
+
+async fn toolkit(server: &Server) -> Vec<Value> {
+    let response = reqwest::get(format!("http://127.0.0.1:{}/api/toolkit", server.port)).await.unwrap();
+    serde_json::from_str(&response.text().await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn toolkit_reports_agents_installed_only_when_on_the_path() {
+    let defaults = || vec![("COPILOT_CLI_PATH", "copilot".into()), ("AGY_CLI_PATH", "agy".into())];
+    let present = Server::with_env("toolkit-present-", "", defaults()).await;
+    let agents = toolkit(&present).await;
+    assert_eq!(agents.len(), 5, "{agents:?}");
+    assert!(agents.iter().all(|agent| agent["installed"] == true), "{agents:?}");
+
+    let empty = TempDir::new().unwrap();
+    let missing = Server::with_env("toolkit-missing-", "", [defaults(), vec![("PATH", empty.path().into())]].concat()).await;
+    let agents = toolkit(&missing).await;
+    assert_eq!(agents.len(), 5, "{agents:?}");
+    assert!(agents.iter().all(|agent| agent["installed"] == false), "{agents:?}");
+}
+
+#[tokio::test]
+async fn sign_in_terminal_closes_once_the_agent_reports_signed_in() {
+    let server = Server::start("toolkit-sign-in-").await;
+    let codex = server.root.path().join("home/.codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("fake-signed-out"), "").unwrap();
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project_id = next_control(&mut socket, "project.opened").await["projectId"].clone();
+
+    control(&mut socket, json!({ "type": "setup.signin", "agent": "codex", "projectId": project_id })).await;
+    let terminal = next_control(&mut socket, "terminal.created").await["terminal"].clone();
+    assert_eq!(terminal["label"], "Sign in to Codex");
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let changed = next_control(&mut socket, "terminals.changed").await;
+            if changed["projectId"] == project_id && !changed["terminals"].as_array().unwrap().iter().any(|other| other["id"] == terminal["id"]) {
+                break;
+            }
+        }
+    }).await.expect("the sign-in Terminal stayed open");
+    let changed = timeout(Duration::from_secs(10), next_control(&mut socket, "toolkit.changed")).await.unwrap();
+    let codex = changed["agents"].as_array().unwrap().iter().find(|agent| agent["agent"] == "codex").unwrap();
+    assert_eq!(codex["signedIn"], true, "{changed}");
+}
 
 #[cfg(unix)]
 fn fake(bin: &Path, name: &str, status: u8) {

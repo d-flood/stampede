@@ -87,6 +87,10 @@ mod shared;
 #[cfg(unix)]
 use shared::{available, remove_program};
 #[cfg(unix)]
+pub(crate) use shared::available_in;
+#[cfg(windows)]
+pub(crate) use platform::available_in;
+#[cfg(unix)]
 pub(crate) use shared::{restore_program, swap, restart_update, update_lock, update_files, UpdateFiles};
 
 pub use platform::{install, installed, start, stop, uninstall};
@@ -182,31 +186,7 @@ fn succeeds(command: &[&str]) -> bool {
 
 #[cfg(unix)]
 fn toolkit_report() {
-    if !available("claude") {
-        println!("Optional: install Claude Code with: curl -fsSL https://claude.ai/install.sh | bash");
-    } else {
-        let config = env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| crate::home().join(".claude"));
-        if !config.join(".credentials.json").exists() && !env::var_os("ANTHROPIC_API_KEY").is_some_and(|key| !key.is_empty()) {
-            println!("Log in to Claude Code: run claude, then /login");
-        }
-    }
-    if !available("codex") {
-        println!("Optional: install Codex with: npm install --global --prefix ~/.local @openai/codex");
-    } else if !succeeds(&["codex", "login", "status"]) {
-        println!("Log in to Codex: codex login");
-    }
-    for (name, variable, command) in [("GitHub Copilot", "COPILOT_CLI_PATH", "copilot"), ("Google Antigravity", "AGY_CLI_PATH", "agy")] {
-        if !available(&env::var(variable).unwrap_or_else(|_| command.to_owned())) {
-            println!("Missing: {name} ({command})");
-        }
-    }
-    let opencode = env::var(crate::chats::opencode::PATH_VARIABLE).unwrap_or_else(|_| "opencode".to_owned());
-    if !available(&opencode) {
-        println!("Missing: OpenCode (opencode); install with: {}", crate::chats::opencode::INSTALL);
-    } else if let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&opencode, None)) {
-        println!("{problem}");
-    }
+    agents_report();
     if !available("gh") {
         println!("Missing: GitHub CLI (gh)");
     } else if !succeeds(&["gh", "auth", "status"]) {
@@ -218,6 +198,21 @@ fn toolkit_report() {
     if !available("tailscale") {
         let url = platform::TAILSCALE_URL;
         println!("Optional, for phones and other computers: install Tailscale ({url}), then rerun stampede install");
+    }
+}
+
+fn agents_report() {
+    let env = std::collections::BTreeMap::new();
+    for agent in crate::config::Agent::ALL {
+        let entry = crate::toolkit::check(agent, &env);
+        let program = crate::toolkit::program(agent, &env);
+        if !entry.installed {
+            println!("Optional: install {} with: {}", entry.name, crate::toolkit::install_command(agent));
+        } else if entry.signed_in == Some(false) {
+            println!("Log in to {}: {}", entry.name, [program.as_str()].iter().chain(crate::toolkit::sign_in_arguments(agent)).copied().collect::<Vec<_>>().join(" "));
+        } else if agent == crate::config::Agent::Opencode && let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&program, None)) {
+            println!("{problem}");
+        }
     }
 }
 

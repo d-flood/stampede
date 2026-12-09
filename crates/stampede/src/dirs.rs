@@ -111,3 +111,46 @@ pub fn launch_agents_dir() -> PathBuf {
 pub fn logs_dir() -> PathBuf {
     home().join("Library/Logs")
 }
+
+#[cfg(target_os = "linux")]
+pub fn documents() -> Option<PathBuf> {
+    let config = env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home().join(".config"), PathBuf::from);
+    let dirs = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+    let value = dirs.lines().find_map(|line| line.trim().strip_prefix("XDG_DOCUMENTS_DIR="))?.trim().trim_matches('"');
+    match value.strip_prefix("$HOME") {
+        Some(rest) => Some(home().join(rest.trim_start_matches('/'))),
+        None => value.starts_with('/').then(|| PathBuf::from(value)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn documents() -> Option<PathBuf> {
+    use std::ffi::{CStr, c_char};
+    unsafe extern "C" {
+        fn sysdir_start_search_path_enumeration(directory: u32, domains: u32) -> u32;
+        fn sysdir_get_next_search_path_enumeration(state: u32, path: *mut c_char) -> u32;
+    }
+    const DOCUMENT_DIRECTORY: u32 = 9;
+    const USER_DOMAIN: u32 = 1;
+    let mut path = [0 as c_char; 1024];
+    let state = unsafe { sysdir_start_search_path_enumeration(DOCUMENT_DIRECTORY, USER_DOMAIN) };
+    if unsafe { sysdir_get_next_search_path_enumeration(state, path.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    let path = unsafe { CStr::from_ptr(path.as_ptr()) }.to_str().ok()?;
+    Some(path.strip_prefix("~/").map_or_else(|| PathBuf::from(path), |rest| home().join(rest)))
+}
+
+#[cfg(windows)]
+pub fn documents() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath}};
+    let mut path = std::ptr::null_mut();
+    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path) };
+    let found = (result == 0).then(|| unsafe {
+        let length = (0..).take_while(|&index| *path.add(index) != 0).count();
+        PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)))
+    });
+    unsafe { CoTaskMemFree(path.cast()) };
+    found
+}

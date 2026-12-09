@@ -30,8 +30,12 @@ use transcript::Transcript;
 pub const PATH_VARIABLE: &str = "OPENCODE_CLI_PATH";
 #[cfg(not(windows))]
 pub const INSTALL: &str = "curl -fsSL https://opencode.ai/v2/install | bash";
+#[cfg(not(windows))]
+pub const INSTALL_COMMAND: &str = INSTALL;
 #[cfg(windows)]
 pub const INSTALL: &str = "npm install -g @opencode/cli, or unzip the standalone release from github.com/anomalyco/opencode/releases";
+#[cfg(windows)]
+pub const INSTALL_COMMAND: &str = "npm install -g @opencode/cli";
 const STANDARD: &str = "standard";
 /// OpenCode lists no models until its provider plugins load, a moment after it starts.
 const CATALOG: Duration = Duration::from_secs(8);

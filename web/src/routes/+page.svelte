@@ -41,7 +41,8 @@
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { supports } from '#lib/host-features.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
+	import { updateToolkit } from '#lib/toolkit.svelte.ts';
 	import { projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
@@ -437,6 +438,9 @@
 			}
 			case 'terminal.create.error':
 				terminalError = message.error;
+				break;
+			case 'toolkit.changed':
+				if (!host) updateToolkit(message.agents);
 				break;
 			case 'chats.changed': {
 				const owner = message.projectId ?? DRAWER;
@@ -1280,7 +1284,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 {/snippet}
 
 {#snippet list()}
@@ -1329,6 +1333,7 @@
 			onrigs={() => (phone ? (starting = true) : openTabPicker())}
 			onsession={resume}
 			onchat={(chat) => attend(ownerKey(chat), chat.id)}
+			onsetup={(agent, step) => home.send({ type: `setup.${step}`, agent, projectId: project.id })}
 		/>
 	{/key}
 {/snippet}
@@ -1777,8 +1782,13 @@
 			{:else if !focused && listed && !picking}
 				<div class="empty">
 					<img class="mark" src="/icons/icon.svg" alt="" />
-					<h2>Open a Project</h2>
-					<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
+					{#if hostInfo().edition === 'work'}
+						<h2>Open a folder to start</h2>
+						<p class="lede">Choose a folder to work in. Its Chats and files stay together as a Project.</p>
+					{:else}
+						<h2>Open a Project</h2>
+						<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
+					{/if}
 					{#await loadPicker() then { default: Picker }}
 						<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
 					{/await}
@@ -1815,7 +1825,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />

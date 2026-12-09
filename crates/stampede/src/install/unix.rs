@@ -25,13 +25,18 @@ pub(super) fn remove_program(program: &Path) -> io::Result<()> {
 }
 
 pub(super) fn available(command: &str) -> bool {
+    available_in(command, None)
+}
+
+pub(crate) fn available_in(command: &str, paths: Option<&str>) -> bool {
     use nix::unistd::{access, AccessFlags};
     let executable = |path: &Path| path.is_file() && access(path, AccessFlags::X_OK).is_ok();
     let path = Path::new(command);
     if command.contains('/') {
         executable(path)
     } else {
-        env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|dir| executable(&dir.join(path))))
+        paths.map(std::ffi::OsString::from).or_else(|| env::var_os("PATH"))
+            .is_some_and(|paths| env::split_paths(&paths).any(|dir| executable(&dir.join(path))))
     }
 }
 
