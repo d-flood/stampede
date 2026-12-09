@@ -47,17 +47,24 @@ fn record(args: &ChatToolsArgs) -> Option<super::Chat> {
     args.chat_id.as_deref().and_then(|id| super::read_record(&super::record_path(&args.data_dir, id)).ok())
 }
 
-const TOGGLEABLE: [&str; 7] = [
-    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL,
+const TOGGLEABLE: [&str; 8] = [
+    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL, crate::stampede_browser::TOOL,
 ];
 
 fn off(disabled: &[String], name: &str) -> bool {
-    let id = if name == super::delegation::LIST { super::delegation::TOOL } else { name };
+    let id = if name == super::delegation::LIST {
+        super::delegation::TOOL
+    } else if name.starts_with(crate::stampede_browser::PREFIX) {
+        crate::stampede_browser::TOOL
+    } else {
+        name
+    };
     TOGGLEABLE.contains(&id) && disabled.iter().any(|tool| tool == id)
 }
 
 pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super::Chat>) -> String {
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
+    let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
     let mut templates = crate::templates::STAMPEDE.to_owned();
     if let Some(chat) = chat && !crate::git::command().current_dir(&chat.cwd).args(["rev-parse", "--show-toplevel"])
         .output().is_ok_and(|output| output.status.success())
@@ -67,7 +74,8 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super:
     }
     let text = templates.lines()
         .filter(|line| chat_id.is_some() || !line.contains("{canvas}"))
-        .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| off(disabled, word)))
+        .filter(|line| browser_on || !line.contains(crate::stampede_browser::PREFIX))
+        .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word != crate::stampede_browser::TOOL && off(disabled, word)))
         .collect::<Vec<_>>().join("\n");
     let mut text = match chat_id {
         Some(chat_id) => text.replace("{canvas}", &crate::canvas::dir(data_dir, chat_id).display().to_string()),
@@ -169,13 +177,17 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             if let Some(chat) = &chat {
                 tools.retain(|tool| unavailable(chat, tool["name"].as_str().unwrap_or_default()).is_none());
             }
+            if !chat.as_ref().is_some_and(|chat| off(&chat.disabled_tools, crate::stampede_browser::TOOL)) {
+                tools.extend(super::delegation::browser_tools(data_dir));
+            }
             tools.extend(chat.and_then(|chat| chat.duty).map(crate::cli::tool));
             json!({ "tools": tools })
         }
         Some("tools/call") if let Some(reason) = record(args).and_then(|chat| refusal(&chat, name, &request["params"]["arguments"])) => {
             json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
         }
-        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ) => {
+        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ)
+            || name.starts_with(crate::stampede_browser::PREFIX) => {
             super::delegation::call(args, request["params"].clone())
         }
         Some("tools/call") if name == TOOL => rendered(&request["params"]["arguments"]),

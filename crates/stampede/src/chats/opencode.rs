@@ -280,7 +280,14 @@ fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tool
     };
     let deny = |action: String| json!({ "action": action, "resource": "*", "effect": "deny" });
     if !tools.denied.contains(&questions::TOOL) { rules.push(deny("question".to_owned())); }
-    rules.extend(tools.denied.iter().map(|tool| deny(format!("{}_{tool}", html::SERVER))));
+    rules.extend(tools.denied.iter().map(|tool| {
+        let action = if *tool == crate::stampede_browser::TOOL {
+            format!("{}_{}*", html::SERVER, crate::stampede_browser::PREFIX)
+        } else {
+            format!("{}_{tool}", html::SERVER)
+        };
+        deny(action)
+    }));
     if tools.side_run {
         rules.extend(["edit", "bash"].map(|action| json!({ "action": action, "resource": "*", "effect": "ask" })));
     }

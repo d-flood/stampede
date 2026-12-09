@@ -68,7 +68,12 @@
 				terminals = message.terminals.filter((terminal) => terminal.owner === 'drawer');
 				break;
 			case 'terminals.changed':
-				if (message.drawer) terminals = message.terminals;
+				if (message.drawer) {
+					const previous = terminals;
+					const staged = message.terminals.find((terminal) => terminal.pending && !previous.some(({ id }) => id === terminal.id));
+					terminals = message.terminals;
+					if (staged) chosen = staged.id;
+				}
 				break;
 			case 'terminal.created':
 				if (message.terminal.owner === 'drawer') {
@@ -236,6 +241,7 @@
 					bind:this={views[terminal.id]}
 					{device}
 					terminalId={terminal.id}
+					pending={terminal.pending}
 					active={terminal.id === active?.id}
 					displayed={open}
 					focused={open && terminal.id === active?.id}

@@ -288,6 +288,9 @@ pub(super) fn toolkit_report() {
         if !available(&program) { println!("Missing: {name}; install with: {install}"); }
         else if name == "OpenCode" && let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&program, None)) { println!("{problem}"); }
     }
+    if !crate::stampede_browser::installed() {
+        println!("Optional, for the Stampede browser: install OpenCode Browse with: {}", crate::stampede_browser::INSTALL_COMMAND);
+    }
     if !available("tailscale") {
         println!("Optional, for phones and other computers: install Tailscale ({TAILSCALE_URL}), then rerun stampede install");
     }

@@ -173,3 +173,11 @@ The override points the installer at the downloaded folder through loopback HTTP
 - [ ] Run a WSL2 Host and a native Windows Host side by side. Both have distinct Host names, different ports, and open their own Projects.
 - [ ] Open the Windows Host's tailnet URL from a phone over Tailscale while the PC is locked.
 - [ ] Run `stampede uninstall --purge`. No login task, running Stampede processes, installed program, data, configuration, CLI command or Stampede Tailscale Serve route remains. Remove the now-unused Stampede bin directory from the user PATH if present.
+
+## 9. Stampede browser
+
+- [ ] Open Settings → Browser and install OpenCode Browse from the staged Terminal command without modifying any Agent's own MCP settings.
+- [ ] Open the Stampede browser from Settings → Browser, confirm it uses its own profile separate from your everyday browser, add the Browse extension from the Chrome Web Store, and pair it with the code shown in Settings.
+- [ ] Install another extension (such as a password manager) from the Chrome Web Store in the Stampede browser and confirm it persists after closing and reopening the Stampede browser.
+- [ ] Sign in to a website in the Stampede browser.
+- [ ] Have two different Agents (for example, Claude Code and Codex) act on that signed-in website and confirm both share the session while your everyday browser stays untouched.
