@@ -1,6 +1,6 @@
 # Stampede
 
-A self-hosted IDE for directing AI coding agents, served from the development machine and used from a browser on any computer or phone.
+A self-hosted workbench for directing AI Agents on code and on documents, served from the user's own computer and used from a browser or desktop app on any computer or phone.
 
 ## Language
 
@@ -27,7 +27,7 @@ A Project's committed recipe for a fresh Cloud Host: the ignored files to carry 
 _Avoid_: project setup command, Setup Command, bootstrap, provision script
 
 **Toolkit**:
-The programs every Host needs for Stampede to work: Stampede itself, the Agent CLIs, and gh.
+The programs a Host needs for Stampede to work: Stampede itself and the Agent CLIs, plus gh where a Project is a repository.
 _Avoid_: tools, dependencies, toolchain, requirements, prerequisites
 
 **Host name**:
@@ -53,6 +53,10 @@ _Avoid_: Rig permission, desktop ownership
 **Desktop control**:
 Exclusive use of a Desktop held by one authorized Chat for its current turn, including mid-turn waits. Control ends on completion or interruption without ending Desktop access.
 _Avoid_: lease, lock, desktop access
+
+**Website access**:
+The user's authorization for the Chats of one Project to read, or to read and act on, a named website; a Drawer Chat is granted its own. A website with no grant is blocked.
+_Avoid_: site allowlist, site permission, browser permission
 
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
@@ -95,11 +99,11 @@ _Avoid_: upgrade, rebuild, reload
 ### Editions
 
 **Edition**:
-One of the forms Stampede is offered in; Editions differ only in which features they include.
+One of the forms Stampede is offered in; Editions differ in which developer tools a Host offers and in how it is installed. What a Project shows follows whether it is a git repository, not the Edition.
 _Avoid_: variant, version, flavor, mode
 
 **Stampede Work**:
-The Edition for knowledge work other than software development: Stampede without its developer features.
+The Edition for knowledge work other than software development; it leaves out the developer tools that belong to no one Project, such as Terminals on offer and language servers.
 _Avoid_: work version, work variant, work mode
 
 ### Agents
