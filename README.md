@@ -6,7 +6,7 @@ A self-hosted IDE for directing AI coding agents, served from your development m
 
 - Linux on `x86_64` or `aarch64` with `glibc` 2.28 or later (roughly distributions from 2019 on), a systemd user session, `curl`, `tar`, and `sha256sum`
 - macOS 13 or later on Apple Silicon (`arm64`) or Intel (`x86_64`) (`curl`, `tar`, and `shasum` are included with macOS)
-- Windows 11 24H2 or later on x64 with Git for Windows (native, experimental)
+- Windows 11 24H2 or later on x64 with Git for Windows
 - Optional Toolkit programs: Agent CLIs such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), `gh` for GitHub pull requests, and [Tailscale](https://tailscale.com) to reach the Host from other Devices
 
 A Host must be a single-user computer: Stampede does not ask for a sign-in, and everyone with an account on the Host can reach it.
@@ -73,7 +73,7 @@ tail -f ~/Library/Logs/stampede.log
 stampede uninstall
 ```
 
-Removes the user service (`systemd` on Linux, `launchd` LaunchAgent on macOS), any Tailscale Serve route Stampede configured, linger if Stampede enabled it (Linux), and the installed program, while keeping your data and configuration.
+Removes the user service (`systemd` on Linux, `launchd` LaunchAgent on macOS, Scheduled Task on Windows), any Tailscale Serve route Stampede configured, linger if Stampede enabled it (Linux), and the installed program, while keeping your data and configuration.
 
 To also remove Stampede's data and configuration:
 
@@ -85,7 +85,7 @@ stampede uninstall --purge
 
 - Linux on `x86_64` and `aarch64` is supported.
 - macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported; see [docs/macos.md](docs/macos.md).
-- Windows 11 24H2 and later on x64 is supported natively, experimentally; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Cloud Hosts, Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
+- Windows 11 24H2 and later on x64 is supported natively; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Cloud Hosts, Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
 - For Linux Projects on a Windows computer, use a WSL2 Host; see [docs/wsl2.md](docs/wsl2.md).
 
 ## Privacy

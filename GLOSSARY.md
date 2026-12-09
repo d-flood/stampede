@@ -66,8 +66,12 @@ _Avoid_: root, projects folder, search path
 The one open Project a Device is currently showing; every other open Project keeps running in the background.
 _Avoid_: active project, current project
 
+**Snapshot**:
+A record of a Project's files as they were before or after an Agent's turn, from which any of them can be restored.
+_Avoid_: version, checkpoint, backup, commit
+
 **Terminal**:
-A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts.
+A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts. In Stampede Work, only Stampede or an Agent opens one.
 _Avoid_: session, pty, pane
 
 **Ended Terminal**:
@@ -75,8 +79,8 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel of Terminals that belong to no Project, for quick commands.
-_Avoid_: global terminal, quake terminal, scratch terminal
+A slide-in panel, opened over any Project, of Chats and Terminals that belong to no Project, for quick one-offs; a Chat there can be moved to a Project. Stampede Work's Drawer holds only Chats.
+_Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
 
@@ -87,6 +91,16 @@ _Avoid_: version, build, Landing, channel, nightly, stable
 **Update**:
 Replacing a Host's Stampede with a newer Release.
 _Avoid_: upgrade, rebuild, reload
+
+### Editions
+
+**Edition**:
+One of the forms Stampede is offered in; Editions differ only in which features they include.
+_Avoid_: variant, version, flavor, mode
+
+**Stampede Work**:
+The Edition for knowledge work other than software development: Stampede without its developer features.
+_Avoid_: work version, work variant, work mode
 
 ### Agents
 
@@ -151,7 +165,7 @@ Text the user saves and reuses, inserted at the caret in any Composer by typing 
 _Avoid_: snippet, macro, canned prompt, saved prompt, skill
 
 **Rig**:
-A named configuration for a Chat — its Agent, model, effort, speed, Ultracode, permission mode and environment — started in a Project with one click or shortcut. Rigs also configure the Chats used by Runs.
+A named configuration for a Chat — its Agent, model, effort, speed, Ultracode, permission mode and environment — started in a Project or the Drawer with one click or shortcut. Rigs also configure the Chats used by Runs.
 _Avoid_: preset, profile, launcher
 
 **Speed**:
@@ -161,6 +175,16 @@ _Avoid_: service tier, priority, fast mode
 **Ultracode**:
 A Claude Code setting, separate from effort, that lets Claude run Workflows on its own for substantive tasks.
 _Avoid_: ultra effort
+
+### Pages
+
+**Canvas**:
+An HTML page an Agent writes for a Chat, shown live beside it with its earlier states; it stays with the Chat until kept in the Project.
+_Avoid_: artifact, mockup, preview
+
+**Site**:
+A folder in a Project with an index page, which Stampede serves so it can be browsed as a website; a single page that needs saved state is a one-page Site.
+_Avoid_: artifact, app, web app, static site
 
 ### Tickets
 

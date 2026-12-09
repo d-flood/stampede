@@ -10,4 +10,5 @@ A one-line script installs Stampede as a user service on Linux, macOS and Window
 - Rejected: a Windows Service or a task that runs while logged out, because they need an administrator or a stored password and run outside the user's session.
 - Rejected: stable and nightly channels, or following main, in favour of a single semver line versioned by changesets.
 - Rejected: npm, PyPI and other package routes, because each adds a second way to update.
-- Rejected: a tray or desktop app to manage the service, for the reasons in ADR 0001.
+- Stampede Work ships as a desktop app with a tray, a thin shell around the same binary ([ADR 0026](0026-stampede-work-is-an-edition-of-one-binary.md)); closing its window leaves the Host running.
+- Rejected: a tray or desktop app to manage the service in Stampede itself, for the reasons in ADR 0001.

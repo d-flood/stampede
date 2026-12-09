@@ -1,6 +1,6 @@
 # Running Stampede on Windows
 
-The native Windows Host is experimental. Use it for Projects on local Windows drives or needing Windows toolchains. Use a [WSL2 Host](wsl2.md) for Linux Projects.
+Stampede ships signed native Releases for Windows 11 24H2 and later on x64, managed as a per-user Scheduled Task. Use a native Windows Host for Projects on local Windows drives or needing Windows toolchains; use a [WSL2 Host](wsl2.md) for Linux Projects.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | i
 
 The installer downloads the latest Windows Release over HTTPS, checks its SHA-256 checksum, installs for the current user, and registers and starts a Scheduled Task. It adds the Stampede CLI directory to the user's PATH and prints the local address (normally `http://127.0.0.1:4580`) and the tailnet address when available.
 
-For a pre-Release candidate, see the [manual checklist](manual-checklist.md#8-windows-host). Windows Releases are signed by Stampede's Release key, not with Authenticode; Updates verify the Release signature.
+Windows Releases are signed by Stampede's Release key, not with Authenticode; Updates verify the Release signature.
 
 ## File locations
 
