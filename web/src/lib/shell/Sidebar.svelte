@@ -72,6 +72,7 @@
 		onchat(chatId: string): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
+		onsite(path: string): void;
 		ondiff(change: Change, against: Against, draft?: string, replace?: boolean): void;
 		onchanges(projectId: string): void;
 		onepic(slug: string): void;
@@ -101,6 +102,7 @@
 		onchat,
 		onopen,
 		onrename,
+		onsite,
 		ondiff,
 		onchanges,
 		onepic,
@@ -181,7 +183,7 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} visible={visible && current === 'files'} {arrangement} {chats} {onarrange} {onchat} {onopen} {onrename} />
+					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} visible={visible && current === 'files'} {arrangement} {chats} {onarrange} {onchat} {onopen} {onrename} {onsite} />
 				{/key}
 				{#if current === 'git'}
 					{#key project.id}

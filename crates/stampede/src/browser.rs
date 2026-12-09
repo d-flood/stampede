@@ -50,15 +50,56 @@ pub struct Browsers {
 }
 
 struct Preview {
-    origin: String,
+    endpoint: Endpoint,
+    forward: Option<cloud::Forward>,
+}
+
+/// A server on a fresh loopback port, at an origin of its own that a Device can reach: the loopback port itself for a
+/// Device over local HTTP, or a Tailscale Serve endpoint for one over Tailscale HTTPS.
+pub(crate) struct Endpoint {
+    pub(crate) origin: String,
     port: u16,
     task: JoinHandle<()>,
     tailscale: Option<Child>,
     _tailscale_guard: Option<OwnedFd>,
-    forward: Option<cloud::Forward>,
 }
 
-impl Drop for Preview {
+impl Endpoint {
+    /// Serves the router `app` builds for the origin `device` will reach it at.
+    pub(crate) async fn serve(device: &Url, app: impl FnOnce(&str) -> Router) -> Result<Self, Failure> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(upstream)?;
+        let port = listener.local_addr().map_err(upstream)?.port();
+        let (origin, tailscale, tailscale_guard) = if device.scheme() == "http" && loopback(device) {
+            (format!("http://127.0.0.1:{port}"), None, None)
+        } else if device.scheme() == "https"
+            && device
+                .host_str()
+                .is_some_and(|host| host.ends_with(".ts.net"))
+        {
+            let (origin, child, guard) = expose(port, device.host_str().unwrap()).await?;
+            (origin, Some(child), guard)
+        } else {
+            return Err(bad(
+                "Previews require Stampede over local HTTP or Tailscale HTTPS.",
+            ));
+        };
+        let router = app(&origin);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(Self { origin, port, task, tailscale, _tailscale_guard: tailscale_guard })
+    }
+
+    pub(crate) fn alive(&mut self) -> bool {
+        !self.task.is_finished()
+            && self
+                .tailscale
+                .as_mut()
+                .is_none_or(|child| child.try_wait().is_ok_and(|status| status.is_none()))
+    }
+}
+
+impl Drop for Endpoint {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -105,7 +146,7 @@ impl Browsers {
         let mut previews = self.previews.lock().await;
         let target_port = target.port_or_known_default().unwrap();
         if host.is_none()
-            && (target_port == self.port || previews.values().any(|preview| preview.port == target_port))
+            && (target_port == self.port || previews.values().any(|preview| preview.endpoint.port == target_port))
         {
             return Err(bad(
                 "Choose a development server port, rather than a Stampede port.",
@@ -116,16 +157,11 @@ impl Browsers {
             target.origin().ascii_serialization(),
             host,
         );
-        if let Some(preview) = previews.get_mut(&key) {
-            let alive = !preview.task.is_finished()
-                && preview.forward.as_mut().is_none_or(cloud::Forward::running)
-                && preview
-                    .tailscale
-                    .as_mut()
-                    .is_none_or(|child| child.try_wait().is_ok_and(|status| status.is_none()));
-            if alive {
-                return Ok(preview.origin.clone());
-            }
+        if let Some(preview) = previews.get_mut(&key)
+            && preview.forward.as_mut().is_none_or(cloud::Forward::running)
+            && preview.endpoint.alive()
+        {
+            return Ok(preview.endpoint.origin.clone());
         }
         previews.remove(&key);
         let cloud_forward = if let Some(host) = &key.2 {
@@ -136,22 +172,6 @@ impl Browsers {
         } else {
             None
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(upstream)?;
-        let port = listener.local_addr().map_err(upstream)?.port();
-        let (origin, tailscale, tailscale_guard) = if device.scheme() == "http" && loopback(device) {
-            (format!("http://127.0.0.1:{port}"), None, None)
-        } else if device.scheme() == "https"
-            && device
-                .host_str()
-                .is_some_and(|host| host.ends_with(".ts.net"))
-        {
-            let (origin, child, guard) = expose(port, device.host_str().unwrap()).await?;
-            (origin, Some(child), guard)
-        } else {
-            return Err(bad(
-                "Browser previews require Stampede over local HTTP or Tailscale HTTPS.",
-            ));
-        };
         let mut logical = target.clone();
         logical.set_path("/");
         logical.set_query(None);
@@ -161,31 +181,15 @@ impl Browsers {
             base.set_host(Some("127.0.0.1")).unwrap();
             base.set_port(Some(forward.port)).unwrap();
         }
-        let proxy = Proxy {
-            target: base,
-            logical,
-            origin: origin.clone(),
-            parent_origin: device.origin().ascii_serialization(),
-            client: self.client.clone(),
-        };
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(
-                listener,
-                Router::new().fallback(forward).with_state(Arc::new(proxy)),
-            )
-            .await;
-        });
-        previews.insert(
-            key,
-            Preview {
-                origin: origin.clone(),
-                port,
-                task,
-                tailscale,
-                _tailscale_guard: tailscale_guard,
-                forward: cloud_forward,
-            },
-        );
+        let parent_origin = device.origin().ascii_serialization();
+        let client = self.client.clone();
+        let endpoint = Endpoint::serve(device, |origin| {
+            let proxy = Proxy { target: base, logical, origin: origin.to_owned(), parent_origin, client };
+            Router::new().fallback(forward).with_state(Arc::new(proxy))
+        })
+        .await?;
+        let origin = endpoint.origin.clone();
+        previews.insert(key, Preview { endpoint, forward: cloud_forward });
         Ok(origin)
     }
 
@@ -218,6 +222,20 @@ pub async fn open(
             "Enter an HTTP address on the Host: localhost, 127.0.0.1, or [::1].",
         ));
     }
+    let origin = device(&headers)?;
+    if input.host.as_ref().is_some_and(|host| !state.cloud_hosts.contains(host)) {
+        return Err(bad("Cloud Host not found."));
+    }
+    let preview = state.browsers.open(&target, &origin, input.host).await?;
+    let mut src = Url::parse(&preview).unwrap();
+    src.set_path(target.path());
+    src.set_query(target.query());
+    src.set_fragment(target.fragment());
+    Ok(Json(json!({ "url": target.as_str(), "src": src.as_str() })))
+}
+
+/// The origin of the Device that sent a request, which must be Stampede's own as that Device reached it.
+pub(crate) fn device(headers: &HeaderMap) -> Result<Url, Failure> {
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -235,15 +253,7 @@ pub async fn open(
             "Open previews from Stampede.".into(),
         ));
     }
-    if input.host.as_ref().is_some_and(|host| !state.cloud_hosts.contains(host)) {
-        return Err(bad("Cloud Host not found."));
-    }
-    let preview = state.browsers.open(&target, &origin, input.host).await?;
-    let mut src = Url::parse(&preview).unwrap();
-    src.set_path(target.path());
-    src.set_query(target.query());
-    src.set_fragment(target.fragment());
-    Ok(Json(json!({ "url": target.as_str(), "src": src.as_str() })))
+    Ok(origin)
 }
 
 fn loopback(url: &Url) -> bool {

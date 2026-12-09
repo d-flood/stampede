@@ -2,6 +2,7 @@
 	import { age } from '#lib/chat/sessions.ts';
 	import type { Chat, Device } from '#lib/device.svelte.ts';
 	import { copy, create, download, fileKind, fileKinds, list, openWithDefaultApp, recent, remove, upload, RequestError, type Arrangement, type Cursor, type Entry, type FileKind, type Recent } from '#lib/files.svelte.ts';
+	import { hostOf } from '#lib/host.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
@@ -17,6 +18,7 @@
 	import TreeRow from '#lib/ui/TreeRow.svelte';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
+	import AppWindow from '~icons/ph/app-window';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import ChatCircle from '~icons/ph/chat-circle';
 	import ClockCounterClockwise from '~icons/ph/clock-counter-clockwise';
@@ -44,9 +46,10 @@
 		onchat(chatId: string): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
+		onsite(path: string): void;
 	};
 
-	let { projectId, device, changes, hidden, visible, arrangement, chats, onarrange, onchat, onopen, onrename }: Props = $props();
+	let { projectId, device, changes, hidden, visible, arrangement, chats, onarrange, onchat, onopen, onrename, onsite }: Props = $props();
 
 	let query = $state('');
 	let includeIgnored = $state(false);
@@ -99,7 +102,9 @@
 				if (message.type === 'snapshots.changed' && message.projectId === projectId) refresh();
 				if (message.type !== 'fs.changed' || message.projectId !== projectId) return;
 				refresh();
-				const dirs = new Set(message.paths.map((path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0))));
+				const parent = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+				// An index.html makes its folder a Site, which the listing of the folder's parent shows.
+				const dirs = new Set(message.paths.flatMap((path) => (path === 'index.html' || path.endsWith('/index.html') ? [parent(path), parent(parent(path))] : [parent(path)])));
 				for (const dir of dirs) if (dir === '' || expanded.has(dir)) load(dir);
 			}
 		});
@@ -173,6 +178,7 @@
 
 	function entryItems(entry: Entry, path: string) {
 		return [
+			...(entry.site && !hostOf(projectId) ? [{ label: 'Open Site', icon: AppWindow, onselect: () => onsite(entry.path) }] : []),
 			...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
 			{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
 			...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),

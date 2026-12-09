@@ -1,15 +1,16 @@
 <script lang="ts" module>
 	import type { Agent } from '#lib/config.svelte.ts';
 	import { logos } from '#lib/chat/sessions.ts';
+	import AppWindow from '~icons/ph/app-window';
 	import Article from '~icons/ph/article';
 	import Browsers from '~icons/ph/browsers';
 	import Globe from '~icons/ph/globe';
 	import GitDiff from '~icons/ph/git-diff';
 	import TerminalWindow from '~icons/ph/terminal-window';
 
-	export type Variant = 'agent' | 'terminal' | 'editor' | 'diff' | 'browser' | 'canvas' | 'epic';
+	export type Variant = 'agent' | 'terminal' | 'editor' | 'diff' | 'browser' | 'canvas' | 'site' | 'epic';
 
-	const icons = { terminal: TerminalWindow, diff: GitDiff, browser: Globe, canvas: Browsers, epic: Article };
+	const icons = { terminal: TerminalWindow, diff: GitDiff, browser: Globe, canvas: Browsers, site: AppWindow, epic: Article };
 </script>
 
 <script lang="ts">
