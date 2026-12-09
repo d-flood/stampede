@@ -76,6 +76,8 @@ struct Entry {
     path: String,
     dir: bool,
     ignored: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    site: bool,
 }
 
 pub async fn tree(
@@ -756,7 +758,9 @@ fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> 
         }
         let Ok(name) = entry.file_name().into_string() else { continue };
         let path = paths::wire(&paths::from_wire(rel).join(&name)).unwrap();
-        entries.push(Entry { dir: entry.path().is_dir(), name, path, ignored });
+        let dir = entry.path().is_dir();
+        let site = dir && entry.path().join("index.html").is_file();
+        entries.push(Entry { dir, name, path, ignored, site });
     }
     entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
     Ok(entries)

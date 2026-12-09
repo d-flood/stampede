@@ -2,6 +2,7 @@
 	import { version } from '$app/env';
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenCanvas } from '#lib/canvas.svelte.ts';
+	import { OpenSite } from '#lib/site.svelte.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -96,6 +97,7 @@
 	afterPaint(loadEditor);
 	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
 	const loadCanvasView = cached(() => import('#lib/chat/CanvasView.svelte'));
+	const loadSiteView = cached(() => import('#lib/shell/SiteView.svelte'));
 	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
 	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
 	const loadProjectIconPicker = cached(() => import('#lib/shell/ProjectIconPicker.svelte'));
@@ -136,6 +138,7 @@
 	let files = $state<Record<string, OpenFile[]>>(restored.files);
 	let browsers = $state<Record<string, OpenBrowser[]>>(restored.browsers);
 	let canvases = $state<Record<string, OpenCanvas[]>>(restored.canvases);
+	let sites = $state<Record<string, OpenSite[]>>(restored.sites);
 	const offered = new Set<string>();
 	const saved = new SvelteSet<string>();
 	let epicTabs = $state<Record<string, OpenEpic[]>>(restored.epics);
@@ -246,6 +249,7 @@
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
 	const canvasTabs = $derived((focused && canvases[focused.id]) || []);
+	const siteTabs = $derived((focused && sites[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
 	const tabIds = $derived([
@@ -253,6 +257,7 @@
 		...tabs.map((tab) => tab.id),
 		...browserTabs.map((browser) => browser.id),
 		...canvasTabs.map((canvas) => canvas.id),
+		...siteTabs.map((site) => site.id),
 		...openEpics.map((epic) => epic.id),
 		...fileTabs.map((file) => file.id)
 	]);
@@ -304,6 +309,7 @@
 			files,
 			browsers,
 			canvases,
+			sites,
 			epics: epicTabs,
 			chosenTabs,
 			splits,
@@ -597,6 +603,9 @@
 				}
 				for (const projectId in canvases) {
 					if (!projects.some((project) => project.id === projectId)) delete canvases[projectId];
+				}
+				for (const projectId in sites) {
+					if (!projects.some((project) => project.id === projectId)) delete sites[projectId];
 				}
 				for (const projectId in files) {
 					if (!projects.some((project) => project.id === projectId)) delete files[projectId];
@@ -1051,11 +1060,13 @@
 		const file = fileTabs.find((file) => file.id === tabId);
 		const browser = browserTabs.find((browser) => browser.id === tabId);
 		const canvas = canvasTabs.find((canvas) => canvas.id === tabId);
+		const site = siteTabs.find((site) => site.id === tabId);
 		const epic = openEpics.find((epic) => epic.id === tabId);
 		const chat = chatTabs.find((chat) => chat.id === tabId);
 		if (file) closeFile(file, confirmed);
 		else if (browser) closeBrowser(browser);
 		else if (canvas) closeCanvas(canvas);
+		else if (site) closeSite(site);
 		else if (epic) closeEpic(epic);
 		else if (chat) closeChat(chat, confirmed);
 		else closeTab(focused.id, tabId, confirmed);
@@ -1149,6 +1160,22 @@
 	function closeCanvas(canvas: OpenCanvas) {
 		leave(canvas.projectId, canvas.id);
 		canvases[canvas.projectId] = canvases[canvas.projectId].filter((open) => open !== canvas);
+	}
+
+	function openSite(projectId: string, path: string) {
+		sites[projectId] ??= [];
+		const site = new OpenSite(projectId, path);
+		if (!sites[projectId].some((open) => open.id === site.id)) {
+			sites[projectId].push(site);
+			place(projectId, site.id);
+		}
+		choose(projectId, site.id);
+		closePanel();
+	}
+
+	function closeSite(site: OpenSite) {
+		leave(site.projectId, site.id);
+		sites[site.projectId] = sites[site.projectId].filter((open) => open.id !== site.id);
 	}
 
 	function openEpic(projectId: string, slug: string) {
@@ -1330,6 +1357,7 @@
 		onchat={(chatId) => focused && attend(focused.id, chatId)}
 		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
+		onsite={(path) => focused && openSite(focused.id, path)}
 		ondiff={(change, against, draft, replace) => focused && openDiff(focused.id, change, against, draft, replace)}
 		onchanges={(projectId) => openTab(new OpenChanges(projectId))}
 		onepic={(slug) => focused && openEpic(focused.id, slug)}
@@ -1404,6 +1432,7 @@
 								{@const file = fileTabs.find((file) => file.id === id)}
 								{@const browser = browserTabs.find((browser) => browser.id === id)}
 								{@const canvas = canvasTabs.find((canvas) => canvas.id === id)}
+								{@const site = siteTabs.find((site) => site.id === id)}
 								{@const epic = openEpics.find((epic) => epic.id === id)}
 								{#if tab?.state === 'closing'}
 									<Tab variant="terminal" label={terminalLabel(tab)} bottom={phone} closing />
@@ -1461,6 +1490,13 @@
 										{#snippet trigger(props)}
 											<Tab {...props} data-tab={id} variant="canvas" label={canvas.name} bottom={phone} active={id === group.active}
 												onclose={() => closeCanvas(canvas)} onclick={() => { if (!dragged) choose(projectId, id); }} />
+										{/snippet}
+									</Menu>
+								{:else if site}
+									<Menu context items={tabMenu(id)}>
+										{#snippet trigger(props)}
+											<Tab {...props} data-tab={id} variant="site" label={site.name} tooltip={site.path} bottom={phone} active={id === group.active}
+												onclose={() => closeSite(site)} onclick={() => { if (!dragged) choose(projectId, id); }} />
 										{/snippet}
 									</Menu>
 								{:else if epic}
@@ -1578,6 +1614,15 @@
 					{#if showing(canvas.id) || warms(canvas.projectId)}
 						{#await loadCanvasView() then { default: CanvasView }}
 							<CanvasView {canvas} onerror={(version, message) => devices.of(canvas.projectId)?.send({ type: 'chat.render.error', chatId: canvas.canvas.split('/')[0], canvas: canvas.name, version, message })} />
+						{/await}
+					{/if}
+				</div>
+			{/each}
+			{#each Object.values(sites).flat() as site (site.id)}
+				<div class="view" hidden={!showing(site.id)} style:grid-column={column(site.id)} onfocusin={() => choose(site.projectId, site.id)}>
+					{#if showing(site.id) || warms(site.projectId)}
+						{#await loadSiteView() then { default: SiteView }}
+							<SiteView {site} device={devices.of(site.projectId)} />
 						{/await}
 					{/if}
 				</div>
