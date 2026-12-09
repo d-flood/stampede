@@ -158,6 +158,7 @@
 	let sidebarView = $state<Sidebar>();
 	let rail = $state(restored.rail?.open ?? false);
 	let markdownMode = $state(restored.markdownMode);
+	let documentTheme = $state(restored.documentTheme);
 	let comparisons = $state<Record<string, Selection | Reviewing>>(restored.compare);
 	let arrangements = $state<Record<string, Arrangement>>(restored.arrangements);
 	const plainComparisons: Record<string, Selection> = {};
@@ -309,6 +310,7 @@
 			sidebar: { open: sidebar, section },
 			rail: { open: rail },
 			markdownMode,
+			documentTheme,
 			compare: comparisons,
 			arrangements
 		})
@@ -1710,6 +1712,7 @@
 								displayed={active && foreground}
 								focused={file.id === activeTab}
 								bind:markdownMode
+								bind:documentTheme
 								{onshowdiff}
 								onopen={(path) => openFile(file.projectId, path)}
 							/>

@@ -10,6 +10,7 @@
  * --markdown-radius-large, --markdown-border-width, --markdown-target-min,
  * --markdown-shadow.
  */
+export { documentThemes, isDocumentTheme, type DocumentTheme } from './document-themes.ts';
 export { livePreview, footnotes } from './live-preview.ts';
 export { imageSource, type ImageSource } from './preview-widgets.ts';
 export {

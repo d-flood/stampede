@@ -1,0 +1,296 @@
+/*
+ * Supply on the document or an ancestor: --markdown-font-prose, --markdown-font-serif,
+ * --markdown-font-sans, --markdown-font-mono, --markdown-font-size, --markdown-font-size-code,
+ * the --markdown-* colors, spaces, radii, --markdown-border-width and --markdown-shadow.
+ */
+[data-document-theme] {
+	--document-font: var(--markdown-font-prose);
+	--document-size: var(--markdown-font-size);
+	--document-leading: 1.6;
+	--document-measure: 75ch;
+	--document-rule: calc(2 * var(--markdown-border-width));
+	max-width: var(--document-measure);
+	margin: 0 auto;
+	color: var(--markdown-foreground);
+	font-family: var(--document-font);
+	font-size: var(--document-size);
+	line-height: var(--document-leading);
+	overflow-wrap: anywhere;
+}
+
+[data-document-theme] > :first-child {
+	margin-top: 0;
+}
+
+[data-document-theme] > :last-child {
+	margin-bottom: 0;
+}
+
+[data-document-theme] :is(h1, h2, h3, h4, h5, h6) {
+	line-height: 1.25;
+}
+
+[data-document-theme] code {
+	padding: 1px var(--markdown-space-1);
+	border-radius: var(--markdown-radius-medium);
+	background: var(--markdown-surface-raised);
+	font-family: var(--markdown-font-mono);
+	font-size: var(--markdown-font-size-code);
+}
+
+[data-document-theme] pre {
+	overflow-x: auto;
+	padding: var(--markdown-space-3);
+	border-radius: var(--markdown-radius-large);
+	background: var(--markdown-surface);
+	line-height: 1.5;
+}
+
+[data-document-theme] pre code {
+	padding: 0;
+	background: none;
+}
+
+[data-document-theme] blockquote {
+	margin-left: 0;
+	padding-left: var(--markdown-space-3);
+	border-left: var(--markdown-border-width) solid var(--markdown-border);
+	color: var(--markdown-muted);
+}
+
+[data-document-theme] table {
+	display: block;
+	width: fit-content;
+	max-width: 100%;
+	overflow-x: auto;
+	overflow-wrap: normal;
+	border-collapse: collapse;
+	border-radius: var(--markdown-radius-large);
+	background: var(--markdown-surface);
+	box-shadow: var(--markdown-shadow);
+}
+
+[data-document-theme] :is(th, td) {
+	padding: var(--markdown-space-2) var(--markdown-space-3);
+	border-bottom: var(--markdown-border-width) solid var(--markdown-border);
+	vertical-align: top;
+}
+
+[data-document-theme] th {
+	background: var(--markdown-surface-raised);
+	font-weight: 600;
+	text-align: start;
+}
+
+[data-document-theme] tbody tr:last-child td {
+	border-bottom: none;
+}
+
+[data-document-theme] a {
+	color: var(--markdown-accent);
+}
+
+[data-document-theme] img {
+	max-width: 100%;
+	height: auto;
+}
+
+:is([data-document-theme='report'], [data-document-theme='book']) table {
+	border-block: var(--document-rule) solid var(--markdown-foreground);
+	border-radius: 0;
+	background: none;
+	box-shadow: none;
+	font-size: 0.9em;
+	font-variant-numeric: lining-nums tabular-nums;
+}
+
+:is([data-document-theme='report'], [data-document-theme='book']) th {
+	border-bottom-color: var(--markdown-foreground);
+	background: none;
+}
+
+[data-document-theme='report'] {
+	--document-font: var(--markdown-font-sans);
+	--document-size: calc(0.94 * var(--markdown-font-size));
+	--document-leading: 1.5;
+	--document-measure: 80ch;
+}
+
+[data-document-theme='report'] :is(p, ul, ol, blockquote, pre, table) {
+	margin-block: 0 0.85em;
+}
+
+[data-document-theme='report'] :is(h1, h2, h3, h4, h5, h6) {
+	font-weight: 600;
+	line-height: 1.2;
+}
+
+[data-document-theme='report'] h1 {
+	margin: 1.6em 0 0.8em;
+	padding-bottom: 0.3em;
+	border-bottom: var(--document-rule) solid var(--markdown-foreground);
+	font-size: 1.85em;
+	letter-spacing: -0.01em;
+}
+
+[data-document-theme='report'] h2 {
+	margin: 1.8em 0 0.6em;
+	padding-bottom: 0.25em;
+	border-bottom: var(--markdown-border-width) solid var(--markdown-border-strong);
+	font-size: 1.3em;
+}
+
+[data-document-theme='report'] h3 {
+	margin: 1.5em 0 0.4em;
+	font-size: 1.08em;
+}
+
+[data-document-theme='report'] :is(h4, h5, h6) {
+	margin: 1.4em 0 0.3em;
+	color: var(--markdown-muted);
+	font-size: 0.82em;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+[data-document-theme='report'] li + li {
+	margin-top: 0.2em;
+}
+
+:is([data-document-theme='report'], [data-document-theme='book']) li > :is(ul, ol) {
+	margin-block: 0.2em 0;
+}
+
+[data-document-theme='book'] {
+	--document-font: var(--markdown-font-serif);
+	--document-size: calc(1.06 * var(--markdown-font-size));
+	--document-leading: 1.65;
+	--document-measure: 34em;
+	font-variant-numeric: oldstyle-nums proportional-nums;
+	hyphens: auto;
+}
+
+[data-document-theme='book'] p {
+	margin: 0;
+}
+
+[data-document-theme='book'] p + p {
+	text-indent: 1.5em;
+}
+
+[data-document-theme='book'] :is(ul, ol, pre, table) {
+	margin-block: 1em;
+}
+
+[data-document-theme='book'] :is(h1, h2, h3, h4, h5, h6) {
+	font-weight: 400;
+	text-wrap: balance;
+}
+
+[data-document-theme='book'] h1 {
+	margin: 2em 0 1.5em;
+	font-size: 2.1em;
+	text-align: center;
+}
+
+[data-document-theme='book'] h2 {
+	margin: 2.2em 0 1em;
+	font-size: 1.1em;
+	font-variant-caps: all-small-caps;
+	font-weight: 600;
+	letter-spacing: 0.1em;
+	text-align: center;
+}
+
+[data-document-theme='book'] h3 {
+	margin: 1.8em 0 0.6em;
+	font-size: 1em;
+	font-style: italic;
+}
+
+[data-document-theme='book'] :is(h4, h5, h6) {
+	margin: 1.4em 0 0.4em;
+	font-size: 1em;
+	font-variant-caps: small-caps;
+	letter-spacing: 0.04em;
+}
+
+[data-document-theme='book'] blockquote {
+	margin: 1em 1.5em;
+	padding: 0;
+	border: 0;
+	color: inherit;
+	font-size: 0.94em;
+}
+
+[data-document-theme='book'] hr {
+	height: auto;
+	margin: 1.8em 0;
+	border: 0;
+	color: var(--markdown-muted);
+	text-align: center;
+}
+
+[data-document-theme='book'] hr::after {
+	content: '*\2003*\2003*';
+}
+
+[data-document-theme='book'] a {
+	color: inherit;
+	text-decoration-color: var(--markdown-accent);
+	text-underline-offset: 0.15em;
+}
+
+@media print {
+	[data-document-theme] {
+		--markdown-foreground: #000;
+		--markdown-muted: #555;
+		--markdown-accent: #000;
+		--markdown-surface: #f4f4f4;
+		--markdown-surface-raised: #ebebeb;
+		--markdown-border: #d4d4d4;
+		--markdown-border-strong: #8a8a8a;
+		--markdown-shadow: none;
+		--markdown-font-size-code: 0.85em;
+		print-color-adjust: exact;
+	}
+
+	[data-document-theme='plain'] {
+		--document-size: 11pt;
+	}
+
+	[data-document-theme='report'] {
+		--document-size: 10.5pt;
+	}
+
+	[data-document-theme='book'] {
+		--document-size: 11.5pt;
+	}
+
+	[data-document-theme='book'] p {
+		text-align: justify;
+	}
+
+	[data-document-theme] :is(h1, h2, h3, h4, h5, h6) {
+		break-after: avoid;
+	}
+
+	[data-document-theme] :is(pre, blockquote, tr, img) {
+		break-inside: avoid;
+	}
+
+	[data-document-theme] pre {
+		overflow: visible;
+		white-space: pre-wrap;
+	}
+
+	/* Screen syntax colors can be pale, and print is always dark on white. */
+	[data-document-theme] pre span {
+		color: inherit;
+	}
+
+	[data-document-theme] table {
+		display: table;
+		overflow: visible;
+	}
+}

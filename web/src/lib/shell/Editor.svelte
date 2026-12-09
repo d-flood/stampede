@@ -5,7 +5,7 @@
 	import { find } from '#lib/editor/find.ts';
 	import { keybindings } from '#lib/editor/keymap.ts';
 	import { language } from '#lib/editor/languages.ts';
-	import { caretInTable, livePreview, smartQuotes, tableHelper } from '#lib/markdown-editor';
+	import { caretInTable, documentThemes, livePreview, smartQuotes, tableHelper, type DocumentTheme } from '#lib/markdown-editor';
 	import { languageServer } from '#lib/editor/lsp-editor.ts';
 	import type { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { Sync } from '#lib/editor/sync.svelte.ts';
@@ -25,14 +25,17 @@
 	import MarkdownPreview from '#lib/shell/MarkdownPreview.svelte';
 	import ServerSwitch from '#lib/shell/ServerSwitch.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import Menu from '#lib/ui/Menu.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import SelectTrigger from '#lib/ui/SelectTrigger.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
 	import { Compartment, EditorState, Prec } from '@codemirror/state';
 	import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
-	import { onMount, untrack } from 'svelte';
+	import { flushSync, onMount, untrack } from 'svelte';
 	import ArrowUDownLeft from '~icons/ph/arrow-u-down-left';
 	import FloppyDisk from '~icons/ph/floppy-disk';
+	import Printer from '~icons/ph/printer';
 	import Warning from '~icons/ph/warning';
 
 	type Props = {
@@ -44,10 +47,11 @@
 		displayed: boolean;
 		focused: boolean;
 		markdownMode: MarkdownMode;
+		documentTheme: DocumentTheme;
 		onshowdiff(disk: string, buffer: string): void;
 	};
 
-	let { file, device, servers, git, active, displayed, focused, markdownMode = $bindable(), onshowdiff }: Props = $props();
+	let { file, device, servers, git, active, displayed, focused, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff }: Props = $props();
 
 	let container: HTMLDivElement;
 	let view = $state.raw<EditorView>();
@@ -69,6 +73,9 @@
 	let mode = $state<MarkdownMode>('source');
 	let content = $state<string>();
 	let inTable = $state(false);
+	let printing = $state(false);
+	const themeName = $derived(documentThemes.find(({ id }) => id === documentTheme)!.name);
+	const themeItems = $derived([{ heading: 'Document theme', items: documentThemes.map(({ id, name }) => ({ label: name, checked: id === documentTheme, onselect: () => (documentTheme = id) })) }]);
 	const sync = new Sync(() => file, () => view);
 	const keys = new Compartment();
 	const wrapping = new Compartment();
@@ -177,6 +184,12 @@
 		show(next);
 	}
 
+	function print() {
+		flushSync(() => (printing = true));
+		addEventListener('afterprint', () => (printing = false), { once: true });
+		window.print();
+	}
+
 	function toggleWrap() {
 		if (!view) return;
 		wrapOverride = !wrapped;
@@ -274,6 +287,14 @@
 		{:else if html}
 			<Segmented aria-label="View" options={[{ value: false, label: 'Edit' }, { value: true, label: 'Preview' }]} bind:value={rendered} />
 		{/if}
+		{#if markdown && rendered}
+			<span class="theme">
+				<Menu items={themeItems} align="end">
+					{#snippet trigger(props)}<SelectTrigger {...props} bare value={themeName} aria-label="Document theme: {themeName}" title="Document theme" />{/snippet}
+				</Menu>
+			</span>
+			<IconButton label="Print" title="Print or save as PDF" onclick={print}><Printer /></IconButton>
+		{/if}
 		{#if !rendered && supports(projectHost(file.projectId), 'language-servers')}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
 		{#if view && !rendered}
 			<IconButton label="Line wrapping" title="Line wrapping" pressed={wrapped} onclick={toggleWrap}><ArrowUDownLeft /></IconButton>
@@ -300,7 +321,7 @@
 		<div class="content">
 			{#if note}<p role="alert">{note}</p>
 			{:else if content !== undefined}
-				{#if markdown}<MarkdownPreview text={content} />
+				{#if markdown}<MarkdownPreview text={content} theme={documentTheme} {printing} image={(src) => imageSource(file.projectId, file.path, src)} />
 				{:else if html}<HtmlPreview text={content} title={file.name} />
 				{:else}<ImagePreview {file} {device} {active} {content} />{/if}
 			{/if}
@@ -322,6 +343,11 @@
 
 
 
+
+	.theme {
+		display: flex;
+		min-width: 0;
+	}
 
 	.squiggle {
 		text-decoration: underline wavy var(--ansi-1);

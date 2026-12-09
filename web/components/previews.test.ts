@@ -16,6 +16,7 @@ test('PDF, Word, Excel and CSV files open their previews rather than the editor'
 			displayed: true,
 			focused: true,
 			markdownMode: 'live',
+			documentTheme: 'plain',
 			onshowdiff() {},
 			onopen() {}
 		});
