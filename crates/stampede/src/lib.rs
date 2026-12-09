@@ -47,6 +47,7 @@ mod storage;
 mod templates;
 mod terminals;
 mod themes;
+mod toolkit;
 mod usage;
 mod update;
 mod watcher;
@@ -86,6 +87,7 @@ use runs::{Refusal, Runs};
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
+pub use toolkit::{SetupStepArgs, setup_step};
 pub use update::{UpdateArgs, update};
 
 #[derive(RustEmbed)]
@@ -145,6 +147,7 @@ struct AppState {
     runs: Arc<Runs>,
     devices: device::Devices,
     origin: watch::Receiver<origin::Origin>,
+    toolkit: broadcast::Sender<Vec<toolkit::Entry>>,
 }
 
 fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
@@ -203,6 +206,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .merge(cloud_only)
         .merge(developer)
         .route("/api/version", get(version))
+        .route("/api/toolkit", get(toolkit_report))
         .route("/api/sites", post(sites::open))
         .route("/api/sites/internet", put(sites::internet))
         .route("/api/converter", get(converter::status))
@@ -384,7 +388,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin };
+    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
@@ -418,6 +422,11 @@ pub fn release_info() -> String {
 
 async fn version() -> Json<Value> {
     Json(json!({ "version": release::version(), "buildId": env!("STAMPEDE_BUILD_ID"), "released": released() }))
+}
+
+async fn toolkit_report(State(state): State<AppState>) -> Json<Vec<toolkit::Entry>> {
+    let config = state.config.borrow().clone();
+    Json(toolkit::current(config).await)
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {

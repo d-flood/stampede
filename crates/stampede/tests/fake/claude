@@ -175,6 +175,8 @@ if Path('.fake-slow-exit').exists():
     signal.signal(signal.SIGTERM, slow_exit)
 
 args = sys.argv[1:]
+if args == ['auth', 'status']:
+    sys.exit(0)
 if launched := os.environ.get('STAMPEDE_FAKE_ARGS'):
     with open(launched, 'a') as output:
         output.write(json.dumps(args) + '\n')

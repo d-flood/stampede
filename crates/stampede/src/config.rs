@@ -20,7 +20,7 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 struct Settings {
     name: Option<String>,
     edition: Edition,
-    roots: Vec<PathBuf>,
+    roots: Option<Vec<PathBuf>>,
     leader: String,
     scrollback: usize,
     shell: Option<Vec<String>>,
@@ -55,7 +55,7 @@ impl Default for Settings {
         Self {
             name: None,
             edition: Edition::default(),
-            roots: vec!["~".into()],
+            roots: None,
             leader: "ctrl+;".to_owned(),
             scrollback: 10_000,
             shell: None,
@@ -403,7 +403,7 @@ impl Default for Config {
         Self {
             name: None,
             edition: Edition::default(),
-            roots: Settings::default().roots.into_iter().map(expand).collect(),
+            roots: default_roots(Edition::default()),
             leader: Settings::default().leader,
             scrollback: Settings::default().scrollback,
             shell: None,
@@ -511,7 +511,7 @@ impl Config {
             return Err(toml::de::Error::custom("shell must name a program"));
         }
         let mut unique = Vec::new();
-        for root in roots.into_iter().map(expand) {
+        for root in roots.map_or_else(|| default_roots(edition), |roots| roots.into_iter().map(expand).collect()) {
             if !unique.contains(&root) {
                 unique.push(root);
             }
@@ -654,6 +654,11 @@ pub fn write_edition(path: &Path, edition: Edition) -> Result<Edition, Error> {
 pub struct ProjectLocation {
     path: String,
     found: bool,
+}
+
+fn default_roots(edition: Edition) -> Vec<PathBuf> {
+    let documents = (edition == Edition::Work).then(crate::dirs::documents).flatten().filter(|path| path.is_dir());
+    vec![expand(documents.unwrap_or_else(|| "~".into()))]
 }
 
 pub fn project_locations(roots: &[PathBuf]) -> Vec<ProjectLocation> {

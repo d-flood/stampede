@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -114,6 +114,11 @@ struct Staged {
     command: Option<String>,
 }
 
+enum Launch<'a> {
+    Shell(Option<Staged>),
+    Command { label: String, program: Vec<std::ffi::OsString>, env: &'a BTreeMap<String, String> },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -130,6 +135,7 @@ enum Slot {
 struct Entry {
     terminal: Mutex<Terminal>,
     shell: String,
+    fixed: Option<String>,
     title: Mutex<Title>,
     control: mpsc::UnboundedSender<Message>,
     size: watch::Sender<Size>,
@@ -258,7 +264,7 @@ impl Terminals {
             Some(project) => (Owner::Project(project.id.clone()), PathBuf::from(&project.path)),
             None => (Owner::Drawer, crate::home()),
         };
-        self.create_at(owner, &cwd, scrollback, device, None).await
+        self.create_at(owner, &cwd, scrollback, device, Launch::Shell(None)).await
     }
 
     pub async fn stage(
@@ -270,7 +276,29 @@ impl Terminals {
         scrollback: usize,
     ) -> io::Result<Terminal> {
         let staged = Staged { chat_id: chat_id.to_owned(), command: Some(command) };
-        self.create_at(owner, cwd, scrollback, "", Some(staged)).await
+        self.create_at(owner, cwd, scrollback, "", Launch::Shell(Some(staged))).await
+    }
+
+    /// Runs `command` at once in place of a shell, so the Terminal ends when the command does.
+    pub async fn run(
+        self: &Arc<Self>,
+        owner: Owner,
+        cwd: &Path,
+        label: String,
+        command: Vec<std::ffi::OsString>,
+        env: &BTreeMap<String, String>,
+        scrollback: usize,
+    ) -> io::Result<Terminal> {
+        self.create_at(owner, cwd, scrollback, "", Launch::Command { label, program: command, env }).await
+    }
+
+    pub async fn exited(&self, id: &str) {
+        let mut changed = self.changed.subscribe();
+        while self.live(id) {
+            if let Err(broadcast::error::RecvError::Closed) = changed.recv().await {
+                return;
+            }
+        }
     }
 
     async fn create_at(
@@ -279,7 +307,7 @@ impl Terminals {
         cwd: &Path,
         scrollback: usize,
         device: &str,
-        staged: Option<Staged>,
+        launch: Launch<'_>,
     ) -> io::Result<Terminal> {
         let id = format!("{:016x}", Uuid::new_v4().as_u64_pair().1);
         let mut command = Command::new(crate::processes::executable()?);
@@ -287,12 +315,21 @@ impl Terminals {
             command.env_remove(key);
         }
         if self.cloud { command.envs(crate::cloud_logins::Logins::read(&self.data_dir)?.environment()); }
+        let (program, staged, label) = match launch {
+            Launch::Shell(staged) => {
+                let shell = self.config.borrow().shell.as_ref().map(|args| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+                (shell.unwrap_or_else(|| default_shell().to_vec()), staged, None)
+            }
+            Launch::Command { label, program, env } => {
+                command.envs(env);
+                (program, None, Some(label))
+            }
+        };
         command.arg("hold").arg("--data-dir").arg(&self.data_dir).arg("--id").arg(&id);
         command.arg("--scrollback").arg(scrollback.to_string());
         command.arg("--cwd").arg(cwd);
         if let Owner::Project(id) = owner { command.arg("--project").arg(id); }
-        let shell = self.config.borrow().shell.as_ref().map(|args| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>()).unwrap_or_else(|| default_shell().to_vec());
-        command.arg("--").args(shell);
+        command.arg("--").args(program);
         command.stdin(Stdio::null()).stdout(Stdio::null());
         #[cfg(unix)]
         let status = command.stderr(Stdio::null()).status().await?;
@@ -308,6 +345,7 @@ impl Terminals {
             return Err(io::Error::other(format!("holder {status}")));
         }
         if let Some(staged) = staged { self.save_staged(&id, &staged)?; }
+        if let Some(label) = label { fs::write(self.label_path(&id), label)?; }
         let record = read_record(&holder::record_path(&self.data_dir, &id))?;
         let terminal = self.open(record).await?;
         self.lead(&id, device);
@@ -322,14 +360,17 @@ impl Terminals {
             let _ = control.send(Message::Hangup);
         }
         let (mut terminal, shell, mut title) = self.describe(record)?;
+        let fixed = fs::read_to_string(self.label_path(&terminal.id)).ok();
         if let Some(initial) = initial {
             title = initial;
             terminal.label = label(&shell, &title);
             terminal.running = title.running.clone();
         }
+        if let Some(fixed) = &fixed { terminal.label.clone_from(fixed); }
         let entry = Arc::new(Entry {
             terminal: Mutex::new(terminal.clone()),
             shell,
+            fixed,
             title: Mutex::new(title),
             control,
             size: watch::Sender::new(size),
@@ -369,6 +410,7 @@ impl Terminals {
             }
             terminals.terminals.lock().unwrap().retain(|(other, _)| *other != id);
             let _ = fs::remove_file(terminals.staged_path(&id));
+            let _ = fs::remove_file(terminals.label_path(&id));
             let _ = terminals.changed.send(owner);
         });
         Ok(terminal)
@@ -432,6 +474,8 @@ impl Terminals {
 
     fn staged_path(&self, id: &str) -> PathBuf { self.data_dir.join("terminals").join(format!("{id}.staged")) }
 
+    fn label_path(&self, id: &str) -> PathBuf { self.data_dir.join("terminals").join(format!("{id}.label")) }
+
     fn save_staged(&self, id: &str, staged: &Staged) -> io::Result<()> {
         let path = self.staged_path(id);
         let temporary = path.with_extension("staged.tmp");
@@ -478,6 +522,7 @@ impl Terminals {
         let _ = ipc::remove(&holder::socket_path(&self.data_dir, id));
         let _ = fs::remove_file(holder::scrollback_path(&self.data_dir, id));
         let _ = fs::remove_file(self.staged_path(id));
+        let _ = fs::remove_file(self.label_path(id));
         let _ = self.changed.send(terminal.owner);
     }
 
@@ -527,7 +572,7 @@ impl Entry {
         let mut terminal = self.terminal.lock().unwrap();
         let mut current = self.title.lock().unwrap();
         *current = title;
-        let label = label(&self.shell, &current);
+        let label = self.fixed.clone().unwrap_or_else(|| label(&self.shell, &current));
         (label != terminal.label).then(|| {
             terminal.label.clone_from(&label);
             label

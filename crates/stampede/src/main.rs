@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use clap::{Parser, Subcommand};
-use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServiceArgs, ServeArgs, UninstallArgs, UpdateArgs};
+use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, ServiceArgs, ServeArgs, SetupStepArgs, UninstallArgs, UpdateArgs};
 
 #[derive(Parser)]
 #[command(version)]
@@ -23,6 +23,8 @@ enum Command {
     },
     HoldChat(HoldChatArgs),
     ChatTools(ChatToolsArgs),
+    #[command(hide = true)]
+    SetupStep(SetupStepArgs),
     Install(InstallArgs),
     Uninstall(UninstallArgs),
     /// Start the installed service
@@ -51,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::TerminalShell { job, command } => std::process::exit(stampede::processes::terminal_shell(&job, &command)?),
         Command::HoldChat(args) => stampede::hold_chat(args),
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
+        Command::SetupStep(args) => Ok(stampede::setup_step(args)?),
         Command::Install(args) => Ok(stampede::install(args)?),
         Command::Uninstall(args) => Ok(stampede::uninstall(args)?),
         Command::Start(args) => Ok(stampede::start(args)?),

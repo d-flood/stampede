@@ -27,6 +27,8 @@
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { selectSpinners, spinners, type SpinnerStyle } from '#lib/spinners.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
+	import { loadToolkit, ready, toolkit } from '#lib/toolkit.svelte.ts';
+	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import ClipEditor from '#lib/shell/ClipEditor.svelte';
 	import RigEditor from '#lib/shell/RigEditor.svelte';
 	import FontSwitcher from '#lib/shell/FontSwitcher.svelte';
@@ -61,7 +63,7 @@
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { update, running, device, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
 
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
 	let pushPending = $state(false);
@@ -292,7 +294,7 @@
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
-		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => 'Commit messages and modes' },
+		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
 		{ id: 'browser', label: 'Browser', icon: Globe, summary: () => browser?.paired ? 'Ready' : 'Not set up' },
@@ -732,6 +734,12 @@
 						</div>
 					</section>
 				{:else if current === 'agents'}
+					<div class="toolkit" {@attach () => void loadToolkit()}>
+						{#if toolkit()}
+							<AgentSetup agents={toolkit()!} onsetup={projectId && device ? (agent, step) => { device.send({ type: `setup.${step}`, agent, projectId }); open = false; } : undefined} />
+						{/if}
+						{#if !projectId}<p>Open a Project to install or sign in to an Agent.</p>{/if}
+					</div>
 					<div class="group">
 						<section class="row" aria-labelledby="commit-rig-label">
 							<div class="text">
@@ -1072,6 +1080,19 @@
 
 	.lede:first-child {
 		margin-top: 0;
+	}
+
+	.toolkit {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		margin-bottom: var(--space-4);
+	}
+
+	.toolkit p {
+		margin: 0;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
 	}
 
 	.group {

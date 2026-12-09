@@ -8,6 +8,7 @@ import type { Trunk, Update } from '#lib/git.ts';
 import { hostUrl } from '#lib/host.ts';
 import { incoming, outgoing } from '#lib/host-messages.ts';
 import type { PrReview } from '#lib/pr-reviews.ts';
+import type { ToolkitAgent } from '#lib/toolkit.svelte.ts';
 import { on } from 'svelte/events';
 
 export { tabOf, type Attention } from '#lib/attention.ts';
@@ -254,6 +255,7 @@ export type ServerMessage =
 	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
+	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
 	| { type: 'terminal.attached'; terminalId: string; channel: number; cols: number; rows: number }
@@ -315,6 +317,7 @@ export type ClientMessage =
 	| { type: 'hello'; deviceId: string; browserId: string }
 	| { type: 'terminal.create'; projectId: string }
 	| { type: 'terminal.create'; owner: 'drawer' }
+	| { type: 'setup.install' | 'setup.signin'; agent: Agent; projectId: string }
 	| { type: 'terminal.submit'; terminalId: string; text: string }
 	| { type: 'terminal.close'; terminalId: string }
 	| { type: 'terminal.attach'; terminalId: string }

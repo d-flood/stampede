@@ -11,7 +11,9 @@ pub(super) fn command(program: &str) -> Command {
     command
 }
 
-pub(super) fn available(program: &str) -> bool { crate::programs::resolve(program, None).is_file() }
+pub(super) fn available(program: &str) -> bool { available_in(program, None) }
+
+pub(crate) fn available_in(program: &str, path: Option<&str>) -> bool { crate::programs::resolve(program, path).is_file() }
 
 fn account() -> io::Result<String> {
     crate::ipc::user_sid()
@@ -277,17 +279,12 @@ pub(super) fn open(address: &str) -> io::Result<()> {
 
 pub(super) fn toolkit_report() {
     for (name, program, install) in [
-        ("Git for Windows", "git".to_owned(), "winget install --id Git.Git -e --source winget"),
-        ("GitHub CLI", "gh".to_owned(), "winget install --id GitHub.cli --source winget"),
-        ("Claude Code", "claude".to_owned(), "irm https://claude.ai/install.ps1 | iex"),
-        ("Codex", "codex".to_owned(), "npm install -g @openai/codex"),
-        ("GitHub Copilot", env::var("COPILOT_CLI_PATH").unwrap_or_else(|_| "copilot".into()), "winget install GitHub.Copilot"),
-        ("Google Antigravity", env::var("AGY_CLI_PATH").unwrap_or_else(|_| "agy".into()), "irm https://antigravity.google/cli/install.ps1 | iex"),
-        ("OpenCode", env::var(crate::chats::opencode::PATH_VARIABLE).unwrap_or_else(|_| "opencode".into()), crate::chats::opencode::INSTALL),
+        ("Git for Windows", "git", "winget install --id Git.Git -e --source winget"),
+        ("GitHub CLI", "gh", "winget install --id GitHub.cli --source winget"),
     ] {
-        if !available(&program) { println!("Missing: {name}; install with: {install}"); }
-        else if name == "OpenCode" && let Some(problem) = crate::chats::opencode::outdated(&crate::programs::resolve(&program, None)) { println!("{problem}"); }
+        if !available(program) { println!("Missing: {name}; install with: {install}"); }
     }
+    agents_report();
     if !crate::stampede_browser::installed() {
         println!("Optional, for the Stampede browser: install OpenCode Browse with: {}", crate::stampede_browser::INSTALL_COMMAND);
     }
