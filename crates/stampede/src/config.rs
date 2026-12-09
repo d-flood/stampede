@@ -19,6 +19,7 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     name: Option<String>,
+    edition: Edition,
     roots: Vec<PathBuf>,
     leader: String,
     scrollback: usize,
@@ -53,6 +54,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: None,
+            edition: Edition::default(),
             roots: vec!["~".into()],
             leader: "ctrl+;".to_owned(),
             scrollback: 10_000,
@@ -327,9 +329,50 @@ pub struct LanguageServers {
     pub pins: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edition {
+    #[default]
+    Stampede,
+    Work,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Terminals,
+    LanguageServers,
+    DevBrowser,
+}
+
+impl Edition {
+    pub fn name(self) -> &'static str {
+        match self {
+            Edition::Stampede => "stampede",
+            Edition::Work => "work",
+        }
+    }
+
+    pub fn tools(self) -> &'static [&'static str] {
+        match self {
+            Edition::Stampede => &["terminals", "language-servers", "dev-browser"],
+            Edition::Work => &[],
+        }
+    }
+
+    pub fn has(self, tool: Tool) -> bool {
+        match self {
+            Edition::Stampede => true,
+            Edition::Work => match tool {
+                Tool::Terminals | Tool::LanguageServers | Tool::DevBrowser => false,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub name: Option<String>,
+    pub edition: Edition,
     pub roots: Vec<PathBuf>,
     pub leader: String,
     pub scrollback: usize,
@@ -359,6 +402,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             name: None,
+            edition: Edition::default(),
             roots: Settings::default().roots.into_iter().map(expand).collect(),
             leader: Settings::default().leader,
             scrollback: Settings::default().scrollback,
@@ -438,6 +482,7 @@ impl Config {
     fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let Settings {
             name,
+            edition,
             roots,
             leader,
             scrollback,
@@ -473,6 +518,7 @@ impl Config {
         }
         Ok(Self {
             name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
+            edition,
             roots: unique,
             leader,
             scrollback,
@@ -592,6 +638,16 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
     let text = with_host_name(text, name)?;
     fs::write(path, text)?;
     Ok(name.map(str::to_owned))
+}
+
+pub fn write_edition(path: &Path, edition: Edition) -> Result<Edition, Error> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let text = with_top_level(text, "edition", Some(edition.name()))?;
+    fs::write(path, text)?;
+    Ok(edition)
 }
 
 #[derive(Debug, PartialEq, Serialize)]

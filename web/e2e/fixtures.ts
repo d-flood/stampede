@@ -39,8 +39,9 @@ async function unusedPort() {
 	return address.port;
 }
 
-export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: string }>({
+export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'work' }, { projectTemplate: string }>({
 	starterRigs: [false, { option: true }],
+	edition: ['stampede', { option: true }],
 	projectTemplate: [async ({}, use) => {
 		const template = mkdtempSync(join(process.env.STAMPEDE_E2E_ROOT!, 'template-'));
 		try {
@@ -62,7 +63,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			}));
 		}
 	}, { scope: 'worker', timeout: windowsHost ? 180_000 : undefined }],
-	baseURL: [async ({ starterRigs, projectTemplate }, use, testInfo) => {
+	baseURL: [async ({ starterRigs, edition, projectTemplate }, use, testInfo) => {
 		const parent = process.env.STAMPEDE_E2E_ROOT!;
 		const root = mkdtempSync(join(parent, 'test-'));
 		let server: ChildProcess | undefined;
@@ -73,6 +74,7 @@ export const test = base.extend<{ starterRigs: boolean }, { projectTemplate: str
 			}
 			const port = String(await unusedPort());
 			if (starterRigs) writeFileSync(join(root, 'config.toml'), `roots = [${JSON.stringify(join(root, 'projects'))}]\n`);
+			if (edition !== 'stampede') writeFileSync(join(root, 'config.toml'), `edition = ${JSON.stringify(edition)}\n${readFileSync(join(root, 'config.toml'), 'utf8')}`);
 			process.env.STAMPEDE_E2E_ROOT = root;
 			const log = testInfo.outputPath('server.log');
 			mkdirSync(dirname(log), { recursive: true });

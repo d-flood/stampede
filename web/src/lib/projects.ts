@@ -1,5 +1,5 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
-import { basename, separator, splitPath, type HostInfo } from '#lib/paths.ts';
+import { basename, separator, splitPath, type HostPath } from '#lib/paths.ts';
 import type { ChatSummary, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
 
 export type Cloud = Pick<NonNullable<Project['cloud']>, 'setup' | 'state' | 'inSync'>;
@@ -30,7 +30,7 @@ export function hue(path: string): number {
 	return ([...path].reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % 6) + 1;
 }
 
-export function monogram(path: string, host: HostInfo, length = 2): string {
+export function monogram(path: string, host: HostPath, length = 2): string {
 	const name = basename(path, host);
 	const words = name.split(/[-_.\s]+/).filter(Boolean);
 	const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);

@@ -1,6 +1,8 @@
 import { ago, logos } from '#lib/chat/sessions.ts';
 import { runsOn, type Rig } from '#lib/config.svelte.ts';
 import type { Session } from '#lib/device.svelte.ts';
+import { supports } from '#lib/host-features.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import type { Component } from 'svelte';
 import FileCode from '~icons/ph/file-code';
 import Globe from '~icons/ph/globe';
@@ -24,6 +26,7 @@ type Actions = {
 
 export function tabItems(rigs: Rig[], sessions: Session[], actions: Actions, host?: string): TabItems {
 	const recent = sessions.slice(0, RECENT);
+	const info = hostInfo(host);
 	return {
 		rigs: rigs.map((rig, index): RigItem => ({
 			rig,
@@ -34,8 +37,8 @@ export function tabItems(rigs: Rig[], sessions: Session[], actions: Actions, hos
 			onselect: () => actions.launch(rig)
 		})).filter(({ rig }) => runsOn(host, rig.agent)),
 		tools: [
-			{ label: 'Terminal', shortcut: 'Ctrl+Shift+T', icon: TerminalWindow, onselect: actions.terminal },
-			{ label: 'Browser', icon: Globe, onselect: actions.browser },
+			...(supports(info, 'terminals') ? [{ label: 'Terminal', shortcut: 'Ctrl+Shift+T', icon: TerminalWindow, onselect: actions.terminal }] : []),
+			...(supports(info, 'dev-browser') ? [{ label: 'Browser', icon: Globe, onselect: actions.browser }] : []),
 			{ label: 'Open file', shortcut: 'Ctrl+Shift+O', icon: FileCode, onselect: actions.files }
 		],
 		sessions: recent.map((session) => ({ label: session.title, icon: logos[session.key.agent], hint: ago(session.updatedAt), onselect: () => actions.reopen(session) })),

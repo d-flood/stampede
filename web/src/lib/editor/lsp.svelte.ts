@@ -1,4 +1,5 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
+import { supports } from '#lib/host-features.ts';
 import { fileUri, fromFileUri, join, relative } from '#lib/paths.ts';
 import type { ClientMessage, Device, ServerMessage } from '#lib/device.svelte.ts';
 import type { Session } from '#lib/editor/lsp-editor.ts';
@@ -34,6 +35,7 @@ export class LanguageServers {
 	}
 
 	toggle(projectId: string) {
+		if (!supports(projectHost(projectId), 'language-servers')) return;
 		this.send(projectId, { type: 'lsp.switch', projectId, on: !this.switches[projectId] });
 	}
 

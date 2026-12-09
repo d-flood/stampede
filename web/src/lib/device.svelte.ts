@@ -247,6 +247,7 @@ export type Search = {
 export type ServerMessage =
 	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
 	| { type: 'terminal.created'; terminal: Terminal }
+	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
 	| { type: 'terminal.attached'; terminalId: string; channel: number; cols: number; rows: number }

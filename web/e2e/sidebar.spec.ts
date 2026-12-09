@@ -111,3 +111,44 @@ test('A saved Changes, History or Search section reopens where it moved', { tag:
 		await expect(sections.getByRole('radio', { name: moved, exact: true })).toHaveAttribute('aria-checked', 'true');
 	}
 });
+
+test.describe('Stampede Work', () => {
+	test.use({ edition: 'work' });
+
+	test('keeps Project sections and Usage while hiding Host-level developer tools', { tag: '@desktop' }, async ({ page }) => {
+		const fetched: string[] = [];
+		page.on('request', (request) => fetched.push(request.url()));
+
+		await openProject(page, 'beta');
+		const sidebar = await showSidebar(page);
+		const sections = sidebar.getByRole('radiogroup', { name: 'Sections' });
+		await expect(sections.getByRole('radio')).toHaveText(['Files']);
+		await expect(sidebar.getByRole('region', { name: 'Usage windows' })).toBeVisible();
+
+		await expect(page.getByRole('button', { name: /Terminal/ })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /Browser/ })).toHaveCount(0);
+		await page.getByRole('button', { name: 'New Tab' }).click();
+		const menu = page.getByRole('menu');
+		await expect(menu.getByRole('menuitem', { name: /Open file/ })).toBeVisible();
+		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
+		await expect(menu.getByRole('menuitem', { name: /Browser/ })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+
+		await page.keyboard.press('Control+Backquote');
+		await expect(page.getByRole('region', { name: 'Drawer' })).toHaveCount(0);
+
+		await openProject(page, 'alpha');
+		await expect(sections.getByRole('radio', { name: 'Git', exact: true })).toBeVisible();
+		await expect(sections.getByRole('radio', { name: 'Compare', exact: true })).toBeVisible();
+		await expect(sections.getByRole('radio', { name: 'Epics', exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Settings' }).click();
+		const dialog = page.getByRole('dialog', { name: 'Settings' });
+		const edition = dialog.getByRole('radiogroup', { name: 'Edition' });
+		await expect(edition.getByRole('radio', { name: 'Stampede Work', exact: true })).toHaveAttribute('aria-checked', 'true');
+		await edition.getByRole('radio', { name: 'Stampede', exact: true }).click();
+		await expect(edition.getByRole('radio', { name: 'Stampede', exact: true })).toHaveAttribute('aria-checked', 'true');
+
+		expect(fetched.some((url) => /\/Browser\./.test(url))).toBe(false);
+	});
+});

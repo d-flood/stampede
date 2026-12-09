@@ -67,7 +67,7 @@ use tower_http::compression::{CompressionLayer, DefaultPredicate, Predicate, pre
 
 use attention::Feed;
 use chats::Chats;
-use config::{Agent, Config, Editor, Font, FontRole, Keybar, Rig};
+use config::{Agent, Config, Edition, Editor, Font, FontRole, Keybar, Rig, Tool};
 use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
@@ -107,6 +107,7 @@ pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
+    edition: Edition,
     cloud: Option<cloud::Service>,
     media_dir: PathBuf,
     canvases: Arc<canvas::Canvases>,
@@ -156,6 +157,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft));
     let mut settings = Router::new()
         .route("/api/host-name", get(host_name).put(set_host_name))
+        .route("/api/edition", get(edition).put(set_edition))
         .route("/api/project-locations", get(project_locations).put(set_project_locations))
         .route("/api/auto-fetch", get(auto_fetch).put(set_auto_fetch))
         .route("/api/update-check", get(update_check).put(set_update_check))
@@ -178,14 +180,21 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
             .route("/api/cloud-setup", post(cloud_setup::start))
             .route("/api/cloud-setup/again", post(cloud_setup::again));
     }
+    let mut developer = Router::new();
+    if state.edition.has(Tool::DevBrowser) {
+        developer = developer.route("/api/browser", post(browser::open));
+    }
+    if state.edition.has(Tool::LanguageServers) {
+        developer = developer.route("/api/lsp/log", get(language_servers::log));
+    }
     let router = Router::new()
         .merge(home_only)
         .merge(settings)
         .merge(cloud_only)
+        .merge(developer)
         .route("/api/version", get(version))
         .route("/api/cloud", get(cloud::status))
         .route("/api/cloud/claude-token", axum::routing::put(cloud_logins::set_claude))
-        .route("/api/browser", post(browser::open))
         .route("/api/themes", get(theme_names))
         .route("/api/themes/{name}", get(preview_theme))
         .route("/api/font", get(font))
@@ -244,7 +253,6 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/git/branch", post(git::actions::branch))
         .route("/api/projects/{id}/git/stashes", get(git::actions::stashes).post(git::actions::stash))
         .route("/api/projects/{id}/git/stashes/{index}/{action}", post(git::actions::unstash))
-        .route("/api/lsp/log", get(language_servers::log))
         .route("/fonts/host/{index}", get(host_font).layer(compression.clone()))
         .route("/fonts/system/{family}/{index}", get(system_font).layer(compression))
         .route("/manifest.webmanifest", get(manifest))
@@ -275,6 +283,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
+    let edition = config.borrow().edition;
     let attention = Arc::new(Feed::default());
     let projects = Arc::new(Projects::load(&args.data_dir)?);
     let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects))?);
@@ -340,7 +349,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
+    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {
@@ -381,6 +390,18 @@ async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {
 
 async fn set_host_name(State(state): State<AppState>, Json(name): Json<Option<String>>) -> Result<Json<Option<String>>, files::Failure> {
     tokio::task::spawn_blocking(move || config::write_host_name(&state.config_path, name.as_deref()))
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map(Json)
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+}
+
+async fn edition(State(state): State<AppState>) -> Json<Edition> {
+    Json(state.config.borrow().edition)
+}
+
+async fn set_edition(State(state): State<AppState>, Json(edition): Json<Edition>) -> Result<Json<Edition>, files::Failure> {
+    tokio::task::spawn_blocking(move || config::write_edition(&state.config_path, edition))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map(Json)

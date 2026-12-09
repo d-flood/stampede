@@ -1,6 +1,6 @@
-import { shortenHome, splitPath, type HostInfo } from '#lib/paths.ts';
+import { shortenHome, splitPath, type HostPath } from '#lib/paths.ts';
 
-export function brief(text: string, host: HostInfo) {
+export function brief(text: string, host: HostPath) {
 	function pathLabel(word: string) {
 		const path = shortenHome(word, host);
 		const parts = splitPath(path, host);
