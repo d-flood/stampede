@@ -135,7 +135,8 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
                 delegation::dispatch(&state.chats, &state.terminals, &state.stampede_browser, &state.config, Some(chat.id), &name, arguments, disconnected).await
             }
             tool if tool.starts_with(crate::stampede_browser::PREFIX) => {
-                state.stampede_browser.call(Some(&chat.id), &name, arguments).await
+                let disconnected = async { let _ = hung_up.await; };
+                state.stampede_browser.call(&state.chats, Some(&chat.id), &name, arguments, disconnected).await
             }
             _ => error(format!("Stampede has no tool {name}.")),
         }

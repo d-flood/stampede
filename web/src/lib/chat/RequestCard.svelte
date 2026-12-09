@@ -16,7 +16,7 @@
 	let scope = $state<'chat' | 'always'>('chat');
 	let stops = $state<number[]>([]);
 	let questionForm = $state<QuestionForm>();
-	const title = $derived(request.kind === 'command' ? `${agent} wants to run a command` : request.kind === 'edit' ? `${agent} wants to edit a file` : request.kind === 'plan' ? 'Proposed plan' : request.kind === 'question' ? '' : request.title);
+	const title = $derived(request.kind === 'command' ? `${agent} wants to run a command` : request.kind === 'edit' ? `${agent} wants to edit a file` : request.kind === 'plan' ? 'Proposed plan' : request.kind === 'question' || request.kind === 'website' ? '' : request.title);
 
 	export function focus() {
 		(questionForm ?? card).focus();
@@ -39,10 +39,19 @@
 	}
 </script>
 
-<section aria-label={request.kind === 'question' ? 'Question' : request.kind === 'plan' ? 'Plan' : 'Approval'} class="card" class:phone={form() === 'phone'} class:question={request.kind === 'question'} tabindex="-1" bind:this={card}>
+<section aria-label={request.kind === 'question' ? 'Question' : request.kind === 'plan' ? 'Plan' : request.kind === 'website' ? 'Website access' : 'Approval'} class="card" class:phone={form() === 'phone'} class:question={request.kind === 'question'} tabindex="-1" bind:this={card}>
 	{#if asker}<div class="asker"><icons.subagent />Asked by {asker}</div>{/if}
-	{#if request.kind !== 'question'}<h2>{title}</h2>{/if}
-	{#if request.kind === 'question'}
+	{#if request.kind === 'website'}
+		<h2>Let {request.drawer ? 'this Chat' : 'Agents in this Project'} use <span class="website">{request.website}</span>?</h2>
+	{:else if request.kind !== 'question'}<h2>{title}</h2>{/if}
+	{#if request.kind === 'website'}
+		<p class="purpose">{agent} wants to {request.level === 'act' ? 'fill in and submit forms' : 'read pages'} there.</p>
+		<div class="actions">
+			{#if request.level === 'read'}<Button variant="primary" {size} {disabled} onclick={() => onanswer({ allow: true, grant: 'read' })}>Allow reading</Button>{/if}
+			<Button variant={request.level === 'act' ? 'primary' : 'default'} {size} {disabled} onclick={() => onanswer({ allow: true, grant: 'act' })}>Allow acting</Button>
+			<Button {size} {disabled} onclick={() => onanswer({ allow: false })}>Not now</Button>
+		</div>
+	{:else if request.kind === 'question'}
 		<QuestionForm {host} bind:this={questionForm} id={request.id} questions={request.questions} {disabled} {onanswer} {onattach} />
 	{:else if request.kind === 'plan'}
 		<div class="code"><Text item={{ kind: 'text', text: request.plan, streaming: false, phase: 'final' }} /></div>
@@ -89,6 +98,8 @@
 
 <style>
 	.progress { color: var(--muted-fg); font-size: var(--font-size-sm); }
+	.website { overflow-wrap: anywhere; }
+	.purpose { margin: 0; color: var(--muted-fg); }
 	.asker { display: flex; align-items: center; gap: var(--space-1); color: var(--muted-fg); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 	.asker :global(svg) { flex: none; }
 	.word { padding: var(--space-2) var(--space-3); min-height: var(--target-min); border: var(--border-width) solid var(--border); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-fg); font: inherit; }

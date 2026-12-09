@@ -20,7 +20,14 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{AppState, files::Failure, holder::Owner};
+use crate::{
+    AppState,
+    chats::Chats,
+    files::Failure,
+    holder::Owner,
+    projects::Projects,
+    website_access::{self, Grants, Level, Target},
+};
 
 pub const TOOL: &str = "browser";
 pub const PREFIX: &str = "browser_";
@@ -556,15 +563,19 @@ pub struct StampedeBrowser {
     launched: AtomicBool,
     mcp: AsyncMutex<Option<Arc<McpClient>>>,
     cached_tools: AsyncMutex<Option<Vec<Value>>>,
+    pub grants: Arc<Grants>,
+    projects: Arc<Projects>,
 }
 
 impl StampedeBrowser {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(data_dir: PathBuf, projects: Arc<Projects>) -> Self {
         Self {
+            grants: Arc::new(Grants::load(&data_dir)),
             data_dir,
             launched: AtomicBool::new(false),
             mcp: AsyncMutex::new(None),
             cached_tools: AsyncMutex::new(None),
+            projects,
         }
     }
 
@@ -682,11 +693,14 @@ impl StampedeBrowser {
         }
     }
 
-    /// Central pass-through for every `browser_*` tool call (stdio Agents and OpenCode HTTP route alike).
-    /// Website access checks wrap this single entry point.
-    pub async fn call(&self, _chat_id: Option<&str>, name: &str, mut arguments: Value) -> Value {
+    /// Central pass-through for every `browser_*` tool call (stdio Agents and OpenCode HTTP route alike),
+    /// forwarding a call only to a website its Chat's owner has granted.
+    pub async fn call(&self, chats: &Chats, chat_id: Option<&str>, name: &str, mut arguments: Value, disconnected: impl Future<Output = ()>) -> Value {
         let Some(tool) = name.strip_prefix(PREFIX) else {
             return mcp_error(format!("Unknown browser tool: {name}"));
+        };
+        let Some((owner, chat_id)) = chat_id.and_then(|id| Some((chats.website_owner(id)?, id))) else {
+            return mcp_error("Browser tools require a calling Stampede chat.");
         };
         let data_dir = self.data_dir.clone();
         let paired = tokio::task::spawn_blocking(move || paired_browser(&data_dir)).await.ok().flatten();
@@ -699,11 +713,36 @@ impl StampedeBrowser {
                 return mcp_error(message);
             }
         }
-        pin_browser(tool, &mut arguments, paired.id.as_deref());
         let client = match self.client().await {
             Ok(client) => client,
             Err(error) => return mcp_error(format!("Could not start OpenCode Browse: {error}")),
         };
+        let needed = website_access::level(tool);
+        let Some(target) = self.target(&client, tool, &arguments).await else {
+            return mcp_error("Stampede could not find that tab. Call browser_tabs to list the open tabs.");
+        };
+        match target {
+            Target::Website(website) => {
+                if self.grants.level(&owner, &website).is_none_or(|held| held < needed) {
+                    let drawer = matches!(owner, website_access::Owner::Chat(_));
+                    match chats.ask_website(chat_id, &website, needed, drawer, disconnected).await {
+                        Ok(level) => {
+                            let path = match &owner {
+                                website_access::Owner::Project(id) => self.projects.list().iter().find(|project| project.id == *id).map(|project| project.path.clone()),
+                                website_access::Owner::Chat(_) => None,
+                            };
+                            self.grants.grant(owner.clone(), &website, level, path);
+                            chats.release_websites(&owner, |host| self.grants.level(&owner, host));
+                        }
+                        Err(instead) => return refusal(&owner, &website, needed, instead),
+                    }
+                }
+            }
+            Target::Blank if needed == Level::Read => {}
+            Target::Blank => return mcp_error("Open a website first: Agents may act only on a website the user allowed."),
+            Target::Elsewhere => return mcp_error("Agents may use only websites (http and https pages) in the Stampede browser."),
+        }
+        pin_browser(tool, &mut arguments, paired.id.as_deref());
         match client.call_tool(tool, arguments).await {
             Ok(result) => result,
             Err(error) => {
@@ -711,6 +750,19 @@ impl StampedeBrowser {
                 mcp_error(format!("Browser tool call failed: {error}"))
             }
         }
+    }
+
+    /// The website a call reaches: the host of the URL it names, or else of the page its tab shows; None for a tab Browse doesn't list.
+    async fn target(&self, client: &McpClient, tool: &str, arguments: &Value) -> Option<Target> {
+        if let Some(url) = arguments.get("url").and_then(Value::as_str) {
+            return Some(website_access::target(url));
+        }
+        let tab = arguments.get("tab").filter(|tab| !tab.is_null());
+        let Some(tab) = tab.filter(|_| tool != "tabs") else { return Some(Target::Blank) };
+        let listed = client.call_tool("tabs", json!({ "action": "list" })).await.ok()?;
+        let tabs: Value = serde_json::from_str(listed["content"][0]["text"].as_str()?).ok()?;
+        let url = tabs["tabs"].as_array()?.iter().find(|listed| website_access::shows(tab, listed))?["url"].as_str()?;
+        Some(website_access::target(url))
     }
 
     /// Obtains a fresh one-time pairing code and instruction from `browse pair`.
@@ -756,6 +808,19 @@ impl StampedeBrowser {
             instruction: instruction.unwrap_or_else(|| PAIR_FALLBACK_INSTRUCTION.to_owned()),
         })
     }
+}
+
+fn refusal(owner: &website_access::Owner, website: &str, needed: Level, instead: Option<String>) -> Value {
+    let who = match owner {
+        website_access::Owner::Project(_) => "Agents in this Project",
+        website_access::Owner::Chat(_) => "this Chat",
+    };
+    let what = if needed == Level::Act { "act on" } else { "use" };
+    let mut text = format!("The user did not allow {who} to {what} {website}. Carry on without it, or ask the user.");
+    if let Some(instead) = instead {
+        text = format!("{text} The user said: {instead}");
+    }
+    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
 }
 
 /// Pins tab-opening Browse calls to Stampede's paired browser so calls never act on another browser.

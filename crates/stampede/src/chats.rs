@@ -11,6 +11,7 @@ pub(crate) mod protocol;
 mod questions;
 mod shell;
 mod side_run;
+mod websites;
 pub(crate) mod sessions;
 
 use std::{
@@ -541,6 +542,7 @@ pub enum RequestKind {
     Plan { id: String, plan: String },
     Edit { id: String, path: String, diff: String, #[serde(skip)] targets: Vec<String> },
     Other { id: String, title: String, detail: String },
+    Website { id: String, website: String, level: crate::website_access::Level, #[serde(skip_serializing_if = "std::ops::Not::not")] drawer: bool },
 }
 
 impl Request {
@@ -557,7 +559,7 @@ impl RequestKind {
     pub fn id(&self) -> &str {
         match self {
             RequestKind::Command { id, .. } | RequestKind::Edit { id, .. } | RequestKind::Other { id, .. }
-            | RequestKind::Question { id, .. } | RequestKind::Plan { id, .. } => id,
+            | RequestKind::Question { id, .. } | RequestKind::Plan { id, .. } | RequestKind::Website { id, .. } => id,
         }
     }
 }
@@ -570,6 +572,7 @@ pub enum Answer {
     Answers(Vec<Vec<String>>),
     Responses { responses: HashMap<String, questions::Response>, images: Vec<Image> },
     Redirect { responses: HashMap<String, questions::Response>, instead: String, images: Vec<Image> },
+    Grant(crate::website_access::Level),
     Deny { instead: Option<String> },
 }
 
@@ -585,10 +588,11 @@ struct Decision {
     instead: Option<String>,
     #[serde(default)]
     images: Vec<Image>,
+    grant: Option<crate::website_access::Level>,
 }
 
 impl From<Decision> for Answer {
-    fn from(Decision { allow, instead, rule, answers, responses, images }: Decision) -> Self {
+    fn from(Decision { allow, instead, rule, answers, responses, images, grant }: Decision) -> Self {
         if let Some(responses) = responses {
             match instead {
                 Some(instead) => Answer::Redirect { responses, instead, images },
@@ -596,6 +600,7 @@ impl From<Decision> for Answer {
             }
         }
         else if let Some(answers) = answers { Answer::Answers(answers) }
+        else if let Some(level) = grant.filter(|_| allow) { Answer::Grant(level) }
         else if allow && !rule.is_empty() { Answer::Rules(rule) }
         else if allow { Answer::Allow } else { Answer::Deny { instead } }
     }
@@ -1224,6 +1229,7 @@ struct Transcript {
     /// How many turns have started, so a delayed alert can tell whether the Agent resumed.
     turns: u64,
     questions: HashMap<String, oneshot::Sender<questions::Reply>>,
+    websites: HashMap<String, oneshot::Sender<websites::Reply>>,
     /// A Dormant Chat's Agent is launching.
     starting: bool,
     /// How many items there were when the Agent last finished or was prompted while idle, where a running turn's own items begin.
@@ -1248,6 +1254,7 @@ impl Transcript {
                 Some(RequestKind::Question { questions, .. }) => questions.first().and_then(|question| text(&question.question)),
                 Some(RequestKind::Plan { .. }) => text("Plan ready for review"),
                 Some(RequestKind::Other { title, .. }) => text(title),
+                Some(RequestKind::Website { website, .. }) => text(&format!("Wants to use {website}")),
                 None => None,
             };
             return (why, false);
@@ -1570,7 +1577,7 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
         let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -2108,7 +2115,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -2375,7 +2382,7 @@ impl Chats {
         }
         {
             let mut transcript = entry.transcript.lock().unwrap();
-            let pending: Vec<_> = transcript.questions.keys().cloned().collect();
+            let pending: Vec<_> = transcript.questions.keys().chain(transcript.websites.keys()).cloned().collect();
             for request in pending { self.resolve(&mut transcript, &id, &request); }
         }
         self.forget(&entry);
@@ -2454,6 +2461,7 @@ impl Chats {
             return false;
         }
         transcript.questions.remove(request_id);
+        transcript.websites.remove(request_id);
         transcript.seq += 1;
         let (chat_id, seq, request_id) = (chat_id.to_owned(), transcript.seq, request_id.to_owned());
         let _ = self.changed.send(Change::Resolved { chat_id, seq, request_id });
@@ -3054,8 +3062,15 @@ impl Chats {
                 && !matches!(answer, Answer::Deny { .. }) => return,
             (Answer::Answers(answers), RequestKind::Question { questions, .. }) if answers.len() == questions.len() => {},
             (Answer::Answers(_), _) => return,
+            (Answer::Grant(level), RequestKind::Website { level: needed, .. }) if level >= needed => {},
+            (Answer::Grant(_), _) => return,
             _ => {},
         }
+        let granted = match (&answer, &request.kind) {
+            (Answer::Grant(level), _) | (Answer::Allow, RequestKind::Website { level, .. }) => Ok(*level),
+            (Answer::Deny { instead }, _) => Err(instead.clone()),
+            _ => Err(None),
+        };
         let answered = if let RequestKind::Question { questions, .. } = &request.kind {
             let answers = match &answer {
                 Answer::Answers(answers) => answers.clone(),
@@ -3078,6 +3093,7 @@ impl Chats {
             Some(AnsweredQuestions { source: None, after: transcript.items.len(), questions: questions.clone(), answers, responses, cancelled, instruction, images })
         } else { None };
         let pending = transcript.questions.remove(request_id);
+        let website = transcript.websites.remove(request_id);
         if self.resolve(&mut transcript, id, request_id) {
             if let Some(answered) = answered {
                 let mut chat = entry.chat.lock().unwrap();
@@ -3094,6 +3110,8 @@ impl Chats {
                     _ => unreachable!(),
                 };
                 let _ = pending.send(reply);
+            } else if let Some(website) = website {
+                let _ = website.send(granted);
             } else { entry.driver().answer(request_id, answer); }
             self.settle(&entry, &transcript);
         }
@@ -3697,7 +3715,7 @@ mod tests {
             Reading::new(chat.agent, Window::FiveHour, 1.0, Some(97_200_000)),
             Reading::new(chat.agent, Window::Weekly, 0.91, Some(345_600_000)),
         ]);
-        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), starting: false, settled: None };
+        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
         let summary = |transcript: &Transcript| transcript.attention_reason(Status::Done, &chat, &usage, since).0.unwrap().text;
         assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
         transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };

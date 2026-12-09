@@ -217,7 +217,7 @@ pub async fn dispatch(
     match name {
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
         name if name.starts_with(crate::stampede_browser::PREFIX) => {
-            stampede_browser.call(chat_id.as_deref(), name, arguments).await
+            stampede_browser.call(chats, chat_id.as_deref(), name, arguments, disconnected).await
         }
         LIST => {
             let rigs: Vec<_> = config.borrow().rigs.iter().map(|rig| json!({
@@ -335,7 +335,7 @@ impl Chats {
         for mut request in requests {
             let id = match &mut request.kind {
                 RequestKind::Command { id, .. } | RequestKind::Edit { id, .. } | RequestKind::Other { id, .. }
-                | RequestKind::Question { id, .. } | RequestKind::Plan { id, .. } => id,
+                | RequestKind::Question { id, .. } | RequestKind::Plan { id, .. } | RequestKind::Website { id, .. } => id,
             };
             *id = format!("{prefix}{id}");
             request.subagent.get_or_insert_with(|| child_id.to_owned());

@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
-	import type { Device } from '#lib/device.svelte.ts';
+	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -223,6 +223,50 @@
 		}
 	}
 
+	type Grant = { owner: { project: string } | { chat: string }; name: string; website: string; level: WebsiteLevel };
+	let grants = $state<Grant[]>();
+	let grantRefusal = $state<string | null>(null);
+	const levels: { value: WebsiteLevel; label: string }[] = [
+		{ value: 'read', label: 'Reading' },
+		{ value: 'act', label: 'Acting' }
+	];
+	const grantGroups = $derived.by(() => {
+		const groups = new Map<string, { key: string; name: string; drawer: boolean; grants: Grant[] }>();
+		for (const grant of grants ?? []) {
+			const key = JSON.stringify(grant.owner);
+			const group = groups.get(key) ?? { key, name: grant.name, drawer: 'chat' in grant.owner, grants: [] };
+			group.grants.push(grant);
+			groups.set(key, group);
+		}
+		return [...groups.values()];
+	});
+
+	async function loadGrants(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/website-access', { signal });
+			if (!response.ok) throw new Error();
+			const listed: Grant[] = await response.json();
+			if (!signal?.aborted) grants = listed;
+		} catch {
+			if (!signal?.aborted) grantRefusal = 'Could not load Website access.';
+		}
+	}
+
+	async function changeGrant(grant: Grant, level: WebsiteLevel | null) {
+		grantRefusal = null;
+		if (level) grant.level = level;
+		else grants = grants?.filter((other) => other !== grant);
+		try {
+			const response = await fetch('/api/website-access', {
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ owner: grant.owner, website: grant.website, level })
+			});
+			if (!response.ok) throw new Error(await response.text());
+		} catch (error) {
+			grantRefusal = (error as Error).message;
+		}
+		await loadGrants();
+	}
+
 	async function copyPairingCode() {
 		if (!pairing) return;
 		try {
@@ -326,6 +370,18 @@
 			controller.abort();
 			window.removeEventListener('focus', refresh);
 			if (timer) clearInterval(timer);
+		};
+	});
+
+	$effect(() => {
+		if (!open || current !== 'browser') return;
+		const controller = new AbortController();
+		const refresh = () => void loadGrants(controller.signal);
+		refresh();
+		window.addEventListener('focus', refresh);
+		return () => {
+			controller.abort();
+			window.removeEventListener('focus', refresh);
 		};
 	});
 
@@ -814,6 +870,26 @@
 							{/if}
 						</section>
 					</div>
+					<h4 id="website-access-label">Website access</h4>
+					<p class="lede">Agents ask in the Chat before they use a new website. A grant limits where an Agent acts, not what it does on a website you allowed.</p>
+					{#if grantRefusal}<p role="alert" class="browser-alert">{grantRefusal}</p>{/if}
+					{#each grantGroups as group (group.key)}
+						<section class="group grants" aria-label={group.name}>
+							<div class="row owner">
+								<span class="label">{group.name}</span>
+								{#if group.drawer}<Badge tone="soft">Drawer Chat</Badge>{/if}
+							</div>
+							{#each group.grants as grant (grant.website)}
+								<section class="row location" aria-label={grant.website}>
+									<span class="text website">{grant.website}</span>
+									<Segmented aria-label="Access to {grant.website}" options={levels} bind:value={() => grant.level, (level) => changeGrant(grant, level)} />
+									<IconButton label="Revoke {grant.website}" onclick={() => changeGrant(grant, null)}><X /></IconButton>
+								</section>
+							{/each}
+						</section>
+					{:else}
+						{#if grants}<div class="group"><p class="row none">No websites allowed yet.</p></div>{/if}
+					{/each}
 				{:else if cloudSupported && current === 'cloud-hosts'}
 					{#if !phone}<p class="lede">A worktree can run on a Fly.io Sprite that is created for it and destroyed with it.</p>{/if}
 					<div class="group">
@@ -1108,6 +1184,26 @@
 		height: var(--space-2);
 		border-radius: var(--radius-pill);
 		background: var(--status-done);
+	}
+
+	.grants + .grants {
+		margin-top: var(--space-3);
+	}
+
+	.owner {
+		justify-content: flex-start;
+		gap: var(--space-2);
+		padding-block: var(--space-3);
+		background: var(--surface-2);
+		border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+	}
+
+	.owner .label {
+		overflow-wrap: anywhere;
+	}
+
+	.none {
+		margin: 0;
 	}
 
 	.step-head {
