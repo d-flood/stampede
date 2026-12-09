@@ -39,6 +39,37 @@ async fn the_first_answer_to_a_codex_request_wins() {
 }
 
 #[tokio::test]
+async fn a_plain_project_allows_only_its_own_file_edit() {
+    let mut entries: Vec<Value> = include_str!("fixtures/chats/claude-code/approval.recorded.jsonl")
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let command = entries.iter().position(|entry| entry["stdout"]["request"]["tool_name"] == "Bash").unwrap();
+    let edits = ["hello.txt", "../outside.txt"].into_iter().flat_map(|path| [
+        json!({ "stdout": { "type": "control_request", "request_id": path, "request": {
+            "subtype": "can_use_tool", "tool_name": "Write", "input": { "file_path": path, "content": "hi\n" }
+        } } }),
+        json!({ "stdin": { "type": "control_response" } }),
+    ]);
+    entries.splice(command..command, edits);
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture = scratch.path().join("plain-project.jsonl");
+    fs::write(&fixture, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let launched = Launched::new("claude-code", fixture.to_str().unwrap()).await;
+    fs::write(launched.server.root.path().join("home/hello.txt"), "old\n").unwrap();
+    let mut device = Device::open(launched.server.port, "device", &launched.chat_id).await;
+    device.send(COMPOUND).await;
+    device.follow(|device| !device.requests.is_empty()).await;
+    let outside = device.requests[0].clone();
+    assert_eq!((&outside["kind"], &outside["path"]), (&json!("edit"), &json!("../outside.txt")));
+    device.answer(&outside, json!({ "allow": true })).await;
+    device.follow(|device| device.requests.iter().any(|request| request["kind"] == "command")).await;
+    let command = device.requests[0].clone();
+    device.answer(&command, json!({ "allow": true })).await;
+    device.follow(|device| device.status == "done").await;
+    close_chat(&mut device.socket, launched.server.root.path(), &launched.chat_id).await;
+    assert_eq!(launched.answers(), vec![json!({ "behavior": "allow" }); 3]);
+}
+
+#[tokio::test]
 async fn a_claude_deny_interrupts_and_a_deny_with_an_instruction_continues() {
     let (launched, mut device) = denied(
         "claude-code",
@@ -353,6 +384,7 @@ async fn first_answer_wins(agent: &str, fixture: &str, prompt: &str, allowed: Va
 
 async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     let launched = Launched::new(agent, "deny").await;
+    common::git(&launched.server.root.path().join("home"), &["init", "-q"]);
     let mut device = Device::open(launched.server.port, "device", &launched.chat_id).await;
 
     device.send(edit).await;

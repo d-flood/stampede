@@ -421,9 +421,9 @@ impl PermissionHandler for Handlers {
                     id, command: command.to_owned(), words: agent_words(command), suggestion: Vec::new(), session_prefixes: false, allow_rules: Some(false), powershell: cfg!(windows),
                 }
             }
-            Some(PermissionRequestKind::Write) => RequestKind::Edit {
-                id, path: value["fileName"].as_str().unwrap_or_default().to_owned(), diff: value["diff"].as_str().unwrap_or_default().to_owned(),
-            },
+            Some(PermissionRequestKind::Write) => RequestKind::edit(
+                id, value["fileName"].as_str().unwrap_or_default().to_owned(), value["diff"].as_str().unwrap_or_default().to_owned(),
+            ),
             _ => RequestKind::Other {
                 id, title: "Copilot requests permission".to_owned(),
                 detail: value["intention"].as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()),

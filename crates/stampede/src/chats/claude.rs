@@ -1069,9 +1069,9 @@ fn request(id: &str, request: &Value) -> RequestKind {
         Some("ExitPlanMode") => RequestKind::Plan { id, plan: text("plan") },
         Some("Edit") => {
             let diff = diff(&text("old_string"), &text("new_string"));
-            RequestKind::Edit { id, path: text("file_path"), diff }
+            RequestKind::edit(id, text("file_path"), diff)
         }
-        Some("Write") => RequestKind::Edit { id, path: text("file_path"), diff: diff("", &text("content")) },
+        Some("Write") => RequestKind::edit(id, text("file_path"), diff("", &text("content"))),
         Some("Workflow") if input["script"].is_string() => {
             let title = request["description"].as_str().map_or_else(|| "Claude wants to run a workflow".to_owned(), |description| format!("Claude wants to run a workflow: {description}"));
             RequestKind::Other { id, title, detail: text("script") }

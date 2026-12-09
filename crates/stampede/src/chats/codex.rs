@@ -2201,6 +2201,9 @@ fn edit(id: String, changes: &Value) -> super::RequestKind {
     let changes = changes.as_array().map(Vec::as_slice).unwrap_or_default();
     let paths: Vec<&str> = changes.iter().filter_map(|change| change["path"].as_str()).collect();
     let path = paths.join(", ");
+    let targets = changes.iter().flat_map(|change| {
+        std::iter::once(change["path"].as_str().unwrap_or_default()).chain(change["kind"]["move_path"].as_str())
+    }).map(str::to_owned).collect();
     let diff: String = changes
         .iter()
         .map(|change| {
@@ -2212,7 +2215,7 @@ fn edit(id: String, changes: &Value) -> super::RequestKind {
             }
         })
         .collect();
-    super::RequestKind::Edit { id, path, diff }
+    super::RequestKind::Edit { id, path, diff, targets }
 }
 
 #[cfg(test)]

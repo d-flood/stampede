@@ -484,6 +484,7 @@ fn replies(server: &Server) -> Vec<(String, Value)> {
 #[tokio::test]
 async fn opencode_permission_prompts_wait_for_the_user_in_the_chat_and_its_subagents() {
     let (server, mut socket, project) = start(&rig("OpenCode", "env = { STAMPEDE_FAKE_FIXTURE = 'permission' }\n"), Vec::new()).await;
+    common::git(&server.root.path().join("home"), &["init", "-q"]);
     let (chat, items) = open(&mut socket, &project, "OpenCode").await;
     let id = chat["id"].as_str().unwrap();
     control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Go" })).await;
