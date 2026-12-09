@@ -1,4 +1,4 @@
-import { canvasUrl, hostOf } from '#lib/host.ts';
+import { canvasUrl, hostOf, remoteId } from '#lib/host.ts';
 import type { Item } from '#lib/device.svelte.ts';
 
 export class OpenCanvas {
@@ -30,6 +30,16 @@ export class OpenCanvas {
 		this.versions = Number(response!.headers.get('x-canvas-versions'));
 		this.renderedVersion = Number(response!.headers.get('x-canvas-version'));
 		this.html = html;
+	}
+
+	async keep(): Promise<string> {
+		const response = await fetch(`${canvasUrl(hostOf(this.projectId), this.canvas)}/keep`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ projectId: remoteId(this.projectId) })
+		});
+		if (!response.ok) throw new Error(await response.text());
+		return (await response.json()).path;
 	}
 
 	changed(versions: number) {

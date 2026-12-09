@@ -56,8 +56,16 @@ fn off(disabled: &[String], name: &str) -> bool {
     TOGGLEABLE.contains(&id) && disabled.iter().any(|tool| tool == id)
 }
 
-pub fn instructions(data_dir: &Path, chat_id: Option<&str>, disabled: &[String]) -> String {
-    let text = crate::templates::STAMPEDE.lines()
+pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super::Chat>) -> String {
+    let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
+    let mut templates = crate::templates::STAMPEDE.to_owned();
+    if let Some(chat) = chat && !crate::git::command().current_dir(&chat.cwd).args(["rev-parse", "--show-toplevel"])
+        .output().is_ok_and(|output| output.status.success())
+    {
+        templates.push_str("\n\n");
+        templates.push_str(crate::templates::WORK);
+    }
+    let text = templates.lines()
         .filter(|line| chat_id.is_some() || !line.contains("{canvas}"))
         .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| off(disabled, word)))
         .collect::<Vec<_>>().join("\n");
@@ -152,7 +160,7 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             "protocolVersion": "2025-11-25",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
-            "instructions": instructions(data_dir, args.chat_id.as_deref(), &record(args).map(|chat| chat.disabled_tools).unwrap_or_default()),
+            "instructions": instructions(data_dir, args.chat_id.as_deref(), record(args).as_ref()),
         }),
         Some("ping") => json!({}),
         Some("tools/list") => {

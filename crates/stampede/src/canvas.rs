@@ -7,12 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::{extract::{Path as Param, Query, State}, http::{HeaderName, StatusCode, header}, response::{IntoResponse, Response}};
+use axum::{Json, extract::{Path as Param, Query, State}, http::{HeaderName, StatusCode, header}, response::{IntoResponse, Response}};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::{AppState, chats::Item};
+use crate::{AppState, chats::Item, files::{self, Failure, failure}};
 
 const SETTLED: Duration = Duration::from_millis(150);
 
@@ -177,6 +177,37 @@ pub async fn read(State(state): State<AppState>, Param((dir, name)): Param<(Stri
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         (HeaderName::from_static("x-canvas-versions"), versions.to_string()),
     ], content).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keep {
+    project_id: String,
+}
+
+pub async fn keep(State(state): State<AppState>, Param((dir, name)): Param<(String, String)>, Json(keep): Json<Keep>) -> Result<Response, Failure> {
+    let Some(stem) = name.strip_suffix(".html").filter(|_| valid(&dir) && valid(&name)) else {
+        return Err((StatusCode::NOT_FOUND, "Canvas not found".to_owned()));
+    };
+    let stem = stem.to_owned();
+    let project = files::root(&state, &keep.project_id)?;
+    let source = state.canvases.root.join(dir).join(&name);
+    files::blocking(move || {
+        let staged = tempfile::NamedTempFile::new_in(&project).map_err(failure)?.into_temp_path();
+        fs::copy(source, &staged).map_err(failure)?;
+        let mut path = name;
+        let mut next = 2;
+        loop {
+            match files::rename_new(&staged, &project.join(&path)) {
+                Ok(()) => return Ok(Json(serde_json::json!({ "path": path })).into_response()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    path = format!("{stem}-{next}.html");
+                    next += 1;
+                }
+                Err(error) => return Err(failure(error)),
+            }
+        }
+    }).await
 }
 
 #[cfg(test)]

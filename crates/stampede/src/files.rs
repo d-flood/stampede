@@ -706,7 +706,7 @@ pub fn root(state: &AppState, id: &str) -> Result<PathBuf, Failure> {
     }
 }
 
-async fn blocking(
+pub(crate) async fn blocking(
     work: impl FnOnce() -> Result<Response, Failure> + Send + 'static,
 ) -> Result<Response, Failure> {
     tokio::task::spawn_blocking(work)
