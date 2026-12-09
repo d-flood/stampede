@@ -2,10 +2,12 @@ use crate::common;
 
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
-use common::{Server, chat_turn, control, next_control};
+use common::{Server, chat_turn, control, next, next_control};
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
-use tokio_tungstenite::connect_async;
+use tokio::{net::TcpStream, time::{sleep, timeout}};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const CONFIG: &str = r#"
 [[rig]]
@@ -15,8 +17,8 @@ command = "claude"
 env = { STAMPEDE_FAKE_FIXTURE = "snapshot" }
 "#;
 
-/// Runs one turn of a Chat in the Project at `path`, whose Agent writes files without an edit tool, and returns the Project's id.
-async fn turn(server: &Server, path: &Path) -> String {
+/// Runs one turn of a Chat in the Project at `path`, whose Agent writes files without an edit tool, and returns the Chat's socket, the Project's id and the Chat's.
+async fn turn(server: &Server, path: &Path) -> (Socket, String, String) {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -29,7 +31,7 @@ async fn turn(server: &Server, path: &Path) -> String {
     next_control(&mut socket, "chat.items").await;
     let (_, items) = chat_turn(&mut socket, chat_id, &chat["status"], "Tidy the budget.").await;
     assert!(!items.iter().any(|item| item["kind"] == "edit"), "{items:?}");
-    project_id
+    (socket, project_id, chat_id.to_owned())
 }
 
 async fn snapshots(server: &Server, project_id: &str, path: &str, count: usize) -> Vec<Value> {
@@ -43,7 +45,7 @@ async fn snapshots(server: &Server, project_id: &str, path: &str, count: usize) 
     }).await.unwrap_or_else(|_| panic!("{path} never had {count} Snapshots"))
 }
 
-async fn restore(server: &Server, project_id: &str, snapshot: &Value, path: &str) {
+async fn restore(server: &Server, project_id: &str, snapshot: &Value, path: Option<&str>) {
     let response = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/api/projects/{project_id}/snapshots/{}/restore", server.port, snapshot["id"]))
         .header("content-type", "application/json")
@@ -68,31 +70,69 @@ async fn a_file_a_script_overwrote_during_a_turn_restores_to_its_content_before_
     let project = server.root.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("budget.csv"), "original\n").unwrap();
-    let project_id = turn(&server, &project).await;
+    let (_, project_id, _) = turn(&server, &project).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
 
     let listed = snapshots(&server, &project_id, "budget.csv", 2).await;
     assert_eq!(listed.iter().map(|snapshot| (snapshot["phase"].clone(), snapshot["state"].clone())).collect::<Vec<_>>(), [(json!("after"), json!("content")), (json!("before"), json!("content"))]);
-    restore(&server, &project_id, &listed[1], "budget.csv").await;
+    restore(&server, &project_id, &listed[1], Some("budget.csv")).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
 
     let listed = snapshots(&server, &project_id, "budget.csv", 3).await;
     assert_eq!((&listed[0]["phase"], &listed[0]["chat"]), (&json!("before"), &Value::Null));
-    restore(&server, &project_id, &listed[0], "budget.csv").await;
+    restore(&server, &project_id, &listed[0], Some("budget.csv")).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
 }
 
 #[tokio::test]
-async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_copies_no_file_over_the_cap() {
+async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itself_be_undone() {
+    let server = Server::with_config("snapshots-project", CONFIG).await;
+    let project = server.root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("budget.csv"), "original\n").unwrap();
+    let (mut socket, project_id, chat_id) = turn(&server, &project).await;
+    snapshots(&server, &project_id, "budget.csv", 2).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Add notes." })).await;
+    let listed = snapshots(&server, &project_id, "budget.csv", 3).await;
+    assert_eq!(fs::read_to_string(project.join("notes.md")).unwrap(), "# Notes\n");
+    fs::write(project.join("mine.txt"), "mine\n").unwrap();
+
+    restore(&server, &project_id, &listed[2], None).await;
+    assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
+    assert!(!project.join("notes.md").exists() && !project.join("summary.md").exists());
+    assert_eq!(fs::read_to_string(project.join("mine.txt")).unwrap(), "mine\n");
+
+    let listed = snapshots(&server, &project_id, "budget.csv", 5).await;
+    let undo = listed.iter().find(|snapshot| snapshot["phase"] == "before" && snapshot["chat"].is_null()).unwrap();
+    restore(&server, &project_id, undo, None).await;
+    assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten again\n");
+    assert_eq!(fs::read_to_string(project.join("notes.md")).unwrap(), "# Notes\n");
+}
+
+#[tokio::test]
+async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_changed_file_over_the_cap() {
     let server = Server::with_config("snapshots-outside", CONFIG).await;
     let project = server.root.path().join("project");
     fs::create_dir_all(project.join("receipts")).unwrap();
     fs::write(project.join("budget.csv"), "original\n").unwrap();
     fs::write(project.join("receipts/march.txt"), "taxi\n").unwrap();
     fs::File::create(project.join("recording.mov")).unwrap().set_len(60 * 1024 * 1024).unwrap();
+    fs::File::create(project.join("archive.zip")).unwrap().set_len(60 * 1024 * 1024).unwrap();
     let mut before = BTreeSet::new();
     entries(&project, &project, &mut before);
-    let project_id = turn(&server, &project).await;
+    let (mut socket, project_id, chat_id) = turn(&server, &project).await;
+    let notice = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next(&mut socket).await;
+            if message["type"] == "chat.item" && message["item"]["kind"] == "notice" { break message["item"].clone(); }
+        }
+    }).await.expect("no Notice");
+    assert_eq!(notice["notice"], "unprotected");
+    let text = notice["text"].as_str().unwrap();
+    assert!(text.contains("recording.mov") && !text.contains("archive.zip"), "{text}");
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let items = next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().clone();
+    assert_eq!(items.iter().filter(|item| item["kind"] == "notice").count(), 1, "{items:?}");
 
     let store = server.root.path().join("data/snapshots").join(&project_id);
     let after = store.join("00000002.json");
@@ -106,8 +146,8 @@ async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_copies_no_file_ove
     let files = |snapshot: &Value| snapshot["files"].as_array().unwrap().iter().map(|file| (file["path"].as_str().unwrap().to_owned(), file["state"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
     let (first, second) = (read("00000001.json"), read("00000002.json"));
     assert_eq!((&first["phase"], &second["phase"]), (&json!("before"), &json!("after")));
-    assert_eq!(files(&first), [("budget.csv".into(), "content".into()), ("receipts/march.txt".into(), "content".into()), ("recording.mov".into(), "skipped".into())]);
-    assert_eq!(first["files"][2]["reason"], "too-large");
+    assert_eq!(files(&first), [("archive.zip".into(), "skipped".into()), ("budget.csv".into(), "content".into()), ("receipts/march.txt".into(), "content".into()), ("recording.mov".into(), "skipped".into())]);
+    assert_eq!(first["files"][3]["reason"], "too-large");
     assert_eq!(files(&second), [("budget.csv".into(), "content".into()), ("summary.md".into(), "content".into())]);
     let mut kept = BTreeSet::new();
     entries(&store, &store.join("contents"), &mut kept);

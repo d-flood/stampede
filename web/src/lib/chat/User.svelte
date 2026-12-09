@@ -11,13 +11,14 @@
 	import Menu from '#lib/ui/Menu.svelte';
 	import MediaViewer, { viewInApp } from '#lib/chat/MediaViewer.svelte';
 
-	let { host, item, continued, first, index, number, onrewind, onfork }: { host: string | undefined; item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; onrewind?(index: number): void; onfork?(index: number): void } = $props();
+	let { host, item, continued, first, index, number, onrewind, onrestore, onfork }: { host: string | undefined; item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const lines = $derived(item.text.split('\n'));
 	let viewing = $state(false);
 	let viewed = $state(0);
 	const actions = $derived([
 		...(onrewind ? [{ label: 'Rewind…', icon: ArrowCounterClockwise, onselect: () => onrewind(index) }] : []),
+		...(onrestore ? [{ label: 'Restore files…', icon: ClockCounterClockwise, onselect: () => onrestore(index) }] : []),
 		...(onfork ? [{ label: 'Fork from here', icon: ArrowsSplit, onselect: () => onfork(index) }] : [])
 	]);
 

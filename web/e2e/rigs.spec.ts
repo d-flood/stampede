@@ -435,7 +435,8 @@ test('Antigravity rigs use agy choices and hide unsupported actions', { tag: '@d
 	await page.getByRole('textbox', { name: 'Composer', exact: true }).fill('Hello');
 	await page.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Actions for message 1', exact: true })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Actions for message 1', exact: true }).click();
+	await expect(page.getByRole('menuitem')).toHaveText(['Restore files…']);
 });
 
 test('OpenCode rigs use daemon models and open a chat', { tag: '@desktop' }, async ({ page, request }) => {

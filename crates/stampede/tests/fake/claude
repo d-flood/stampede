@@ -244,8 +244,8 @@ for entry in entries[start:]:
         if not any(args[i:i + len(expected)] == expected for i in range(len(args))):
             fail(f'{expected} is missing from {args}')
     elif 'file' in entry:
-        path = Path.cwd() / entry['file']['path']
-        path.write_bytes(entry['file']['text'].encode())
+        with open(Path.cwd() / entry['file']['path'], 'ab' if entry['file'].get('append') else 'wb') as output:
+            output.write(entry['file']['text'].encode())
     elif 'session' in entry:
         record(entry['session'])
     elif 'epic' in entry:

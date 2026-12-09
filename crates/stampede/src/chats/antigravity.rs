@@ -1197,7 +1197,10 @@ impl Transcript {
     }
 
     fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else { return };
+        let Item::Subagent { id, name, prompt, .. } = &item else {
+            self.push(item);
+            return;
+        };
         let index = self.items.iter().position(|item| matches!(item, Item::Subagent { id: existing, .. } if existing == id))
             .or_else(|| self.tools.values().find_map(|(index, call, _)| {
                 (stampede(call) == Some(delegation::TOOL)

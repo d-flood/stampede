@@ -225,6 +225,7 @@ pub enum Notice {
     Rewound,
     Tickets,
     Speed,
+    Unprotected,
 }
 
 fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
@@ -707,6 +708,7 @@ pub trait Driver: Send + Sync {
     fn answer(&self, request_id: &str, answer: Answer);
     fn run(&self, builtin: Builtin);
     fn close(&self);
+    /// Shows an Item Stampede made: a delegation's Subagent, in place of its call or updated, or else a new last Item.
     fn delegated(&self, item: Item);
     fn shell(&self, command: &str, setting: Option<Vec<String>>);
     /// Answers with the Agent's own id for the user message at `index`, before which a fork ends.
@@ -1343,6 +1345,10 @@ impl Chats {
 
     pub fn session_keys(&self) -> HashSet<sessions::SessionKey> {
         self.chats.lock().unwrap().iter().filter_map(|entry| entry.chat.lock().unwrap().session_key()).collect()
+    }
+
+    pub fn notice(&self, id: &str, text: String) {
+        if let Some(entry) = self.get(id) { entry.driver().delegated(Item::Notice { notice: Notice::Unprotected, text }); }
     }
 
     pub fn session_chat(&self, id: &str) -> Option<Chat> {

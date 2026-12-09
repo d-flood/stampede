@@ -1,6 +1,8 @@
 import { invalidate, json, RequestError } from '#lib/files.svelte.ts';
 import { projectUrl } from '#lib/host.ts';
 
+export type Reason = 'too-large' | 'online-only';
+
 export type Snapshot = {
 	id: number;
 	at: number;
@@ -8,14 +10,28 @@ export type Snapshot = {
 	chat: string | null;
 	title: string | null;
 	state: 'content' | 'deleted' | 'skipped';
-	reason?: 'too-large' | 'online-only';
+	reason?: Reason;
 };
+
+/** What restoring the whole Project to a Snapshot changes. */
+export type Plan = { restore: string[]; delete: string[]; keep: { path: string; reason: Reason }[] };
 
 export async function snapshots(projectId: string, path: string): Promise<Snapshot[]> {
 	return json(await fetch(projectUrl(projectId, `snapshots?${new URLSearchParams({ path })}`)));
 }
 
-export async function restore(projectId: string, snapshot: number, path: string): Promise<void> {
+/** The "before" Snapshot of each of a Chat's turns, by the index of the item that began it. */
+export async function turns(projectId: string, chat: string): Promise<Map<number, number>> {
+	const found: { snapshot: number; turn: number }[] = await json(await fetch(projectUrl(projectId, `snapshots/turns?${new URLSearchParams({ chat })}`)));
+	return new Map(found.map(({ turn, snapshot }) => [turn, snapshot]));
+}
+
+export async function plan(projectId: string, snapshot: number): Promise<Plan> {
+	return json(await fetch(projectUrl(projectId, `snapshots/${snapshot}/restore`)));
+}
+
+/** Restores `path`, or every file when it is absent, as it was in `snapshot`. */
+export async function restore(projectId: string, snapshot: number, path?: string): Promise<void> {
 	const response = await fetch(projectUrl(projectId, `snapshots/${snapshot}/restore`), {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
