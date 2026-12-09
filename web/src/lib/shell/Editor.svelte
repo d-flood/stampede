@@ -14,6 +14,7 @@
 	import { imageSource, OpenConfig, type OpenFile } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
+	import { hostOf, hostUrl, projectUrl } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
 	import { baseline, headOf, type Git } from '#lib/git.ts';
 	import type { MarkdownMode } from '#lib/layout.ts';
@@ -24,6 +25,8 @@
 	import MarkdownToolbar from '#lib/shell/MarkdownToolbar.svelte';
 	import MarkdownPreview from '#lib/shell/MarkdownPreview.svelte';
 	import ServerSwitch from '#lib/shell/ServerSwitch.svelte';
+	import Button from '#lib/ui/Button.svelte';
+	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
@@ -34,6 +37,7 @@
 	import { basicSetup } from 'codemirror';
 	import { flushSync, onMount, untrack } from 'svelte';
 	import ArrowUDownLeft from '~icons/ph/arrow-u-down-left';
+	import FileDoc from '~icons/ph/file-doc';
 	import FloppyDisk from '~icons/ph/floppy-disk';
 	import Printer from '~icons/ph/printer';
 	import Warning from '~icons/ph/warning';
@@ -74,6 +78,11 @@
 	let content = $state<string>();
 	let inTable = $state(false);
 	let printing = $state(false);
+	let exportDialog = $state(false);
+	let exporting = $state(false);
+	let installing = $state(false);
+	let exportError = $state<string>();
+	let exported = $state<string>();
 	const themeName = $derived(documentThemes.find(({ id }) => id === documentTheme)!.name);
 	const themeItems = $derived([{ heading: 'Document theme', items: documentThemes.map(({ id, name }) => ({ label: name, checked: id === documentTheme, onselect: () => (documentTheme = id) })) }]);
 	const sync = new Sync(() => file, () => view);
@@ -190,6 +199,50 @@
 		window.print();
 	}
 
+	async function exportWord() {
+		exporting = true;
+		exportError = undefined;
+		exported = undefined;
+		try {
+			if (file.dirty) await sync.write();
+			if (file.dirty) throw new Error('Save your changes before exporting.');
+			const response = await fetch(projectUrl(file.projectId, 'export'), {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ path: file.path, format: 'docx', theme: documentTheme })
+			});
+			if (!response.ok) throw new Error(await response.text());
+			const result = await response.json();
+			if (result.needs === 'converter') exportDialog = true;
+			else {
+				exportDialog = false;
+				exported = result.path.split('/').at(-1);
+			}
+		} catch (error) {
+			exportError = String(error instanceof Error ? error.message : error);
+		} finally {
+			exporting = false;
+		}
+	}
+
+	async function installConverter() {
+		installing = true;
+		exportError = undefined;
+		try {
+			const response = await fetch(hostUrl(hostOf(file.projectId), '/api/converter/install'), { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+			const updates = (await response.text()).trim().split('\n');
+			const result = JSON.parse(updates.at(-1)!);
+			if (result.state !== 'installed') throw new Error(result.message ?? 'Could not install the converter.');
+			exportDialog = false;
+			await exportWord();
+		} catch (error) {
+			exportError = error instanceof Error ? error.message : String(error);
+		} finally {
+			installing = false;
+		}
+	}
+
 	function toggleWrap() {
 		if (!view) return;
 		wrapOverride = !wrapped;
@@ -293,18 +346,35 @@
 					{#snippet trigger(props)}<SelectTrigger {...props} bare value={themeName} aria-label="Document theme: {themeName}" title="Document theme" />{/snippet}
 				</Menu>
 			</span>
-			<IconButton label="Print" title="Print or save as PDF" onclick={print}><Printer /></IconButton>
+			<span class="document-actions">
+				<IconButton label="Print" title="Print or save as PDF" onclick={print}><Printer /></IconButton>
+				<IconButton label="Export to Word" title="Export to Word" onclick={exportWord} disabled={exporting || installing || file.deleted || !view}><FileDoc /></IconButton>
+				{#if view}<IconButton label="Save" title="Save" onclick={() => sync.write()} disabled={!file.dirty}><FloppyDisk /></IconButton>{/if}
+			</span>
+		{:else if markdown}
+			<IconButton label="Export to Word" title="Export to Word" onclick={exportWord} disabled={exporting || installing || file.deleted || !view}><FileDoc /></IconButton>
 		{/if}
 		{#if !rendered && supports(projectHost(file.projectId), 'language-servers')}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
 		{#if view && !rendered}
 			<IconButton label="Line wrapping" title="Line wrapping" pressed={wrapped} onclick={toggleWrap}><ArrowUDownLeft /></IconButton>
 			{#if prose}<IconButton label="Spell check" title="Spell check" pressed={spell} onclick={toggleSpell}><span class="squiggle">abc</span></IconButton>{/if}
 		{/if}
-		{#if (form() === 'phone' || rendered) && view}
+		{#if (form() === 'phone' || rendered) && view && !(markdown && rendered)}
 			<IconButton label="Save" title="Save" onclick={() => sync.write()} disabled={!file.dirty}><FloppyDisk /></IconButton>
 		{/if}
 		{#if markdown && view && !rendered && form() === 'desktop'}<MarkdownToolbar {view} {inTable} />{/if}
 	</Toolbar>
+	{#if exported}<div class="export-notice" role="status">Exported {exported}</div>
+	{:else if exporting && !exportDialog}<div class="export-notice" role="status">Exporting to Word…</div>
+	{:else if exportError && !exportDialog}<div class="export-notice" role="alert">{exportError}</div>{/if}
+	<Dialog bind:open={exportDialog} title="Install Word converter?" description="To export to Word, Stampede needs a one-time download of Pandoc (about 40 MB). It installs in Stampede’s own storage." dismissible={!installing}>
+		{#if installing}<div role="status">Installing converter…</div>{/if}
+		{#if exportError}<div class="install-error" role="alert">{exportError}</div>{/if}
+		{#snippet actions()}
+			<Button disabled={installing} onclick={() => (exportDialog = false)}>Cancel</Button>
+			<Button variant="primary" busy={installing} disabled={installing} onclick={installConverter}>Install</Button>
+		{/snippet}
+	</Dialog>
 	<Conflict {sync} onshowdiff={(disk) => view && onshowdiff(disk, view.state.doc.toString())} />
 	{#if file instanceof OpenConfig && file.invalid}
 		{@const { line, message } = file.invalid}
@@ -343,6 +413,23 @@
 
 
 
+
+	.export-notice {
+		padding: var(--space-2) var(--space-3);
+		border-bottom: var(--border-width) solid var(--border);
+		color: var(--muted-fg);
+		overflow-wrap: anywhere;
+	}
+
+	[role='alert'].export-notice,
+	.install-error {
+		color: var(--ansi-1);
+	}
+
+	.document-actions {
+		display: flex;
+		gap: var(--space-2);
+	}
 
 	.theme {
 		display: flex;

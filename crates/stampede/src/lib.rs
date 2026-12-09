@@ -23,6 +23,7 @@ mod install;
 pub mod ipc;
 mod keep_awake;
 mod language_servers;
+mod converter;
 mod layouts;
 mod media;
 mod memory;
@@ -130,6 +131,7 @@ struct AppState {
     git: git::Git,
     push: Arc<Push>,
     languages: Arc<LanguageServers>,
+    converter: Arc<converter::Converter>,
     layouts: Arc<Layouts>,
     browsers: Arc<browser::Browsers>,
     epics: Arc<Epics>,
@@ -195,6 +197,9 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .merge(cloud_only)
         .merge(developer)
         .route("/api/version", get(version))
+        .route("/api/converter", get(converter::status))
+        .route("/api/converter/install", post(converter::install))
+        .route("/api/projects/{id}/export", post(converter::export))
         .route("/api/cloud", get(cloud::status))
         .route("/api/cloud/claude-token", axum::routing::put(cloud_logins::set_claude))
         .route("/api/themes", get(theme_names))
@@ -305,6 +310,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let delegations = chats::bind_delegations(&args.data_dir)?;
     let push = Arc::new(Push::load(&args.data_dir)?);
     let languages = Arc::new(LanguageServers::load(&args.data_dir)?);
+    let converter = Arc::new(converter::Converter::new(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
     let busy = watch::Sender::new(false);
@@ -360,7 +366,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
+    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, converter, layouts, browsers, epics, pr_reviews, runs, devices, origin };
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {
