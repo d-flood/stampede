@@ -735,7 +735,7 @@ fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn failure(error: io::Error) -> Failure {
+pub(crate) fn failure(error: io::Error) -> Failure {
     let status = match error.kind() {
         io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         io::ErrorKind::NotFound => StatusCode::NOT_FOUND,

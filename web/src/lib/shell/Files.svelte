@@ -4,6 +4,7 @@
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
+	import Restore from '#lib/shell/Restore.svelte';
 	import Search from '#lib/shell/Search.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -14,6 +15,7 @@
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
+	import ClockCounterClockwise from '~icons/ph/clock-counter-clockwise';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
 	import DotsThree from '~icons/ph/dots-three';
@@ -51,6 +53,7 @@
 	let uploadError = $state('');
 	let dropDirectory = $state<string>();
 	let renamer: Rename;
+	let restorer: Restore;
 	let search: Search;
 	let treeElement = $state<HTMLDivElement>();
 	let focused: Entry | undefined;
@@ -309,6 +312,7 @@
 				{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
 				...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
 				...creationItems(entry.dir ? entry.path : path),
+				...(!entry.dir ? [{ label: 'Restore…', icon: ClockCounterClockwise, onselect: () => restorer.start(entry.path) }] : []),
 				{ label: 'Rename', icon: PencilSimple, onselect: () => renamer.start(entry.path, entry.dir) },
 				{ label: 'Delete', icon: Trash, onselect: () => confirm(entry) }
 			]}
@@ -380,6 +384,8 @@
 </Dialog>
 
 <Rename bind:this={renamer} {projectId} onrename={renamed} />
+
+<Restore bind:this={restorer} {projectId} onrestore={reload} />
 
 <Dialog
 	bind:open={confirming}

@@ -39,6 +39,7 @@ mod release;
 mod runs;
 mod rigs;
 mod search;
+mod snapshots;
 mod storage;
 mod templates;
 mod terminals;
@@ -111,6 +112,7 @@ struct AppState {
     cloud: Option<cloud::Service>,
     media_dir: PathBuf,
     canvases: Arc<canvas::Canvases>,
+    snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
     sessions: Arc<chats::sessions::Sessions>,
@@ -224,6 +226,8 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/media", get(files::media))
         .route("/api/projects/{id}/document", get(files::document))
         .route("/api/projects/{id}/open", post(files::open))
+        .route("/api/projects/{id}/snapshots", get(snapshots::list))
+        .route("/api/projects/{id}/snapshots/{snapshot}/restore", post(snapshots::restore))
         .route("/api/projects/{id}/file/copy", post(files::copy))
         .route("/api/projects/{id}/file/transfer", get(files::download).post(files::upload))
         .route("/api/projects/{id}/file/rename", post(files::rename))
@@ -306,7 +310,9 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         push::spawn(Arc::clone(&push), &attention);
     }
     let usage = Arc::new(Usage::default());
-    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone()));
+    let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects)));
+    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
+    snapshots.follow(chats.clone());
     let rigs = config.borrow().rigs.clone();
     let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;
@@ -351,7 +357,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
+    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, git, push, languages, layouts, browsers, epics, pr_reviews, runs, devices, origin };
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
     let listener = listener.tap_io(|stream| {

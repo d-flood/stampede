@@ -50,6 +50,7 @@ mod loop_ticket;
 mod memory;
 mod pr_reviews;
 mod project_icons;
+mod snapshots;
 mod terminal_after_rebuild;
 mod terminal_close;
 mod terminal_reconnect;

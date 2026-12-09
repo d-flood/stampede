@@ -1149,6 +1149,7 @@ pub struct Chats {
     usage: Arc<Usage>,
     cloud: Option<Service>,
     config: watch::Receiver<Arc<Config>>,
+    snapshots: Arc<crate::snapshots::Snapshots>,
 }
 
 struct Entry {
@@ -1309,7 +1310,7 @@ impl Strategy {
 }
 
 impl Chats {
-    pub fn new(data_dir: PathBuf, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>) -> Self {
+    pub fn new(data_dir: PathBuf, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>, snapshots: Arc<crate::snapshots::Snapshots>) -> Self {
         Self {
             data_dir,
             chats: Mutex::default(),
@@ -1323,6 +1324,7 @@ impl Chats {
             usage,
             cloud,
             config,
+            snapshots,
         }
     }
 
@@ -2636,6 +2638,8 @@ impl Chats {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
+        let (project, cwd) = (chat.project_id.clone(), chat.cwd.clone());
+        let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: transcript.items.len() };
         self.save(entry, chat);
         if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
         transcript.reported = Status::Working;
@@ -2649,6 +2653,7 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
+        self.snapshots.before(&project, &cwd, turn);
         entry.driver().send(&prompt, images);
     }
 
