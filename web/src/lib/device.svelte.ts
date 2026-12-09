@@ -236,7 +236,7 @@ export type Finding = {
 	judgment?: { accepted: boolean; reason: string; at: number };
 };
 
-export type Found = { line: number; column: number; preview: string };
+export type Found = { line?: number; column?: number; preview: string };
 
 export type Search = {
 	searchId: string;

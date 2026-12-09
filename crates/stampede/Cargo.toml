@@ -22,7 +22,9 @@ libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "483ea3
 lol_html = "3.0.3"
 mime_guess = "2.0.5"
 notify = "9.0.0"
+pdf-extract = "0.12.1"
 portable-pty = "0.9.0"
+quick-xml = { version = "0.42.0", features = ["escape-html"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.229", features = ["derive"] }

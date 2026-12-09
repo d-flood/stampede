@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -258,7 +258,8 @@ struct Device {
     channels: HashMap<u32, (String, AbortHandle)>,
     next_channel: u32,
     attachments: JoinSet<()>,
-    search: Option<Arc<AtomicBool>>,
+    search: Option<(Arc<AtomicBool>, Arc<Notify>)>,
+    search_index: Arc<search::Index>,
     languages: Arc<LanguageServers>,
     servers: HashMap<String, Server>,
     epics: Arc<Epics>,
@@ -271,7 +272,7 @@ struct Device {
 
 async fn connect(
     socket: WebSocket,
-    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
+    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -334,6 +335,7 @@ async fn connect(
         next_channel: 1,
         attachments: JoinSet::new(),
         search: None,
+        search_index,
         languages,
         servers: HashMap::new(),
         epics,
@@ -907,7 +909,8 @@ impl Device {
     fn search(&mut self, query: search::Query) {
         self.cancel_search();
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.search = Some(Arc::clone(&cancelled));
+        let cancel_notify = Arc::new(Notify::new());
+        self.search = Some((Arc::clone(&cancelled), Arc::clone(&cancel_notify)));
         let search_id = query.search_id.clone();
         send(&self.outgoing, json!({ "type": "search.started", "searchId": search_id }));
         let projects = self.projects.list();
@@ -918,24 +921,133 @@ impl Device {
         };
         let root = PathBuf::from(&project.path);
         let outgoing = self.outgoing.clone();
-        tokio::task::spawn_blocking(move || {
-            let found = |file: &str, matches| {
-                let results = json!({ "type": "search.results", "searchId": search_id, "file": file, "matches": matches });
-                send(&outgoing, results);
+        let index = Arc::clone(&self.search_index);
+        tokio::spawn(async move {
+            let globs = match search::build_globs(&root, &query.include, &query.exclude) {
+                Ok(globs) => globs,
+                Err(error) => {
+                    if !cancelled.load(Ordering::Relaxed) {
+                        send(&outgoing, json!({ "type": "search.done", "searchId": search_id, "truncated": false, "error": error }));
+                    }
+                    return;
+                }
             };
-            let done = match search::run(&root, &query, &cancelled, found) {
-                Ok(truncated) => json!({ "type": "search.done", "searchId": search_id, "truncated": truncated }),
-                Err(error) => json!({ "type": "search.done", "searchId": search_id, "truncated": false, "error": error }),
+            let mut indexing = if !query.regex {
+                index.ensure(&query.project_id, &root)
+            } else {
+                None
             };
+            let grep_root = root.clone();
+            let grep_cancelled = Arc::clone(&cancelled);
+            let grep_outgoing = outgoing.clone();
+            let grep_search_id = search_id.clone();
+            let query = Arc::new(query);
+            let grep_query = Arc::clone(&query);
+            let grep_result = tokio::task::spawn_blocking(move || {
+                let found = |file: &str, matches| {
+                    let results = json!({ "type": "search.results", "searchId": grep_search_id, "file": file, "matches": matches });
+                    send(&grep_outgoing, results);
+                };
+                search::run(&grep_root, &grep_query, &grep_cancelled, found)
+            })
+            .await;
+
+            let (mut truncated, mut total) = match grep_result {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(error)) => {
+                    if !cancelled.load(Ordering::Relaxed) {
+                        send(&outgoing, json!({ "type": "search.done", "searchId": search_id, "truncated": false, "error": error }));
+                    }
+                    return;
+                }
+                Err(error) => {
+                    if !cancelled.load(Ordering::Relaxed) {
+                        send(&outgoing, json!({ "type": "search.done", "searchId": search_id, "truncated": false, "error": error.to_string() }));
+                    }
+                    return;
+                }
+            };
+
+            if !query.regex && !truncated && !cancelled.load(Ordering::Relaxed) {
+                let mut reported = HashSet::new();
+                loop {
+                    let index_done = match indexing.as_mut() {
+                        Some(progress) => progress.borrow_and_update().done,
+                        None => true,
+                    };
+                    let query_index = Arc::clone(&index);
+                    let query_copy = Arc::clone(&query);
+                    let hits = tokio::task::spawn_blocking(move || {
+                        query_index.query_db(
+                            &query_copy.project_id,
+                            &search::Options {
+                                query: &query_copy.query,
+                                kinds: Some(search::extract::DOCUMENT_KINDS),
+                                case_sensitive: query_copy.case_sensitive,
+                                whole_word: query_copy.whole_word,
+                                limit: search::CAP,
+                            },
+                        )
+                    })
+                    .await;
+                    match hits {
+                        Ok(Ok(hits)) => {
+                            for hit in hits {
+                                if cancelled.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                if reported.contains(&hit.path) {
+                                    continue;
+                                }
+                                let full = root.join(crate::paths::from_wire(&hit.path));
+                                if !search::glob_allows(&globs, &root, &full) || !full.is_file() {
+                                    continue;
+                                }
+                                if total >= search::CAP {
+                                    truncated = true;
+                                    break;
+                                }
+                                reported.insert(hit.path.clone());
+                                total += 1;
+                                let matches = vec![search::Found::document(hit.snippet)];
+                                let results = json!({ "type": "search.results", "searchId": search_id, "file": hit.path, "matches": matches });
+                                send(&outgoing, results);
+                            }
+                        }
+                        Ok(Err(error)) if index_done => {
+                            eprintln!("cannot query Project search index for {}: {error}", query.project_id);
+                        }
+                        Ok(Err(_)) => {}
+                        Err(error) => {
+                            eprintln!("Project search query task failed: {error}");
+                            break;
+                        }
+                    }
+                    if cancelled.load(Ordering::Relaxed) || truncated || index_done {
+                        break;
+                    }
+                    let Some(progress) = indexing.as_mut() else { break };
+                    tokio::select! {
+                        _ = cancel_notify.notified() => break,
+                        changed = progress.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             if !cancelled.load(Ordering::Relaxed) {
-                send(&outgoing, done);
+                send(&outgoing, json!({ "type": "search.done", "searchId": search_id, "truncated": truncated }));
             }
         });
     }
 
     fn cancel_search(&self) {
-        if let Some(cancelled) = &self.search {
+        if let Some((cancelled, notify)) = &self.search {
             cancelled.store(true, Ordering::Relaxed);
+            notify.notify_waiters();
         }
     }
 

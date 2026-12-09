@@ -590,21 +590,21 @@ fn skipped_reason(metadata: &fs::Metadata) -> Option<Reason> {
 }
 
 #[cfg(windows)]
-fn online_only(metadata: &fs::Metadata) -> bool {
+pub(crate) fn online_only(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN};
     metadata.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN) != 0
 }
 
 #[cfg(target_os = "macos")]
-fn online_only(metadata: &fs::Metadata) -> bool {
+pub(crate) fn online_only(metadata: &fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     const SF_DATALESS: u32 = 0x4000_0000;
     metadata.st_flags() & SF_DATALESS != 0
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn online_only(_: &fs::Metadata) -> bool {
+pub(crate) fn online_only(_: &fs::Metadata) -> bool {
     false
 }
 
