@@ -192,13 +192,15 @@ impl Snapshots {
         self.walk(root, move |path| target.starts_with(path)).flatten().any(|entry| entry.path() == file)
     }
 
-    /// Walks `root` as a Snapshot records it, entering only what `enter` accepts.
-    fn walk(&self, root: &Path, enter: impl Fn(&Path) -> bool + Send + Sync + 'static) -> ignore::Walk {
+    /// Walks `root` as a Snapshot records it, entering only what `enter` accepts, and the Artifacts folder whatever the ignore rules say.
+    fn walk(&self, root: &Path, enter: impl Fn(&Path) -> bool + Clone + Send + Sync + 'static) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
         let excluded = (self.data_dir.starts_with(root) && self.data_dir != root).then(|| self.data_dir.clone());
-        WalkBuilder::new(root)
-            .hidden(false)
-            .filter_entry(move |entry| entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path()) && enter(entry.path()))
-            .build()
+        let keep = move |entry: &ignore::DirEntry| entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path()) && enter(entry.path());
+        let artifacts = crate::artifacts::folder(root);
+        let skip = artifacts.clone();
+        let filter = keep.clone();
+        let walk = WalkBuilder::new(root).hidden(false).filter_entry(move |entry| entry.path() != skip && filter(entry)).build();
+        walk.chain(WalkBuilder::new(artifacts).standard_filters(false).filter_entry(keep).build())
     }
 
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
@@ -408,8 +410,7 @@ impl Snapshots {
     fn turns(&self, project: &str, chat: &str, root: &Path) -> Vec<Turned> {
         let history = self.history(project);
         let history = history.lock().unwrap();
-        let folder = crate::artifacts::folder(root).ok().flatten();
-        let prefix = folder.as_ref().and_then(|dir| paths::wire(dir.strip_prefix(root).ok()?));
+        let dir = crate::artifacts::folder(root);
         let mut described = HashMap::new();
         let mut turns = BTreeMap::new();
         let mut made: HashMap<usize, Vec<crate::artifacts::Made>> = HashMap::new();
@@ -417,13 +418,13 @@ impl Snapshots {
             let Some(turn) = snapshot.turn else { continue };
             if snapshot.phase == Phase::Before {
                 turns.insert(turn, snapshot.id);
-            } else if let (Some(dir), Some(prefix)) = (&folder, &prefix) {
+            } else {
                 let artifacts = made.entry(turn).or_default();
                 for file in &snapshot.files {
                     if matches!(file.state, FileState::Deleted) { continue; }
-                    let Some(name) = crate::artifacts::changed_name(prefix, &file.path) else { continue };
+                    let Some(name) = crate::artifacts::changed_name(&file.path) else { continue };
                     if artifacts.iter().any(|item| item.name == name) { continue; }
-                    if let Some(artifact) = described.entry(name).or_insert_with(|| crate::artifacts::describe(root, dir, name)) {
+                    if let Some(artifact) = described.entry(name).or_insert_with(|| crate::artifacts::describe(root, &dir, name)) {
                         artifacts.push(artifact.clone());
                     }
                 }

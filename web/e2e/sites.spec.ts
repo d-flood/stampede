@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { Page } from '@playwright/test';
@@ -84,18 +84,18 @@ test('A Site serves its own files on its own origin, kept from the Host API and 
 	}
 });
 
-test('An artifact is listed in Artifacts instead of Files, keeps the place it is dragged to, and opens as a working page', { tag: '@desktop' }, async ({ page }) => {
+test('An artifact is listed in Artifacts instead of Files, keeps the place it is dragged to, opens as a working page, and brings the section to a repository', { tag: '@desktop' }, async ({ page }) => {
 	const project = `${process.env.STAMPEDE_E2E_ROOT}/projects/artifacts`;
 	for (const [name, title] of [['review', 'March review'], ['quiz', 'Week 4 quiz']]) {
-		mkdirSync(join(project, 'Artifacts', name), { recursive: true });
-		writeFileSync(join(project, 'Artifacts', name, 'index.html'), `<!doctype html><title>${title}</title><h1>${title} ready</h1>`);
+		mkdirSync(join(project, '.stampede/artifacts', name), { recursive: true });
+		writeFileSync(join(project, '.stampede/artifacts', name, 'index.html'), `<!doctype html><title>${title}</title><h1>${title} ready</h1>`);
 	}
 	writeFileSync(join(project, 'notes.md'), '# Notes');
 	await openProject(page, 'artifacts');
 	const sidebar = await showSidebar(page);
 	const tree = sidebar.getByRole('group', { name: 'File tree' });
 	await expect(tree.getByRole('button', { name: 'notes.md', exact: true })).toBeVisible();
-	await expect(tree.getByRole('button', { name: 'Artifacts', exact: true })).toHaveCount(0);
+	await expect(tree.getByRole('button', { name: '.stampede', exact: true })).toHaveCount(0);
 
 	const section = sidebar.getByRole('radio', { name: 'Artifacts', exact: true });
 	await section.click();
@@ -115,4 +115,15 @@ test('An artifact is listed in Artifacts instead of Files, keeps the place it is
 
 	await rows.getByRole('button', { name: 'March review', exact: true }).click();
 	await expect(page.getByRole('region', { name: 'March review', exact: true }).frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
+
+	await openProject(page, 'alpha');
+	const repository = (await showSidebar(page)).getByRole('radiogroup', { name: 'Sections' });
+	await expect(repository.getByRole('radio', { name: 'Git', exact: true })).toBeVisible();
+	await expect(repository.getByRole('radio', { name: 'Artifacts', exact: true })).toHaveCount(0);
+	const artifacts = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha/.stampede/artifacts`;
+	mkdirSync(join(artifacts, 'quiz'), { recursive: true });
+	writeFileSync(join(artifacts, 'quiz', 'index.html'), '<title>Quiz</title>');
+	await expect(repository.getByRole('radio', { name: 'Artifacts', exact: true })).toBeVisible();
+	rmSync(artifacts, { recursive: true });
+	await expect(repository.getByRole('radio', { name: 'Artifacts', exact: true })).toHaveCount(0);
 });

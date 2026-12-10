@@ -7,11 +7,10 @@ use std::{
     thread,
 };
 
-use ignore::WalkBuilder;
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
 use tokio::sync::broadcast;
 
-use super::{Changed, Ignores, Signal, debounce, git_dirs, relative};
+use super::{Changed, Ignores, Signal, debounce, git_dirs, relative, walk};
 use crate::projects::Project;
 
 const CHANGES: WatchMask = WatchMask::ATTRIB
@@ -162,12 +161,7 @@ impl Tree {
     fn scan(&mut self, dir: &Path) -> Vec<String> {
         let mut files = Vec::new();
         let mut failure = None;
-        let walk = WalkBuilder::new(dir)
-            .hidden(false)
-            .require_git(false)
-            .filter_entry(|entry| entry.file_name() != ".git")
-            .build();
-        for entry in walk.flatten() {
+        for entry in walk(&self.root, dir) {
             let path = entry.path();
             if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
                 files.extend(relative(&self.root, path));

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { clearSaved, download, list, remove, rename, reorder, type Artifact } from '#lib/artifacts.ts';
+	import { clearSaved, download, list, remove, rename, reorder, touches, type Artifact } from '#lib/artifacts.ts';
 	import { age } from '#lib/chat/sessions.ts';
 	import type { Chat, Device, SessionKey } from '#lib/device.svelte.ts';
 	import { copy, RequestError } from '#lib/files.svelte.ts';
@@ -61,7 +61,7 @@
 			message(message) {
 				if (message.type === 'hello') refresh();
 				else if (message.type === 'snapshots.changed' && message.projectId === projectId) refresh();
-				else if (message.type === 'fs.changed' && message.projectId === projectId && message.paths.some((path) => /^artifacts(\/|$)/i.test(path))) refresh();
+				else if (message.type === 'fs.changed' && message.projectId === projectId && message.paths.some(touches)) refresh();
 			}
 		})
 	);

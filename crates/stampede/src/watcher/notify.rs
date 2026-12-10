@@ -6,11 +6,10 @@ use std::{
     thread,
 };
 
-use ignore::WalkBuilder;
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
-use super::{Changed, Ignores, Signal, debounce, git_dirs, relative};
+use super::{Changed, Ignores, Signal, debounce, git_dirs, relative, walk};
 use crate::projects::Project;
 
 pub type Event = notify::Event;
@@ -104,12 +103,7 @@ impl Tree {
     /// Reads the ignore rules in `dir`, giving its files.
     fn scan(&mut self, dir: &Path) -> Vec<String> {
         let mut files = Vec::new();
-        let walk = WalkBuilder::new(dir)
-            .hidden(false)
-            .require_git(false)
-            .filter_entry(|entry| entry.file_name() != ".git")
-            .build();
-        for entry in walk.flatten() {
+        for entry in walk(&self.root, dir) {
             if entry.file_type().is_some_and(|kind| kind.is_dir()) {
                 self.ignores.read(entry.path());
             } else {

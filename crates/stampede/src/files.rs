@@ -752,11 +752,11 @@ fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> 
         .skip(1)
         .filter_map(|entry| Some(entry.ok()?.file_name().to_owned()))
         .collect();
-    let artifacts = if rel.is_empty() && !crate::git::in_repository(dir) { crate::artifacts::folder(dir)? } else { None };
+    let plain = rel.is_empty() && !crate::git::in_repository(dir);
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if artifacts.as_ref().is_some_and(|path| *path == entry.path()) { continue; }
+        if plain && entry.file_name() == ".stampede" { continue; }
         let ignored = !kept.contains(&entry.file_name());
         if ignored && !include_ignored {
             continue;

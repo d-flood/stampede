@@ -2,8 +2,9 @@ use crate::common;
 
 use std::{fs, path::Path, time::{Duration, UNIX_EPOCH}};
 
-use common::{Server, control, next_control};
+use common::{Server, chat_turn, close_chat, control, next_control, watching};
 use serde_json::{Value, json};
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::connect_async;
 
 async fn project(server: &Server, root: &Path) -> String {
@@ -16,7 +17,7 @@ async fn project(server: &Server, root: &Path) -> String {
 }
 
 fn artifact(root: &Path, name: &str, html: &str, modified: u64) {
-    let dir = root.join("Artifacts").join(name);
+    let dir = root.join(".stampede/artifacts").join(name);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("index.html");
     fs::write(&file, html).unwrap();
@@ -43,8 +44,8 @@ async fn artifacts_are_listed_separately_in_plain_projects_with_new_ones_first()
     let url = format!("{api}/artifacts");
     let listed = get(&url).await;
     assert_eq!(listed, [
-        json!({ "name": "second", "path": "Artifacts/second", "title": "Newer title", "modified": 2000000, "saved": false }),
-        json!({ "name": "first", "path": "Artifacts/first", "title": "First & Second", "modified": 1000000, "saved": false }),
+        json!({ "name": "second", "path": ".stampede/artifacts/second", "title": "Newer title", "modified": 2000000, "saved": false }),
+        json!({ "name": "first", "path": ".stampede/artifacts/first", "title": "First & Second", "modified": 1000000, "saved": false }),
     ]);
     let client = reqwest::Client::new();
     let response = client.put(format!("{url}/order")).header("content-type", "application/json")
@@ -57,7 +58,7 @@ async fn artifacts_are_listed_separately_in_plain_projects_with_new_ones_first()
     let repo = common::init(server.root.path(), "repo");
     artifact(&repo, "first", "<title>First</title>", 1000);
     let api = project(&server, &repo).await;
-    assert!(get(&format!("{api}/tree")).await.iter().any(|item| item["name"] == "Artifacts" && item["dir"] == true));
+    assert!(get(&format!("{api}/tree")).await.iter().any(|item| item["name"] == ".stampede" && item["dir"] == true));
 }
 
 #[tokio::test]
@@ -66,7 +67,7 @@ async fn renaming_an_artifact_moves_its_state_without_overwriting() {
     let root = server.root.path().join("project");
     artifact(&root, "first", "<title>First</title>", 1000);
     artifact(&root, "second", "<title>Second</title>", 2000);
-    let dir = root.join("Artifacts");
+    let dir = root.join(".stampede/artifacts");
     fs::create_dir(dir.join("first.state")).unwrap();
     fs::write(dir.join("first.state/viewer.json"), "{}").unwrap();
     let api = project(&server, &root).await;
@@ -77,7 +78,7 @@ async fn renaming_an_artifact_moves_its_state_without_overwriting() {
             .body(json!({ "name": "first", "to": to }).to_string()).send().await.unwrap();
         assert_eq!(response.status(), status);
         if status == 200 {
-            assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({ "path": "Artifacts/renamed" }));
+            assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({ "path": ".stampede/artifacts/renamed" }));
         } else {
             assert!(dir.join("first.state/viewer.json").is_file());
             assert_eq!(fs::read_to_string(dir.join("second/index.html")).unwrap(), "<title>Second</title>");
@@ -87,4 +88,50 @@ async fn renaming_an_artifact_moves_its_state_without_overwriting() {
     assert!(!dir.join("first.state").exists());
     assert_eq!(fs::read_to_string(dir.join("renamed/index.html")).unwrap(), "<title>First</title>");
     assert_eq!(fs::read_to_string(dir.join("renamed.state/viewer.json")).unwrap(), "{}");
+}
+
+/// The artifacts once the first is credited to `chat`.
+async fn credited(api: &str, chat: &str) -> Vec<Value> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let listed = get(&format!("{api}/artifacts")).await;
+            if listed.first().is_some_and(|artifact| artifact["chat"]["id"] == chat) { break listed; }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the artifact was never credited to its Chat")
+}
+
+#[tokio::test]
+async fn artifacts_a_repository_ignores_are_still_watched_listed_and_credited_to_their_chat() {
+    let config = "[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"artifact\" }\n";
+    let server = Server::with_config("artifacts-ignored-", config).await;
+    let repo = common::init(server.root.path(), "repo");
+    fs::write(repo.join(".gitignore"), ".stampede/artifacts\n").unwrap();
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "artifacts" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
+    let project_id = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
+    watching(&mut socket, &repo).await;
+
+    artifact(&repo, "quiz", "<title>Draft</title>", 1000);
+    timeout(Duration::from_secs(10), async {
+        while !next_control(&mut socket, "fs.changed").await["paths"].as_array().unwrap().iter().any(|path| path == ".stampede/artifacts/quiz/index.html") {}
+    }).await.expect("the watcher never reported the ignored artifact");
+
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "claude" })).await;
+    let chat = next_control(&mut socket, "chat.created").await["chat"].clone();
+    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    next_control(&mut socket, "chat.items").await;
+    chat_turn(&mut socket, &chat_id, &chat["status"], "Make a quiz.").await;
+
+    let api = format!("http://127.0.0.1:{}/api/projects/{project_id}", server.port);
+    let listed = credited(&api, &chat_id).await;
+    assert_eq!((&listed[0]["title"], &listed[0]["chat"]["session"]["sessionId"]), (&json!("Quiz"), &json!("artifact-session")));
+    let turns = get(&format!("{api}/snapshots/turns?chat={chat_id}")).await;
+    assert_eq!(turns.iter().map(|turn| turn["made"].clone()).collect::<Vec<_>>(), [json!([{ "name": "quiz", "path": ".stampede/artifacts/quiz", "title": "Quiz" }])]);
+
+    close_chat(&mut socket, server.root.path(), &chat_id).await;
+    assert_eq!(credited(&api, &chat_id).await[0]["chat"]["session"]["sessionId"], "artifact-session");
 }

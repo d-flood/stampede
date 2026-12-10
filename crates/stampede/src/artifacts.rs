@@ -52,27 +52,17 @@ impl Artifacts {
     }
 }
 
-pub(crate) fn folder(root: &Path) -> io::Result<Option<PathBuf>> {
-    let mut found = None;
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !name.eq_ignore_ascii_case("Artifacts") || !entry.file_type()?.is_dir() { continue; }
-        let path = entry.path();
-        if name == "Artifacts" { return Ok(Some(path)); }
-        if found.as_ref().is_none_or(|other| path < *other) { found = Some(path); }
-    }
-    Ok(found)
+/// The Artifacts folder's path in the Project.
+pub(crate) const FOLDER: &str = ".stampede/artifacts";
+
+pub(crate) fn folder(root: &Path) -> PathBuf {
+    root.join(paths::from_wire(FOLDER))
 }
 
 fn ensure_folder(root: &Path) -> Result<PathBuf, Failure> {
-    if let Some(dir) = folder(root).map_err(failure)? { return Ok(dir); }
-    let dir = root.join("Artifacts");
-    match fs::create_dir(&dir) {
-        Ok(()) => Ok(dir),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => folder(root).map_err(failure)?.ok_or_else(|| failure(error)),
-        Err(error) => Err(failure(error)),
-    }
+    let dir = folder(root);
+    fs::create_dir_all(&dir).map_err(failure)?;
+    Ok(dir)
 }
 
 fn bad() -> Failure { (StatusCode::BAD_REQUEST, "Not a valid artifact name or Site".to_owned()) }
@@ -105,16 +95,14 @@ pub(crate) fn describe(root: &Path, dir: &Path, name: &str) -> Option<Made> {
     Some(Made { name: name.to_owned(), path: wire(root, &path), title: sites::title(&path) })
 }
 
-pub(crate) fn changed_name<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
-    let (name, _) = path.strip_prefix(folder)?.strip_prefix('/')?.split_once('/')?;
+pub(crate) fn changed_name(path: &str) -> Option<&str> {
+    let (name, _) = path.strip_prefix(FOLDER)?.strip_prefix('/')?.split_once('/')?;
     valid(name).then_some(name)
 }
 
 fn artifact(root: &Path, name: &str) -> Result<PathBuf, Failure> {
     if !valid(name) { return Err(bad()); }
-    let missing = || (StatusCode::NOT_FOUND, format!("Artifact {name} not found"));
-    let dir = folder(root).map_err(failure)?.ok_or_else(missing)?;
-    let path = site(&dir, name).ok_or_else(missing)?;
+    let path = site(&folder(root), name).ok_or_else(|| (StatusCode::NOT_FOUND, format!("Artifact {name} not found")))?;
     resolve(root, &wire(root, &path))
 }
 
@@ -143,13 +131,13 @@ struct Listed {
 pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let Some(dir) = folder(&root).map_err(failure)? else { return Ok(Json(json!([])).into_response()); };
+        let dir = folder(&root);
+        if !dir.is_dir() { return Ok(Json(json!([])).into_response()); }
         let order = state.artifacts.order.lock().unwrap().get(&id).cloned().unwrap_or_default();
         let mut artifacts = Vec::new();
         let mut changers = HashMap::new();
-        let prefix = wire(&root, &dir);
         for (path, changer) in state.snapshots.changers(&id) {
-            let Some(name) = changed_name(&prefix, &path) else { continue; };
+            let Some(name) = changed_name(&path) else { continue; };
             let last = changers.entry(name.to_owned()).or_insert_with(|| changer.clone());
             if changer.2 > last.2 { *last = changer; }
         }
@@ -313,9 +301,8 @@ pub async fn adopt(State(state): State<AppState>, Param(id): Param<String>, Json
         let requested = root.join(paths::from_wire(&input.path));
         if fs::symlink_metadata(&requested).map_err(failure)?.is_symlink() { return Err(bad()); }
         let source_key = source.strip_prefix(&root).ok().and_then(paths::wire).ok_or_else(bad)?;
-        if source == root || sites::within_state(&root, &source)
-            || folder(&root).map_err(failure)?.is_some_and(|dir| source.starts_with(&dir) || requested.starts_with(&dir))
-        { return Err(bad()); }
+        let dir = folder(&root);
+        if source == root || sites::within_state(&root, &source) || source.starts_with(&dir) || requested.starts_with(&dir) { return Err(bad()); }
         let site = source.is_dir() && resolve(&source, "index.html").is_ok_and(|path| path.is_file());
         let stem = if site { source.file_name() } else if source.is_file()
             && source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))

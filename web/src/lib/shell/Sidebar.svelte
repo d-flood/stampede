@@ -14,12 +14,13 @@
 		{ id: 'epics', label: 'Epics' }
 	];
 
-	export function available(git?: Git, host?: string) {
-		return sections.filter(({ id }) => id === 'files' || (id === 'artifacts' ? git?.isRepo === false && !host : git?.isRepo && !(host && id === 'epics')));
+	/** `artifacts` is whether a repository holds any; a plain folder always offers the section. */
+	export function available(git?: Git, host?: string, artifacts = false) {
+		return sections.filter(({ id }) => id === 'files' || (id === 'artifacts' ? !host && (git?.isRepo === false || artifacts) : git?.isRepo && !(host && id === 'epics')));
 	}
 
-	export function showing(section: Section, git?: Git, host?: string) {
-		return available(git, host).find(({ id }) => id === section) ?? sections[0];
+	export function showing(section: Section, git?: Git, host?: string, artifacts = false) {
+		return available(git, host, artifacts).find(({ id }) => id === section) ?? sections[0];
 	}
 
 	const moved: Record<string, Section> = { changes: 'git', history: 'git', search: 'files' };
@@ -30,6 +31,7 @@
 </script>
 
 <script lang="ts">
+	import { any, touches } from '#lib/artifacts.ts';
 	import type { Chat, Device, Epic, Project, Reading, ResetCredits, SessionKey } from '#lib/device.svelte.ts';
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
@@ -115,8 +117,12 @@
 	let switching = $state(false);
 	let files = $state<Files>();
 	const Picker = $derived(picker());
-	const shown = $derived(available(git, project?.host));
-	const current = $derived(showing(section, git, project?.host).id);
+	const repository = $derived(git?.isRepo && project && !project.host ? project.id : undefined);
+	let holding = $state<string>();
+	let changes = $state(0);
+	const artifacts = $derived(!!repository && holding === repository);
+	const shown = $derived(available(git, project?.host, artifacts));
+	const current = $derived(showing(section, git, project?.host, artifacts).id);
 	const id = $props.id();
 	let viewport = $state(window.innerWidth);
 	let width = $state(280);
@@ -125,6 +131,24 @@
 	const minimum = $derived(Math.min(160, maximum));
 	const size = $derived(Math.min(maximum, Math.max(minimum, width)));
 	const direction = $derived(sidebarPosition.side === 'right' ? -1 : 1);
+
+	$effect(() =>
+		device.listen({
+			message(message) {
+				if (message.type === 'hello' || (message.type === 'fs.changed' && message.projectId === repository && message.paths.some(touches))) changes++;
+			}
+		})
+	);
+
+	/** Learns whether the repository holds any artifacts, once the Sidebar is on screen. */
+	$effect(() => {
+		const projectId = repository;
+		void changes;
+		if (!projectId || !visible) return;
+		let live = true;
+		any(projectId).then((found) => live && (holding = found ? projectId : undefined), () => {});
+		return () => (live = false);
+	});
 
 	export function focusSearch() {
 		files?.focusSearch();

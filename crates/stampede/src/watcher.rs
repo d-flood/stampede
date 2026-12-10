@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{DirEntry, WalkBuilder, gitignore::{Gitignore, GitignoreBuilder}};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
@@ -104,6 +104,7 @@ fn debounce(project_id: &str, changes: &broadcast::Sender<Changed>, pending: &mp
 
 struct Ignores {
     root: PathBuf,
+    artifacts: PathBuf,
     dirs: HashMap<PathBuf, Gitignore>,
     excludes: [Gitignore; 2],
 }
@@ -114,7 +115,7 @@ impl Ignores {
         exclude.add(root.join(".git/info/exclude"));
         let exclude = exclude.build().unwrap_or_else(|_| Gitignore::empty());
         let global = GitignoreBuilder::new(root).build_global().0;
-        Self { root: root.to_owned(), dirs: HashMap::new(), excludes: [exclude, global] }
+        Self { root: root.to_owned(), artifacts: crate::artifacts::folder(root), dirs: HashMap::new(), excludes: [exclude, global] }
     }
 
     fn read(&mut self, dir: &Path) {
@@ -125,6 +126,7 @@ impl Ignores {
     }
 
     fn ignored(&self, path: &Path, dir: bool) -> bool {
+        if path.starts_with(&self.artifacts) { return false; }
         let local = path
             .ancestors()
             .skip(1)
@@ -138,6 +140,21 @@ impl Ignores {
         }
         false
     }
+}
+
+/// What the watcher sees of `dir` in `root`: what the ignore rules leave, and the Artifacts folder whatever they say.
+fn walk(root: &Path, dir: &Path) -> impl Iterator<Item = DirEntry> {
+    let artifacts = crate::artifacts::folder(root);
+    let inside = dir.starts_with(&artifacts);
+    let skip = artifacts.clone();
+    let walk = WalkBuilder::new(dir)
+        .standard_filters(!inside)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(move |entry| entry.file_name() != ".git" && entry.path() != skip)
+        .build();
+    let artifacts = (!inside && artifacts.starts_with(dir)).then(|| WalkBuilder::new(artifacts).standard_filters(false).build());
+    walk.chain(artifacts.into_iter().flatten()).flatten()
 }
 
 /// The Git directories holding `root`'s HEAD, index, and refs: a worktree's own, the one it shares, and those of

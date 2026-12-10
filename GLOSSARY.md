@@ -191,7 +191,7 @@ A folder in a Project with an index page, which Stampede serves so it can be bro
 _Avoid_: app, web app, static site
 
 **Artifact**:
-A Site in the Project's Artifacts folder, built by an Agent for the user to open and use rather than read, such as a quiz or a review table. Its place there is all that makes it one; a plain folder's Files tree leaves the Artifacts folder out and the Artifacts section lists its Artifacts instead.
+A Site in the Project's `.stampede/artifacts` folder, built by an Agent for the user to open and use rather than read, such as a quiz or a review table. Its place there is all that makes it one; the Artifacts section lists them, and a plain folder's Files tree leaves `.stampede` out.
 _Avoid_: page, app, deliverable
 
 ### Tickets
@@ -389,7 +389,7 @@ What a Project's main window shows when it has no Tabs: the ways to open one, su
 _Avoid_: start screen, new tab page, empty state
 
 **Sidebar**:
-The collapsible panel beside the main window, showing one section at a time: Files, Artifacts, Git, Compare, or Epics. On a phone it slides in from the right over the current Tab.
+The collapsible panel beside the main window, showing one section at a time: Files, Artifacts, Git, Compare, or Epics. A plain folder always offers Artifacts, a repository only while it holds one. On a phone it slides in from the right over the current Tab.
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:

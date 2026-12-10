@@ -91,13 +91,13 @@ async fn keeping_a_canvas_copies_current_content_without_replacing_a_kept_file()
     fs::create_dir_all(&canvas).unwrap();
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{}/api/canvases/0123abcd/page.html/keep", server.port);
-    for (html, path) in [("<p>First</p>", "Artifacts/page"), ("<p>Edited</p>", "Artifacts/page-2")] {
+    for (html, path) in [("<p>First</p>", ".stampede/artifacts/page"), ("<p>Edited</p>", ".stampede/artifacts/page-2")] {
         fs::write(canvas.join("page.html"), html).unwrap();
         let response = client.post(&url).header("Content-Type", "application/json").body(json!({ "projectId": project }).to_string()).send().await.unwrap();
         assert!(response.status().is_success());
         assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({ "path": path }));
         assert_eq!(fs::read_to_string(folder.join(path).join("index.html")).unwrap(), html);
     }
-    assert_eq!(fs::read_to_string(folder.join("Artifacts/page/index.html")).unwrap(), "<p>First</p>");
+    assert_eq!(fs::read_to_string(folder.join(".stampede/artifacts/page/index.html")).unwrap(), "<p>First</p>");
     assert_eq!(fs::read_to_string(canvas.join("page.html")).unwrap(), "<p>Edited</p>");
 }

@@ -35,7 +35,7 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
 }
 
 #[test]
-fn plain_folder_chats_receive_document_instructions() {
+fn chats_receive_document_instructions_in_plain_folders_and_artifact_instructions_in_projects() {
     use std::fs;
     use crate::chat_canvas::instructions;
 
@@ -44,14 +44,15 @@ fn plain_folder_chats_receive_document_instructions() {
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (cwd, plain) in [(root.path(), true), (nested.as_path(), false)] {
+    for (cwd, owner, plain) in [(root.path(), json!({ "project": "docs" }), true), (nested.as_path(), json!({ "project": "docs" }), false), (nested.as_path(), json!("drawer"), false)] {
         let chat = json!({
-            "id": "0123abcd", "owner": { "project": "docs" }, "rig": "agent", "agent": "claude-code",
+            "id": "0123abcd", "owner": owner, "rig": "agent", "agent": "claude-code",
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd
         });
         fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
         let text = instructions(root.path(), Some("0123abcd"));
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
+        assert_eq!(text.contains(".stampede/artifacts/"), owner != "drawer", "{text}");
     }
 }
 
