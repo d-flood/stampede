@@ -8,7 +8,7 @@
 
 	const host = chatHost();
 
-	let { item, ondiff }: { item: Extract<Item, { kind: 'edit' }>; ondiff(path: string): void } = $props();
+	let { item, ondiff }: { item: Extract<Item, { kind: 'edit' }>; ondiff?(path: string): void } = $props();
 </script>
 
 {#snippet heading()}
@@ -26,7 +26,7 @@
 				<Code code={item.diff} path={item.path} diff />
 			</div>
 		{/if}
-		{#if !isAbsolute(item.path, host())}
+		{#if ondiff && !isAbsolute(item.path, host())}
 			<Button variant="link" onclick={() => ondiff(item.path)}>Open diff</Button>
 		{/if}
 	</details>

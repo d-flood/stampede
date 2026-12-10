@@ -21,7 +21,7 @@
 
 	const host = chatHost();
 
-	let { items, activity, open = false, ondiff, oncanvas, onexpand }: { items: Item[]; activity?: string | null; open?: boolean; ondiff(path: string): void; oncanvas(canvas: string): void; onexpand?(item: Item): void } = $props();
+	let { items, activity, open = false, ondiff, oncanvas, onexpand }: { items: Item[]; activity?: string | null; open?: boolean; ondiff?(path: string): void; oncanvas?(canvas: string): void; onexpand?(item: Item): void } = $props();
 
 	let expanded = $derived(open);
 	let watching = $state(false);
@@ -76,12 +76,12 @@
 	{#if !expanded && edits.length}
 		<div class="chips">
 			{#each edits as edit (`${edit.canvas}:${edit.path}`)}
-				{#if edit.canvas}
+				{#if edit.canvas && oncanvas}
 					<Chip title={edit.path} onclick={() => oncanvas(edit.path)}>{@render chip(edit)}</Chip>
-				{:else if isAbsolute(edit.path, host())}
-					<Chip element="span" title={edit.path}>{@render chip(edit)}</Chip>
-				{:else}
+				{:else if !edit.canvas && ondiff && !isAbsolute(edit.path, host())}
 					<Chip title={edit.path} onclick={() => ondiff(edit.path)}>{@render chip(edit)}</Chip>
+				{:else}
+					<Chip element="span" title={edit.path}>{@render chip(edit)}</Chip>
 				{/if}
 			{/each}
 		</div>
@@ -112,7 +112,7 @@
 						{:else if item.kind === 'edit'}
 							<Edit {item} {ondiff} />
 						{:else if item.kind === 'canvas'}
-							<div class="call"><span class="verb">Edited canvas</span> <span class="detail">{canvasName(item.canvas)}</span>{#if item.added}<span class="added">+{item.added}</span>{/if}{#if item.removed}<span class="removed">−{item.removed}</span>{/if}<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button></div>
+							<div class="call"><span class="verb">Edited canvas</span> <span class="detail">{canvasName(item.canvas)}</span>{#if item.added}<span class="added">+{item.added}</span>{/if}{#if item.removed}<span class="removed">−{item.removed}</span>{/if}{#if oncanvas}<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button>{/if}</div>
 						{/if}
 					</div>
 				{/if}

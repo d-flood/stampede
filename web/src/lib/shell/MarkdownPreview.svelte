@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { render } from '#lib/chat/markdown.ts';
+	import { renderDocument } from '#lib/chat/markdown.ts';
 	import type { DocumentTheme } from '#lib/markdown-editor/document-themes.ts';
 	import '#lib/markdown-editor/document-themes.css';
 
 	type Props = { text: string; theme: DocumentTheme; printing?: boolean; image(src: string): string | null };
 
 	let { text, theme, printing = false, image }: Props = $props();
-	const html = $derived(withImages(render(text)));
+	const html = $derived(withImages(renderDocument(text)));
 
 	function withImages(html: string) {
 		if (!html.includes('<img')) return html;

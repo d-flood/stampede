@@ -25,9 +25,11 @@ use crate::{
     git,
     holder::Owner,
     projects::{Kind, Project, Projects, Role, Worktree},
+    snapshots::Snapshots,
     templates::{REMEDIATOR, RESOLVER, REVIEWER, TICKET},
     terminals::Terminals,
     usage::Usage,
+    website_access::Grants,
 };
 
 mod drawer;
@@ -55,6 +57,8 @@ pub struct Runs {
     config: watch::Receiver<Arc<Config>>,
     attention: Arc<Feed>,
     usage: Arc<Usage>,
+    snapshots: Arc<Snapshots>,
+    grants: Arc<Grants>,
     starting: Arc<Mutex<HashSet<(String, Slot)>>>,
     moving_drawer: tokio::sync::Mutex<()>,
     cutting: tokio::sync::Mutex<()>,
@@ -77,6 +81,8 @@ impl Runs {
         config: watch::Receiver<Arc<Config>>,
         attention: Arc<Feed>,
         usage: Arc<Usage>,
+        snapshots: Arc<Snapshots>,
+        grants: Arc<Grants>,
     ) -> io::Result<Arc<Self>> {
         let utf8 = |path: PathBuf| path.into_os_string().into_string().map_err(|_| io::Error::other("a path is not UTF-8"));
         let (merges, queued) = mpsc::unbounded_channel();
@@ -94,6 +100,8 @@ impl Runs {
             config,
             attention,
             usage,
+            snapshots,
+            grants,
             starting: Arc::default(),
             moving_drawer: tokio::sync::Mutex::new(()),
             cutting: tokio::sync::Mutex::new(()),

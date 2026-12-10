@@ -298,7 +298,7 @@ async fn prefixed_browser_tools_are_listed_and_forwarded_with_their_arguments() 
     control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "with-browser" })).await;
     let chat = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
 
-    let args = json!({ "url": "https://example.com", "wait": true });
+    let args = json!({ "tab": 1, "wait": true });
     let responses = mcp_exchange(
         &server,
         &bin,
@@ -418,13 +418,15 @@ async fn a_read_grant_still_asks_before_acting_and_not_now_forwards_nothing() {
     answer(&mut socket, &chat, &request, json!({ "allow": true, "grant": "read" })).await;
     assert_eq!(result(navigate).await["isError"], false);
 
-    let click = call(&server, &bin, &chat, "browser_click", json!({ "tab": 1, "ref": "e12" })).await;
+    let click = call(&server, &bin, &chat, "browser_click", json!({ "tab": 1, "ref": "e12", "url": "https://example.com/" })).await;
     let request = next_control(&mut socket, "chat.request").await["request"].clone();
     assert_eq!((&request["website"], &request["level"]), (&json!("app.example.com"), &json!("act")));
     answer(&mut socket, &chat, &request, json!({ "allow": false })).await;
     let refused = result(click).await;
     assert_eq!(refused["isError"], false);
     assert!(refused["content"][0]["text"].as_str().unwrap().contains("did not allow Agents in this Project to act on app.example.com"), "{refused}");
+    let host = call(&server, &bin, &chat, "browser_navigate", json!({ "url": format!("http://localhost:{}/", server.port) })).await;
+    assert_eq!(result(host).await["isError"], true);
     assert_eq!(forwarded(&log), ["navigate"]);
 }
 

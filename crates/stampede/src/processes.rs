@@ -30,6 +30,17 @@ pub fn command(pid: u32) -> Option<String> {
 #[cfg(windows)]
 pub use platform::terminal_shell;
 
+#[derive(clap::Args)]
+pub struct EndHoldersArgs {
+    #[arg(long, value_name = "DIR", default_value_os_t = crate::data_dir())]
+    data_dir: std::path::PathBuf,
+}
+
+/// Ends every Terminal and Chat holder of the Host whose data directory is given, with their Agents.
+pub fn end_all(args: EndHoldersArgs) {
+    end_holders(&holders(&args.data_dir), std::time::Duration::from_secs(5));
+}
+
 #[cfg(unix)]
 pub(crate) type AgentChild = tokio::process::Child;
 #[cfg(windows)]

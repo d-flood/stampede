@@ -22,6 +22,7 @@ use tokio::{
 
 use crate::{
     AppState,
+    addresses::Addresses,
     chats::Chats,
     files::Failure,
     holder::Owner,
@@ -565,10 +566,11 @@ pub struct StampedeBrowser {
     cached_tools: AsyncMutex<Option<Vec<Value>>>,
     pub grants: Arc<Grants>,
     projects: Arc<Projects>,
+    addresses: Arc<Addresses>,
 }
 
 impl StampedeBrowser {
-    pub fn new(data_dir: PathBuf, projects: Arc<Projects>) -> Self {
+    pub fn new(data_dir: PathBuf, projects: Arc<Projects>, addresses: Arc<Addresses>) -> Self {
         Self {
             grants: Arc::new(Grants::load(&data_dir)),
             data_dir,
@@ -576,6 +578,7 @@ impl StampedeBrowser {
             mcp: AsyncMutex::new(None),
             cached_tools: AsyncMutex::new(None),
             projects,
+            addresses,
         }
     }
 
@@ -708,10 +711,10 @@ impl StampedeBrowser {
             self.reset().await;
             return mcp_error("The Stampede browser is not set up. Open Settings → Browser to install and pair OpenCode Browse.");
         };
-        if !self.launched.load(Ordering::Acquire) {
-            if let Err(message) = self.open(None) {
-                return mcp_error(message);
-            }
+        if !running(&self.profile_dir())
+            && let Err(message) = self.open(None)
+        {
+            return mcp_error(message);
         }
         let client = match self.client().await {
             Ok(client) => client,
@@ -721,8 +724,13 @@ impl StampedeBrowser {
         let Some(target) = self.target(&client, tool, &arguments).await else {
             return mcp_error("Stampede could not find that tab. Call browser_tabs to list the open tabs.");
         };
+        if let Target::Website(_, url) = &target
+            && self.addresses.serves(url).await
+        {
+            return mcp_error("Agents may not use Stampede itself in the Stampede browser.");
+        }
         match target {
-            Target::Website(website) => {
+            Target::Website(website, _) => {
                 if self.grants.level(&owner, &website).is_none_or(|held| held < needed) {
                     let drawer = matches!(owner, website_access::Owner::Chat(_));
                     match chats.ask_website(chat_id, &website, needed, drawer, disconnected).await {
@@ -752,9 +760,10 @@ impl StampedeBrowser {
         }
     }
 
-    /// The website a call reaches: the host of the URL it names, or else of the page its tab shows; None for a tab Browse doesn't list.
+    /// Where a call reaches: the URL it opens, or else the page its tab shows; None for a tab Browse doesn't list.
     async fn target(&self, client: &McpClient, tool: &str, arguments: &Value) -> Option<Target> {
-        if let Some(url) = arguments.get("url").and_then(Value::as_str) {
+        let opens = tool == "navigate" || (tool == "tabs" && arguments.get("action").and_then(Value::as_str) == Some("new"));
+        if opens && let Some(url) = arguments.get("url").and_then(Value::as_str) {
             return Some(website_access::target(url));
         }
         let tab = arguments.get("tab").filter(|tab| !tab.is_null());
@@ -807,6 +816,23 @@ impl StampedeBrowser {
             code,
             instruction: instruction.unwrap_or_else(|| PAIR_FALLBACK_INSTRUCTION.to_owned()),
         })
+    }
+}
+
+/// Whether Chrome or Edge is running on `profile`: on Unix it links `SingletonLock` to `<hostname>-<pid>`, and on
+/// Windows it holds `lockfile` open with delete-on-close.
+fn running(profile: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use nix::{sys::signal::kill, unistd::Pid};
+        fs::read_link(profile.join("SingletonLock"))
+            .ok()
+            .and_then(|target| target.to_str()?.rsplit_once('-')?.1.parse().ok())
+            .is_some_and(|pid| kill(Pid::from_raw(pid), None).is_ok())
+    }
+    #[cfg(windows)]
+    {
+        profile.join("lockfile").exists()
     }
 }
 

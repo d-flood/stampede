@@ -10,8 +10,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path as Param, State},
+    extract::{Path as Param, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -19,7 +20,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{AppState, browser, config::Config, files, paths};
+use crate::{AppState, addresses::Addresses, browser, config::Config, files, paths, projects::List};
 
 mod store;
 
@@ -34,6 +35,7 @@ pub struct Sites {
     store: Arc<store::Store>,
     state: Mutex<Switches>,
     served: tokio::sync::Mutex<HashMap<(String, String, String), browser::Endpoint>>,
+    addresses: Arc<Addresses>,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ struct Site {
     store: Arc<store::Store>,
     root: PathBuf,
     internet: Arc<AtomicBool>,
+    addresses: Arc<Addresses>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +69,7 @@ pub struct Internet {
 }
 
 impl Sites {
-    pub fn load(data_dir: &Path, host_id: &str, config: tokio::sync::watch::Receiver<Arc<Config>>) -> io::Result<Self> {
+    pub fn load(data_dir: &Path, host_id: &str, config: tokio::sync::watch::Receiver<Arc<Config>>, addresses: Arc<Addresses>) -> io::Result<Self> {
         let file = data_dir.join("site-internet.json");
         let allowed = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -77,7 +80,18 @@ impl Sites {
             Err(error) => return Err(error),
         };
         let store = Arc::new(store::Store::new(data_dir, host_id, config)?);
-        Ok(Self { file, store, state: Mutex::new(Switches { allowed, live: HashMap::new() }), served: Default::default() })
+        Ok(Self { file, store, state: Mutex::new(Switches { allowed, live: HashMap::new() }), served: Default::default(), addresses })
+    }
+
+    /// Stops serving the Sites of Projects that close.
+    pub fn follow(self: &Arc<Self>, mut projects: tokio::sync::watch::Receiver<List>) {
+        let sites = Arc::clone(self);
+        tokio::spawn(async move {
+            while projects.changed().await.is_ok() {
+                let open = projects.borrow_and_update().clone();
+                sites.served.lock().await.retain(|(_, project, _), _| open.iter().any(|open| open.id == *project));
+            }
+        });
     }
 
     fn switch(&self, project: &str, path: &str) -> Arc<AtomicBool> {
@@ -118,11 +132,12 @@ impl Sites {
         }
         served.remove(&key);
         let endpoint = browser::Endpoint::serve(device, |origin| {
-            let site = Arc::new(Site { root, project: project_root, internet, origin: origin.to_owned(), store: self.store.clone() });
+            let site = Arc::new(Site { root, project: project_root, internet, origin: origin.to_owned(), store: self.store.clone(), addresses: self.addresses.clone() });
             Router::new()
                 .route("/__stampede/store.js", get(store::script))
                 .route("/__stampede/store", post(store::get).put(store::set))
-                .route("/", get(serve)).route("/{*path}", get(serve)).with_state(site)
+                .route("/", get(serve)).route("/{*path}", get(serve)).with_state(site.clone())
+                .layer(middleware::from_fn_with_state(site, guard))
         })
         .await?;
         let origin = endpoint.origin.clone();
@@ -163,6 +178,17 @@ pub async fn internet(State(state): State<AppState>, headers: HeaderMap, Json(in
     let (_, path) = site(files::root(&state, &input.project_id)?, &input.path).await?;
     state.sites.allow(&input.project_id, &path, input.allowed).map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Answers only requests addressed to the Site's own origin and, over Tailscale, from a login the Host allows.
+async fn guard(State(site): State<Arc<Site>>, request: Request, next: Next) -> Response {
+    let (scheme, authority) = site.origin.split_once("://").unwrap_or_default();
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let addressed = hosts.next().is_some_and(|host| host.as_bytes().eq_ignore_ascii_case(authority.as_bytes())) && hosts.next().is_none();
+    if !addressed || (scheme != "http" && !site.addresses.admits(request.headers()).await) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 async fn serve(State(site): State<Arc<Site>>, path: Option<Param<String>>, uri: Uri, headers: HeaderMap) -> Response {

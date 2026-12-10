@@ -72,8 +72,13 @@ async fn the_watcher_skips_ignored_paths_and_reports_git_changes() {
     let root = server.root.path().join("project");
     fs::create_dir_all(root.join("build")).unwrap();
     fs::write(root.join(".gitignore"), "build/\n").unwrap();
-    git(&root, &["init", "-q"]);
     let mut socket = open(&server, &root).await;
+
+    git(&root, &["init", "-q"]);
+    let initialized = timeout(Duration::from_secs(10), async {
+        while next_control(&mut socket, "fs.changed").await["git"] != true {}
+    });
+    initialized.await.expect("creating the repository never signalled git");
 
     fs::write(root.join("build/output.txt"), "ignored").unwrap();
     fs::write(root.join("kept.txt"), "kept").unwrap();

@@ -153,19 +153,23 @@ pub async fn open(terminals: &Arc<Terminals>, project: &Project, agent: Agent, s
 
 /// Runs a vendor's command in a setup Terminal and exits, closing the Terminal, only once the step is done.
 pub fn setup_step(args: SetupStepArgs) -> io::Result<()> {
-    let status = Command::new(&args.command[0]).args(&args.command[1..]).status();
-    if let Err(error) = &status {
-        println!("Cannot start {}: {error}", args.command[0]);
-    }
     let name = name(args.agent);
-    let unfinished = match args.step {
-        Step::Install if status.as_ref().is_ok_and(|status| status.success()) => return Ok(()),
-        Step::Install => format!("{name} did not install. The messages above say why."),
-        Step::SignIn => match status.is_ok().then(|| signed_in(args.agent, &BTreeMap::new())).flatten() {
-            Some(true) => return Ok(()),
-            Some(false) => format!("{name} is not signed in yet. You can try Sign in again."),
-            None => format!("Stampede cannot check whether {name} is signed in."),
-        },
+    let unfinished = if matches!((args.step, args.agent), (Step::Install, Agent::Codex)) && !crate::install::available_in("npm", None) {
+        format!("{name} installs with npm, which comes with Node.js. Install Node.js from https://nodejs.org, then click Install again.")
+    } else {
+        let status = Command::new(&args.command[0]).args(&args.command[1..]).status();
+        if let Err(error) = &status {
+            println!("Cannot start {}: {error}", args.command[0]);
+        }
+        match args.step {
+            Step::Install if status.as_ref().is_ok_and(|status| status.success()) && installed(args.agent, &BTreeMap::new()) => return Ok(()),
+            Step::Install => format!("{name} did not install. The messages above say why."),
+            Step::SignIn => match status.is_ok().then(|| signed_in(args.agent, &BTreeMap::new())).flatten() {
+                Some(true) => return Ok(()),
+                Some(false) => format!("{name} is not signed in yet. You can try Sign in again."),
+                None => format!("Stampede cannot check whether {name} is signed in."),
+            },
+        }
     };
     println!("\r\n{unfinished} Press Enter to close this Tab.");
     io::stdin().read_line(&mut String::new())?;

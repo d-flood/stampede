@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Stampede Work",
-  "version": "0.7.0",
+  "version": "../web/package.json",
   "identifier": "com.stampede.work",
   "app": {
     "windows": [],
     "security": {
-      "capabilities": []
+      "capabilities": ["print"]
     }
   },
   "bundle": {

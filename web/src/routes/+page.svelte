@@ -282,7 +282,7 @@
 	const phone = $derived(form() === 'phone');
 	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
 	const drawerShown = $derived(visible ? drawer?.shownChat() : undefined);
-	const shownChats = $derived([...(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []), ...(drawerShown ? [drawerShown] : [])]);
+	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
 	const shownEpics = $derived(foreground ? openEpics.filter((epic) => showing(epic.id)).map((epic) => epic.slug) : []);
 	const label = $derived(focused && projectLabels.get(focused.id));
 	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length && known(projectId))]);
@@ -720,7 +720,8 @@
 	function view(on?: string) {
 		const here = on === host;
 		const peek = peeked && visible && hostOf(ownerKey(peeked)) === on ? [peeked.id] : [];
-		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...peek])], epics: here ? shownEpics : [] });
+		const drawn = on === undefined && drawerShown ? [drawerShown] : [];
+		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...drawn, ...peek])], epics: here ? shownEpics : [] });
 	}
 
 	function chatStatus(chat: ChatSummary) {
@@ -1285,6 +1286,7 @@
 {#snippet attention()}
 	<SchemeToggle />
 	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 {/snippet}
 
 {#snippet list()}

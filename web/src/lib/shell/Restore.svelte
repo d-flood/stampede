@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { restore, snapshots, type Snapshot } from '#lib/snapshots.ts';
+	import { reasons, restore, snapshots, type Snapshot } from '#lib/snapshots.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -17,7 +17,6 @@
 	const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 	const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 	const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'medium' });
-	const skipped = { 'too-large': 'Too large to keep', 'online-only': 'Online-only, not kept' };
 
 	export async function start(target: string) {
 		path = target;
@@ -41,7 +40,7 @@
 
 	function detail(snapshot: Snapshot) {
 		const phase = snapshot.chat === null ? undefined : snapshot.phase === 'before' ? 'Before the turn' : 'After the turn';
-		const state = snapshot.reason ? skipped[snapshot.reason] : snapshot.state === 'deleted' ? 'Not present' : undefined;
+		const state = snapshot.reason ? reasons[snapshot.reason] : snapshot.state === 'deleted' ? 'Not present' : undefined;
 		return [phase, state].filter(Boolean).join(' · ');
 	}
 

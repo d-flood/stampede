@@ -58,12 +58,9 @@ pub struct Progress {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct Hit {
     pub path: String,
-    pub kind: String,
     pub snippet: String,
-    pub score: f64,
 }
 
 pub struct Options<'a> {
@@ -134,7 +131,7 @@ impl Index {
         self.dir.join(format!("{project_id}.sqlite"))
     }
 
-    /// Follows watcher events for Projects that have already been searched, and cancels work for closed Projects.
+    /// Records watcher events for Projects that have already been searched, and cancels work for closed Projects.
     pub fn follow(self: &Arc<Self>, disk: &broadcast::Sender<watcher::Changed>) {
         let index = Arc::clone(self);
         let mut disk = disk.subscribe();
@@ -170,39 +167,26 @@ impl Index {
         });
     }
 
-    fn on_changed(self: &Arc<Self>, changed: watcher::Changed) {
+    fn on_changed(&self, changed: watcher::Changed) {
         if changed.paths.is_empty() {
             return;
         }
         let state = self.states.lock().unwrap().get(&changed.project_id).cloned();
         let Some(state) = state else { return };
-        let db_path = self.db_path(&changed.project_id);
-        let start = {
-            let mut work = state.work.lock().unwrap();
-            if !work.running && !db_path.exists() {
-                drop(work);
-                self.states.lock().unwrap().remove(&changed.project_id);
-                return;
-            }
-            if changed.paths.iter().any(|path| is_ignore_file(path)) {
-                work.full_sync = true;
-            } else {
-                work.changed_paths.extend(changed.paths);
-            }
-            if work.running {
-                false
-            } else {
-                work.running = true;
-                state.bump(false);
-                true
-            }
-        };
-        if start {
-            self.spawn_worker(changed.project_id, state);
+        let mut work = state.work.lock().unwrap();
+        if !work.running && !self.db_path(&changed.project_id).exists() {
+            drop(work);
+            self.states.lock().unwrap().remove(&changed.project_id);
+            return;
+        }
+        if changed.paths.iter().any(|path| is_ignore_file(path)) {
+            work.full_sync = true;
+        } else {
+            work.changed_paths.extend(changed.paths);
         }
     }
 
-    fn on_lagged(self: &Arc<Self>) {
+    fn on_lagged(&self) {
         let active: Vec<(String, Arc<ProjectState>)> = self
             .states
             .lock()
@@ -211,31 +195,19 @@ impl Index {
             .map(|(id, state)| (id.clone(), Arc::clone(state)))
             .collect();
         for (project_id, state) in active {
-            let db_path = self.db_path(&project_id);
-            let start = {
-                let mut work = state.work.lock().unwrap();
-                if !work.running && !db_path.exists() {
-                    drop(work);
-                    self.states.lock().unwrap().remove(&project_id);
-                    continue;
-                }
-                work.full_sync = true;
-                if work.running {
-                    false
-                } else {
-                    work.running = true;
-                    state.bump(false);
-                    true
-                }
-            };
-            if start {
-                self.spawn_worker(project_id, state);
+            let mut work = state.work.lock().unwrap();
+            if !work.running && !self.db_path(&project_id).exists() {
+                drop(work);
+                self.states.lock().unwrap().remove(&project_id);
+                continue;
             }
+            work.full_sync = true;
         }
     }
 
-    /// Ensures `project_id` has an up-to-date index, starting a background pass when cold, missing, or corrupt.
-    /// Returns a progress receiver while a pass is in flight, or `None` when the index is already ready.
+    /// Ensures `project_id` has an up-to-date index, starting a background pass when cold, missing, corrupt, or
+    /// behind on recorded changes. Returns a progress receiver while a pass is in flight, or `None` when the index is
+    /// already ready.
     pub fn ensure(self: &Arc<Self>, project_id: &str, root: &Path) -> Option<watch::Receiver<Progress>> {
         let state = {
             let mut states = self.states.lock().unwrap();
@@ -245,30 +217,30 @@ impl Index {
             Arc::clone(state)
         };
         let db_path = self.db_path(project_id);
-        let (rx, start) = {
+        let rx = {
             let mut work = state.work.lock().unwrap();
             if work.running {
                 return Some(state.progress.subscribe());
             }
             if work.indexed && db_valid(&db_path) {
-                return None;
+                if !work.full_sync && work.changed_paths.is_empty() {
+                    return None;
+                }
+            } else {
+                work.indexed = false;
+                work.full_sync = true;
+                work.changed_paths.clear();
             }
-            work.indexed = false;
             work.running = true;
-            work.full_sync = true;
-            work.changed_paths.clear();
             state.bump(false);
-            (state.progress.subscribe(), true)
+            state.progress.subscribe()
         };
-        if start {
-            self.spawn_worker(project_id.to_owned(), state);
-        }
+        self.spawn_worker(project_id.to_owned(), state);
         Some(rx)
     }
 
     /// Queries the index for every indexed kind (`.pdf`, `.docx`, `.xlsx`, `.csv`, `.md`, `.txt`, `.html`, `.htm`),
     /// waiting for initial indexing if this Project has not been indexed yet.
-    #[allow(dead_code)]
     pub async fn search(
         self: &Arc<Self>,
         project_id: &str,
@@ -327,11 +299,11 @@ impl Index {
             .transpose()?;
 
         let mut sql = String::from(if post_matcher.is_some() {
-            "SELECT files.path, files.kind, files.content, bm25(files_fts) \
+            "SELECT files.path, files.content \
              FROM files_fts JOIN files ON files.id = files_fts.rowid \
              WHERE files_fts MATCH ?1"
         } else {
-            "SELECT files.path, files.kind, snippet(files_fts, 0, '', '', '…', 24), bm25(files_fts) \
+            "SELECT files.path, snippet(files_fts, 0, '', '', '…', 24) \
              FROM files_fts JOIN files ON files.id = files_fts.rowid \
              WHERE files_fts MATCH ?1"
         });
@@ -361,18 +333,13 @@ impl Index {
         let mut statement = db.prepare(&sql).map_err(io::Error::other)?;
         let rows = statement
             .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, f64>(3)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(io::Error::other)?;
 
         let mut hits = Vec::new();
         for row in rows {
-            let (path, kind, text, score) = row.map_err(io::Error::other)?;
+            let (path, text) = row.map_err(io::Error::other)?;
             let snippet = match &post_matcher {
                 Some(matcher) => {
                     let Some(found) = matcher.find(text.as_bytes()).map_err(io::Error::other)? else {
@@ -382,7 +349,7 @@ impl Index {
                 }
                 None => collapse_whitespace(&text, SNIPPET_CHARS),
             };
-            hits.push(Hit { path, kind, snippet, score: -score });
+            hits.push(Hit { path, snippet });
             if hits.len() >= options.limit {
                 break;
             }
@@ -610,10 +577,9 @@ impl Index {
                 tx.execute("DELETE FROM files WHERE path = ?1", [path]).map_err(io::Error::other)?;
             }
             for prefix in &delete_prefixes {
-                let pattern = format!("{}/%", escape_like(prefix));
                 tx.execute(
-                    "DELETE FROM files WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
-                    params![prefix, pattern],
+                    "DELETE FROM files WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2",
+                    params![prefix, format!("{prefix}/")],
                 )
                 .map_err(io::Error::other)?;
             }
@@ -807,17 +773,6 @@ fn is_listed(root: &Path, full: &Path) -> bool {
         .build()
         .flatten()
         .any(|entry| entry.path() == full && entry.file_type().is_some_and(|kind| kind.is_file()))
-}
-
-fn escape_like(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 fn fts_query(query: &str, prefix_last: bool) -> String {

@@ -72,16 +72,30 @@ fn write_xlsx(path: &Path, shared: &[&str], inline: &str) {
 fn write_pdf(path: &Path, text: &str) {
     let escaped = text.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
     let stream = format!("BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET");
-    let objects = [
+    write_pdf_objects(path, &[
         "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
         "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
         "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n".to_owned(),
         format!("4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n", stream.len()),
         "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
-    ];
+    ]);
+}
+
+fn write_self_drawing_pdf(path: &Path) {
+    write_pdf_objects(path, &[
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R >> >> >>\nendobj\n".to_owned(),
+        "4 0 obj\n<< /Length 6 >>\nstream\n/X1 Do\nendstream\nendobj\n".to_owned(),
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources 6 0 R /Length 6 >>\nstream\n/X1 Do\nendstream\nendobj\n".to_owned(),
+        "6 0 obj\n<< /XObject << /X1 5 0 R >> >>\nendobj\n".to_owned(),
+    ]);
+}
+
+fn write_pdf_objects(path: &Path, objects: &[String]) {
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::with_capacity(objects.len());
-    for object in &objects {
+    for object in objects {
         offsets.push(pdf.len());
         pdf.push_str(object);
     }
@@ -156,6 +170,7 @@ async fn searches_documents_and_rebuilds_deleted_index() {
     write_xlsx(&searched.join("budget.xlsx"), &["saffron lantern revenue"], "harbor forecast");
     write_pdf(&searched.join("brief.pdf"), "Summary of saffron lantern audit");
     fs::write(searched.join("corrupt.pdf"), b"%PDF-1.4\nnot a valid pdf body").unwrap();
+    write_self_drawing_pdf(&searched.join("recursive.pdf"));
     fs::write(searched.join("notes.txt"), "saffron lantern in plain text\n").unwrap();
     write_docx(&unsearched.join("untouched.docx"), "saffron lantern should stay unindexed");
 

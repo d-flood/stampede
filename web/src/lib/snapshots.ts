@@ -3,6 +3,8 @@ import { projectUrl } from '#lib/host.ts';
 
 export type Reason = 'too-large' | 'online-only';
 
+export const reasons: Record<Reason, string> = { 'too-large': 'Larger than 50 MB', 'online-only': 'Online-only' };
+
 export type Snapshot = {
 	id: number;
 	at: number;

@@ -1179,6 +1179,15 @@ struct Entry {
     side: Mutex<Side>,
     handoff: Mutex<Side>,
     forgotten: std::sync::atomic::AtomicBool,
+    /// Set by the first prompt that waits on a "before" Snapshot; every later prompt follows it in order.
+    prompts: OnceLock<UnboundedSender<Prompt>>,
+}
+
+/// A prompt for the Agent once its Project's "before" Snapshot, if any, is recorded.
+struct Prompt {
+    before: Option<(String, PathBuf, crate::snapshots::Turn)>,
+    text: String,
+    images: Vec<Image>,
 }
 
 impl Entry {
@@ -1588,7 +1597,7 @@ impl Chats {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), prompts: OnceLock::new(),
         });
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         entry
@@ -2125,7 +2134,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), prompts: OnceLock::new(),
         });
         let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -2682,14 +2691,14 @@ impl Chats {
         }
     }
 
-    fn send_prompt(&self, entry: &Entry, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
+    fn send_prompt(&self, entry: &Arc<Entry>, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
         let mut chat = entry.chat.lock().unwrap();
         chat.create_epic = text.strip_prefix("/create-epic")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
         let (owner, cwd) = (chat.owner.clone(), chat.cwd.clone());
-        let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: transcript.items.len() };
+        let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: Some(transcript.items.len()) };
         self.save(entry, chat);
         if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
         transcript.reported = Status::Working;
@@ -2703,8 +2712,37 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
-        if let Owner::Project(project) = owner { self.snapshots.before(&project, &cwd, turn); }
-        entry.driver().send(&prompt, images);
+        let before = match owner {
+            Owner::Project(project) => Some((project, cwd, turn)),
+            _ => None,
+        };
+        if before.is_none() && entry.prompts.get().is_none() {
+            entry.driver().send(&prompt, images);
+            return;
+        }
+        let prompts = entry.prompts.get_or_init(|| self.prompts(entry));
+        let _ = prompts.send(Prompt { before, text: prompt.into_owned(), images: images.to_vec() });
+    }
+
+    /// Hands a Chat's prompts to its Agent in order, each once its "before" Snapshot is recorded off the async workers.
+    fn prompts(&self, entry: &Arc<Entry>) -> UnboundedSender<Prompt> {
+        let (sender, mut prompts) = mpsc::unbounded_channel::<Prompt>();
+        let (entry, snapshots) = (Arc::downgrade(entry), Arc::clone(&self.snapshots));
+        tokio::spawn(async move {
+            while let Some(Prompt { before, text, images }) = prompts.recv().await {
+                let notice = match before {
+                    Some((project, cwd, turn)) => {
+                        let snapshots = Arc::clone(&snapshots);
+                        tokio::task::spawn_blocking(move || snapshots.before(&project, &cwd, turn)).await.ok().flatten()
+                    }
+                    None => None,
+                };
+                let Some(entry) = entry.upgrade() else { break };
+                if let Some(notice) = notice { entry.driver().delegated(Item::Notice { notice: Notice::Unprotected, text: notice }); }
+                entry.driver().send(&text, &images);
+            }
+        });
+        sender
     }
 
     pub fn shell(&self, id: &str, command: &str) {

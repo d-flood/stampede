@@ -25,6 +25,8 @@ enum Command {
     ChatTools(ChatToolsArgs),
     #[command(hide = true)]
     SetupStep(SetupStepArgs),
+    #[command(hide = true)]
+    ExtractPdf { path: std::path::PathBuf },
     Install(InstallArgs),
     Uninstall(UninstallArgs),
     /// Start the installed service
@@ -39,6 +41,8 @@ enum Command {
     Update(UpdateArgs),
     #[command(hide = true)]
     ReleaseInfo,
+    #[command(hide = true)]
+    EndHolders(stampede::processes::EndHoldersArgs),
     #[command(flatten)]
     Cli(CliCommand),
 }
@@ -54,6 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::HoldChat(args) => stampede::hold_chat(args),
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
         Command::SetupStep(args) => Ok(stampede::setup_step(args)?),
+        Command::ExtractPdf { path } => std::process::exit(stampede::print_pdf_text(&path)),
         Command::Install(args) => Ok(stampede::install(args)?),
         Command::Uninstall(args) => Ok(stampede::uninstall(args)?),
         Command::Start(args) => Ok(stampede::start(args)?),
@@ -66,6 +71,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::Update(args) => std::process::exit(stampede::update(args)),
         Command::ReleaseInfo => {
             println!("{}", stampede::release_info());
+            Ok(())
+        }
+        Command::EndHolders(args) => {
+            stampede::processes::end_all(args);
             Ok(())
         }
         Command::Cli(command) => {

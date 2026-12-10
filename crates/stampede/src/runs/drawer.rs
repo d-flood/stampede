@@ -1,7 +1,7 @@
-use std::{ffi::OsString, fs, io, path::{Path, PathBuf}, time::Duration};
+use std::{ffi::OsString, fs, io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use super::Runs;
-use crate::{chats::Chat, files::{copy_entry, remove_entry, rename_new}, holder::Owner, paths};
+use crate::{chats::Chat, files::{copy_entry, remove_entry, rename_new}, holder::Owner, paths, snapshots::Turn, website_access};
 
 impl Runs {
     pub async fn move_chat_to_project(&self, chat_id: &str, project_id: &str) -> Result<Chat, String> {
@@ -30,12 +30,18 @@ impl Runs {
             None => None,
         };
         let source = self.chats.movable(chat_id).map_err(|error| error.to_string())?;
+        let websites = self.grants.held(chat_id);
         tokio::time::timeout(Duration::from_secs(30), self.chats.stop(chat_id)).await
             .map_err(|_| "The Chat did not stop.")?.map_err(|error| error.to_string())?;
 
         let rigs = self.config.borrow().rigs.clone();
         let note = format!("FYI: Stampede moved this Chat from the Drawer to the Project at {}. Its files are now there.", project.path);
+        let record = |chat: Option<Turn>| {
+            let (snapshots, project, root) = (Arc::clone(&self.snapshots), project_id.to_owned(), cwd.to_owned());
+            tokio::task::spawn_blocking(move || snapshots.moved(&project, &root, chat))
+        };
         let result = async {
+            let _ = record(None).await;
             let destination = cwd.to_owned();
             let mut transfer = tokio::task::spawn_blocking(move || Transfer::start(scratch, destination)).await.map_err(io::Error::other)??;
             if !self.projects.list().iter().any(|project| project.id == project_id) {
@@ -43,6 +49,7 @@ impl Runs {
             }
             let chat = self.chats.relocate(&source, project_id, cwd, &note, &rigs, continuation.clone()).await?;
             transfer.committed = true;
+            let _ = record(Some(Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: None })).await;
             tokio::task::spawn_blocking(move || drop(transfer)).await.map_err(io::Error::other)?;
             Ok(chat)
         }.await;
@@ -51,6 +58,9 @@ impl Runs {
             Err(error) => {
                 self.chats.reopen(source, &rigs, continuation).await
                     .map_err(|reopen| format!("{error}. Could not reopen the Drawer Chat: {reopen}"))?;
+                for (website, level) in websites {
+                    self.grants.grant(website_access::Owner::Chat(chat_id.to_owned()), &website, level, None);
+                }
                 Err(error.to_string())
             }
         }

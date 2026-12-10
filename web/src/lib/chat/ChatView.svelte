@@ -47,7 +47,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff = () => {}, onfile = () => {}, oncanvas = () => {}, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, oncanvas, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -313,8 +313,8 @@
 				if (!link) return;
 				event.preventDefault();
 				hide();
-				if (link.canvas) oncanvas(link.canvas);
-				else if (link.path) onfile(link.path, link.cursor);
+				if (link.canvas) oncanvas?.(link.canvas);
+				else if (link.path) onfile?.(link.path, link.cursor);
 			}),
 			on(panel, 'pointerover', (event) => event.pointerType === 'mouse' && show(event, 400)),
 			on(panel, 'pointerout', leave),
@@ -364,7 +364,7 @@
 </script>
 
 <!-- svelte-ignore a11y_interactive_supports_focus (Dropped images have the Attach image button as their keyboard path.) -->
-<div class="panel" class:phone={form() === 'phone'} class:fresh={form() === 'desktop' && !selected && attached && !items.length && !chat.queued.length} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
+<div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && attached && !items.length && !chat.queued.length} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
 	{#if !selected}
 		{#if source || handoffs.length || forks.length}
 			<div class="handoffs" aria-label="Related Chats">
@@ -485,6 +485,12 @@
 
 	.panel[hidden] {
 		display: none;
+	}
+
+	.unlinked :global(.text a.file) {
+		color: inherit;
+		text-decoration: none;
+		pointer-events: none;
 	}
 
 	/* A Chat with nothing in it yet gathers its welcome and Composer at the middle. */

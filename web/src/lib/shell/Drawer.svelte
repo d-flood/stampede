@@ -26,7 +26,7 @@
 		open?: boolean;
 		chats: Chat[];
 		status(chat: Chat): Status;
-		/** Renders a Chat's view: `active` while it's the current Tab, `focused` while that Tab is open. */
+		/** Renders a Chat's view: `active` while it's the current Tab on screen, `focused` while that Tab is open. */
 		chatView: Snippet<[chat: Chat, active: boolean, focused: boolean]>;
 		onclosechat(chat: Chat): void;
 	};
@@ -42,6 +42,8 @@
 	let height = $state<number>();
 	let drag = $state<{ y: number; height: number }>();
 	let viewport = $state(window.innerHeight);
+	let slidOpen = $state(false);
+	const onscreen = $derived(open || slidOpen);
 
 	function resize(value: number) {
 		height = Math.min(viewport - 48, Math.max(160, value));
@@ -134,6 +136,10 @@
 		if (active) closeTab(active.id);
 	}
 
+	function slid(event: TransitionEvent) {
+		if (event.target === panel && event.propertyName === 'transform') slidOpen = open;
+	}
+
 	function keydown(event: KeyboardEvent) {
 		if (event.code !== 'Backquote' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
 		event.preventDefault();
@@ -163,7 +169,7 @@
 
 <svelte:window onkeydowncapture={keydown} bind:innerHeight={viewport} />
 
-<section aria-label="Drawer" tabindex="-1" class:open class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined}>
+<section aria-label="Drawer" tabindex="-1" class:open class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
 	<div class="strip">
 		<div role="tablist" aria-label="Drawer Tabs">
 			{#each tabs as tab (tab.id)}
@@ -234,7 +240,7 @@
 	<div class="tabs">
 		{#if open || warm()}
 			{#each chats as chat (chat.id)}
-				{@render chatView(chat, chat.id === active?.id, open && chat.id === active?.id)}
+				{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
 			{/each}
 			{#each terminals as terminal (terminal.id)}
 				<TerminalView

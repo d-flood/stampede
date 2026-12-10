@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Item } from '#lib/device.svelte.ts';
-	import { plan, restore, type Plan, type Reason } from '#lib/snapshots.ts';
+	import { plan, reasons, restore, type Plan } from '#lib/snapshots.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -13,7 +13,6 @@
 	let restoring = $state(false);
 	let error = $state('');
 
-	const reasons: Record<Reason, string> = { 'too-large': 'Larger than 50 MB', 'online-only': 'Online-only' };
 	const messages = $derived(items.flatMap((item, index) => (item.kind === 'user' ? [{ item, index }] : [])));
 	const number = $derived(messages.findIndex(({ index }) => index === target?.index) + 1);
 	const message = $derived(messages[number - 1]?.item);

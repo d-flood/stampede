@@ -95,6 +95,32 @@
 	height: auto;
 }
 
+[data-document-theme] .footnote-ref {
+	font-size: 0.7em;
+	line-height: 0;
+}
+
+[data-document-theme] .footnote-ref a {
+	text-decoration: none;
+}
+
+[data-document-theme] .footnotes-sep {
+	width: 5rem;
+	height: 0;
+	margin: 2em 0 var(--markdown-space-3);
+	border: 0;
+	border-top: var(--markdown-border-width) solid var(--markdown-border-strong);
+}
+
+[data-document-theme] .footnotes-sep::after {
+	content: none;
+}
+
+[data-document-theme] .footnotes {
+	color: var(--markdown-muted);
+	font-size: 0.9em;
+}
+
 :is([data-document-theme='report'], [data-document-theme='book']) table {
 	border-block: var(--document-rule) solid var(--markdown-foreground);
 	border-radius: 0;

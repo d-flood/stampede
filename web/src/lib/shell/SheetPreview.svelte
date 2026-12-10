@@ -35,7 +35,9 @@
 	async function parse(bytes: ArrayBuffer, delimited: boolean): Promise<Sheet[]> {
 		if (delimited) {
 			const { default: Papa } = await import('papaparse');
-			const { data } = Papa.parse<string[]>(decode(bytes), { skipEmptyLines: true });
+			const { data, errors } = Papa.parse<string[]>(decode(bytes), { skipEmptyLines: true });
+			const quote = errors.find(({ type }) => type === 'Quotes');
+			if (quote) throw new Error(quote.message);
 			return [{ name: 'CSV', rows: data }];
 		}
 		const { default: readXlsxFile } = await import('read-excel-file/browser');

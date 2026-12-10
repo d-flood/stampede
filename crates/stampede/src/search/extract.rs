@@ -1,11 +1,22 @@
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
     cell::{Cell, RefCell},
     fs,
-    io::{self, BufReader, Read},
+    io::{self, BufReader, Read, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
+    process::{Command, Stdio},
+    ptr,
     rc::Rc,
+    sync::{
+        atomic::{AtomicIsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use lol_html::{HtmlRewriter, Settings, element, end_tag, text};
 use quick_xml::{Reader, escape, events::{BytesRef, BytesStart, Event}};
@@ -17,6 +28,8 @@ pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
 const MAX_XML_BYTES: u64 = 64 * 1024 * 1024;
 /// Upper bound on extracted text stored per file.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const PDF_TIMEOUT: Duration = Duration::from_secs(60);
+const PDF_HEAP: isize = 1024 * 1024 * 1024;
 
 /// Binary document kinds served from the search index instead of plain-text grep.
 pub const DOCUMENT_KINDS: &[&str] = &["pdf", "docx", "xlsx"];
@@ -88,9 +101,105 @@ fn extract_text(path: &Path) -> io::Result<String> {
     })
 }
 
+/// Parses in a child process because pdf-extract recurses without bound on self-drawing XObjects and lopdf inflates
+/// streams without a size limit; either would take down the Host.
 fn extract_pdf(path: &Path) -> io::Result<String> {
-    let bytes = read_bounded(path)?;
-    pdf_extract::extract_text_from_mem(&bytes).map_err(|error| io::Error::other(error.to_string()))
+    let mut command = Command::new(crate::processes::executable()?);
+    command.arg("extract-pdf").arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = sender.send(stdout.take(MAX_TEXT_BYTES as u64 + 1).read_to_end(&mut text).map(|_| text));
+    });
+    let read = receiver.recv_timeout(PDF_TIMEOUT);
+    if !matches!(&read, Ok(Ok(text)) if text.len() <= MAX_TEXT_BYTES) {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let text = read.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "PDF extractor timed out"))??;
+    if !status.success() {
+        let mut error = Vec::new();
+        let _ = child.stderr.take().expect("piped stderr").take(4096).read_to_end(&mut error);
+        return Err(io::Error::other(format!("PDF extractor failed ({status}): {}", String::from_utf8_lossy(&error).trim())));
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Runs as `stampede extract-pdf`, writing the text of the PDF at `path` to stdout and returning the exit code.
+pub fn print_pdf_text(path: &Path) -> i32 {
+    BUDGET.store(PDF_HEAP, Ordering::Relaxed);
+    crate::processes::lower_priority();
+    let text = read_bounded(path)
+        .and_then(|bytes| pdf_extract::extract_text_from_mem(&bytes).map_err(|error| io::Error::other(error.to_string())));
+    let written = text.and_then(|mut text| {
+        truncate_utf8(&mut text, MAX_TEXT_BYTES);
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(text.as_bytes())?;
+        stdout.flush()
+    });
+    match written {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+/// Caps the heap of the `extract-pdf` child, which sets `BUDGET`; elsewhere it stays zero and each allocation costs
+/// one relaxed load.
+#[global_allocator]
+static ALLOCATOR: Budgeted = Budgeted;
+static BUDGET: AtomicIsize = AtomicIsize::new(0);
+static USED: AtomicIsize = AtomicIsize::new(0);
+
+struct Budgeted;
+
+fn admit(size: usize) -> bool {
+    let budget = BUDGET.load(Ordering::Relaxed);
+    if budget == 0 {
+        return true;
+    }
+    let size = size as isize;
+    if USED.fetch_add(size, Ordering::Relaxed).saturating_add(size) <= budget {
+        return true;
+    }
+    USED.fetch_sub(size, Ordering::Relaxed);
+    false
+}
+
+fn release(size: usize) {
+    if BUDGET.load(Ordering::Relaxed) != 0 {
+        USED.fetch_sub(size as isize, Ordering::Relaxed);
+    }
+}
+
+unsafe impl GlobalAlloc for Budgeted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if admit(layout.size()) { unsafe { System.alloc(layout) } } else { ptr::null_mut() }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if admit(layout.size()) { unsafe { System.alloc_zeroed(layout) } } else { ptr::null_mut() }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+        release(layout.size());
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if !admit(new_size) {
+            return ptr::null_mut();
+        }
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        release(if moved.is_null() { new_size } else { layout.size() });
+        moved
+    }
 }
 
 fn extract_html(path: &Path) -> io::Result<String> {

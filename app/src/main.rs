@@ -1,9 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::{
-    env, fs, io,
+    collections::HashSet,
+    env,
+    ffi::OsString,
+    fs, io,
     net::{Ipv4Addr, TcpListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
@@ -24,15 +27,35 @@ const DEFAULT_PORT: u16 = 4580;
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Default)]
-struct OwnedHost(Option<Child>);
+struct OwnedHost {
+    child: Option<Child>,
+    sidecar: Option<PathBuf>,
+}
 
 impl Drop for OwnedHost {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if let Some(sidecar) = &self.sidecar {
+            let _ = background(sidecar).arg("end-holders").status();
+        }
     }
+}
+
+fn background(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
 }
 
 #[derive(Deserialize)]
@@ -96,6 +119,44 @@ fn default_edition() -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn login_path() -> Option<OsString> {
+    use std::{io::Read, os::unix::ffi::OsStringExt, sync::mpsc};
+    let mut shell = Command::new(env::var_os("SHELL")?)
+        .args(["-l", "-c", "printf %s \"$PATH\""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = shell.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.read_to_end(&mut output);
+        let _ = sender.send(output);
+    });
+    let output = receiver.recv_timeout(Duration::from_secs(3));
+    let _ = shell.kill();
+    let _ = shell.wait();
+    let output = output.ok()?;
+    // Skips anything the user's profile prints before the PATH.
+    let path = output.rsplit(|byte| *byte == b'\n').next()?;
+    (!path.is_empty()).then(|| OsString::from_vec(path.to_vec()))
+}
+
+fn host_path() -> Option<OsString> {
+    #[cfg(target_os = "macos")]
+    let path = login_path().or_else(|| env::var_os("PATH"));
+    #[cfg(not(target_os = "macos"))]
+    let path = env::var_os("PATH");
+    let mut paths: Vec<PathBuf> = path.iter().flat_map(env::split_paths).collect();
+    paths.extend(env::home_dir().map(|home| home.join(".local").join("bin")));
+    let mut seen = HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    env::join_paths(paths).ok()
+}
+
 fn start_host(client: &reqwest::Client) -> Result<(u16, OwnedHost), Error> {
     let probe = |port| tauri::async_runtime::block_on(answers(client, port));
     if probe(DEFAULT_PORT) {
@@ -111,25 +172,24 @@ fn start_host(client: &reqwest::Client) -> Result<(u16, OwnedHost), Error> {
     } else {
         "stampede"
     });
-    let mut command = Command::new(binary);
-    command
-        .args(["serve", "--port", &port.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+    let mut command = background(&binary);
+    command.args(["serve", "--port", &port.to_string()]);
+    if let Some(path) = host_path() {
+        command.env("PATH", path);
     }
     drop(listener);
-    let mut host = OwnedHost(Some(command.spawn()?));
+    let mut host = OwnedHost {
+        child: Some(command.spawn()?),
+        sidecar: None,
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
-        if let Some(status) = host.0.as_mut().unwrap().try_wait()? {
+        if let Some(status) = host.child.as_mut().unwrap().try_wait()? {
             return Err(format!("Stampede exited: {status}").into());
         }
         if probe(port) {
+            // A Host that never answered may have exited beside another Host's holders.
+            host.sidecar = Some(binary);
             return Ok((port, host));
         }
         thread::sleep(Duration::from_millis(100));

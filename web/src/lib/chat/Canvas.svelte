@@ -4,7 +4,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Browsers from '~icons/ph/browsers';
 
-	let { item, oncanvas }: { item: Extract<Item, { kind: 'canvas' }>; oncanvas(canvas: string): void } = $props();
+	let { item, oncanvas }: { item: Extract<Item, { kind: 'canvas' }>; oncanvas?(canvas: string): void } = $props();
 </script>
 
 <div class="canvas" class:write={item.write}>
@@ -13,7 +13,7 @@
 	{#if !item.write}
 		<span class="counts"><span class="added">+{item.added}</span> <span class="removed">−{item.removed}</span></span>
 	{/if}
-	<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button>
+	{#if oncanvas}<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button>{/if}
 </div>
 
 <style>

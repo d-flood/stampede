@@ -87,6 +87,7 @@ use runs::{Refusal, Runs};
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
+pub use search::extract::print_pdf_text;
 pub use toolkit::{SetupStepArgs, setup_step};
 pub use update::{UpdateArgs, update};
 
@@ -332,8 +333,10 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let converter = Arc::new(converter::Converter::new(&args.data_dir)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
-    let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects)));
-    let sites = Arc::new(sites::Sites::load(&args.data_dir, &cloud_hosts.home_id, config.clone())?);
+    let addresses = addresses::Addresses::new(port, config.clone());
+    let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
+    let sites = Arc::new(sites::Sites::load(&args.data_dir, &cloud_hosts.home_id, config.clone(), Arc::clone(&addresses))?);
+    sites.follow(projects.subscribe());
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
     if home_link.is_none() {
@@ -365,6 +368,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         config.clone(),
         Arc::clone(&attention),
         Arc::clone(&usage),
+        Arc::clone(&snapshots),
+        Arc::clone(&stampede_browser.grants),
     )?;
     cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews), Arc::clone(&cloud_setup));
     let devices = device::Devices::default();
@@ -392,7 +397,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
-    let addresses = args.cloud.is_none().then(|| addresses::Addresses::new(port, state.config.clone()));
+    let addresses = args.cloud.is_none().then_some(addresses);
     let listener = listener.tap_io(|stream| {
         let _ = stream.set_nodelay(true);
     });

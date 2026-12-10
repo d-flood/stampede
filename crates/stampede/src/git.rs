@@ -634,7 +634,25 @@ async fn locate(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     dir.starts_with(&toplevel).then(|| (toplevel, crate::paths::native(PathBuf::from(git_dir)), crate::paths::native(PathBuf::from(common_dir)).join("config")))
 }
 
+/// Whether `git` is more than the shim that asks to install the developer tools on every run.
+#[cfg(target_os = "macos")]
+fn real() -> bool {
+    static REAL: LazyLock<bool> = LazyLock::new(|| {
+        let null = std::process::Stdio::null;
+        std::process::Command::new("xcode-select").arg("-p").stdout(null()).stderr(null()).status().is_ok_and(|status| status.success())
+            || std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).is_some_and(|git| git != Path::new("/usr/bin/git"))
+            })
+    });
+    *REAL
+}
+
 pub(crate) fn command() -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    if !real() {
+        // Fails to spawn, as a missing git does.
+        return std::process::Command::new("/var/empty/git");
+    }
     #[allow(unused_mut)]
     let mut command = std::process::Command::new("git");
     #[cfg(windows)]

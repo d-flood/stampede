@@ -76,10 +76,7 @@ impl Tree {
             dirs: HashMap::new(),
             opened: HashSet::new(),
         };
-        for dir in git_dirs(&tree.root) {
-            tree.watch_git(&dir, true);
-            tree.watch_refs(&dir.join("refs"));
-        }
+        tree.watch_git_dirs();
         tree.scan(&tree.root.clone());
         tree
     }
@@ -118,6 +115,11 @@ impl Tree {
                 None => parent.clone(),
             };
             let Some(rel) = relative(&self.root, &path) else { continue };
+            if rel == ".git" {
+                self.watch_git_dirs();
+                git = true;
+                continue;
+            }
             if rel.is_empty() || Path::new(&rel).starts_with(".git") {
                 continue;
             }
@@ -201,6 +203,13 @@ impl Tree {
     fn close(mut self) {
         for wd in self.dirs.into_keys().chain(self.git.into_keys()) {
             let _ = self.watches.remove(wd);
+        }
+    }
+
+    fn watch_git_dirs(&mut self) {
+        for dir in git_dirs(&self.root) {
+            self.watch_git(&dir, true);
+            self.watch_refs(&dir.join("refs"));
         }
     }
 

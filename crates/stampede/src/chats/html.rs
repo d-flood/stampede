@@ -65,6 +65,7 @@ fn off(disabled: &[String], name: &str) -> bool {
 pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super::Chat>) -> String {
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
+    let drawer = chat.is_some_and(|chat| chat.owner == crate::holder::Owner::Drawer);
     let mut templates = crate::templates::STAMPEDE.to_owned();
     if let Some(chat) = chat && !crate::git::command().current_dir(&chat.cwd).args(["rev-parse", "--show-toplevel"])
         .output().is_ok_and(|output| output.status.success())
@@ -75,6 +76,7 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super:
     let text = templates.lines()
         .filter(|line| chat_id.is_some() || !line.contains("{canvas}"))
         .filter(|line| browser_on || !line.contains(crate::stampede_browser::PREFIX))
+        .filter(|line| !drawer || !line.contains(super::project_search::TOOL))
         .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word != crate::stampede_browser::TOOL && off(disabled, word)))
         .collect::<Vec<_>>().join("\n");
     let mut text = match chat_id {
@@ -90,6 +92,7 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super:
 const OFF: &str = "This tool is turned off for this Rig.";
 const DELEGATED: &str = "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.";
 const NO_PROJECT: &str = "This Chat is in the Drawer, which has no Project to review pull requests in.";
+const NO_SEARCH: &str = "This Chat is in the Drawer, which has no Project to search.";
 
 /// Why `chat` may not call `name` at all, if it may not.
 fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
@@ -101,6 +104,8 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
         Some(crate::cli::NO_RUN)
     } else if name == crate::pr_reviews::TOOL && chat.owner == crate::holder::Owner::Drawer {
         Some(NO_PROJECT)
+    } else if name == super::project_search::TOOL && chat.owner == crate::holder::Owner::Drawer {
+        Some(NO_SEARCH)
     } else {
         None
     }

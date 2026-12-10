@@ -47,6 +47,13 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(files::failure(e)),
         }
+        if fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && let Some(renamed) = fs::read_dir(&dir).into_iter().flatten().flatten().find(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_file()) && entry.file_name().to_str().is_some_and(|name| name.ends_with(&self.suffix))
+            })
+        {
+            fs::rename(renamed.path(), &file).map_err(files::failure)?;
+        }
         Ok(file)
     }
 }

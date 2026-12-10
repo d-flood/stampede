@@ -64,8 +64,9 @@ export const toggleItalic = toggleWrap('*');
 export const toggleCode = toggleWrap('`');
 
 function selectedLines(state: EditorState) {
-	const { from, to } = state.selection.main;
-	const last = state.doc.lineAt(to).number;
+	const { from, to, empty } = state.selection.main;
+	const end = state.doc.lineAt(to);
+	const last = !empty && to === end.from ? end.number - 1 : end.number;
 	const lines = [];
 	for (let number = state.doc.lineAt(from).number; number <= last; number++) lines.push(state.doc.line(number));
 	return lines;
@@ -96,11 +97,17 @@ function split(text: string) {
 	return { lead: lead.length, rest: text.slice(lead.length) };
 }
 
+function splitItem(text: string) {
+	const { lead, rest } = split(text);
+	const marker = LIST.exec(rest)?.[0].length ?? 0;
+	return { lead: lead + marker, rest: rest.slice(marker) };
+}
+
 export const cycleHeading = editLines((texts) => {
-	const level = HEADING.exec(split(texts[0]).rest)?.[0].trim().length ?? 0;
+	const level = HEADING.exec(splitItem(texts[0]).rest)?.[0].trim().length ?? 0;
 	const insert = level >= 3 ? '' : `${'#'.repeat(level + 1)} `;
 	return texts.map((text) => {
-		const { lead, rest } = split(text);
+		const { lead, rest } = splitItem(text);
 		if (!rest.trim() && texts.length > 1) return null;
 		return { from: lead, to: lead + (HEADING.exec(rest)?.[0].length ?? 0), insert };
 	});

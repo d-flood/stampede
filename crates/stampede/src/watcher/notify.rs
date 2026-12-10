@@ -70,6 +70,11 @@ impl Tree {
             }
             let Ok(path) = real.strip_prefix(&self.real).map(|rel| self.root.join(rel)) else { continue };
             let Some(rel) = relative(&self.root, &path) else { continue };
+            if rel == ".git" {
+                self.git = git_dirs(&self.root);
+                git = true;
+                continue;
+            }
             if rel.is_empty() || Path::new(&rel).starts_with(".git") {
                 continue;
             }

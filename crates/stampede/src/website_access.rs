@@ -78,10 +78,10 @@ pub fn level(tool: &str) -> Level {
     TOOLS.iter().find(|(name, _)| *name == tool).map_or(Level::Act, |(_, level)| *level)
 }
 
-/// Where a call reaches: a website by its host, a blank page, or a page that is not a website.
+/// Where a call reaches: a website by its host and the URL there, a blank page, or a page that is not a website.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
-    Website(String),
+    Website(String, Url),
     Blank,
     Elsewhere,
 }
@@ -101,10 +101,11 @@ pub fn target(raw: &str) -> Target {
         _ if raw.starts_with(':') => Url::parse(&format!("http://localhost{raw}")).ok(),
         _ => Url::parse(&format!("https://{raw}")).ok(),
     };
-    match parsed.as_ref().and_then(Url::host_str).map(|host| host.trim_end_matches('.').to_lowercase()) {
+    let Some(url) = parsed else { return Target::Elsewhere };
+    match url.host_str().map(|host| host.trim_end_matches('.').to_lowercase()) {
         Some(host) if !host.is_empty() => {
-            let website = host.strip_prefix("www.").filter(|rest| rest.contains('.')).unwrap_or(&host);
-            Target::Website(website.to_owned())
+            let website = host.strip_prefix("www.").filter(|rest| rest.contains('.')).unwrap_or(&host).to_owned();
+            Target::Website(website, url)
         }
         _ => Target::Elsewhere,
     }
@@ -155,6 +156,12 @@ impl Grants {
         })
     }
 
+    /// Each website a Drawer Chat holds, and at what level.
+    pub fn held(&self, chat_id: &str) -> Vec<(String, Level)> {
+        let owner = Owner::Chat(chat_id.to_owned());
+        self.grants.lock().unwrap().iter().filter(|grant| grant.owner == owner).map(|grant| (grant.website.clone(), grant.level)).collect()
+    }
+
     fn forget(&self, chat_id: &str) {
         self.change(|grants| {
             let before = grants.len();
@@ -172,14 +179,14 @@ impl Grants {
         changed
     }
 
-    /// Deletes a Drawer Chat's grants when it closes.
+    /// Deletes a Drawer Chat's grants when it closes, unless it has reopened by then.
     pub fn follow(self: &Arc<Self>, chats: &Arc<Chats>) {
         let mut lifecycle = chats.lifecycle();
-        let grants = Arc::clone(self);
+        let (grants, chats) = (Arc::clone(self), Arc::clone(chats));
         tokio::spawn(async move {
             loop {
                 match lifecycle.recv().await {
-                    Ok(Lifecycle::Ended(chat)) if chat.owner == holder::Owner::Drawer => grants.forget(&chat.id),
+                    Ok(Lifecycle::Ended(chat)) if chat.owner == holder::Owner::Drawer && chats.session_chat(&chat.id).is_none() => grants.forget(&chat.id),
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 }

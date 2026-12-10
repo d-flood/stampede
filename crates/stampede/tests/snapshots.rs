@@ -45,7 +45,7 @@ async fn snapshots(server: &Server, project_id: &str, path: &str, count: usize) 
     }).await.unwrap_or_else(|_| panic!("{path} never had {count} Snapshots"))
 }
 
-async fn restore(server: &Server, project_id: &str, snapshot: &Value, path: Option<&str>) {
+async fn restore(server: &Server, project_id: &str, snapshot: &Value, path: Option<&str>, status: u16) {
     let response = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/api/projects/{project_id}/snapshots/{}/restore", server.port, snapshot["id"]))
         .header("content-type", "application/json")
@@ -53,7 +53,7 @@ async fn restore(server: &Server, project_id: &str, snapshot: &Value, path: Opti
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 204, "{}", response.text().await.unwrap());
+    assert_eq!(response.status(), status, "{}", response.text().await.unwrap());
 }
 
 fn entries(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
@@ -80,13 +80,17 @@ async fn a_file_a_script_overwrote_during_a_turn_restores_to_its_content_before_
     let changer = |path: &str| files.iter().find(|file| file["path"] == path).unwrap_or_else(|| panic!("{path} is not listed: {files:?}")).get("chat").map(|chat| chat["id"].clone());
     assert_eq!((changer("budget.csv"), changer("notes.txt")), (Some(json!(chat_id)), None));
     assert_eq!(listed.iter().map(|snapshot| (snapshot["phase"].clone(), snapshot["state"].clone())).collect::<Vec<_>>(), [(json!("after"), json!("content")), (json!("before"), json!("content"))]);
-    restore(&server, &project_id, &listed[1], Some("budget.csv")).await;
+    restore(&server, &project_id, &listed[1], Some("budget.csv"), 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
 
     let listed = snapshots(&server, &project_id, "budget.csv", 3).await;
     assert_eq!((&listed[0]["phase"], &listed[0]["chat"]), (&json!("before"), &Value::Null));
-    restore(&server, &project_id, &listed[0], Some("budget.csv")).await;
+    restore(&server, &project_id, &listed[0], Some("budget.csv"), 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
+
+    fs::OpenOptions::new().write(true).open(project.join("budget.csv")).unwrap().set_len(60 * 1024 * 1024).unwrap();
+    restore(&server, &project_id, &listed[1], Some("budget.csv"), 409).await;
+    assert_eq!(fs::metadata(project.join("budget.csv")).unwrap().len(), 60 * 1024 * 1024);
 }
 
 #[tokio::test]
@@ -102,14 +106,14 @@ async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itsel
     assert_eq!(fs::read_to_string(project.join("notes.md")).unwrap(), "# Notes\n");
     fs::write(project.join("mine.txt"), "mine\n").unwrap();
 
-    restore(&server, &project_id, &listed[2], None).await;
+    restore(&server, &project_id, &listed[2], None, 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
     assert!(!project.join("notes.md").exists() && !project.join("summary.md").exists());
     assert_eq!(fs::read_to_string(project.join("mine.txt")).unwrap(), "mine\n");
 
     let listed = snapshots(&server, &project_id, "budget.csv", 5).await;
     let undo = listed.iter().find(|snapshot| snapshot["phase"] == "before" && snapshot["chat"].is_null()).unwrap();
-    restore(&server, &project_id, undo, None).await;
+    restore(&server, &project_id, undo, None, 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten again\n");
     assert_eq!(fs::read_to_string(project.join("notes.md")).unwrap(), "# Notes\n");
 }
@@ -153,7 +157,7 @@ async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_change
     assert_eq!((&first["phase"], &second["phase"]), (&json!("before"), &json!("after")));
     assert_eq!(files(&first), [("archive.zip".into(), "skipped".into()), ("budget.csv".into(), "content".into()), ("receipts/march.txt".into(), "content".into()), ("recording.mov".into(), "skipped".into())]);
     assert_eq!(first["files"][3]["reason"], "too-large");
-    assert_eq!(files(&second), [("budget.csv".into(), "content".into()), ("summary.md".into(), "content".into())]);
+    assert_eq!(files(&second), [("budget.csv".into(), "content".into()), ("recording.mov".into(), "skipped".into()), ("summary.md".into(), "content".into())]);
     let mut kept = BTreeSet::new();
     entries(&store, &store.join("contents"), &mut kept);
     let copied: u64 = kept.iter().map(|path| fs::metadata(store.join(path)).unwrap()).filter(fs::Metadata::is_file).map(|metadata| metadata.len()).sum();

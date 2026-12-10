@@ -97,6 +97,27 @@ impl Addresses {
             .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(login))
     }
 
+    /// Whether a request carries exactly one Tailscale login this Host allows.
+    pub async fn admits(&self, headers: &HeaderMap) -> bool {
+        let mut logins = headers.get_all("tailscale-user-login").iter();
+        let (Some(value), None) = (logins.next(), logins.next()) else { return false };
+        let Some(login) = value.to_str().ok().filter(|login| !login.is_empty()).and_then(decoded) else { return false };
+        if !self.allows_login(&login) {
+            self.refresh().await;
+        }
+        self.allows_login(&login)
+    }
+
+    /// Whether a browser at `url` reaches this Host, as `guard` would judge the Host header it sends.
+    pub async fn serves(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else { return false };
+        let address = Address { host: host.to_owned(), port: url.port() };
+        if self.kind(&address, HOST_DEFAULTS).is_none() {
+            self.refresh().await;
+        }
+        self.kind(&address, HOST_DEFAULTS).is_some()
+    }
+
     async fn refresh(&self) {
         let mut checked = self.checked.lock().await;
         if checked.is_some_and(|at| at.elapsed() < REFRESH) {
@@ -128,19 +149,10 @@ pub async fn guard(State(addresses): State<Arc<Addresses>>, request: Request, ne
         return refused();
     }
     if matches!(kind, AddressKind::Tailnet) || forwarded_from_tailnet(request.headers()) {
-        let logins: Vec<_> = request.headers().get_all("tailscale-user-login").iter().collect();
-        if let [value] = logins.as_slice()
-            && let Ok(login) = value.to_str()
-            && !login.is_empty()
-            && let Some(login) = decoded(login)
-        {
-            if !addresses.allows_login(&login) {
-                addresses.refresh().await;
-            }
-            if addresses.kind(&host, HOST_DEFAULTS).is_some() && addresses.allows_login(&login) {
-                return next.run(request).await;
-            }
+        if addresses.admits(request.headers()).await && addresses.kind(&host, HOST_DEFAULTS).is_some() {
+            return next.run(request).await;
         }
+        let logins: Vec<_> = request.headers().get_all("tailscale-user-login").iter().collect();
         let who = if logins.is_empty() {
             "none sent".to_owned()
         } else {

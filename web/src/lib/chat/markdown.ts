@@ -4,11 +4,13 @@ import { highlight } from '#lib/editor/theme.ts';
 import { fileIcon } from '#lib/editor/languages.ts';
 import { fileLink } from '#lib/links.ts';
 import MarkdownIt from 'markdown-it';
+import footnote from 'markdown-it-footnote';
 import { StyleModule } from 'style-mod';
 import Check from '~icons/ph/check?raw';
 import Copy from '~icons/ph/copy?raw';
 
-const markdown = new MarkdownIt({ breaks: true, linkify: true, highlight: highlighted });
+const footnotes = ['footnote_def', 'footnote_ref'];
+const markdown = new MarkdownIt({ breaks: true, linkify: true, highlight: highlighted }).use(footnote).disable([...footnotes, 'footnote_inline']);
 const validate = markdown.validateLink;
 let renderingHost: HostPath = { os: 'linux', home: '' };
 markdown.validateLink = (url) => (/^file:/i.test(url) ? !!fileLink(url, renderingHost) : validate(url));
@@ -47,6 +49,8 @@ for (const name of ['fence', 'code_block'] as const) {
 		return env?.copy ? `<div class="code-block">${html}${copy}</div>` : html;
 	};
 }
+
+rules.footnote_caption = (tokens, index) => String((tokens[index].meta as { id: number }).id + 1);
 
 rules.table_open = (tokens, index, options, env, self) => (env?.copy ? '<div class="table">' : '') + self.renderToken(tokens, index, options);
 rules.table_close = (tokens, index, options, env, self) => self.renderToken(tokens, index, options) + (env?.copy ? '</div>' : '');
@@ -108,7 +112,14 @@ function cached(render: (text: string) => string) {
 	};
 }
 
-export const render = cached((text) => markdown.render(text));
+export const renderDocument = cached((text) => {
+	markdown.enable(footnotes);
+	try {
+		return markdown.render(text);
+	} finally {
+		markdown.disable(footnotes);
+	}
+});
 const copyable = Object.fromEntries((['linux', 'macos', 'windows'] as const).map((os) => [os, cached((text) => {
 	const host: HostPath = { os, home: '' };
 	const previous = renderingHost;

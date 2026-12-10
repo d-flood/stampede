@@ -150,7 +150,7 @@
 	--peek-message: 16rem;
 }
 
-.cm-live-preview,
+.cm-editor,
 .markdown-preview {
 	--markdown-font-size: var(--font-size-chat);
 	--markdown-font-prose: var(--font-chat);
