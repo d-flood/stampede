@@ -9,7 +9,7 @@
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
 	import { drawerItems, drawerMenu } from '#lib/shell/new-tab.ts';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
-	import { loadToolkit, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
+	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
@@ -62,6 +62,7 @@
 	}
 
 	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
+	const stranded = $derived(!onsetup && toolkit()?.some(ready) === false);
 	const visibleTerminals = $derived(canTerminal ? terminals : terminals.filter((terminal) => terminal.onOffer === false));
 	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...visibleTerminals.map((terminal) => ({ id: terminal.id, terminal }))]);
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
@@ -117,9 +118,10 @@
 	}
 
 	function enter() {
-		void loadToolkit();
 		untrack(() => {
-			if (open && (panel.contains(document.activeElement) || document.activeElement === document.body)) focusStart();
+			if (!open) return;
+			void loadToolkit();
+			if (panel.contains(document.activeElement) || document.activeElement === document.body) focusStart();
 		});
 	}
 
@@ -261,7 +263,7 @@
 			<div class="start" {@attach enter}>
 				<div class="pad">
 					<h2>Drawer</h2>
-					<p>{canTerminal ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.</p>
+					<p>{canTerminal ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.{#if stranded} Open a Project on this Host to set up an Agent.{/if}</p>
 					<LaunchpadCards {items} shown={4} agents={toolkit()} {onrigs} {onsetup} />
 				</div>
 			</div>
