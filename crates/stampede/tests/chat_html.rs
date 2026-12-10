@@ -37,7 +37,7 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
     assert_eq!(responses[0]["result"]["capabilities"], json!({ "tools": {} }));
     let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
     let discovery = instructions.lines().next().unwrap();
-    assert!(discovery.contains("quiz") && discovery.contains("ALL_TOOLS"), "{discovery}");
+    assert!(discovery.contains("render_html") && discovery.contains("ask_questions"), "{discovery}");
     assert!(instructions.contains("render_media"));
     let names: Vec<_> = responses[1]["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review"]);
@@ -56,21 +56,26 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (cwd, owner, plain, cloud) in [
-        (root.path(), json!({ "project": "docs" }), true, false),
-        (nested.as_path(), json!({ "project": "docs" }), false, false),
-        (nested.as_path(), json!("drawer"), false, false),
-        (nested.as_path(), json!({ "project": "docs" }), false, true),
+    for (cwd, owner, plain, cloud, disabled) in [
+        (root.path(), json!({ "project": "docs" }), true, false, vec![]),
+        (nested.as_path(), json!({ "project": "docs" }), false, false, vec!["render_html"]),
+        (nested.as_path(), json!("drawer"), false, false, vec!["ask_questions"]),
+        (nested.as_path(), json!({ "project": "docs" }), false, true, vec![]),
     ] {
         if cloud { fs::write(root.path().join("port"), "1").unwrap(); }
         let chat = json!({
             "id": "0123abcd", "owner": owner, "rig": "agent", "agent": "claude-code",
-            "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd
+            "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd, "disabledTools": disabled
         });
         fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
         let text = instructions(root.path(), "0123abcd");
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
-        let artifacts = owner != "drawer" && !cloud;
+        let artifacts = owner != "drawer";
+        let discovery = text.lines().next().unwrap();
+        assert_eq!(discovery.contains(".stampede/artifacts/<name>/index.html"), artifacts, "{discovery}");
+        for tool in ["render_html", "ask_questions"] {
+            assert_eq!(discovery.contains(tool), !disabled.contains(&tool), "{discovery}");
+        }
         assert_eq!([text.contains(".stampede/artifacts/"), text.contains("stampede.store")], [artifacts; 2], "{text}");
         assert!(text.contains(&format!("--data-dir {}", root.path().display())), "{text}");
     }

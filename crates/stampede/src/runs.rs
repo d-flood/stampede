@@ -252,9 +252,10 @@ impl Runs {
     /// Starts Frontier Tickets in number order until the live Run's slots are full, then reviews once they are all done,
     /// and says whether it has finished. Every in-progress or merging Ticket holds a slot, whatever its Chat's status.
     fn fill(self: &Arc<Self>, slug: &str) -> bool {
+        // Read starts first: a start records its outcome before it ends, so the Epic read next cannot miss it.
+        let starting = self.starting(slug);
         let Ok(epic) = self.epics.get(slug) else { return false };
         let Some(run) = epic.run.as_ref().filter(|_| !epic.archived) else { return false };
-        let starting = self.starting(slug);
         let mut busy: HashSet<u32> = epic
             .tickets
             .iter()

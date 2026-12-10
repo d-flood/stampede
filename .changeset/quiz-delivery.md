@@ -1,4 +1,4 @@
 ---
 bump: patch
 ---
-Stampede now directs Codex to the Chat's delivery instructions before it builds a quiz, page or inline visual.
+Every Project Chat now tells its Agent up front where to create Artifacts such as playable quizzes. Chats also identify their available tools for inline visuals and questions.

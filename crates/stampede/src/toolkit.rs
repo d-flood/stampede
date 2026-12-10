@@ -102,24 +102,24 @@ pub fn installed(agent: Agent, env: &BTreeMap<String, String>) -> bool {
 }
 
 /// Asks the Agent itself, reading only its exit status, never its credentials.
-pub fn signed_in(agent: Agent, env: &BTreeMap<String, String>) -> Option<bool> {
+pub fn signed_in(agent: Agent, program: &Path, env: &BTreeMap<String, String>) -> Option<bool> {
     let arguments: &[&str] = match agent {
         Agent::ClaudeCode => &["auth", "status"],
         Agent::Codex => &["login", "status"],
         Agent::Copilot | Agent::Antigravity | Agent::Opencode => return None,
     };
-    let program = crate::programs::resolve(&program(agent, env), env.get("PATH").map(String::as_str));
     Some(Command::new(program).args(arguments).envs(env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .status().is_ok_and(|status| status.success()))
 }
 
 pub fn check(agent: Agent, env: &BTreeMap<String, String>) -> Entry {
     let installed = installed(agent, env);
+    let resolved = crate::programs::resolve(&program(agent, env), env.get("PATH").map(String::as_str));
     Entry {
         agent,
         name: name(agent),
         installed,
-        signed_in: if installed { signed_in(agent, env) } else { None },
+        signed_in: if installed { signed_in(agent, &resolved, env) } else { None },
         featured: matches!(agent, Agent::ClaudeCode | Agent::Codex),
     }
 }
@@ -164,7 +164,8 @@ pub fn setup_step(args: SetupStepArgs) -> io::Result<()> {
         match args.step {
             Step::Install if status.as_ref().is_ok_and(|status| status.success()) && installed(args.agent, &BTreeMap::new()) => return Ok(()),
             Step::Install => format!("{name} did not install. The messages above say why."),
-            Step::SignIn => match status.is_ok().then(|| signed_in(args.agent, &BTreeMap::new())).flatten() {
+            // Ask the program that signed in: a Windows Terminal's PATH comes from the registry, not from Stampede.
+            Step::SignIn => match status.is_ok().then(|| signed_in(args.agent, Path::new(&args.command[0]), &BTreeMap::new())).flatten() {
                 Some(true) => return Ok(()),
                 Some(false) => format!("{name} is not signed in yet. You can try Sign in again."),
                 None => format!("Stampede cannot check whether {name} is signed in."),
