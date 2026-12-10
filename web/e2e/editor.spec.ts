@@ -105,8 +105,7 @@ test('HTML previews render edits and disk changes in a sandbox', async ({ page }
 	const previewButton = editor.getByRole('radio', { name: 'Preview', exact: true });
 	const frame = editor.getByRole('region', { name: 'HTML preview' }).locator('iframe');
 	const content = frame.contentFrame();
-	await expect(editButton).toBeChecked();
-	await previewButton.click();
+	await expect(previewButton).toBeChecked();
 	await expect(source).toBeHidden();
 	await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
 	await expect(content.getByRole('heading', { name: 'First' })).toBeVisible();

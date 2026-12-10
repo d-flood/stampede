@@ -3,6 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenCanvas } from '#lib/canvas.svelte.ts';
 	import { OpenSite } from '#lib/site.svelte.ts';
+	import { artifactOf } from '#lib/artifacts.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -35,7 +36,7 @@
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
-	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Arrangement, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
@@ -165,7 +166,6 @@
 	let markdownMode = $state(restored.markdownMode);
 	let documentTheme = $state(restored.documentTheme);
 	let comparisons = $state<Record<string, Selection | Reviewing>>(restored.compare);
-	let arrangements = $state<Record<string, Arrangement>>(restored.arrangements);
 	const plainComparisons: Record<string, Selection> = {};
 	for (const [projectId, chosen] of Object.entries(restored.compare)) if ('target' in chosen) plainComparisons[projectId] = chosen;
 	let prReviews = $state.raw<Record<string, PrReview[]>>({});
@@ -319,8 +319,7 @@
 			rail: { open: rail, folded },
 			markdownMode,
 			documentTheme,
-			compare: comparisons,
-			arrangements
+			compare: comparisons
 		})
 	);
 
@@ -1120,6 +1119,8 @@
 	}
 
 	function openFile(projectId: string, path: string, cursor?: Cursor) {
+		const artifact = git.get(projectId)?.isRepo === false && !hostOf(projectId) ? artifactOf(path) : undefined;
+		if (artifact) return openSite(projectId, artifact);
 		const file = openTab(new OpenFile(projectId, path));
 		if (cursor) file.cursor = cursor;
 	}
@@ -1260,6 +1261,12 @@
 			ids.set(file.id, moved.id);
 			file.path = moved.path;
 		}
+		sites[projectId] = (sites[projectId] ?? []).map((site) => {
+			if (site.path !== from && !site.path.startsWith(`${from}/`)) return site;
+			const moved = new OpenSite(projectId, to + site.path.slice(from.length));
+			ids.set(site.id, moved.id);
+			return moved;
+		});
 		const swap = (id: string) => ids.get(id) ?? id;
 		if (chosenTabs[projectId]) chosenTabs[projectId] = swap(chosenTabs[projectId]);
 		const stored = splits[projectId];
@@ -1357,16 +1364,15 @@
 		{codexResets}
 		epics={focused && epics[focused.id]}
 		comparison={focused && comparisons[focused.id]}
-		arrangement={focused && arrangements[focused.id]}
 		chats={focused && chats[focused.id]}
 		reviews={focused && prReviews[focused.id]}
 		{activeDiff}
 		oncompare={(selection) => focused && compare(focused.id, selection)}
-		onarrange={(arrangement) => focused && (arrangements[focused.id] = arrangement)}
 		onchat={(chatId) => focused && attend(focused.id, chatId)}
 		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
 		onsite={(path) => focused && openSite(focused.id, path)}
+		onremovesite={(path) => focused && sites[focused.id]?.filter((site) => site.path === path).forEach(closeSite)}
 		ondiff={(change, against, draft, replace) => focused && openDiff(focused.id, change, against, draft, replace)}
 		onchanges={(projectId) => openTab(new OpenChanges(projectId))}
 		onepic={(slug) => focused && openEpic(focused.id, slug)}
@@ -1738,6 +1744,7 @@
 									ondiff={(path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
 									onfile={(path, cursor) => openFile(projectId, path, cursor)}
 									oncanvas={(canvas) => openCanvas(projectId, canvas, chat.id)}
+									onartifact={hostOf(projectId) ? undefined : (path) => openSite(projectId, path)}
 								/>
 							{/await}
 						{/if}

@@ -122,7 +122,7 @@ test.describe('Stampede Work', () => {
 		await openProject(page, 'beta');
 		const sidebar = await showSidebar(page);
 		const sections = sidebar.getByRole('radiogroup', { name: 'Sections' });
-		await expect(sections.getByRole('radio')).toHaveText(['Files']);
+		await expect(sections.getByRole('radio')).toHaveText(['Files', 'Artifacts']);
 		await expect(sidebar.getByRole('region', { name: 'Usage windows' })).toBeVisible();
 
 		await expect(page.getByRole('button', { name: /Terminal/ })).toHaveCount(0);
@@ -145,6 +145,7 @@ test.describe('Stampede Work', () => {
 		await expect(sections.getByRole('radio', { name: 'Git', exact: true })).toBeVisible();
 		await expect(sections.getByRole('radio', { name: 'Compare', exact: true })).toBeVisible();
 		await expect(sections.getByRole('radio', { name: 'Epics', exact: true })).toBeVisible();
+		await expect(sections.getByRole('radio', { name: 'Artifacts', exact: true })).toHaveCount(0);
 
 		await page.getByRole('button', { name: 'Settings' }).click();
 		const dialog = page.getByRole('dialog', { name: 'Settings' });

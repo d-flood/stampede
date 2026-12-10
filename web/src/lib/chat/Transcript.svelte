@@ -2,6 +2,7 @@
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
 	import Html from '#lib/chat/Html.svelte';
+	import Made from '#lib/chat/Made.svelte';
 	import Media from '#lib/chat/Media.svelte';
 	import Notice from '#lib/chat/Notice.svelte';
 	import Spawn from '#lib/chat/Spawn.svelte';
@@ -11,10 +12,11 @@
 	import Shell from '#lib/chat/Shell.svelte';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { AnsweredQuestions, Item, ResetCredits, Subagent } from '#lib/device.svelte.ts';
+	import type { Made as Artifact } from '#lib/snapshots.ts';
 	import { tick } from 'svelte';
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions };
-	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, onopen, onattend, ondiff, oncanvas, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; oncanvas?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, oncanvas, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; oncanvas?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 	const wrapped = new WeakMap<AnsweredQuestions, Entry>();
 	const entries = $derived.by(() => {
 		const wrap = (record: AnsweredQuestions) => wrapped.get(record) ?? wrapped.set(record, { kind: 'questions', record }).get(record)!;
@@ -151,6 +153,10 @@
 					{/if}
 				</div>
 			{/each}
+			{#if first.kind === 'user' && onartifact}
+				{@const artifacts = made?.get(prompts.get(first)!.index)}
+				{#if artifacts?.length}<div class="block" style:margin-top="var(--space-4)"><Made {artifacts} {onartifact} /></div>{/if}
+			{/if}
 		</div>
 	{/each}
 </div>

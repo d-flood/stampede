@@ -6,11 +6,11 @@ import type { Page } from '@playwright/test';
 import type { AddressInfo } from 'node:net';
 import { openProject, showSidebar } from './shell.ts';
 
-async function openSite(page: Page, name: string) {
+async function openSite(page: Page, name: string, title = name) {
 	const sidebar = await showSidebar(page);
 	await sidebar.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Open Site', exact: true }).click();
-	return page.getByRole('region', { name, exact: true });
+	return page.getByRole('region', { name: title, exact: true });
 }
 
 test('A Site serves its own files on its own origin, kept from the Host API and the internet until allowed', { tag: '@desktop' }, async ({ page, browser, baseURL }) => {
@@ -41,7 +41,7 @@ test('A Site serves its own files on its own origin, kept from the Host API and 
 	const outsideUrl = `http://127.0.0.1:${(outside.address() as AddressInfo).port}/`;
 	try {
 		await openProject(page, 'sites');
-		const tab = await openSite(page, 'quiz');
+		const tab = await openSite(page, 'quiz', 'Quiz');
 		const frame = tab.frameLocator('iframe');
 		await expect(frame.getByRole('heading')).toHaveText('Quiz ready');
 		await expect.poll(() => frame.getByRole('img', { name: 'Logo' }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40);
@@ -62,7 +62,7 @@ test('A Site serves its own files on its own origin, kept from the Host API and 
 		const device = await browser.newPage({ baseURL: baseURL!.replace('127.0.0.1', 'localhost') });
 		try {
 			await openProject(device, 'sites');
-			const second = (await openSite(device, 'quiz')).frameLocator('iframe');
+			const second = (await openSite(device, 'quiz', 'Quiz')).frameLocator('iframe');
 			await expect(second.locator('output')).toHaveText('3');
 			await second.getByRole('link', { name: 'Version 2' }).click();
 			await expect(second.locator('output')).toHaveText('New');
@@ -82,4 +82,37 @@ test('A Site serves its own files on its own origin, kept from the Host API and 
 	} finally {
 		outside.close();
 	}
+});
+
+test('An artifact is listed in Artifacts instead of Files, keeps the place it is dragged to, and opens as a working page', { tag: '@desktop' }, async ({ page }) => {
+	const project = `${process.env.STAMPEDE_E2E_ROOT}/projects/artifacts`;
+	for (const [name, title] of [['review', 'March review'], ['quiz', 'Week 4 quiz']]) {
+		mkdirSync(join(project, 'Artifacts', name), { recursive: true });
+		writeFileSync(join(project, 'Artifacts', name, 'index.html'), `<!doctype html><title>${title}</title><h1>${title} ready</h1>`);
+	}
+	writeFileSync(join(project, 'notes.md'), '# Notes');
+	await openProject(page, 'artifacts');
+	const sidebar = await showSidebar(page);
+	const tree = sidebar.getByRole('group', { name: 'File tree' });
+	await expect(tree.getByRole('button', { name: 'notes.md', exact: true })).toBeVisible();
+	await expect(tree.getByRole('button', { name: 'Artifacts', exact: true })).toHaveCount(0);
+
+	const section = sidebar.getByRole('radio', { name: 'Artifacts', exact: true });
+	await section.click();
+	const rows = sidebar.getByRole('list', { name: 'Artifacts' }).getByRole('listitem');
+	await expect(rows).toHaveCount(2);
+	const names = () => rows.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')));
+	const [top, bottom] = await names();
+	const [above, below] = [(await rows.nth(0).boundingBox())!, (await rows.nth(1).boundingBox())!];
+	await page.mouse.move(below.x + below.width / 2, below.y + below.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(below.x + below.width / 2, above.y + 2, { steps: 8 });
+	await page.mouse.up();
+	await expect.poll(names).toEqual([bottom, top]);
+	await page.reload();
+	await section.click();
+	await expect.poll(names).toEqual([bottom, top]);
+
+	await rows.getByRole('button', { name: 'March review', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'March review', exact: true }).frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
 });

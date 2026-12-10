@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs, io,
+    fs, io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -100,25 +100,64 @@ impl Sites {
         Arc::clone(state.live.entry((project.to_owned(), path.to_owned())).or_insert_with(|| Arc::new(AtomicBool::new(allowed))))
     }
 
-    fn allow(&self, project: &str, path: &str, allowed: bool) -> io::Result<()> {
-        let switch = self.switch(project, path);
-        let mut state = self.state.lock().unwrap();
-        if allowed {
-            state.allowed.entry(project.to_owned()).or_default().insert(path.to_owned());
-        } else if let Some(paths) = state.allowed.get_mut(project) {
-            paths.remove(path);
-            if paths.is_empty() {
-                state.allowed.remove(project);
-            }
-        }
+    fn save_switches(&self, allowed: &BTreeMap<String, BTreeSet<String>>) -> io::Result<()> {
         if let Some(dir) = self.file.parent() {
             fs::create_dir_all(dir)?;
         }
         let tmp = self.file.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&state.allowed)?)?;
-        fs::rename(tmp, &self.file)?;
-        switch.store(allowed, Ordering::Relaxed);
+        fs::write(&tmp, serde_json::to_vec_pretty(allowed)?)?;
+        fs::rename(tmp, &self.file)
+    }
+
+    fn allow(&self, project: &str, path: &str, allowed: bool) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.allowed.clone();
+        if allowed {
+            next.entry(project.to_owned()).or_default().insert(path.to_owned());
+        } else if let Some(paths) = next.get_mut(project) {
+            paths.remove(path);
+            if paths.is_empty() { next.remove(project); }
+        }
+        self.save_switches(&next)?;
+        state.allowed = next;
+        if let Some(switch) = state.live.get(&(project.to_owned(), path.to_owned())) {
+            switch.store(allowed, Ordering::Relaxed);
+        }
         Ok(())
+    }
+
+    pub(crate) fn move_switch(&self, project: &str, from: &str, to: Option<&str>) -> io::Result<()> {
+        let mut served = self.served.blocking_lock();
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.allowed.clone();
+        let paths = next.entry(project.to_owned()).or_default();
+        let allowed = paths.remove(from);
+        if let Some(to) = to {
+            paths.remove(to);
+            if allowed { paths.insert(to.to_owned()); }
+        }
+        if paths.is_empty() { next.remove(project); }
+        if next != state.allowed {
+            self.save_switches(&next)?;
+            state.allowed = next;
+        }
+        if let Some(switch) = state.live.remove(&(project.to_owned(), from.to_owned())) {
+            switch.store(false, Ordering::Relaxed);
+        }
+        if let Some(to) = to {
+            state.live.entry((project.to_owned(), to.to_owned())).or_insert_with(|| Arc::new(AtomicBool::new(allowed)))
+                .store(allowed, Ordering::Relaxed);
+        }
+        served.retain(|(_, owner, path), _| owner != project || path != from);
+        Ok(())
+    }
+
+    pub(crate) fn saved(&self, project: &Path, dir: &Path) -> bool {
+        self.store.saved(project, dir)
+    }
+
+    pub(crate) fn clear_saved(&self, project: &Path, dir: &Path) -> Result<(), Failure> {
+        self.store.clear(project, dir)
     }
 
     async fn open(&self, device: &Url, project: &str, path: &str, root: PathBuf, project_root: PathBuf) -> Result<String, Failure> {
@@ -169,8 +208,11 @@ pub async fn open(State(state): State<AppState>, headers: HeaderMap, Json(input)
     let project = files::root(&state, &input.project_id)?;
     let (dir, path) = site(project.clone(), &input.path).await?;
     let internet = state.sites.switch(&input.project_id, &path).load(Ordering::Relaxed);
+    let title_dir = dir.clone();
+    let title = tokio::task::spawn_blocking(move || title(&title_dir)).await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let origin = state.sites.open(&device, &input.project_id, &path, dir, project).await?;
-    Ok(Json(json!({ "url": format!("{origin}/"), "internet": internet })))
+    Ok(Json(json!({ "url": format!("{origin}/"), "internet": internet, "title": title })))
 }
 
 pub async fn internet(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<Internet>) -> Result<StatusCode, Failure> {
@@ -179,6 +221,46 @@ pub async fn internet(State(state): State<AppState>, headers: HeaderMap, Json(in
     state.sites.allow(&input.project_id, &path, input.allowed).map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(crate) fn title(dir: &Path) -> String {
+    let extract = || {
+        let index = files::resolve(dir, "index.html").ok()?;
+        let mut bytes = Vec::new();
+        fs::File::open(index).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+        let html = String::from_utf8_lossy(&bytes);
+        let mut raw = String::new();
+        let mut done = false;
+        lol_html::rewrite_str(&html, lol_html::RewriteStrSettings::new()
+            .append_element_content_handler(lol_html::text!("title", |chunk| {
+                if !done {
+                    raw.push_str(chunk.as_str());
+                    done = chunk.last_in_text_node();
+                }
+                Ok(())
+            }))).ok()?;
+        let mut remaining = raw.as_str();
+        let mut decoded = String::new();
+        while let Some(at) = remaining.find('&') {
+            decoded.push_str(&remaining[..at]);
+            remaining = &remaining[at..];
+            if let Some((entity, value)) = [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'")]
+                .into_iter().find(|(entity, _)| remaining.starts_with(entity))
+            {
+                decoded.push_str(value);
+                remaining = &remaining[entity.len()..];
+            } else {
+                decoded.push('&');
+                remaining = &remaining[1..];
+            }
+        }
+        decoded.push_str(remaining);
+        let title = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!title.is_empty()).then_some(title)
+    };
+    extract().unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+pub(crate) use store::within_state;
 
 /// Answers only requests addressed to the Site's own origin and, over Tailscale, from a login the Host allows.
 async fn guard(State(site): State<Arc<Site>>, request: Request, next: Next) -> Response {

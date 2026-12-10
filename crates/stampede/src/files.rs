@@ -139,7 +139,7 @@ pub async fn recent(State(state): State<AppState>, Param(id): Param<String>) -> 
         let changers = state.snapshots.changers(&id);
         let mut titled = HashMap::new();
         for file in &mut files {
-            let Some((chat, title)) = changers.get(&file.path) else { continue };
+            let Some((chat, title, _)) = changers.get(&file.path) else { continue };
             let changer = titled.entry(chat).or_insert_with(|| Changer {
                 id: chat.clone(),
                 title: state.chats.session_chat(chat).and_then(|chat| chat.title).unwrap_or_else(|| title.clone()),
@@ -477,17 +477,20 @@ pub async fn download(
             return Err((StatusCode::BAD_REQUEST, "Only files can be downloaded".to_owned()));
         }
         let name = Path::new(&query.path).file_name().unwrap().to_string_lossy();
-        let encoded: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
-        let file = fs::File::open(path).map_err(failure)?;
-        let length = file.metadata().map_err(failure)?.len();
-        Ok(([
-            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{encoded}")),
-            (header::CONTENT_LENGTH, length.to_string()),
-            (header::CACHE_CONTROL, "no-store".to_owned()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-        ], Body::from_stream(ReaderStream::with_capacity(tokio::fs::File::from_std(file).take(length), 64 * 1024))).into_response())
+        attachment(fs::File::open(path).map_err(failure)?, &name)
     }).await
+}
+
+pub(crate) fn attachment(file: fs::File, name: &str) -> Result<Response, Failure> {
+    let encoded: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    let length = file.metadata().map_err(failure)?.len();
+    Ok(([
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{encoded}")),
+        (header::CONTENT_LENGTH, length.to_string()),
+        (header::CACHE_CONTROL, "no-store".to_owned()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+    ], Body::from_stream(ReaderStream::with_capacity(tokio::fs::File::from_std(file).take(length), 64 * 1024))).into_response())
 }
 
 pub async fn delete(
@@ -749,9 +752,11 @@ fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> 
         .skip(1)
         .filter_map(|entry| Some(entry.ok()?.file_name().to_owned()))
         .collect();
+    let artifacts = if rel.is_empty() && !crate::git::in_repository(dir) { crate::artifacts::folder(dir)? } else { None };
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        if artifacts.as_ref().is_some_and(|path| *path == entry.path()) { continue; }
         let ignored = !kept.contains(&entry.file_name());
         if ignored && !include_ignored {
             continue;

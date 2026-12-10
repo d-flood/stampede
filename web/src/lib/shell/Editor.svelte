@@ -120,7 +120,7 @@
 
 	onMount(() => {
 		let disposed = false;
-		rendered = svg && !file.cursor;
+		rendered = (svg || (html && git?.isRepo === false)) && !file.cursor;
 		if (markdown) show(file.cursor && markdownMode === 'preview' ? 'live' : markdownMode);
 		loaded = file.path;
 		Promise.all([file.read(), language(loaded)]).then(

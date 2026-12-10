@@ -67,8 +67,7 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super:
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
     let drawer = chat.is_some_and(|chat| chat.owner == crate::holder::Owner::Drawer);
     let mut templates = crate::templates::STAMPEDE.to_owned();
-    if let Some(chat) = chat && !crate::git::command().current_dir(&chat.cwd).args(["rev-parse", "--show-toplevel"])
-        .output().is_ok_and(|output| output.status.success())
+    if let Some(chat) = chat && !crate::git::in_repository(&chat.cwd)
     {
         templates.push_str("\n\n");
         templates.push_str(crate::templates::WORK);

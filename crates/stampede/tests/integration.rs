@@ -1,6 +1,7 @@
 mod common;
 
 mod addresses;
+mod artifacts;
 mod browser;
 mod chat_antigravity;
 mod chat_attention;

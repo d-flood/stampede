@@ -1,11 +1,15 @@
 <script lang="ts">
 	import type { Device } from '#lib/device.svelte.ts';
+	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import type { OpenSite } from '#lib/site.svelte.ts';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import Menu from '#lib/ui/Menu.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { onMount } from 'svelte';
 	import ArrowClockwise from '~icons/ph/arrow-clockwise';
+	import ArrowSquareOut from '~icons/ph/arrow-square-out';
+	import DotsThree from '~icons/ph/dots-three';
 
 	let { site, device }: { site: OpenSite; device: Device } = $props();
 	const id = $props.id();
@@ -47,9 +51,10 @@
 
 	async function open(reload = false) {
 		try {
-			const opened: { url: string; internet: boolean } = await (await request('/api/sites', 'POST', {})).json();
+			const opened: { url: string; internet: boolean; title?: string } = await (await request('/api/sites', 'POST', {})).json();
 			if (reload && opened.url === src) changes++;
 			({ url: src, internet } = opened);
+			site.title = opened.title;
 			error = '';
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Cannot open Site.';
@@ -73,9 +78,17 @@
 	<div class="heading">
 		<div class="title" title={site.path}>{site.name}</div>
 		<div class="controls">
-			<label for="{id}-internet">Allow internet</label>
-			<Toggle id="{id}-internet" disabled={!src} bind:checked={() => internet, allow} />
+			{#if form() === 'desktop'}
+				<label for="{id}-internet">Allow internet</label>
+				<Toggle id="{id}-internet" disabled={!src} bind:checked={() => internet, allow} />
+			{/if}
 			<IconButton label="Reload Site" onclick={() => (src ? changes++ : open())}><ArrowClockwise /></IconButton>
+			<IconButton label="Open in its own window" disabled={!src} onclick={() => window.open(src, '_blank', 'noopener')}><ArrowSquareOut /></IconButton>
+			{#if form() === 'phone'}
+				<Menu align="end" items={[{ label: 'Allow internet', checked: internet, disabled: !src, onselect: () => allow(!internet) }]}>
+					{#snippet trigger(props)}<IconButton {...props} label="More"><DotsThree /></IconButton>{/snippet}
+				</Menu>
+			{/if}
 		</div>
 	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -106,7 +119,7 @@
 	}
 
 	.title {
-		flex: 1 1 auto;
+		flex: 1 1 0;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;

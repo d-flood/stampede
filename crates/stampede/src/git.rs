@@ -647,6 +647,11 @@ fn real() -> bool {
     *REAL
 }
 
+pub(crate) fn in_repository(dir: &Path) -> bool {
+    command().current_dir(dir).args(["rev-parse", "--show-toplevel"])
+        .output().is_ok_and(|output| output.status.success())
+}
+
 pub(crate) fn command() -> std::process::Command {
     #[cfg(target_os = "macos")]
     if !real() {

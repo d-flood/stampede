@@ -141,6 +141,7 @@ pub struct Listed {
 pub struct Turned {
     snapshot: u64,
     turn: usize,
+    made: Vec<crate::artifacts::Made>,
 }
 
 /// What restoring the whole Project to a Snapshot changes.
@@ -386,29 +387,46 @@ impl Snapshots {
         }).collect()
     }
 
-    /// The Chat id and title of the newest "after" Snapshot that lists each file.
-    pub fn changers(&self, project: &str) -> HashMap<String, (String, String)> {
+    /// The Chat id, title and id of the newest "after" Snapshot that lists each file.
+    pub fn changers(&self, project: &str) -> HashMap<String, (String, String, u64)> {
         let history = self.history(project);
         let history = history.lock().unwrap();
         let mut changers = HashMap::new();
         for snapshot in history.snapshots.iter().rev().filter(|snapshot| snapshot.phase == Phase::After) {
             let (Some(chat), Some(title)) = (&snapshot.chat, &snapshot.title) else { continue };
             for file in &snapshot.files {
-                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone()));
+                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone(), snapshot.id));
             }
         }
         changers
     }
 
     /// The newest "before" Snapshot of each of a Chat's turns.
-    fn turns(&self, project: &str, chat: &str) -> Vec<Turned> {
+    fn turns(&self, project: &str, chat: &str, root: &Path) -> Vec<Turned> {
         let history = self.history(project);
         let history = history.lock().unwrap();
+        let folder = crate::artifacts::folder(root).ok().flatten();
+        let prefix = folder.as_ref().and_then(|dir| paths::wire(dir.strip_prefix(root).ok()?));
+        let mut described = HashMap::new();
         let mut turns = BTreeMap::new();
-        for snapshot in history.snapshots.iter().filter(|snapshot| snapshot.phase == Phase::Before && snapshot.chat.as_deref() == Some(chat)) {
-            if let Some(turn) = snapshot.turn { turns.insert(turn, snapshot.id); }
+        let mut made: HashMap<usize, Vec<crate::artifacts::Made>> = HashMap::new();
+        for snapshot in history.snapshots.iter().filter(|snapshot| snapshot.chat.as_deref() == Some(chat)) {
+            let Some(turn) = snapshot.turn else { continue };
+            if snapshot.phase == Phase::Before {
+                turns.insert(turn, snapshot.id);
+            } else if let (Some(dir), Some(prefix)) = (&folder, &prefix) {
+                let artifacts = made.entry(turn).or_default();
+                for file in &snapshot.files {
+                    if matches!(file.state, FileState::Deleted) { continue; }
+                    let Some(name) = crate::artifacts::changed_name(prefix, &file.path) else { continue };
+                    if artifacts.iter().any(|item| item.name == name) { continue; }
+                    if let Some(artifact) = described.entry(name).or_insert_with(|| crate::artifacts::describe(root, dir, name)) {
+                        artifacts.push(artifact.clone());
+                    }
+                }
+            }
         }
-        turns.into_iter().map(|(turn, snapshot)| Turned { snapshot, turn }).collect()
+        turns.into_iter().map(|(turn, snapshot)| Turned { snapshot, turn, made: made.remove(&turn).unwrap_or_default() }).collect()
     }
 
     fn plan(&self, project: &str, snapshot: u64) -> Result<Plan, Failure> {
@@ -673,9 +691,9 @@ pub struct ChatQuery {
 }
 
 pub async fn turns(State(state): State<AppState>, Param(id): Param<String>, Query(query): Query<ChatQuery>) -> Result<Json<Vec<Turned>>, Failure> {
-    files::root(&state, &id)?;
+    let root = files::root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
-    let turns = tokio::task::spawn_blocking(move || snapshots.turns(&id, &query.chat))
+    let turns = tokio::task::spawn_blocking(move || snapshots.turns(&id, &query.chat, &root))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(turns))

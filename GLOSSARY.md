@@ -183,12 +183,16 @@ _Avoid_: ultra effort
 ### Pages
 
 **Canvas**:
-An HTML page an Agent writes for a Chat, shown live beside it with its earlier states; it stays with the Chat until kept in the Project.
-_Avoid_: artifact, mockup, preview
+An HTML page an Agent writes for a Chat, shown live beside it with its earlier states; it stays with the Chat until kept in the Project as an Artifact.
+_Avoid_: mockup, preview, sketch
 
 **Site**:
 A folder in a Project with an index page, which Stampede serves so it can be browsed as a website; a single page that needs saved state is a one-page Site.
-_Avoid_: artifact, app, web app, static site
+_Avoid_: app, web app, static site
+
+**Artifact**:
+A Site in the Project's Artifacts folder, built by an Agent for the user to open and use rather than read, such as a quiz or a review table. Its place there is all that makes it one; a plain folder's Files tree leaves the Artifacts folder out and the Artifacts section lists its Artifacts instead.
+_Avoid_: page, app, deliverable
 
 ### Tickets
 
@@ -385,7 +389,7 @@ What a Project's main window shows when it has no Tabs: the ways to open one, su
 _Avoid_: start screen, new tab page, empty state
 
 **Sidebar**:
-The collapsible panel beside the main window, showing one section at a time: Files, Git, Compare, or Epics. On a phone it slides in from the right over the current Tab.
+The collapsible panel beside the main window, showing one section at a time: Files, Artifacts, Git, Compare, or Epics. On a phone it slides in from the right over the current Tab.
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:

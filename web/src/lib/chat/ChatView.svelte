@@ -38,7 +38,7 @@
 	import { projectRelative, splitPath } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
 	import { painted } from '#lib/paint.svelte.ts';
-	import { turns } from '#lib/snapshots.ts';
+	import { turns, type Made } from '#lib/snapshots.ts';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 	import { prefersReducedMotion } from 'svelte/motion';
@@ -47,7 +47,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, oncanvas, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, oncanvas, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -146,11 +146,14 @@
 	let rewindTarget = $state<number>();
 	let restorer = $state<RestoreFiles>();
 	let restorable = $state.raw(new Map<number, number>());
+	let made = $state.raw(new Map<number, Made[]>());
+	let snapshotted = $state(0);
 	const prompt = $derived(items.findLastIndex((item) => item.kind === 'user'));
 	$effect(() => {
 		if (!active || prompt < 0 || chat.owner === 'drawer') return;
+		void snapshotted;
 		let current = true;
-		turns(chat.owner.project, chat.id).then((found) => current && (restorable = found), () => {});
+		turns(chat.owner.project, chat.id).then((found) => current && ({ restorable, made } = found), () => {});
 		return () => (current = false);
 	});
 	const rewindUnavailable = $derived.by(() => {
@@ -224,6 +227,9 @@
 		switch (message.type) {
 			case 'chat.items':
 				if (message.chatId === chat.id && opened.length) expand(opened, message.items);
+				break;
+			case 'snapshots.changed':
+				if (chat.owner !== 'drawer' && message.projectId === chat.owner.project) snapshotted++;
 				break;
 			case 'chat.unqueued':
 				if (message.chatId === chat.id) composer?.restore(message.text, message.images);
@@ -381,7 +387,7 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {oncanvas} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {oncanvas} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>

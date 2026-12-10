@@ -4,17 +4,18 @@
 
 	const picker = lazy(() => import('#lib/shell/BranchPicker.svelte'));
 
-	export type Section = 'files' | 'git' | 'compare' | 'epics';
+	export type Section = 'files' | 'artifacts' | 'git' | 'compare' | 'epics';
 
 	const sections: { id: Section; label: string }[] = [
 		{ id: 'files', label: 'Files' },
+		{ id: 'artifacts', label: 'Artifacts' },
 		{ id: 'git', label: 'Git' },
 		{ id: 'compare', label: 'Compare' },
 		{ id: 'epics', label: 'Epics' }
 	];
 
 	export function available(git?: Git, host?: string) {
-		return sections.filter(({ id }) => id === 'files' || (git?.isRepo && !(host && id === 'epics')));
+		return sections.filter(({ id }) => id === 'files' || (id === 'artifacts' ? git?.isRepo === false && !host : git?.isRepo && !(host && id === 'epics')));
 	}
 
 	export function showing(section: Section, git?: Git, host?: string) {
@@ -30,12 +31,13 @@
 
 <script lang="ts">
 	import type { Chat, Device, Epic, Project, Reading, ResetCredits } from '#lib/device.svelte.ts';
-	import type { Against, Arrangement, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
+	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import type { Change } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
+	import Artifacts from '#lib/shell/Artifacts.svelte';
 	import Changes from '#lib/shell/Changes.svelte';
 	import Compare from '#lib/shell/Compare.svelte';
 	import Epics from '#lib/shell/Epics.svelte';
@@ -63,16 +65,15 @@
 		codexResets?: ResetCredits | null;
 		epics?: Epic[];
 		comparison?: Selection | Reviewing;
-		arrangement?: Arrangement;
 		chats?: Chat[];
 		reviews?: PrReview[];
 		activeDiff?: OpenDiff;
 		oncompare(selection?: Selection | Reviewing): void;
-		onarrange(arrangement: Arrangement): void;
 		onchat(chatId: string): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
 		onsite(path: string): void;
+		onremovesite(path: string): void;
 		ondiff(change: Change, against: Against, draft?: string, replace?: boolean): void;
 		onchanges(projectId: string): void;
 		onepic(slug: string): void;
@@ -93,16 +94,15 @@
 		codexResets,
 		epics,
 		comparison,
-		arrangement = 'folders',
 		chats = [],
 		reviews,
 		activeDiff,
 		oncompare,
-		onarrange,
 		onchat,
 		onopen,
 		onrename,
 		onsite,
+		onremovesite,
 		ondiff,
 		onchanges,
 		onepic,
@@ -183,9 +183,13 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} visible={visible && current === 'files'} {arrangement} {chats} {onarrange} {onchat} {onopen} {onrename} {onsite} />
+					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onsite} />
 				{/key}
-				{#if current === 'git'}
+				{#if current === 'artifacts'}
+					{#key project.id}
+						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onsite} {onchat} {onrename} onremove={onremovesite} />
+					{/key}
+				{:else if current === 'git'}
 					{#key project.id}
 						{#if git}
 							<Changes projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>

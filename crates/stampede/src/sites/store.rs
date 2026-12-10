@@ -31,10 +31,11 @@ impl Store {
         Ok(Self { data_dir: data_dir.to_owned(), suffix: format!("-{id}.json"), config, writes: Mutex::new(()) })
     }
 
-    fn path(&self, site: &Site) -> Result<PathBuf, Failure> {
-        let dir = site.root.with_added_extension("state");
+    fn viewer_path(&self, project: &Path, root: &Path) -> Result<PathBuf, Failure> {
+        if !root.join("index.html").is_file() { return Err(forbidden()); }
+        let dir = root.with_added_extension("state");
         let parent = dir.parent().unwrap();
-        if paths::canonicalize(parent).map_err(files::failure)? != parent || !parent.starts_with(&site.project) {
+        if paths::canonicalize(parent).map_err(files::failure)? != parent || !parent.starts_with(project) {
             return Err(forbidden());
         }
         let config = self.config.borrow();
@@ -56,9 +57,29 @@ impl Store {
         }
         Ok(file)
     }
+
+    pub(super) fn saved(&self, project: &Path, root: &Path) -> bool {
+        let _write = self.writes.lock().unwrap();
+        self.viewer_path(project, root).is_ok_and(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
+    }
+
+    pub(super) fn clear(&self, project: &Path, root: &Path) -> Result<(), Failure> {
+        let _write = self.writes.lock().unwrap();
+        let path = self.viewer_path(project, root)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(files::failure(error)),
+        }
+        match fs::remove_dir(path.parent().unwrap()) {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => Ok(()),
+            Err(error) => Err(files::failure(error)),
+        }
+    }
 }
 
-pub(super) fn within_state(root: &Path, file: &Path) -> bool {
+pub(crate) fn within_state(root: &Path, file: &Path) -> bool {
     file.strip_prefix(root).is_ok_and(|rel| rel.components().any(|part| {
         Path::new(part.as_os_str()).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("state"))
     }))
@@ -124,7 +145,8 @@ fn same_origin(site: &Site, headers: &HeaderMap) -> Result<(), Failure> {
 pub(super) async fn get(State(site): State<Arc<Site>>, headers: HeaderMap, Json(key): Json<Key>) -> Result<Response, Failure> {
     same_origin(&site, &headers)?;
     files::blocking(move || {
-        let state = read(&site.store.path(&site)?)?;
+        let _write = site.store.writes.lock().unwrap();
+        let state = read(&site.store.viewer_path(&site.project, &site.root)?)?;
         Ok(match state.get(&key.version).and_then(|version| version.get(&key.key)) {
             Some(value) => Json(value).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
@@ -136,7 +158,7 @@ pub(super) async fn set(State(site): State<Arc<Site>>, headers: HeaderMap, Json(
     same_origin(&site, &headers)?;
     files::blocking(move || {
         let _write = site.store.writes.lock().unwrap();
-        let path = site.store.path(&site)?;
+        let path = site.store.viewer_path(&site.project, &site.root)?;
         let mut state = read(&path)?;
         state.entry(input.key.version).or_default().insert(input.key.key, input.value);
         let mut bytes = serde_json::to_vec_pretty(&state).map_err(|e| files::failure(e.into()))?;

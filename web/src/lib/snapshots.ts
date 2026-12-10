@@ -22,10 +22,13 @@ export async function snapshots(projectId: string, path: string): Promise<Snapsh
 	return json(await fetch(projectUrl(projectId, `snapshots?${new URLSearchParams({ path })}`)));
 }
 
-/** The "before" Snapshot of each of a Chat's turns, by the index of the item that began it. */
-export async function turns(projectId: string, chat: string): Promise<Map<number, number>> {
-	const found: { snapshot: number; turn: number }[] = await json(await fetch(projectUrl(projectId, `snapshots/turns?${new URLSearchParams({ chat })}`)));
-	return new Map(found.map(({ turn, snapshot }) => [turn, snapshot]));
+/** An artifact a turn created or changed. */
+export type Made = { name: string; path: string; title: string };
+
+/** The "before" Snapshot of each of a Chat's turns and the artifacts each made, by the index of the item that began it. */
+export async function turns(projectId: string, chat: string): Promise<{ restorable: Map<number, number>; made: Map<number, Made[]> }> {
+	const found: { snapshot: number; turn: number; made: Made[] }[] = await json(await fetch(projectUrl(projectId, `snapshots/turns?${new URLSearchParams({ chat })}`)));
+	return { restorable: new Map(found.map(({ turn, snapshot }) => [turn, snapshot])), made: new Map(found.filter(({ made }) => made.length).map(({ turn, made }) => [turn, made])) };
 }
 
 export async function plan(projectId: string, snapshot: number): Promise<Plan> {

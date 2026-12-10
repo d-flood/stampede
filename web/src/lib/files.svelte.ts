@@ -30,22 +30,6 @@ export function documentKind(path: string): 'pdf' | 'word' | 'sheet' | undefined
 	if (/\.(xlsx|csv)$/i.test(path)) return 'sheet';
 }
 
-export const fileKinds = ['Documents', 'Sheets', 'Pages', 'Images', 'Media', 'Other'] as const;
-
-export type FileKind = (typeof fileKinds)[number];
-
-export function fileKind(path: string): FileKind {
-	if (/\.(md|txt|pdf|docx?|odt)$/i.test(path)) return 'Documents';
-	if (/\.(xlsx?|csv)$/i.test(path)) return 'Sheets';
-	if (/\.html?$/i.test(path)) return 'Pages';
-	if (image(path)) return 'Images';
-	if (mediaKind(path)) return 'Media';
-	return 'Other';
-}
-
-/** How Files shows a Project: its folder tree, or its files grouped by kind. */
-export type Arrangement = 'folders' | 'kinds';
-
 /** A file with when it last changed and the Chat whose turn last changed it. */
 export type Recent = { path: string; modified: number; size: number; chat?: { id: string; title: string } };
 
