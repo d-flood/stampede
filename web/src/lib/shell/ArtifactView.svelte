@@ -36,7 +36,10 @@
 		return device.listen({
 			message(message) {
 				if (message.type === 'hello' && started) open(true);
-				else if (message.type === 'fs.changed' && message.projectId === artifact.projectId && message.paths.some(touches)) changes++;
+				else if (message.type === 'fs.changed' && message.projectId === artifact.projectId && message.paths.some(touches)) {
+					if (started && !src) open();
+					else changes++;
+				}
 			}
 		});
 	});

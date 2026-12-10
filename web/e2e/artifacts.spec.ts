@@ -116,7 +116,14 @@ test('An artifact is listed in Artifacts instead of Files, keeps the place it is
 	await expect.poll(names).toEqual([bottom, top]);
 
 	await rows.getByRole('button', { name: 'March review', exact: true }).click();
-	await expect(page.getByRole('region', { name: 'March review', exact: true }).frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
+	const review = page.getByRole('region', { name: 'March review', exact: true });
+	await expect(review.frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
+	const index = join(project, '.stampede/artifacts/review/index.html');
+	rmSync(index);
+	await page.reload();
+	await expect(page.getByRole('region', { name: 'review', exact: true }).getByRole('alert')).toBeVisible();
+	writeFileSync(index, '<!doctype html><title>March review</title><h1>March review back</h1>');
+	await expect(review.frameLocator('iframe').getByRole('heading')).toHaveText('March review back');
 
 	await openProject(page, 'alpha');
 	const repository = (await showSidebar(page)).getByRole('radiogroup', { name: 'Sections' });
