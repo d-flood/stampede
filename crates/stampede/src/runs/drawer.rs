@@ -49,7 +49,7 @@ impl Runs {
             }
             let chat = self.chats.relocate(&source, project_id, cwd, &note, &rigs, continuation.clone()).await?;
             transfer.committed = true;
-            let _ = record(Some(Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: None })).await;
+            let _ = record(Some(Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: None, session: chat.session_key() })).await;
             tokio::task::spawn_blocking(move || drop(transfer)).await.map_err(io::Error::other)?;
             Ok(chat)
         }.await;

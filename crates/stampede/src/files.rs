@@ -139,7 +139,7 @@ pub async fn recent(State(state): State<AppState>, Param(id): Param<String>) -> 
         let changers = state.snapshots.changers(&id);
         let mut titled = HashMap::new();
         for file in &mut files {
-            let Some((chat, title, _)) = changers.get(&file.path) else { continue };
+            let Some((chat, title, ..)) = changers.get(&file.path) else { continue };
             let changer = titled.entry(chat).or_insert_with(|| Changer {
                 id: chat.clone(),
                 title: state.chats.session_chat(chat).and_then(|chat| chat.title).unwrap_or_else(|| title.clone()),

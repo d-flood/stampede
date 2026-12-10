@@ -2698,7 +2698,7 @@ impl Chats {
         let continuation = chat.continuation.take();
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
         let (owner, cwd) = (chat.owner.clone(), chat.cwd.clone());
-        let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: Some(transcript.items.len()) };
+        let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: Some(transcript.items.len()), session: chat.session_key() };
         self.save(entry, chat);
         if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
         transcript.reported = Status::Working;

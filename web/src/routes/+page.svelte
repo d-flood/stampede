@@ -873,7 +873,7 @@
 		}, hostOf(projectId));
 	}
 
-	function reopen(projectId: string, session: Session | FoundSession, query?: string) {
+	function reopen(projectId: string, session: Pick<FoundSession, 'key' | 'item'>, query?: string) {
 		const item = query && 'item' in session ? session.item : undefined;
 		if (projectId === DRAWER) home.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
 		else devices.of(projectId).send({ type: 'chat.open', projectId, key: session.key, item, query });
@@ -1369,6 +1369,7 @@
 		{activeDiff}
 		oncompare={(selection) => focused && compare(focused.id, selection)}
 		onchat={(chatId) => focused && attend(focused.id, chatId)}
+		onresume={(key) => focused && reopen(focused.id, { key })}
 		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
 		onsite={(path) => focused && openSite(focused.id, path)}

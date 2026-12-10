@@ -30,7 +30,7 @@
 </script>
 
 <script lang="ts">
-	import type { Chat, Device, Epic, Project, Reading, ResetCredits } from '#lib/device.svelte.ts';
+	import type { Chat, Device, Epic, Project, Reading, ResetCredits, SessionKey } from '#lib/device.svelte.ts';
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
@@ -70,6 +70,7 @@
 		activeDiff?: OpenDiff;
 		oncompare(selection?: Selection | Reviewing): void;
 		onchat(chatId: string): void;
+		onresume(session: SessionKey): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
 		onsite(path: string): void;
@@ -99,6 +100,7 @@
 		activeDiff,
 		oncompare,
 		onchat,
+		onresume,
 		onopen,
 		onrename,
 		onsite,
@@ -187,7 +189,7 @@
 				{/key}
 				{#if current === 'artifacts'}
 					{#key project.id}
-						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onsite} {onchat} {onrename} onremove={onremovesite} />
+						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onsite} {onchat} {onresume} {onrename} onremove={onremovesite} />
 					{/key}
 				{:else if current === 'git'}
 					{#key project.id}

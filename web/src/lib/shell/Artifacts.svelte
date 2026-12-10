@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { clearSaved, download, list, remove, rename, reorder, type Artifact } from '#lib/artifacts.ts';
 	import { age } from '#lib/chat/sessions.ts';
-	import type { Chat, Device } from '#lib/device.svelte.ts';
+	import type { Chat, Device, SessionKey } from '#lib/device.svelte.ts';
 	import { copy, RequestError } from '#lib/files.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -30,11 +30,12 @@
 		chats: Chat[];
 		onopen(path: string): void;
 		onchat(chatId: string): void;
+		onresume(session: SessionKey): void;
 		onrename(from: string, to: string): void;
 		onremove(path: string): void;
 	};
 
-	let { projectId, device, visible, chats, onopen, onchat, onrename, onremove }: Props = $props();
+	let { projectId, device, visible, chats, onopen, onchat, onresume, onrename, onremove }: Props = $props();
 
 	type Confirm = { title: string; description: string; label: string; run(): Promise<void> };
 
@@ -54,7 +55,6 @@
 	let busy = $state(false);
 	let error = $state('');
 	let notice = $state('');
-	const openChats = $derived(new Set(chats.map(({ id }) => id)));
 
 	onMount(() =>
 		device.listen({
@@ -91,6 +91,11 @@
 			stale = true;
 			failed = true;
 		}
+	}
+
+	/** The open Chat an artifact was last changed in, or one that has since resumed its Session. */
+	function opened({ id, session }: NonNullable<Artifact['chat']>) {
+		return chats.find((chat) => chat.id === id || (session && chat.agent === session.agent && chat.sessionStore === session.store && chat.agentSession === session.sessionId));
 	}
 
 	function reordered(order: string[]) {
@@ -199,32 +204,31 @@
 				{@const actions = items(artifact)}
 				<li class="row" data-sort-id={artifact.name} data-sort-label={artifact.title} aria-label={artifact.title}>
 					<IconButton class="grip" label={`Reorder ${artifact.title}`} title="Drag to reorder"><DotsSixVertical /></IconButton>
-					<span class="main">
+					<div class="text">
 						<Menu context items={actions}>
 							{#snippet trigger(props)}
 								<TreeRow
 									{...props}
 									name={artifact.title}
 									icon={AppWindow}
-									title={artifact.path}
+									title={`${artifact.title}\n${artifact.path}`}
 									onclick={(event) => {
 										if (event.currentTarget.dataset.state !== 'open') onopen(artifact.path);
 									}}
 								/>
 							{/snippet}
 						</Menu>
-						{#if artifact.chat}
-							{@const chat = artifact.chat}
-							<span class="chat">
-								{#if openChats.has(chat.id)}
-									<Chip slim variant="ghost" title={`Go to ${chat.title}`} onclick={() => onchat(chat.id)}><ChatCircle /><span class="label">{chat.title}</span></Chip>
-								{:else}
-									<Chip element="span" slim variant="ghost" title={`Last changed in ${chat.title}`}><ChatCircle /><span class="label">{chat.title}</span></Chip>
-								{/if}
-							</span>
-						{/if}
-					</span>
-					<time datetime={new Date(artifact.modified).toISOString()} title={new Date(artifact.modified).toLocaleString()}>{age(artifact.modified, now)}</time>
+						<div class="meta">
+							{#if artifact.chat}
+								{@const chat = artifact.chat}
+								{@const open = opened(chat)}
+								{@const session = chat.session}
+								{@const go = open ? () => onchat(open.id) : session ? () => onresume(session) : undefined}
+								<Chip element={go ? 'button' : 'span'} slim variant="ghost" title={`${open ? 'Go to' : go ? 'Reopen' : 'Last changed in'} ${chat.title}`} onclick={go}><ChatCircle /><span class="label">{chat.title}</span></Chip>
+							{/if}
+							<time datetime={new Date(artifact.modified).toISOString()} title={new Date(artifact.modified).toLocaleString()}>{age(artifact.modified, now)}</time>
+						</div>
+					</div>
 					<Menu items={actions}>
 						{#snippet trigger(props)}
 							<IconButton {...props} label={`Actions for ${artifact.title}`}><DotsThree /></IconButton>
@@ -276,7 +280,9 @@
 		min-height: 0;
 	}
 
+	/* Where a title starts past TreeRow's padding, icon and gap, so the line beneath lines up with it. */
 	.list {
+		--title: calc(var(--space-2) + var(--font-size-md) + var(--space-1));
 		flex: 1;
 		margin: 0;
 		padding: 0 var(--space-2) var(--space-3);
@@ -296,21 +302,49 @@
 		background: var(--hover);
 	}
 
-	.main {
+	.text {
+		position: relative;
 		display: flex;
 		flex: 1;
-		align-self: stretch;
-		align-items: center;
+		flex-direction: column;
 		min-width: 0;
+		padding-block: var(--space-1);
 	}
 
-	/* Clips rather than overlapping the time once the name leaves no room at all. */
-	.chat {
+	/* Stretches the title's button over both lines, so the whole row opens the artifact and only the Chat chip sits above it. */
+	.text > :global(button)::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: var(--radius-md);
+	}
+
+	.text > :global(button:focus-visible) {
+		outline: none;
+	}
+
+	.text > :global(button:focus-visible)::after {
+		outline: var(--focus-ring);
+		outline-offset: var(--focus-inset);
+	}
+
+	.meta {
 		display: flex;
-		align-self: stretch;
 		align-items: center;
+		gap: var(--space-1);
 		min-width: 0;
-		overflow: hidden;
+		min-height: var(--control-min);
+		padding: 0 var(--space-2) 0 var(--title);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+	}
+
+	/* Pulls the ghost pill back by its padding so its icon lines up with the title. */
+	.meta > :global(.chip) {
+		position: relative;
+		z-index: 1;
+		flex: 0 1 auto;
+		margin-left: calc(-1 * var(--space-2));
 	}
 
 	.label {
@@ -319,13 +353,9 @@
 	}
 
 	time {
+		position: relative;
 		flex: none;
-		min-width: 3ch;
-		padding: 0 var(--space-2) 0 var(--space-1);
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
 		font-variant-numeric: tabular-nums;
-		text-align: right;
 	}
 
 	.notice {
@@ -364,15 +394,18 @@
 		margin-bottom: var(--space-1);
 	}
 
-	/* A mouse drags the whole row, so the grip only shows for the keyboard. */
+	/* A mouse drags the whole row, so the grip only shows for the keyboard, in place of the icon. */
 	@media (hover: hover) {
 		.row > :global(.grip) {
 			position: absolute;
-			inset-block: 0;
+			top: var(--space-1);
 			left: 0;
 			z-index: 1;
+			width: var(--title);
+			min-width: 0;
+			height: var(--tree-row);
 			min-height: 0;
-			background: var(--chrome);
+			background: inherit;
 			opacity: 0;
 			pointer-events: none;
 		}
@@ -382,11 +415,6 @@
 		}
 
 		.row > :global(button:last-child) {
-			position: absolute;
-			inset-block: 0;
-			right: 0;
-			min-height: 0;
-			background: var(--chrome);
 			opacity: 0;
 			transition: opacity var(--dur-fast);
 		}
@@ -395,14 +423,6 @@
 		.row:focus-within > :global(button:last-child),
 		.row > :global(button[data-state='open']) {
 			opacity: 1;
-			background: var(--hover);
-		}
-
-		/* The actions button is narrower than the time it covers. */
-		.row:hover > time,
-		.row:focus-within > time,
-		.row:has(> :global(button[data-state='open'])) > time {
-			visibility: hidden;
 		}
 	}
 
@@ -410,6 +430,17 @@
 		.row > :global(.grip),
 		.row > :global(button:last-child) {
 			opacity: 0.45;
+		}
+	}
+
+	/* The stretched button is already a full-size target, so the title line keeps only its text's height. */
+	@media (pointer: coarse) {
+		.text {
+			padding-block: var(--space-2);
+		}
+
+		.text > :global(button) {
+			min-height: 0;
 		}
 	}
 </style>

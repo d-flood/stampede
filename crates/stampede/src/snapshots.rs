@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{AppState, chats::{Chats, Lifecycle, Status}, files::{self, Failure}, holder::Owner, paths, projects::Projects};
+use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, files::{self, Failure}, holder::Owner, paths, projects::Projects};
 
 const LIMIT: u64 = 50 * 1024 * 1024;
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -83,6 +83,8 @@ struct Snapshot {
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<SessionKey>,
     at: u64,
     phase: Phase,
     files: Vec<File>,
@@ -93,6 +95,7 @@ pub struct Turn {
     pub chat: String,
     pub title: String,
     pub turn: Option<usize>,
+    pub session: Option<SessionKey>,
 }
 
 #[derive(Default)]
@@ -214,7 +217,7 @@ impl Snapshots {
                 let Some(pending) = snapshots.pending.lock().unwrap().remove(&chat.id) else { continue };
                 let (snapshots, chats) = (Arc::clone(&snapshots), Arc::clone(&chats));
                 tokio::task::spawn_blocking(move || {
-                    let turn = Turn { title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
+                    let turn = Turn { session: chat.session_key(), title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
                     if let Some(text) = snapshots.finish(&project, &chat.cwd, turn, pending.skipped) { chats.notice(&chat.id, text); }
                 });
             }
@@ -225,7 +228,7 @@ impl Snapshots {
     /// and returns that turn's unprotected-file Notice, if any, to show as the Item just before `turn`.
     pub fn before(&self, project: &str, cwd: &Path, mut turn: Turn) -> Option<String> {
         let pending = self.pending.lock().unwrap().remove(&turn.chat);
-        let notice = pending.and_then(|pending| self.finish(project, cwd, Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn }, pending.skipped));
+        let notice = pending.and_then(|pending| self.finish(project, cwd, Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn, session: turn.session.clone() }, pending.skipped));
         if notice.is_some() { turn.turn = turn.turn.map(|item| item + 1); }
         let (chat, number) = (turn.chat.clone(), turn.turn);
         if let Some(recorded) = self.around(project, cwd, Some(turn), Phase::Before) {
@@ -326,8 +329,8 @@ impl Snapshots {
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let id = history.snapshots.last().map_or(1, |snapshot| snapshot.id + 1);
         let at = now();
-        let (chat, title, turn) = turn.map_or((None, None, None), |turn| (Some(turn.chat), Some(turn.title), turn.turn));
-        let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, at, phase, files };
+        let (chat, title, turn, session) = turn.map_or((None, None, None, None), |turn| (Some(turn.chat), Some(turn.title), turn.turn, turn.session));
+        let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files };
         if let Err(error) = write(&dir, &format!("{id:08}.json"), &serde_json::to_vec_pretty(&snapshot)?) {
             *history = History::default();
             return Err(error);
@@ -387,15 +390,15 @@ impl Snapshots {
         }).collect()
     }
 
-    /// The Chat id, title and id of the newest "after" Snapshot that lists each file.
-    pub fn changers(&self, project: &str) -> HashMap<String, (String, String, u64)> {
+    /// The Chat id, title and Session, and the id, of the newest "after" Snapshot that lists each file.
+    pub fn changers(&self, project: &str) -> HashMap<String, (String, String, u64, Option<SessionKey>)> {
         let history = self.history(project);
         let history = history.lock().unwrap();
         let mut changers = HashMap::new();
         for snapshot in history.snapshots.iter().rev().filter(|snapshot| snapshot.phase == Phase::After) {
             let (Some(chat), Some(title)) = (&snapshot.chat, &snapshot.title) else { continue };
             for file in &snapshot.files {
-                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone(), snapshot.id));
+                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone(), snapshot.id, snapshot.session.clone()));
             }
         }
         changers

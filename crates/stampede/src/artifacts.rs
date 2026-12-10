@@ -16,7 +16,7 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{AppState, files::{self, Failure, blocking, failure, resolve, root}, paths, sites};
+use crate::{AppState, chats::sessions::SessionKey, files::{self, Failure, blocking, failure, resolve, root}, paths, sites};
 
 type Order = BTreeMap<String, Vec<String>>;
 
@@ -126,6 +126,8 @@ fn entries(dir: &Path) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::
 struct Changer {
     id: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<SessionKey>,
 }
 
 #[derive(Serialize)]
@@ -160,9 +162,10 @@ pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Re
                 .filter_map(|entry| Some(entry.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64))
                 .max().unwrap_or_default();
             let saved = state.sites.saved(&root, &entry.path());
-            let chat = changers.get(&name).map(|(id, title, _)| Changer {
+            let chat = changers.get(&name).map(|(id, title, _, session)| Changer {
                 id: id.clone(),
                 title: state.chats.session_chat(id).and_then(|chat| chat.title).unwrap_or_else(|| title.clone()),
+                session: session.clone(),
             });
             artifacts.push(Listed { artifact, modified, saved, chat });
         }

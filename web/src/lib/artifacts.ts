@@ -1,8 +1,9 @@
+import type { SessionKey } from '#lib/device.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 import { projectUrl } from '#lib/host.ts';
 
 /** A folder with an index page in the Project's Artifacts folder, which Stampede opens as a working page. */
-export type Artifact = { name: string; path: string; title: string; modified: number; saved: boolean; chat?: { id: string; title: string } };
+export type Artifact = { name: string; path: string; title: string; modified: number; saved: boolean; chat?: { id: string; title: string; session?: SessionKey } };
 
 const ARTIFACT = /^(artifacts\/[^/]+)(?:\/|$)/i;
 
