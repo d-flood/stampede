@@ -676,7 +676,7 @@ test('a Run’s worktree Projects sit beside their Project, open on a tap, and s
 	const second = worktrees.getByRole('button', { name: `${slug}/2, working`, exact: true });
 	await expect(worktrees.getByRole('button', { name: `${slug}/1, working`, exact: true })).toBeVisible();
 	await expect(second).toBeVisible();
-	await expect(row).toContainText('0/2');
+	await expect(row).toContainText(phone ? '0 of 2' : '0/2');
 
 	await second.click();
 	if (!phone) await expect(second).toHaveAttribute('aria-current', 'true');

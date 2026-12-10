@@ -54,6 +54,10 @@ _Avoid_: Rig permission, desktop ownership
 Exclusive use of a Desktop held by one authorized Chat for its current turn, including mid-turn waits. Control ends on completion or interruption without ending Desktop access.
 _Avoid_: lease, lock, desktop access
 
+**Website access**:
+The user's authorization for the Chats of one Project to read, or to read and act on, a named website; a Drawer Chat is granted its own. A website with no grant is blocked.
+_Avoid_: site allowlist, site permission, browser permission
+
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
 _Avoid_: workspace, repo, folder
@@ -95,11 +99,11 @@ _Avoid_: upgrade, rebuild, reload
 ### Editions
 
 **Edition**:
-One of the forms Stampede is offered in; Editions differ only in which features they include.
+One of the forms Stampede is offered in; Editions differ in which developer tools a Host offers and in how it is installed. What a Project shows follows whether it is a git repository, not the Edition.
 _Avoid_: variant, version, flavor, mode
 
 **Stampede Work**:
-The Edition for knowledge work other than software development: Stampede without its developer features.
+The Edition for knowledge work other than software development; it leaves out the developer tools that belong to no one Project, such as Terminals on offer and language servers.
 _Avoid_: work version, work variant, work mode
 
 ### Agents
@@ -341,7 +345,7 @@ _Avoid_: reviewed, seen, read
 ### Layout
 
 **Project rail**:
-The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it shows the Attention list beside the icons. On a phone it slides in from the left over the current Tab.
+The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it names each Project and nests under it its open Chats and live Runs, then each worktree with its own Chats, below the Attention list; the user can collapse any Project. On a phone it slides in from the left over the current Tab, always expanded.
 _Avoid_: project list, project sidebar
 
 **Tab**:
@@ -389,7 +393,7 @@ True of a Tab whose Agent is waiting, or is done and not yet viewed on any Devic
 _Avoid_: unread, alert
 
 **Attention list**:
-The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, followed by live Runs and every other open Chat, newest first. With the rail collapsed, its toggle carries the count of Tabs needing attention.
+The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, at the top of the expanded Project rail; collapsing a Project never hides its rows here. With the rail collapsed, its toggle carries the count of Tabs needing attention.
 _Avoid_: notification center, inbox
 
 **Peek**:

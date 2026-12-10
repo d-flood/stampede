@@ -77,7 +77,7 @@
 	import Sheet from '#lib/ui/Sheet.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
 	import Plus from '~icons/ph/plus';
@@ -156,6 +156,7 @@
 	let section = $state<Section>(savedSection(restored.sidebar?.section));
 	let sidebarView = $state<Sidebar>();
 	let rail = $state(restored.rail?.open ?? false);
+	let folded = $state(restored.rail?.folded ?? []);
 	let markdownMode = $state(restored.markdownMode);
 	let comparisons = $state<Record<string, Selection | Reviewing>>(restored.compare);
 	const plainComparisons: Record<string, Selection> = {};
@@ -301,7 +302,7 @@
 			chosenTabs,
 			splits,
 			sidebar: { open: sidebar, section },
-			rail: { open: rail },
+			rail: { open: rail, folded },
 			markdownMode,
 			compare: comparisons
 		})
@@ -1211,11 +1212,12 @@
 	<Settings {update} running={runningVersion} device={home} ondeletehost={deleteCloudWorktree} />
 {/snippet}
 
-{#snippet list()}
+{#snippet list(projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>, order: Project[])}
 	<AttentionList
 		items={attentionList}
 		chats={attentionChats}
-		projects={ownProjects}
+		projects={order}
+		{projectRow}
 		labels={projectLabels}
 		tiles={nested}
 		{epics}
@@ -1735,6 +1737,7 @@
 			<Usage readings={usage} {codexResets} />
 			<Rail
 				phone
+				bind:folded
 				projects={ownProjects}
 				labels={projectLabels}
 				worktrees={nested}
@@ -1773,6 +1776,7 @@
 	<div class="shell">
 		<Rail
 			bind:open={rail}
+			bind:folded
 			projects={ownProjects}
 			labels={projectLabels}
 			worktrees={nested}

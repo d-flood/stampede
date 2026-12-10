@@ -16,7 +16,7 @@
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
 	import Popover from '#lib/ui/Popover.svelte';
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
 	import CheckBold from '~icons/ph/check-bold';
@@ -26,6 +26,8 @@
 		chats: ChatSummary[];
 		/** Root Projects in rail order. */
 		projects: Project[];
+		/** Renders a Project's row with the Chats and live Runs it and each of its worktrees own nested under it, given how many each owns. */
+		projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>;
 		labels: Map<string, string>;
 		tiles: Map<string, Tile[]>;
 		epics: Record<string, Epic[]>;
@@ -44,7 +46,7 @@
 		onpeek?(chat?: ChatSummary): void;
 	};
 
-	let { items, chats, projects, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -99,10 +101,22 @@
 		return () => onpeek?.();
 	});
 
+	const moving = '[data-row], [data-flip]';
+
+	/** Rows and the groups they nest in, keyed so a move can be traced across renders. */
+	function movers() {
+		if (!region) return [];
+		return [...region.querySelectorAll<HTMLElement>(moving)].map((node) => ({ node, key: (node.dataset.row ?? node.dataset.flip)! }));
+	}
+
+	function owners(rows: Row[]) {
+		return rows.reduce((owned, { projectId }) => owned.set(projectId, (owned.get(projectId) ?? 0) + 1), new Map<string, number>());
+	}
+
 	$effect.pre(() => {
 		if (!visible) return;
 		void zones;
-		if (region) before = new Map([...region.querySelectorAll<HTMLElement>('[data-row]')].map((row) => [row.dataset.row!, row.getBoundingClientRect()]));
+		before = new Map(movers().map(({ node, key }) => [key, node.getBoundingClientRect()]));
 	});
 
 	$effect(() => {
@@ -113,11 +127,20 @@
 		const duration = style.getPropertyValue('--dur-med').trim();
 		const ms = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);
 		if (!ms) return;
-		for (const row of region.querySelectorAll<HTMLElement>('[data-row]')) {
-			const was = before.get(row.dataset.row!);
-			const now = row.getBoundingClientRect();
-			if (!was || (was.left === now.left && was.top === now.top)) continue;
-			row.animate([{ translate: `${was.left - now.left}px ${was.top - now.top}px` }, { translate: '0 0' }], { duration: ms, easing: style.getPropertyValue('--ease-out') });
+		const shifts = new Map<HTMLElement, { x: number; y: number }>();
+		for (const { node, key } of movers()) {
+			const was = before.get(key);
+			const now = node.getBoundingClientRect();
+			shifts.set(node, was ? { x: was.left - now.left, y: was.top - now.top } : { x: 0, y: 0 });
+		}
+		for (const [node, shift] of shifts) {
+			// A nested node already rides along with its group's animation.
+			const group = node.parentElement?.closest<HTMLElement>(moving);
+			const carried = group ? shifts.get(group) : undefined;
+			const x = shift.x - (carried?.x ?? 0);
+			const y = shift.y - (carried?.y ?? 0);
+			if (!x && !y) continue;
+			node.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], { duration: ms, easing: style.getPropertyValue('--ease-out') });
 		}
 	});
 
@@ -224,7 +247,7 @@
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		const active = document.activeElement;
 		if (!active || !region) return;
-		const buttons = [...region.querySelectorAll<HTMLElement>('li button:not([tabindex="-1"])')];
+		const buttons = [...region.querySelectorAll<HTMLElement>('li button:not([tabindex="-1"])')].filter((button) => button.checkVisibility({ visibilityProperty: true }));
 		const next =
 			event.key === 'ArrowDown'
 				? buttons.find((button) => active.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -246,7 +269,7 @@
 	}
 </script>
 
-{#snippet entry(row: Row, rows: Row[], index: number)}
+{#snippet entry(row: Row, rows: Row[], index: number, nested = false)}
 	{@const chat = row.chat}
 	{@const mark = markOf(row)}
 	{@const peekable = !!chat}
@@ -270,9 +293,9 @@
 			plain
 			value={row.tab}
 			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
-			lead={isEpic ? epic : row.tile ? worktree : undefined}
+			lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
 			{title}
-			project={labels.get(row.root) ?? row.root}
+			project={nested ? undefined : (labels.get(row.root) ?? row.root)}
 			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
 			code={row.item?.why?.code}
 			failed={row.item?.failed}
@@ -292,13 +315,11 @@
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	{@const project = labels.get(row.root) ?? row.root}
 	<li data-row={row.tab}>
-		<ListItem element="button" aria-current={row.tab === shown || undefined} aria-label="Run {epic.slug} in {project} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
+		<ListItem element="button" aria-current={row.tab === shown || undefined} aria-label="Run {epic.slug} in {labels.get(row.root) ?? row.root} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
 			<span class="slot"><Article /></span>
 			<span class="run">
 				<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{resolved} of {epic.tickets.length}</span></span>
-				<span class="place">{project}</span>
 				<Progress {epic} />
 			</span>
 		</ListItem>
@@ -339,16 +360,20 @@
 			<p class="clear"><span class="slot"><CheckBold /></span>All clear</p>
 		{/each}
 	</div>
-	{#if zones.others.length}
-		<div class="zone others" role="group" aria-label="Other chats">
-			<ListLabel element="h3">Other chats</ListLabel>
-			<NavList element="ul" aria-label="Other chats">
-				{#each zones.others as row, index (row.tab)}
-					{#if row.run}{@render running(row)}{:else}{@render entry(row, zones.others, index)}{/if}
-				{/each}
-			</NavList>
-		</div>
-	{/if}
+	<ol class="projects">
+		{#each projects as project (project.id)}
+			{@const own = zones.others.filter((row) => row.root === project.id)}
+			{#snippet nested(owner: string)}
+				{@const rows = own.filter((row) => row.projectId === owner)}
+				<NavList element="ul" aria-label="Chats in {labels.get(owner) ?? owner}">
+					{#each rows as row, index (row.tab)}
+						{#if row.run}{@render running(row)}{:else}{@render entry(row, rows, index, true)}{/if}
+					{/each}
+				</NavList>
+			{/snippet}
+			{@render projectRow(project, nested, owners(own))}
+		{/each}
+	</ol>
 </section>
 
 {#snippet peekCard()}
@@ -403,20 +428,22 @@
 <style>
 	.list {
 		display: flex;
-		flex: 1;
 		flex-direction: column;
 		gap: var(--space-3);
-		box-sizing: border-box;
-		width: var(--attention-list);
-		min-height: 0;
-		padding: var(--space-2) var(--space-2) var(--space-2) 0;
-		overflow-y: auto;
-		overscroll-behavior: contain;
 	}
 
-	.sheet {
-		width: auto;
-		padding-right: var(--space-3);
+	.zone {
+		padding-left: var(--lane);
+	}
+
+	.projects {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		margin: 0;
+		padding: var(--space-3) 0 0;
+		border-top: var(--border-width) solid var(--border);
+		list-style: none;
 	}
 
 	/* A long press peeks, so it mustn't select text or raise the system's callout. */
@@ -434,11 +461,6 @@
 
 	.group + .group {
 		margin-top: var(--space-2);
-	}
-
-	.others {
-		padding-top: var(--space-3);
-		border-top: var(--border-width) solid var(--border);
 	}
 
 	.slot {
@@ -461,15 +483,6 @@
 	.caption {
 		display: flex;
 		gap: var(--space-2);
-	}
-
-	.place {
-		overflow: hidden;
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
-		font-weight: normal;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.slug {

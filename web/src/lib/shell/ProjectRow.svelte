@@ -8,7 +8,10 @@
 	import ShellMark from '#lib/ui/ShellMark.svelte';
 	import { WorkingMark } from '#lib/ui/spinners.ts';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
+	import Caret from '#lib/ui/Caret.svelte';
+	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
+	import type { Snippet } from 'svelte';
 	import ArrowDown from '~icons/ph/arrow-down';
 	import ArrowDownBold from '~icons/ph/arrow-down-bold';
 	import CloudBold from '~icons/ph/cloud-bold';
@@ -27,6 +30,15 @@
 		trunk?: Trunk;
 		focused?: string;
 		dragging?: boolean;
+		/** Names the Project beside its icon and nests its rows, then each worktree with its own rows, as the expanded rail does. */
+		wide?: boolean;
+		/** Whether a wide row shows what it nests. */
+		shown?: boolean;
+		/** How many rows `children` renders for the Project and for each of its worktrees, by Project id. */
+		owned?: Map<string, number>;
+		onfold?(shown: boolean): void;
+		/** Renders the rows a Project or worktree owns. */
+		children?: Snippet<[string]>;
 		onfocus(id: string): void;
 		onclose(id: string): void;
 		ondelete(id: string): void;
@@ -36,12 +48,14 @@
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, dragging = false, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, dragging = false, wide = false, shown = true, owned = new Map(), onfold, children, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
 	const active = $derived(project.id === focused || tiles.some((tile) => tile.id === focused));
 	const listed = $derived(tiles.length > 0 && active);
+	const count = $derived([...owned.values()].reduce((sum, rows) => sum + rows, 0));
+	const folds = $derived(wide && (count > 0 || tiles.length > 0));
 	const phone = $derived(form() === 'phone');
 	const tint = $derived(hue(project.path));
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
@@ -64,86 +78,124 @@
 		// A long-press opens the menu on a timer, and its release still clicks.
 		if (event.currentTarget.dataset.state !== 'open') onfocus(id);
 	}
+
+	function key(event: KeyboardEvent) {
+		if (!folds || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+		event.preventDefault();
+		onfold?.(event.key === 'ArrowRight');
+	}
 </script>
 
-<li>
-	<Menu context items={named(label, [
-		{ label: 'Change project icon…', onselect: () => onicon(project) },
-		...(trunk
-			? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[project.id], onselect: () => perform(project.id, 'trunk', () => pullTrunk(project.id)) }]
-			: []),
-		...(root && !project.host ? [{ label: 'New worktree…', onselect: () => onworktree(project) }] : []),
-		{ label: 'Close', onselect: () => onclose(project.id) }
-	])} onopen={() => onmenu(project.id)}>
-		{#snippet trigger(props)}
-			<button
-				{...props}
-				tabindex={0}
-				class="project squircle"
-				class:focused={project.id === focused}
-				class:dragging
-				class:phone
-				style:--hue="var(--ansi-{tint})"
-				aria-label={label}
-				aria-current={project.id === focused}
-				title={`${label}\n${project.path}`}
-				data-project={project.id}
-				onclick={(event) => select(event, project.id)}
-			>
-				<span class="square squircle">
-					<ProjectIcon {project} />
-					{#if needs}<span class="attention" title="{needs} {needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{needs}</span></span>{/if}
-					{#if trunk}<span class="behind" class:pulling class:failed title={failed ?? `${trunk.behind} new on origin/${trunk.branch}`}><ArrowDownBold /></span>{/if}
-					{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
-					{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><ShellMark /></span>{/if}
-				</span>
-			</button>
-		{/snippet}
-	</Menu>
-	<div class="unit" class:boxed={listed}>
-	{#if tiles.length}
-		<div class="worktrees" class:shut={!listed} role="group" aria-label="Worktrees of {label}">
-			{#each tiles as tile (tile.id)}
-				{@const name = labels.get(tile.id) ?? tile.mark}
-				{@const cloud = tile.cloud && look(tile.cloud)}
-				{@const description = [name, cloud && 'on a Cloud Host', cloud?.text, tile.status].filter(Boolean).join(', ')}
-				<Menu
-					context
-					items={named(name, [
-						...(tile.cloud?.setup === 'failed' ? [{ label: 'Run Cloud Setup again', onselect: () => onsetup(tile.id) }] : []),
-						{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }
-					])}
-				>
-					{#snippet trigger(props)}
-						<button
-							{...props}
-							tabindex={0}
-							class="worktree"
-							class:focused={tile.id === focused}
-							aria-label={description}
-							aria-current={tile.id === focused}
-							title={cloud ? description : tile.status ? `${name} ${tile.status}` : name}
-							onclick={(event) => select(event, tile.id)}
-						>
-							<span class="tile squircle {cloud?.tile ?? tile.status ?? ''}">
-								{tile.mark}
-								{#if cloud}<span class="cloud" class:hollow={cloud.hollow}>{#if cloud.hollow}<CloudBold />{:else}<CloudFill />{/if}</span>{/if}
-								{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
-								{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><ShellMark /></span>{/if}
-							</span>
-						</button>
-					{/snippet}
-				</Menu>
-			{/each}
-		</div>
-	{/if}
+{#snippet resolved()}
 	{#each runs as epic (epic.slug)}
 		{@const tally = counts(epic)}
 		<span class="progress" title="Run {epic.slug}: {tally.merged + tally.skipped} of {epic.tickets.length} resolved">
 			{tally.merged + tally.skipped}/{epic.tickets.length}
 		</span>
 	{/each}
+{/snippet}
+
+{#snippet worktree(tile: Tile)}
+	{@const name = labels.get(tile.id) ?? tile.mark}
+	{@const cloud = tile.cloud && look(tile.cloud)}
+	{@const description = [name, cloud && 'on a Cloud Host', cloud?.text, tile.status].filter(Boolean).join(', ')}
+	<Menu
+		context
+		items={named(name, [
+			...(tile.cloud?.setup === 'failed' ? [{ label: 'Run Cloud Setup again', onselect: () => onsetup(tile.id) }] : []),
+			{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }
+		])}
+	>
+		{#snippet trigger(props)}
+			<button
+				{...props}
+				tabindex={0}
+				class="worktree"
+				class:focused={tile.id === focused}
+				aria-label={description}
+				aria-current={tile.id === focused}
+				title={cloud ? description : tile.status ? `${name} ${tile.status}` : name}
+				onclick={(event) => select(event, tile.id)}
+			>
+				<span class="tile squircle {cloud?.tile ?? tile.status ?? ''}">
+					{tile.mark}
+					{#if cloud}<span class="cloud" class:hollow={cloud.hollow}>{#if cloud.hollow}<CloudBold />{:else}<CloudFill />{/if}</span>{/if}
+					{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
+					{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><ShellMark /></span>{/if}
+				</span>
+				{#if wide}<span class="name">{name}{#if cloud?.text}<span class="state">{' · '}{cloud.text}</span>{/if}</span>{/if}
+			</button>
+		{/snippet}
+	</Menu>
+{/snippet}
+
+<li class:wide data-flip={wide ? `project:${project.id}` : undefined}>
+	<div class="head">
+		<Menu context items={named(label, [
+			{ label: 'Change project icon…', onselect: () => onicon(project) },
+			...(trunk
+				? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[project.id], onselect: () => perform(project.id, 'trunk', () => pullTrunk(project.id)) }]
+				: []),
+			...(root && !project.host ? [{ label: 'New worktree…', onselect: () => onworktree(project) }] : []),
+			{ label: 'Close', onselect: () => onclose(project.id) }
+		])} onopen={() => onmenu(project.id)}>
+			{#snippet trigger(props)}
+				<button
+					{...props}
+					tabindex={0}
+					class="project squircle"
+					class:focused={project.id === focused}
+					class:dragging
+					class:phone
+					style:--hue="var(--ansi-{tint})"
+					aria-label={label}
+					aria-current={project.id === focused}
+					title={`${label}\n${project.path}`}
+					data-project={project.id}
+					onclick={(event) => select(event, project.id)}
+					onkeydown={key}
+				>
+					<span class="square squircle">
+						<ProjectIcon {project} />
+						{#if needs}<span class="attention" title="{needs} {needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{needs}</span></span>{/if}
+						{#if trunk}<span class="behind" class:pulling class:failed title={failed ?? `${trunk.behind} new on origin/${trunk.branch}`}><ArrowDownBold /></span>{/if}
+						{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
+						{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><ShellMark /></span>{/if}
+					</span>
+					{#if wide}<span class="name">{label}</span>{/if}
+				</button>
+			{/snippet}
+		</Menu>
+		{#if folds}
+			{#if !shown}{@render resolved()}{/if}
+			{#if !shown && count}<span class="tally" title="{count} hidden">{count}</span>{/if}
+			<IconButton label="{shown ? 'Collapse' : 'Expand'} {label}" aria-expanded={shown} onclick={() => onfold?.(!shown)} onkeydown={key}><Caret /></IconButton>
+		{/if}
 	</div>
+	{#if wide}
+		<div class="nested" class:shut={!shown}>
+			{#if owned.get(project.id)}{@render children?.(project.id)}{/if}
+			{#if tiles.length}
+				<div class="branches" role="group" aria-label="Worktrees of {label}">
+					{#each tiles as tile (tile.id)}
+						<div class="branch" data-flip="worktree:{tile.id}">
+							{@render worktree(tile)}
+							{#if owned.get(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{:else}
+		<div class="unit" class:boxed={listed}>
+			{#if tiles.length}
+				<div class="worktrees" class:shut={!listed} role="group" aria-label="Worktrees of {label}">
+					{#each tiles as tile (tile.id)}{@render worktree(tile)}{/each}
+				</div>
+			{/if}
+			{@render resolved()}
+		</div>
+	{/if}
 </li>
 
 <style>
@@ -163,8 +215,20 @@
 	}
 
 	/* Lays its worktrees and Run progress out as the Project's own children until it boxes them. */
-	.unit {
+	.unit,
+	.head {
 		display: contents;
+	}
+
+	.wide {
+		position: relative;
+		gap: 0;
+	}
+
+	.wide .head {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
 	}
 
 	/* Sits clear of the count badge on the Project's corner, tied to the Project by a stem. */
@@ -544,5 +608,140 @@
 	.tile.lost {
 		border-style: dashed;
 		color: var(--muted-fg);
+	}
+
+	.wide .project {
+		--badge-ring: var(--canvas);
+		flex: 1;
+		gap: var(--space-3);
+		width: auto;
+		height: auto;
+		border: none;
+		background: none;
+		color: var(--color-fg);
+		text-align: start;
+	}
+
+	.wide .project:hover {
+		--badge-ring: var(--hover);
+		background: var(--hover);
+	}
+
+	.wide .square {
+		box-sizing: border-box;
+		width: var(--square);
+		height: var(--square);
+		border: var(--border-width) solid var(--border);
+		border-radius: var(--radius-tile);
+		background: var(--surface-1);
+		color: var(--muted-fg);
+	}
+
+	.wide .project:hover .square {
+		color: var(--color-fg);
+	}
+
+	.wide .project.focused .square {
+		border-color: var(--border-strong);
+		background: none;
+		color: var(--color-fg);
+	}
+
+	@supports (corner-shape: squircle) {
+		.wide .project {
+			border-radius: var(--radius-tile);
+		}
+
+		.wide .square {
+			border-radius: calc(var(--square) * 0.42);
+		}
+	}
+
+	.name {
+		min-width: 0;
+		overflow: hidden;
+		font-weight: 500;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.focused .name {
+		font-weight: 600;
+	}
+
+	.tally {
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.wide .tile::before {
+		display: none;
+	}
+
+	.nested,
+	.branches,
+	.branch {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+	}
+
+	.nested {
+		margin-top: var(--space-1);
+		padding-left: var(--lane);
+		clip-path: inset(calc(-1 * var(--space-1)) -100vmax);
+		transition:
+			height var(--dur-med) var(--ease-out),
+			margin var(--dur-med) var(--ease-out),
+			opacity var(--dur-med),
+			visibility var(--dur-med);
+	}
+
+	/* Ties what the Project nests to its icon above. */
+	.wide:has(> .nested:not(.shut) > *)::before,
+	.branch:has(> .leaves)::before {
+		content: '';
+		position: absolute;
+		top: calc(var(--square) + var(--space-1));
+		bottom: var(--space-2);
+		left: calc(var(--square) / 2 - var(--border-width) / 2);
+		border-left: var(--border-width) solid var(--border-strong);
+	}
+
+	.branch {
+		position: relative;
+	}
+
+	.branch:has(> .leaves)::before {
+		top: calc(var(--target-min) + var(--space-1));
+		left: calc(var(--target-min) / 2 - var(--border-width) / 2);
+	}
+
+	.wide .worktree {
+		gap: var(--space-2);
+		width: 100%;
+		padding-right: var(--space-2);
+		text-align: start;
+	}
+
+	.wide .worktree:hover {
+		background: var(--hover);
+	}
+
+	.state {
+		color: var(--muted-fg);
+		font-weight: 400;
+	}
+
+	.leaves {
+		padding-left: calc(var(--target-min) + var(--space-2));
+	}
+
+	.nested.shut {
+		height: 0;
+		margin-top: 0;
+		opacity: 0;
+		visibility: hidden;
 	}
 </style>

@@ -3,7 +3,8 @@
 Stampede Work is the same binary and web client as Stampede with fewer features, not a second server built on a shared core.
 
 - Work is a strict subset: every feature it has, Stampede has too, so one glossary covers both.
-- A Host reports its Edition's features and registers nothing for the rest.
+- Features that need a repository (git, Epics, PR reviews, Cloud Hosts) follow the Project, not the Edition: a repository Project shows them on any Host, and a plain folder never does.
+- The Edition decides only the developer tools that belong to a Host (Terminals on offer, language servers, the dev-server Browser) and how Stampede is installed; a Host registers nothing for tools its Edition leaves out.
 - The Edition is a Host setting; the installer only picks its default.
 - The developer features bring no heavy dependency, so a separate binary would save little.
 - Remote access means one client must work against any Host.

@@ -574,7 +574,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	const notification = { projectId, chatId, label: 'Fake Claude', status: 'done' };
 	if (project.name === 'pixel') {
 		await showProjects(page);
-		const shownRow = list.locator('[aria-current="true"]');
+		const shownRow = list.locator('[data-row] [aria-current="true"]');
 		await longPress(shownRow, () => expect(page.getByRole('dialog', { name: 'Peek' })).toBeVisible());
 	}
 	await page.evaluate((data) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data })), notification);
