@@ -53,7 +53,13 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (cwd, owner, plain) in [(root.path(), json!({ "project": "docs" }), true), (nested.as_path(), json!({ "project": "docs" }), false), (nested.as_path(), json!("drawer"), false)] {
+    for (cwd, owner, plain, cloud) in [
+        (root.path(), json!({ "project": "docs" }), true, false),
+        (nested.as_path(), json!({ "project": "docs" }), false, false),
+        (nested.as_path(), json!("drawer"), false, false),
+        (nested.as_path(), json!({ "project": "docs" }), false, true),
+    ] {
+        if cloud { fs::write(root.path().join("port"), "1").unwrap(); }
         let chat = json!({
             "id": "0123abcd", "owner": owner, "rig": "agent", "agent": "claude-code",
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd
@@ -61,7 +67,8 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
         fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
         let text = instructions(root.path(), "0123abcd");
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
-        assert_eq!(text.contains(".stampede/artifacts/"), owner != "drawer", "{text}");
+        let artifacts = owner != "drawer" && !cloud;
+        assert_eq!([text.contains(".stampede/artifacts/"), text.contains("stampede.store")], [artifacts; 2], "{text}");
         assert!(text.contains(&format!("--data-dir {}", root.path().display())), "{text}");
     }
 }

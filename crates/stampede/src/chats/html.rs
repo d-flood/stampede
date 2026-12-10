@@ -66,8 +66,13 @@ pub fn instructions(data_dir: &Path, chat: Option<&super::Chat>) -> String {
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
     let drawer = chat.is_some_and(|chat| chat.owner == crate::holder::Owner::Drawer);
-    let project = chat.is_some_and(|chat| matches!(chat.owner, crate::holder::Owner::Project(_)));
+    // Only a Cloud Host, which serves no Artifacts, writes its port to its data directory.
+    let artifacts = chat.is_some_and(|chat| matches!(chat.owner, crate::holder::Owner::Project(_))) && !data_dir.join("port").exists();
     let mut templates = crate::templates::STAMPEDE.to_owned();
+    if artifacts {
+        templates.push_str("\n\n");
+        templates.push_str(crate::templates::ARTIFACTS);
+    }
     if let Some(chat) = chat && !crate::git::in_repository(&chat.cwd)
     {
         templates.push_str("\n\n");
@@ -76,7 +81,6 @@ pub fn instructions(data_dir: &Path, chat: Option<&super::Chat>) -> String {
     let mut text = templates.lines()
         .filter(|line| browser_on || !line.contains(crate::stampede_browser::PREFIX))
         .filter(|line| !drawer || !line.contains(super::project_search::TOOL))
-        .filter(|line| project || !line.contains(crate::artifacts::FOLDER))
         .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word != crate::stampede_browser::TOOL && off(disabled, word)))
         .collect::<Vec<_>>().join("\n");
     if let Some(sentence) = crate::templates::data_dir_sentence(data_dir) {
