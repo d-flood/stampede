@@ -41,6 +41,14 @@ async fn artifacts_are_listed_separately_in_plain_projects_with_new_ones_first()
     for query in ["", "?includeIgnored=1"] {
         assert!(get(&format!("{api}/tree{query}")).await.is_empty());
     }
+    fs::create_dir(root.join("ordinary")).unwrap();
+    fs::write(root.join("ordinary/index.html"), "<title>Ordinary page</title>").unwrap();
+    let origin = format!("http://127.0.0.1:{}", server.port);
+    let response = reqwest::Client::new().post(format!("{origin}/api/artifacts"))
+        .header("origin", &origin).header("content-type", "application/json")
+        .body(json!({ "projectId": api.rsplit('/').next().unwrap(), "path": "ordinary" }).to_string())
+        .send().await.unwrap();
+    assert_eq!(response.status(), 403);
     let url = format!("{api}/artifacts");
     let listed = get(&url).await;
     assert_eq!(listed, [

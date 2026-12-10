@@ -5,7 +5,7 @@
 		: Promise.resolve();
 
 	async function request(method, key, value) {
-		if (typeof key !== 'string') throw new TypeError('A Site store key must be a string.');
+		if (typeof key !== 'string') throw new TypeError('An Artifact store key must be a string.');
 		await parsed;
 		const version = document.querySelector('meta[name="stampede-store-version"]')?.content ?? '1';
 		const response = await fetch(endpoint, {

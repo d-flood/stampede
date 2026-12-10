@@ -20,17 +20,17 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{AppState, addresses::Addresses, browser, config::Config, files, paths, projects::List};
+use crate::{AppState, addresses::Addresses, browser, config::Config, files, projects::List};
 
-mod store;
+use super::store;
 
-type Failure = (StatusCode, String);
+pub(super) type Failure = (StatusCode, String);
 
 const POLICY: &str = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'self'";
 const RESERVED: &str = "__stampede";
 
-/// Serves each Site to each Device on an origin of its own, and remembers which Sites may reach the outside network.
-pub struct Sites {
+/// Serves each Artifact on its own origin and remembers which may reach the internet.
+pub struct ArtifactServer {
     file: PathBuf,
     store: Arc<store::Store>,
     state: Mutex<Switches>,
@@ -44,11 +44,11 @@ struct Switches {
     live: HashMap<(String, String), Arc<AtomicBool>>,
 }
 
-struct Site {
-    origin: String,
-    project: PathBuf,
-    store: Arc<store::Store>,
-    root: PathBuf,
+pub(super) struct Artifact {
+    pub(super) origin: String,
+    pub(super) project: PathBuf,
+    pub(super) store: Arc<store::Store>,
+    pub(super) root: PathBuf,
     internet: Arc<AtomicBool>,
     addresses: Arc<Addresses>,
 }
@@ -68,9 +68,9 @@ pub struct Internet {
     allowed: bool,
 }
 
-impl Sites {
+impl ArtifactServer {
     pub fn load(data_dir: &Path, host_id: &str, config: tokio::sync::watch::Receiver<Arc<Config>>, addresses: Arc<Addresses>) -> io::Result<Self> {
-        let file = data_dir.join("site-internet.json");
+        let file = data_dir.join("artifact-internet.json");
         let allowed = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 eprintln!("cannot read {}: {error}", file.display());
@@ -83,13 +83,13 @@ impl Sites {
         Ok(Self { file, store, state: Mutex::new(Switches { allowed, live: HashMap::new() }), served: Default::default(), addresses })
     }
 
-    /// Stops serving the Sites of Projects that close.
+    /// Stops serving the Artifacts of Projects that close.
     pub fn follow(self: &Arc<Self>, mut projects: tokio::sync::watch::Receiver<List>) {
-        let sites = Arc::clone(self);
+        let artifacts = Arc::clone(self);
         tokio::spawn(async move {
             while projects.changed().await.is_ok() {
                 let open = projects.borrow_and_update().clone();
-                sites.served.lock().await.retain(|(_, project, _), _| open.iter().any(|open| open.id == *project));
+                artifacts.served.lock().await.retain(|(_, project, _), _| open.iter().any(|open| open.id == *project));
             }
         });
     }
@@ -171,13 +171,13 @@ impl Sites {
         }
         served.remove(&key);
         let endpoint = browser::Endpoint::serve(device, |origin| {
-            let site = Arc::new(Site { root, project: project_root, internet, origin: origin.to_owned(), store: self.store.clone(), addresses: self.addresses.clone() });
+            let artifact = Arc::new(Artifact { root, project: project_root, internet, origin: origin.to_owned(), store: self.store.clone(), addresses: self.addresses.clone() });
             Router::new()
                 .route("/__stampede/errors.js", get(errors))
                 .route("/__stampede/store.js", get(store::script))
                 .route("/__stampede/store", post(store::get).put(store::set))
-                .route("/", get(serve)).route("/{*path}", get(serve)).with_state(site.clone())
-                .layer(middleware::from_fn_with_state(site, guard))
+                .route("/", get(serve)).route("/{*path}", get(serve)).with_state(artifact.clone())
+                .layer(middleware::from_fn_with_state(artifact, guard))
         })
         .await?;
         let origin = endpoint.origin.clone();
@@ -186,18 +186,16 @@ impl Sites {
     }
 }
 
-/// The Site folder `path` names in the Project, with its path in the Project's own spelling.
-async fn site(root: PathBuf, path: &str) -> Result<(PathBuf, String), Failure> {
+/// The Artifact folder `path` names in the Project, with its path in the Project's own spelling.
+async fn artifact(root: PathBuf, path: &str) -> Result<(PathBuf, String), Failure> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        let dir = files::resolve(&root, &path)?;
-        if dir == root || store::within_state(&root, &dir) {
-            return Err((StatusCode::FORBIDDEN, "Choose a Site folder inside the Project.".into()));
-        }
-        if !dir.join("index.html").is_file() {
-            return Err((StatusCode::NOT_FOUND, format!("{path} has no index.html")));
-        }
-        let key = dir.strip_prefix(&root).ok().and_then(paths::wire).unwrap_or_default();
+        let forbidden = || (StatusCode::FORBIDDEN, "Choose an Artifact in the Project's .stampede/artifacts folder.".into());
+        let name = path.strip_prefix(super::FOLDER).and_then(|path| path.strip_prefix('/'))
+            .filter(|name| super::valid(name)).ok_or_else(forbidden)?;
+        let dir = super::artifact(&root, name)?;
+        if dir != super::folder(&root).join(name) { return Err(forbidden()); }
+        let key = super::wire(&root, &dir);
         Ok((dir, key))
     })
     .await
@@ -207,19 +205,19 @@ async fn site(root: PathBuf, path: &str) -> Result<(PathBuf, String), Failure> {
 pub async fn open(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<Open>) -> Result<Json<Value>, Failure> {
     let device = browser::device(&headers)?;
     let project = files::root(&state, &input.project_id)?;
-    let (dir, path) = site(project.clone(), &input.path).await?;
-    let internet = state.sites.switch(&input.project_id, &path).load(Ordering::Relaxed);
+    let (dir, path) = artifact(project.clone(), &input.path).await?;
+    let internet = state.artifact_server.switch(&input.project_id, &path).load(Ordering::Relaxed);
     let title_dir = dir.clone();
     let title = tokio::task::spawn_blocking(move || title(&title_dir)).await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    let origin = state.sites.open(&device, &input.project_id, &path, dir, project).await?;
+    let origin = state.artifact_server.open(&device, &input.project_id, &path, dir, project).await?;
     Ok(Json(json!({ "url": format!("{origin}/"), "internet": internet, "title": title })))
 }
 
 pub async fn internet(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<Internet>) -> Result<StatusCode, Failure> {
     browser::device(&headers)?;
-    let (_, path) = site(files::root(&state, &input.project_id)?, &input.path).await?;
-    state.sites.allow(&input.project_id, &path, input.allowed).map_err(files::failure)?;
+    let (_, path) = artifact(files::root(&state, &input.project_id)?, &input.path).await?;
+    state.artifact_server.allow(&input.project_id, &path, input.allowed).map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -261,40 +259,38 @@ pub(crate) fn title(dir: &Path) -> String {
     extract().unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
-pub(crate) use store::within_state;
-
 async fn errors() -> impl IntoResponse {
-    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"), ("cross-origin-resource-policy", "same-origin")], include_str!("sites/errors.js"))
+    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"), ("cross-origin-resource-policy", "same-origin")], include_str!("errors.js"))
 }
 
-/// Answers only requests addressed to the Site's own origin and, over Tailscale, from a login the Host allows.
-async fn guard(State(site): State<Arc<Site>>, request: Request, next: Next) -> Response {
-    let (scheme, authority) = site.origin.split_once("://").unwrap_or_default();
+/// Answers only requests addressed to the Artifact's own origin and, over Tailscale, from a login the Host allows.
+async fn guard(State(artifact): State<Arc<Artifact>>, request: Request, next: Next) -> Response {
+    let (scheme, authority) = artifact.origin.split_once("://").unwrap_or_default();
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let addressed = hosts.next().is_some_and(|host| host.as_bytes().eq_ignore_ascii_case(authority.as_bytes())) && hosts.next().is_none();
-    if !addressed || (scheme != "http" && !site.addresses.admits(request.headers()).await) {
+    if !addressed || (scheme != "http" && !artifact.addresses.admits(request.headers()).await) {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
 }
 
-async fn serve(State(site): State<Arc<Site>>, path: Option<Param<String>>, uri: Uri, headers: HeaderMap) -> Response {
+async fn serve(State(artifact): State<Arc<Artifact>>, path: Option<Param<String>>, uri: Uri, headers: HeaderMap) -> Response {
     let path = path.map(|Param(path)| path).unwrap_or_default();
     let mut response = if path == RESERVED || path.starts_with(&format!("{RESERVED}/")) {
         StatusCode::NOT_FOUND.into_response()
     } else {
-        file(&site, path, &uri, headers).await
+        file(&artifact, path, &uri, headers).await
     };
     let headers = response.headers_mut();
-    if !site.internet.load(Ordering::Relaxed) {
+    if !artifact.internet.load(Ordering::Relaxed) {
         headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
     }
     headers.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
     response
 }
 
-async fn file(site: &Site, path: String, uri: &Uri, headers: HeaderMap) -> Response {
-    let root = site.root.clone();
+async fn file(artifact: &Artifact, path: String, uri: &Uri, headers: HeaderMap) -> Response {
+    let root = artifact.root.clone();
     let found = tokio::task::spawn_blocking(move || {
         let mut file = files::resolve(&root, &path)?;
         if file.is_dir() {
@@ -304,7 +300,7 @@ async fn file(site: &Site, path: String, uri: &Uri, headers: HeaderMap) -> Respo
             file = files::resolve(&root, &format!("{path}index.html"))?;
         }
         if file.parent().is_some_and(|dir| store::within_state(&root, dir)) {
-            return Err((StatusCode::FORBIDDEN, "Site state is private.".into()));
+            return Err((StatusCode::FORBIDDEN, "Artifact state is private.".into()));
         }
         let length = fs::metadata(&file).map_err(files::failure)?.len();
         Ok::<_, Failure>(Some((file, length)))
@@ -328,7 +324,7 @@ async fn file(site: &Site, path: String, uri: &Uri, headers: HeaderMap) -> Respo
     };
     if mime.essence_str() == "text/html" {
         let Ok(opened) = tokio::fs::File::open(&file).await else { return StatusCode::NOT_FOUND.into_response() };
-        let script = format!(r#"<script src="{0}/__stampede/errors.js"></script><script src="{0}/__stampede/store.js"></script>"#, site.origin);
+        let script = format!(r#"<script src="{0}/__stampede/errors.js"></script><script src="{0}/__stampede/store.js"></script>"#, artifact.origin);
         let body = browser::script_body(tokio_util::io::ReaderStream::new(opened), script);
         return ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store".to_owned())], body).into_response();
     }

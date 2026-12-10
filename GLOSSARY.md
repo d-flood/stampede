@@ -182,13 +182,9 @@ _Avoid_: ultra effort
 
 ### Pages
 
-**Site**:
-A folder in a Project with an index page, which Stampede serves so it can be browsed as a website; a single page that needs saved state is a one-page Site.
-_Avoid_: app, web app, static site
-
 **Artifact**:
-A Site in the Project's `.stampede/artifacts` folder, built by an Agent for the user to open and use rather than read, such as a quiz or a review table. Its place there is all that makes it one; the Artifacts section lists them, and a plain folder's Files tree leaves `.stampede` out.
-_Avoid_: page, app, deliverable, canvas
+A folder with an index page in the Project's `.stampede/artifacts` folder, built by an Agent for the user to open and use rather than read, such as a quiz or a review table. Stampede serves it on its own origin, and it can save state. Its place there is all that makes it one; the Artifacts section lists them, and a plain folder's Files tree leaves `.stampede` out.
+_Avoid_: page, app, deliverable, canvas, site
 
 ### Tickets
 

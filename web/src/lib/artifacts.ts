@@ -23,7 +23,7 @@ export function touches(path: string) {
 /** Whether the Project's Artifacts folder holds at least one artifact. */
 export async function any(projectId: string): Promise<boolean> {
 	try {
-		return (await entries(projectId, FOLDER, true)).some((entry) => entry.site && artifactOf(entry.path));
+		return (await entries(projectId, FOLDER, true)).some((entry) => entry.hasIndex && artifactOf(entry.path));
 	} catch (cause) {
 		if (cause instanceof RequestError && cause.status === 404) return false;
 		throw cause;

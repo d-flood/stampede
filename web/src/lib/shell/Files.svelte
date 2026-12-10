@@ -2,7 +2,6 @@
 	import { adopt, artifactOf } from '#lib/artifacts.ts';
 	import type { Chat, Device } from '#lib/device.svelte.ts';
 	import { copy, create, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
-	import { hostOf } from '#lib/host.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
@@ -16,7 +15,6 @@
 	import TreeRow from '#lib/ui/TreeRow.svelte';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import AppWindow from '~icons/ph/app-window';
 	import ArrowLineUp from '~icons/ph/arrow-line-up';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import ChatCircle from '~icons/ph/chat-circle';
@@ -43,10 +41,10 @@
 		onchat(chatId: string): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
-		onsite(path: string): void;
+		onartifact(path: string): void;
 	};
 
-	let { projectId, device, changes, hidden, plain, chats, onchat, onopen, onrename, onsite }: Props = $props();
+	let { projectId, device, changes, hidden, plain, chats, onchat, onopen, onrename, onartifact }: Props = $props();
 
 	let query = $state('');
 	let includeIgnored = $state(false);
@@ -93,7 +91,7 @@
 				if (message.type !== 'fs.changed' || message.projectId !== projectId) return;
 				changers = undefined;
 				const parent = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
-				// An index.html makes its folder a Site, which the listing of the folder's parent shows.
+				// Refresh the parent listing when its folder gains or loses an index page.
 				const dirs = new Set(message.paths.flatMap((path) => (path === 'index.html' || path.endsWith('/index.html') ? [parent(path), parent(parent(path))] : [parent(path)])));
 				for (const dir of dirs) if (dir === '' || expanded.has(dir)) load(dir);
 			}
@@ -152,9 +150,8 @@
 
 	function entryItems(entry: Entry, path: string) {
 		const chat = chats.find(({ id }) => id === changers?.get(entry.path));
-		const page = entry.site || (!entry.dir && /\.html?$/i.test(entry.name));
+		const page = entry.hasIndex || (!entry.dir && /\.html?$/i.test(entry.name));
 		return [
-			...(entry.site && !hostOf(projectId) ? [{ label: 'Open Site', icon: AppWindow, onselect: () => onsite(entry.path) }] : []),
 			...(plain && page && !artifactOf(entry.path) ? [{ label: 'Move to Artifacts', icon: ArrowLineUp, onselect: () => moveToArtifacts(entry.path) }] : []),
 			...(chat ? [{ label: `Go to ${chat.title}`, icon: ChatCircle, onselect: () => onchat(chat.id) }] : []),
 			...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
@@ -181,7 +178,7 @@
 		try {
 			const moved = await adopt(projectId, path);
 			reload();
-			onsite(moved);
+			onartifact(moved);
 		} catch (cause) {
 			openError = cause instanceof Error ? cause.message : String(cause);
 		}

@@ -3,7 +3,7 @@
 	import type { Device } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
-	import type { OpenSite } from '#lib/site.svelte.ts';
+	import type { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -12,7 +12,7 @@
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import DotsThree from '~icons/ph/dots-three';
 
-	let { site, device, onerror }: { site: OpenSite; device: Device; onerror?: (message: string) => void } = $props();
+	let { artifact, device, onerror }: { artifact: OpenArtifact; device: Device; onerror?: (message: string) => void } = $props();
 	const id = $props.id();
 	let frame = $state<HTMLIFrameElement>();
 	let src = $state('');
@@ -32,41 +32,41 @@
 	});
 
 	onMount(() => {
-		painted(site.id);
+		painted(artifact.id);
 		return device.listen({
 			message(message) {
 				if (message.type === 'hello' && started) open(true);
-				else if (message.type === 'fs.changed' && message.projectId === site.projectId && message.paths.some(touches)) changes++;
+				else if (message.type === 'fs.changed' && message.projectId === artifact.projectId && message.paths.some(touches)) changes++;
 			}
 		});
 	});
 
 	function touches(path: string) {
-		return path === site.path || path.startsWith(`${site.path}/`) || site.path.startsWith(`${path}/`);
+		return path === artifact.path || path.startsWith(`${artifact.path}/`) || artifact.path.startsWith(`${path}/`);
 	}
 
 	async function request(url: string, method: string, body: object) {
-		const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: site.projectId, path: site.path, ...body }) });
+		const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: artifact.projectId, path: artifact.path, ...body }) });
 		if (!response.ok) throw new Error(await response.text());
 		return response;
 	}
 
 	async function open(reload = false) {
 		try {
-			const opened: { url: string; internet: boolean; title?: string } = await (await request('/api/sites', 'POST', {})).json();
+			const opened: { url: string; internet: boolean; title?: string } = await (await request('/api/artifacts', 'POST', {})).json();
 			if (reload && opened.url === src) changes++;
 			({ url: src, internet } = opened);
-			site.title = opened.title;
+			artifact.title = opened.title;
 			error = '';
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : 'Cannot open Site.';
+			error = cause instanceof Error ? cause.message : 'Cannot open Artifact.';
 		}
 	}
 
 	async function allow(allowed: boolean) {
 		internet = allowed;
 		try {
-			await request('/api/sites/internet', 'PUT', { allowed });
+			await request('/api/artifacts/internet', 'PUT', { allowed });
 			error = '';
 			changes++;
 		} catch (cause) {
@@ -76,15 +76,15 @@
 	}
 </script>
 
-<section class="site" aria-label={site.name} bind:clientWidth={width}>
+<section class="artifact" aria-label={artifact.name} bind:clientWidth={width}>
 	<div class="heading">
-		<div class="title" title={site.path}>{site.name}</div>
+		<div class="title" title={artifact.path}>{artifact.name}</div>
 		<div class="controls">
 			{#if form() === 'desktop'}
 				<label for="{id}-internet">Allow internet</label>
 				<Toggle id="{id}-internet" disabled={!src} bind:checked={() => internet, allow} />
 			{/if}
-			<IconButton label="Reload Site" onclick={() => (src ? changes++ : open())}><ArrowClockwise /></IconButton>
+			<IconButton label="Reload Artifact" onclick={() => (src ? changes++ : open())}><ArrowClockwise /></IconButton>
 			<IconButton label="Open in its own window" disabled={!src} onclick={() => window.open(src, '_blank', 'noopener')}><ArrowSquareOut /></IconButton>
 			{#if form() === 'phone'}
 				<Menu align="end" items={[{ label: 'Allow internet', checked: internet, disabled: !src, onselect: () => allow(!internet) }]}>
@@ -97,13 +97,13 @@
 	{#if src}
 		<ScriptError --inset="var(--space-3)" {frame} doc={`${src}#${revision}`} {onerror} />
 		{#key revision}
-			<iframe bind:this={frame} title={site.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe bind:this={frame} title={artifact.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{/if}
 </section>
 
 <style>
-	.site {
+	.artifact {
 		display: flex;
 		flex-direction: column;
 		height: 100%;

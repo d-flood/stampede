@@ -7,9 +7,9 @@
 	import GitDiff from '~icons/ph/git-diff';
 	import TerminalWindow from '~icons/ph/terminal-window';
 
-	export type Variant = 'agent' | 'terminal' | 'editor' | 'diff' | 'browser' | 'site' | 'epic';
+	export type Variant = 'agent' | 'terminal' | 'editor' | 'diff' | 'browser' | 'artifact' | 'epic';
 
-	const icons = { terminal: TerminalWindow, diff: GitDiff, browser: Globe, site: AppWindow, epic: Article };
+	const icons = { terminal: TerminalWindow, diff: GitDiff, browser: Globe, artifact: AppWindow, epic: Article };
 </script>
 
 <script lang="ts">

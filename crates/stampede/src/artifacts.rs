@@ -16,7 +16,10 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{AppState, chats::sessions::SessionKey, files::{self, Failure, blocking, failure, resolve, root}, paths, sites};
+use crate::{AppState, chats::sessions::SessionKey, files::{self, Failure, blocking, failure, resolve, root}, paths};
+
+pub(crate) mod serve;
+mod store;
 
 type Order = BTreeMap<String, Vec<String>>;
 
@@ -65,7 +68,7 @@ fn ensure_folder(root: &Path) -> Result<PathBuf, Failure> {
     Ok(dir)
 }
 
-fn bad() -> Failure { (StatusCode::BAD_REQUEST, "Not a valid artifact name or Site".to_owned()) }
+fn bad() -> Failure { (StatusCode::BAD_REQUEST, "Not a valid Artifact name or page".to_owned()) }
 
 fn valid(name: &str) -> bool {
     !name.contains(['/', '\\', '\0'])
@@ -84,15 +87,15 @@ pub(crate) struct Made {
     pub title: String,
 }
 
-fn site(dir: &Path, name: &str) -> Option<PathBuf> {
+fn indexed_folder(dir: &Path, name: &str) -> Option<PathBuf> {
     if !valid(name) { return None; }
     let path = dir.join(name);
     (fs::symlink_metadata(&path).ok()?.is_dir() && resolve(&path, "index.html").ok()?.is_file()).then_some(path)
 }
 
 pub(crate) fn describe(root: &Path, dir: &Path, name: &str) -> Option<Made> {
-    let path = site(dir, name)?;
-    Some(Made { name: name.to_owned(), path: wire(root, &path), title: sites::title(&path) })
+    let path = indexed_folder(dir, name)?;
+    Some(Made { name: name.to_owned(), path: wire(root, &path), title: serve::title(&path) })
 }
 
 pub(crate) fn changed_name(path: &str) -> Option<&str> {
@@ -102,7 +105,7 @@ pub(crate) fn changed_name(path: &str) -> Option<&str> {
 
 fn artifact(root: &Path, name: &str) -> Result<PathBuf, Failure> {
     if !valid(name) { return Err(bad()); }
-    let path = site(&folder(root), name).ok_or_else(|| (StatusCode::NOT_FOUND, format!("Artifact {name} not found")))?;
+    let path = indexed_folder(&folder(root), name).ok_or_else(|| (StatusCode::NOT_FOUND, format!("Artifact {name} not found")))?;
     resolve(root, &wire(root, &path))
 }
 
@@ -120,7 +123,7 @@ fn changed(dir: &Path) -> u64 {
 /// When any file of the artifact at `path` last changed, if `path` names one.
 pub(crate) fn modified(root: &Path, path: &str) -> Option<u64> {
     let name = path.strip_prefix(FOLDER)?.strip_prefix('/')?;
-    Some(changed(&site(&folder(root), name)?))
+    Some(changed(&indexed_folder(&folder(root), name)?))
 }
 
 #[derive(Serialize)]
@@ -159,7 +162,7 @@ pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Re
             let Ok(name) = entry.file_name().into_string() else { continue; };
             let Some(artifact) = describe(&root, &dir, &name) else { continue; };
             let modified = changed(&entry.path());
-            let saved = state.sites.saved(&root, &entry.path());
+            let saved = state.artifact_server.saved(&root, &entry.path());
             let chat = changers.get(&name).map(|(id, title, _, session)| Changer {
                 id: id.clone(),
                 title: state.chats.session_chat(id).and_then(|chat| chat.title).unwrap_or_else(|| title.clone()),
@@ -197,7 +200,7 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn move_site(from: &Path, to: &Path) -> io::Result<()> {
+fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
     let from_state = from.with_added_extension("state");
     let to_state = to.with_added_extension("state");
     if exists(&to_state)? { return Err(io::ErrorKind::AlreadyExists.into()); }
@@ -215,9 +218,9 @@ pub async fn rename(State(state): State<AppState>, Param(id): Param<String>, Jso
     blocking(move || {
         let from = artifact(&root, &input.name)?;
         let to = from.with_file_name(&input.to);
-        move_site(&from, &to).map_err(failure)?;
+        move_folder(&from, &to).map_err(failure)?;
         let path = wire(&root, &to);
-        state.sites.move_switch(&id, &wire(&root, &from), Some(&path)).map_err(failure)?;
+        state.artifact_server.move_switch(&id, &wire(&root, &from), Some(&path)).map_err(failure)?;
         state.artifacts.update(|order| {
             if let Some(names) = order.get_mut(&id) {
                 for name in names { if Some(name.as_str()) == from.file_name().and_then(|name| name.to_str()) { *name = input.to.clone(); } }
@@ -238,7 +241,7 @@ pub async fn delete(State(state): State<AppState>, Param(id): Param<String>, Que
         if let Err(error) = files::remove_entry(&dir.with_added_extension("state")) && error.kind() != io::ErrorKind::NotFound {
             return Err(failure(error));
         }
-        state.sites.move_switch(&id, &wire(&root, &dir), None).map_err(failure)?;
+        state.artifact_server.move_switch(&id, &wire(&root, &dir), None).map_err(failure)?;
         state.artifacts.update(|order| {
             if let Some(names) = order.get_mut(&id) { names.retain(|name| Some(name.as_str()) != dir.file_name().and_then(|name| name.to_str())); }
         })?;
@@ -250,7 +253,7 @@ pub async fn clear_saved(State(state): State<AppState>, Param(id): Param<String>
     let root = root(&state, &id)?;
     blocking(move || {
         let dir = artifact(&root, &input.name)?;
-        state.sites.clear_saved(&root, &dir)?;
+        state.artifact_server.clear_saved(&root, &dir)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }).await
 }
@@ -312,15 +315,15 @@ pub async fn adopt(State(state): State<AppState>, Param(id): Param<String>, Json
         if fs::symlink_metadata(&requested).map_err(failure)?.is_symlink() { return Err(bad()); }
         let source_key = source.strip_prefix(&root).ok().and_then(paths::wire).ok_or_else(bad)?;
         let dir = folder(&root);
-        if source == root || sites::within_state(&root, &source) || source.starts_with(&dir) || requested.starts_with(&dir) { return Err(bad()); }
-        let site = source.is_dir() && resolve(&source, "index.html").is_ok_and(|path| path.is_file());
-        let stem = if site { source.file_name() } else if source.is_file()
+        if source == root || store::within_state(&root, &source) || source.starts_with(&dir) || requested.starts_with(&dir) { return Err(bad()); }
+        let indexed = source.is_dir() && resolve(&source, "index.html").is_ok_and(|path| path.is_file());
+        let stem = if indexed { source.file_name() } else if source.is_file()
             && source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
         { source.file_stem() } else { return Err(bad()); };
         let stem = stem.and_then(|name| name.to_str()).filter(|name| valid(name)).ok_or_else(bad)?;
         let dir = ensure_folder(&root)?;
         let to = available(&dir, stem, |to| {
-            if site { return move_site(&source, to); }
+            if indexed { return move_folder(&source, to); }
             fs::create_dir(to)?;
             if let Err(error) = files::rename_new(&source, &to.join("index.html")) {
                 let _ = fs::remove_dir(to);
@@ -328,7 +331,7 @@ pub async fn adopt(State(state): State<AppState>, Param(id): Param<String>, Json
             }
             Ok(())
         })?;
-        if site { state.sites.move_switch(&id, &source_key, Some(&wire(&root, &to))).map_err(failure)?; }
+        if indexed { state.artifact_server.move_switch(&id, &source_key, Some(&wire(&root, &to))).map_err(failure)?; }
         Ok(Json(json!({ "name": to.file_name().unwrap().to_str().unwrap(), "path": wire(&root, &to) })).into_response())
     }).await
 }

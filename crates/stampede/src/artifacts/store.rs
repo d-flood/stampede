@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{Failure, Site};
+use super::serve::{Failure, Artifact};
 use crate::{config::Config, files, paths};
 
 const LIMIT: usize = 1024 * 1024;
@@ -85,8 +85,8 @@ pub(crate) fn within_state(root: &Path, file: &Path) -> bool {
     }))
 }
 
-fn forbidden() -> Failure { (StatusCode::FORBIDDEN, "Cannot access this Site's store.".into()) }
-fn too_large() -> Failure { (StatusCode::PAYLOAD_TOO_LARGE, "Site state exceeds 1 MB.".into()) }
+fn forbidden() -> Failure { (StatusCode::FORBIDDEN, "Cannot access this Artifact's store.".into()) }
+fn too_large() -> Failure { (StatusCode::PAYLOAD_TOO_LARGE, "Artifact state exceeds 1 MB.".into()) }
 
 fn read(path: &Path) -> Result<Versions, Failure> {
     match fs::symlink_metadata(path) {
@@ -102,11 +102,11 @@ fn read(path: &Path) -> Result<Versions, Failure> {
     serde_json::from_slice(&bytes).map_err(|e| files::failure(e.into()))
 }
 
-fn save(site: &Site, path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn save(artifact: &Artifact, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap();
     if !dir.exists() {
         if dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "A Site store needs a visible state folder."));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "An Artifact store needs a visible state folder."));
         }
         fs::create_dir(dir)?;
     }
@@ -117,11 +117,11 @@ fn save(site: &Site, path: &Path, bytes: &[u8]) -> io::Result<()> {
         temp.persist(path)?;
         Ok(())
     };
-    if site.store.data_dir.starts_with(&site.project) {
-        return publish(site.project.parent().ok_or_else(|| io::Error::other("No staging directory outside the Project."))?);
+    if artifact.store.data_dir.starts_with(&artifact.project) {
+        return publish(artifact.project.parent().ok_or_else(|| io::Error::other("No staging directory outside the Project."))?);
     }
-    match publish(&site.store.data_dir) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => publish(site.project.parent().ok_or(e)?),
+    match publish(&artifact.store.data_dir) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => publish(artifact.project.parent().ok_or(e)?),
         result => result,
     }
 }
@@ -137,16 +137,16 @@ pub(super) struct Key { version: String, key: String }
 #[derive(Deserialize)]
 pub(super) struct Set { #[serde(flatten)] key: Key, value: Value }
 
-fn same_origin(site: &Site, headers: &HeaderMap) -> Result<(), Failure> {
-    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(&site.origin) { return Err(forbidden()); }
+fn same_origin(artifact: &Artifact, headers: &HeaderMap) -> Result<(), Failure> {
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(&artifact.origin) { return Err(forbidden()); }
     Ok(())
 }
 
-pub(super) async fn get(State(site): State<Arc<Site>>, headers: HeaderMap, Json(key): Json<Key>) -> Result<Response, Failure> {
-    same_origin(&site, &headers)?;
+pub(super) async fn get(State(artifact): State<Arc<Artifact>>, headers: HeaderMap, Json(key): Json<Key>) -> Result<Response, Failure> {
+    same_origin(&artifact, &headers)?;
     files::blocking(move || {
-        let _write = site.store.writes.lock().unwrap();
-        let state = read(&site.store.viewer_path(&site.project, &site.root)?)?;
+        let _write = artifact.store.writes.lock().unwrap();
+        let state = read(&artifact.store.viewer_path(&artifact.project, &artifact.root)?)?;
         Ok(match state.get(&key.version).and_then(|version| version.get(&key.key)) {
             Some(value) => Json(value).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
@@ -154,17 +154,17 @@ pub(super) async fn get(State(site): State<Arc<Site>>, headers: HeaderMap, Json(
     }).await
 }
 
-pub(super) async fn set(State(site): State<Arc<Site>>, headers: HeaderMap, Json(input): Json<Set>) -> Result<Response, Failure> {
-    same_origin(&site, &headers)?;
+pub(super) async fn set(State(artifact): State<Arc<Artifact>>, headers: HeaderMap, Json(input): Json<Set>) -> Result<Response, Failure> {
+    same_origin(&artifact, &headers)?;
     files::blocking(move || {
-        let _write = site.store.writes.lock().unwrap();
-        let path = site.store.viewer_path(&site.project, &site.root)?;
+        let _write = artifact.store.writes.lock().unwrap();
+        let path = artifact.store.viewer_path(&artifact.project, &artifact.root)?;
         let mut state = read(&path)?;
         state.entry(input.key.version).or_default().insert(input.key.key, input.value);
         let mut bytes = serde_json::to_vec_pretty(&state).map_err(|e| files::failure(e.into()))?;
         bytes.push(b'\n');
         if bytes.len() > LIMIT { return Err(too_large()); }
-        save(&site, &path, &bytes).map_err(files::failure)?;
+        save(&artifact, &path, &bytes).map_err(files::failure)?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }).await
 }

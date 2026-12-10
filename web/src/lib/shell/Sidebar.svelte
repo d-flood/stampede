@@ -75,8 +75,8 @@
 		onresume(session: SessionKey): void;
 		onopen(path: string, cursor?: Cursor): void;
 		onrename(from: string, to: string): void;
-		onsite(path: string): void;
-		onremovesite(path: string): void;
+		onartifact(path: string): void;
+		onremoveartifact(path: string): void;
 		ondiff(change: Change, against: Against, draft?: string, replace?: boolean): void;
 		onchanges(projectId: string): void;
 		onepic(slug: string): void;
@@ -105,8 +105,8 @@
 		onresume,
 		onopen,
 		onrename,
-		onsite,
-		onremovesite,
+		onartifact,
+		onremoveartifact,
 		ondiff,
 		onchanges,
 		onepic,
@@ -209,11 +209,11 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onsite} />
+					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onartifact} />
 				{/key}
 				{#if current === 'artifacts'}
 					{#key project.id}
-						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onsite} {onchat} {onresume} {onrename} onremove={onremovesite} />
+						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onartifact} {onchat} {onresume} {onrename} onremove={onremoveartifact} />
 					{/key}
 				{:else if current === 'git'}
 					{#key project.id}

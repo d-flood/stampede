@@ -5,7 +5,7 @@ import { form } from '#lib/form.ts';
 import type { Commit } from '#lib/git.ts';
 import fuzzysort, { type Snapshot } from 'fuzzysort';
 
-export type Entry ={ name: string; path: string; dir: boolean; ignored: boolean; site?: true };
+export type Entry ={ name: string; path: string; dir: boolean; ignored: boolean; hasIndex?: true };
 
 export type Contents = { content: string; hash: string; binary?: undefined } | { binary: true; hash: string };
 

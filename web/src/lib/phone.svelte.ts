@@ -31,7 +31,7 @@ export function closePhonePeek() {
 }
 
 function back(distance = 1) {
-	// Iframes add their own entries to joint session history, so history.back could step a Site back instead of this page.
+	// Iframes add their own entries to joint session history, so history.back could step an Artifact back instead of this page.
 	const previous = 'navigation' in window && navigation.entries()[(navigation.currentEntry?.index ?? 0) - distance];
 	if (previous) return navigation.traverseTo(previous.key).finished;
 	history.go(-distance);

@@ -1,4 +1,4 @@
 ---
 bump: minor
 ---
-Projects gain an Artifacts section in the Sidebar for the quizzes, review tables and other pages your Agents build in `.stampede/artifacts`, which open as working pages, lead back to the Chat that last changed them, and can be reordered, renamed, downloaded or copied into a folder; a repository shows the section once it holds one. Each Chat turn ends with a card that opens the artifacts it made, and an HTML file in a plain folder opens as a preview.
+The Artifacts section lists the quizzes, review tables and other pages your Agents build in `.stampede/artifacts` (in repositories, the section appears once they hold one); each Artifact runs on its own origin, reloads when its files change and is kept from the internet until you allow it. Artifacts lead back to the Chat that last changed them, open from Chat turn cards, and can be reordered, renamed, downloaded or copied into a folder; HTML files in plain folders open as previews and can be moved to Artifacts.

@@ -41,7 +41,6 @@ mod release;
 mod runs;
 mod rigs;
 mod search;
-mod sites;
 mod snapshots;
 mod stampede_browser;
 mod storage;
@@ -141,7 +140,7 @@ struct AppState {
     layouts: Arc<Layouts>,
     browsers: Arc<browser::Browsers>,
     stampede_browser: Arc<stampede_browser::StampedeBrowser>,
-    sites: Arc<sites::Sites>,
+    artifact_server: Arc<artifacts::serve::ArtifactServer>,
     artifacts: Arc<artifacts::Artifacts>,
     epics: Arc<Epics>,
     pr_reviews: Arc<pr_reviews::PrReviews>,
@@ -202,8 +201,8 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/version", get(version))
         .route("/api/toolkit", get(toolkit_report))
-        .route("/api/sites", post(sites::open))
-        .route("/api/sites/internet", put(sites::internet))
+        .route("/api/artifacts", post(artifacts::serve::open))
+        .route("/api/artifacts/internet", put(artifacts::serve::internet))
         .route("/api/converter", get(converter::status))
         .route("/api/converter/install", post(converter::install))
         .route("/api/stampede-browser", get(stampede_browser::status))
@@ -334,8 +333,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let addresses = addresses::Addresses::new(port, config.clone());
     let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
     let artifacts = Arc::new(artifacts::Artifacts::load(&args.data_dir)?);
-    let sites = Arc::new(sites::Sites::load(&args.data_dir, &cloud_hosts.home_id, config.clone(), Arc::clone(&addresses))?);
-    sites.follow(projects.subscribe());
+    let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &cloud_hosts.home_id, config.clone(), Arc::clone(&addresses))?);
+    artifact_server.follow(projects.subscribe());
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
     if home_link.is_none() {
@@ -393,7 +392,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then_some(addresses);

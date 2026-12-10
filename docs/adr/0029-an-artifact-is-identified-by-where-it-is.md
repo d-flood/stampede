@@ -1,6 +1,6 @@
 # An Artifact is identified by where it is, not by a record
 
-An Artifact is a folder with an index page in the Project's `.stampede/artifacts` folder, in a plain folder and a repository alike. Nothing else marks it: Stampede lists that folder in the Artifacts section, leaves `.stampede` out of a plain folder's Files tree, and serves each Artifact as a Site.
+An Artifact is a folder with an index page in the Project's `.stampede/artifacts` folder, in a plain folder and a repository alike. Nothing else marks it: Stampede lists that folder in the Artifacts section, leaves `.stampede` out of a plain folder's Files tree, and serves each Artifact on its own origin.
 
 - Artifacts stay ordinary files in the Project, so Snapshots and sync services reach them, and Project search does unless a repository ignores them.
 - The folder is hidden because Artifacts are for use inside Stampede; sharing one outside it belongs to a future publish feature, not to where it is kept.

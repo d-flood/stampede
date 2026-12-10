@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { version } from '$app/env';
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
-	import { OpenSite } from '#lib/site.svelte.ts';
+	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
@@ -97,7 +97,7 @@
 
 	afterPaint(loadEditor);
 	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
-	const loadSiteView = cached(() => import('#lib/shell/SiteView.svelte'));
+	const loadArtifactView = cached(() => import('#lib/shell/ArtifactView.svelte'));
 	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
 	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
 	const loadProjectIconPicker = cached(() => import('#lib/shell/ProjectIconPicker.svelte'));
@@ -137,10 +137,10 @@
 	let visible = $state(document.visibilityState === 'visible');
 	let files = $state<Record<string, OpenFile[]>>(restored.files);
 	let browsers = $state<Record<string, OpenBrowser[]>>(restored.browsers);
-	let sites = $state<Record<string, OpenSite[]>>(restored.sites);
-	/** The Artifacts, by Site id, already opened beside the Chat that made them. */
+	let openArtifacts = $state<Record<string, OpenArtifact[]>>(restored.openArtifacts);
+	/** The Artifacts, by Artifact id, already opened beside the Chat that made them. */
 	const offered = new Set<string>();
-	/** The Chat seen changing each Artifact, by Site id. */
+	/** The Chat seen changing each Artifact, by Artifact id. */
 	const changers = new Map<string, string>();
 	/** The Chats in a turn by their `chat.status`, which stays in order with their items where a Chat list can run ahead of them. */
 	const turning = new Set<string>();
@@ -255,14 +255,14 @@
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
-	const siteTabs = $derived((focused && sites[focused.id]) || []);
+	const artifactTabs = $derived((focused && openArtifacts[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
 	const tabIds = $derived([
 		...chatTabs.map((chat) => chat.id),
 		...tabs.map((tab) => tab.id),
 		...browserTabs.map((browser) => browser.id),
-		...siteTabs.map((site) => site.id),
+		...artifactTabs.map((artifact) => artifact.id),
 		...openEpics.map((epic) => epic.id),
 		...fileTabs.map((file) => file.id)
 	]);
@@ -313,7 +313,7 @@
 			chats,
 			files,
 			browsers,
-			sites,
+			openArtifacts,
 			epics: epicTabs,
 			chosenTabs,
 			splits,
@@ -614,8 +614,8 @@
 				for (const projectId in browsers) {
 					if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
 				}
-				for (const projectId in sites) {
-					if (!projects.some((project) => project.id === projectId)) delete sites[projectId];
+				for (const projectId in openArtifacts) {
+					if (!projects.some((project) => project.id === projectId)) delete openArtifacts[projectId];
 				}
 				for (const projectId in files) {
 					if (!projects.some((project) => project.id === projectId)) delete files[projectId];
@@ -1061,12 +1061,12 @@
 		if (!focused) return false;
 		const file = fileTabs.find((file) => file.id === tabId);
 		const browser = browserTabs.find((browser) => browser.id === tabId);
-		const site = siteTabs.find((site) => site.id === tabId);
+		const artifact = artifactTabs.find((artifact) => artifact.id === tabId);
 		const epic = openEpics.find((epic) => epic.id === tabId);
 		const chat = chatTabs.find((chat) => chat.id === tabId);
 		if (file) closeFile(file, confirmed);
 		else if (browser) closeBrowser(browser);
-		else if (site) closeSite(site);
+		else if (artifact) closeArtifact(artifact);
 		else if (epic) closeEpic(epic);
 		else if (chat) closeChat(chat, confirmed);
 		else closeTab(focused.id, tabId, confirmed);
@@ -1115,7 +1115,7 @@
 
 	function openFile(projectId: string, path: string, cursor?: Cursor) {
 		const artifact = git.get(projectId)?.isRepo === false && !hostOf(projectId) ? artifactOf(path) : undefined;
-		if (artifact) return openSite(projectId, artifact);
+		if (artifact) return openArtifact(projectId, artifact);
 		const file = openTab(new OpenFile(projectId, path));
 		if (cursor) file.cursor = cursor;
 	}
@@ -1157,7 +1157,7 @@
 		for (const path of new Set(paths.map(relative))) {
 			const artifact = path && artifactOf(path);
 			if (!artifact) continue;
-			const id = new OpenSite(projectId, artifact).id;
+			const id = new OpenArtifact(projectId, artifact).id;
 			changers.set(id, chatId);
 			if (path !== `${artifact}/index.html` || offered.has(id) || !turning.has(chatId) || !showing(chatId)) continue;
 			if ((before && wrote(path)(before)) || chatItems[chatId].slice(0, index).some(wrote(path))) continue;
@@ -1167,37 +1167,37 @@
 	}
 
 	function openBeside(projectId: string, path: string, beside: string) {
-		sites[projectId] ??= [];
-		const site = new OpenSite(projectId, path);
-		if (sites[projectId].some((open) => open.id === site.id)) return;
-		sites[projectId].push(site);
-		place(projectId, site.id);
+		openArtifacts[projectId] ??= [];
+		const artifact = new OpenArtifact(projectId, path);
+		if (openArtifacts[projectId].some((open) => open.id === artifact.id)) return;
+		openArtifacts[projectId].push(artifact);
+		place(projectId, artifact.id);
 		if (projectId !== focused?.id || form() !== 'desktop') return;
-		move(site.id, splits[projectId]?.right.tabs.includes(beside) ? 'left' : 'right');
-		choose(projectId, site.id);
+		move(artifact.id, splits[projectId]?.right.tabs.includes(beside) ? 'left' : 'right');
+		choose(projectId, artifact.id);
 	}
 
 	/** Shows a script error in an Artifact to the Agent of the Chat that last changed it, with the user's next message. */
-	async function relay(site: OpenSite, message: string) {
-		if (artifactOf(site.path) !== site.path) return;
-		const chatId = changers.get(site.id) ?? (await listArtifacts(site.projectId).catch(() => [])).find((artifact) => artifact.path === site.path)?.chat?.id;
-		if (chatId) devices.of(site.projectId).send({ type: 'chat.render.error', chatId, artifact: site.path, message });
+	async function relay(artifact: OpenArtifact, message: string) {
+		if (artifactOf(artifact.path) !== artifact.path) return;
+		const chatId = changers.get(artifact.id) ?? (await listArtifacts(artifact.projectId).catch(() => [])).find((listed) => listed.path === artifact.path)?.chat?.id;
+		if (chatId) devices.of(artifact.projectId).send({ type: 'chat.render.error', chatId, artifact: artifact.path, message });
 	}
 
-	function openSite(projectId: string, path: string) {
-		sites[projectId] ??= [];
-		const site = new OpenSite(projectId, path);
-		if (!sites[projectId].some((open) => open.id === site.id)) {
-			sites[projectId].push(site);
-			place(projectId, site.id);
+	function openArtifact(projectId: string, path: string) {
+		openArtifacts[projectId] ??= [];
+		const artifact = new OpenArtifact(projectId, path);
+		if (!openArtifacts[projectId].some((open) => open.id === artifact.id)) {
+			openArtifacts[projectId].push(artifact);
+			place(projectId, artifact.id);
 		}
-		choose(projectId, site.id);
+		choose(projectId, artifact.id);
 		closePanel();
 	}
 
-	function closeSite(site: OpenSite) {
-		leave(site.projectId, site.id);
-		sites[site.projectId] = sites[site.projectId].filter((open) => open.id !== site.id);
+	function closeArtifact(artifact: OpenArtifact) {
+		leave(artifact.projectId, artifact.id);
+		openArtifacts[artifact.projectId] = openArtifacts[artifact.projectId].filter((open) => open.id !== artifact.id);
 	}
 
 	function openEpic(projectId: string, slug: string) {
@@ -1276,10 +1276,10 @@
 			ids.set(file.id, moved.id);
 			file.path = moved.path;
 		}
-		sites[projectId] = (sites[projectId] ?? []).map((site) => {
-			if (site.path !== from && !site.path.startsWith(`${from}/`)) return site;
-			const moved = new OpenSite(projectId, to + site.path.slice(from.length));
-			ids.set(site.id, moved.id);
+		openArtifacts[projectId] = (openArtifacts[projectId] ?? []).map((artifact) => {
+			if (artifact.path !== from && !artifact.path.startsWith(`${from}/`)) return artifact;
+			const moved = new OpenArtifact(projectId, to + artifact.path.slice(from.length));
+			ids.set(artifact.id, moved.id);
 			return moved;
 		});
 		const swap = (id: string) => ids.get(id) ?? id;
@@ -1387,8 +1387,8 @@
 		onresume={(key) => focused && reopen(focused.id, { key })}
 		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
-		onsite={(path) => focused && openSite(focused.id, path)}
-		onremovesite={(path) => focused && sites[focused.id]?.filter((site) => site.path === path).forEach(closeSite)}
+		onartifact={(path) => focused && openArtifact(focused.id, path)}
+		onremoveartifact={(path) => focused && openArtifacts[focused.id]?.filter((artifact) => artifact.path === path).forEach(closeArtifact)}
 		ondiff={(change, against, draft, replace) => focused && openDiff(focused.id, change, against, draft, replace)}
 		onchanges={(projectId) => openTab(new OpenChanges(projectId))}
 		onepic={(slug) => focused && openEpic(focused.id, slug)}
@@ -1462,7 +1462,7 @@
 								{@const chat = chatTabs.find((chat) => chat.id === id)}
 								{@const file = fileTabs.find((file) => file.id === id)}
 								{@const browser = browserTabs.find((browser) => browser.id === id)}
-								{@const site = siteTabs.find((site) => site.id === id)}
+								{@const artifact = artifactTabs.find((artifact) => artifact.id === id)}
 								{@const epic = openEpics.find((epic) => epic.id === id)}
 								{#if tab?.state === 'closing'}
 									<Tab variant="terminal" label={terminalLabel(tab)} bottom={phone} closing />
@@ -1515,11 +1515,11 @@
 												onclose={() => closeBrowser(browser)} onclick={() => { if (!dragged) choose(projectId, id); }} />
 										{/snippet}
 									</Menu>
-								{:else if site}
+								{:else if artifact}
 									<Menu context items={tabMenu(id)}>
 										{#snippet trigger(props)}
-											<Tab {...props} data-tab={id} variant="site" label={site.name} tooltip={site.path} bottom={phone} active={id === group.active}
-												onclose={() => closeSite(site)} onclick={() => { if (!dragged) choose(projectId, id); }} />
+											<Tab {...props} data-tab={id} variant="artifact" label={artifact.name} tooltip={artifact.path} bottom={phone} active={id === group.active}
+												onclose={() => closeArtifact(artifact)} onclick={() => { if (!dragged) choose(projectId, id); }} />
 										{/snippet}
 									</Menu>
 								{:else if epic}
@@ -1632,11 +1632,11 @@
 					</div>
 				{/if}
 			{/each}
-			{#each Object.values(sites).flat() as site (site.id)}
-				<div class="view" hidden={!showing(site.id)} style:grid-column={column(site.id)} onfocusin={() => choose(site.projectId, site.id)}>
-					{#if showing(site.id) || warms(site.projectId)}
-						{#await loadSiteView() then { default: SiteView }}
-							<SiteView {site} device={devices.of(site.projectId)} onerror={(message) => relay(site, message)} />
+			{#each Object.values(openArtifacts).flat() as artifact (artifact.id)}
+				<div class="view" hidden={!showing(artifact.id)} style:grid-column={column(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
+					{#if showing(artifact.id) || warms(artifact.projectId)}
+						{#await loadArtifactView() then { default: ArtifactView }}
+							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
 						{/await}
 					{/if}
 				</div>
@@ -1741,7 +1741,7 @@
 									{codexResets}
 									ondiff={(path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
 									onfile={(path, cursor) => openFile(projectId, path, cursor)}
-									onartifact={hostOf(projectId) ? undefined : (path) => openSite(projectId, path)}
+									onartifact={hostOf(projectId) ? undefined : (path) => openArtifact(projectId, path)}
 								/>
 							{/await}
 						{/if}
