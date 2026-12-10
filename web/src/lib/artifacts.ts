@@ -66,6 +66,12 @@ export async function adopt(projectId: string, path: string): Promise<string> {
 	return (await json<{ path: string }>(await send(projectId, 'artifacts/adopt', 'POST', { path }))).path;
 }
 
+/** Copies a Canvas from an earlier Chat into the Artifacts folder, returning the new Artifact's path. */
+export async function keep(projectId: string, canvas: string): Promise<string> {
+	const response = await fetch(`/api/canvases/${canvas}/keep`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId }) });
+	return (await json<{ path: string }>(response)).path;
+}
+
 export function download(projectId: string, name: string) {
 	const link = document.createElement('a');
 	link.href = projectUrl(projectId, `artifacts/download?${new URLSearchParams({ name })}`);

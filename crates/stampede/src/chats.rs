@@ -93,6 +93,8 @@ pub enum Item {
         removed: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         write: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        missing: bool,
     },
     Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -895,14 +897,14 @@ pub enum Builtin {
 #[serde(untagged)]
 pub enum Render {
     Card { index: usize },
-    Canvas { canvas: String, version: usize },
+    Artifact { artifact: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 enum ReportedRender {
     Card { index: usize, #[serde(default)] digest: Option<String> },
-    Canvas { canvas: String, version: usize },
+    Artifact { artifact: String, modified: u64 },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -960,7 +962,7 @@ pub struct Chat {
     pub queue_revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_images: Vec<Vec<Image>>,
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    #[serde(default, skip_serializing_if = "HashSet::is_empty", deserialize_with = "known_renders")]
     reported_renders: HashSet<ReportedRender>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_render_errors: Vec<RenderError>,
@@ -1787,7 +1789,7 @@ impl Chats {
             });
             return Ok(());
         };
-        let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &source.id));
+        let _ = fs::create_dir_all(folder(&self.data_dir, &source.id));
         {
             let mut transcript = entry.transcript.lock().unwrap();
             transcript.items.clear();
@@ -2136,7 +2138,7 @@ impl Chats {
             started: watch::Sender::new(None),
             side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), prompts: OnceLock::new(),
         });
-        let _ = fs::create_dir_all(crate::canvas::dir(&self.data_dir, &entry.chat.lock().unwrap().id));
+        let _ = fs::create_dir_all(folder(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         let (caught_up, applied) = oneshot::channel();
         tokio::spawn(Arc::clone(self).follow(entry, events, caught_up));
@@ -2367,7 +2369,7 @@ impl Chats {
                     chat.queued.clear();
                     chat.queued_images.clear();
                     chat.todos.clear();
-                    chat.reported_renders.retain(|render| matches!(render, ReportedRender::Canvas { .. }));
+                    chat.reported_renders.retain(|render| matches!(render, ReportedRender::Artifact { .. }));
                     chat.pending_render_errors.clear();
                     self.queued(&entry, chat);
                     let _ = self.changed.send(Change::Todos { chat_id: id.clone(), todos: Vec::new() });
@@ -2421,7 +2423,7 @@ impl Chats {
             }
             chat.clone()
         };
-        let _ = fs::remove_dir(crate::canvas::dir(&self.data_dir, &chat.id));
+        let _ = fs::remove_dir(folder(&self.data_dir, &chat.id));
         let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         self.refresh();
         let _ = self.lifecycle.send(Lifecycle::Ended(Box::new(chat)));
@@ -2615,8 +2617,16 @@ impl Chats {
         if let Some(entry) = self.get(id) { entry.handoff.lock().unwrap().retire(); }
     }
 
-    pub fn render_error(&self, id: &str, render: Render, message: &str, canvases: &crate::canvas::Canvases) {
+    pub fn render_error(&self, id: &str, render: Render, message: &str, projects: &[Project]) {
         let Some(entry) = self.get(id) else { return };
+        let changed = match &render {
+            Render::Artifact { artifact } => {
+                let Owner::Project(project) = entry.chat.lock().unwrap().owner.clone() else { return };
+                let Some(project) = projects.iter().find(|open| open.id == project) else { return };
+                crate::artifacts::modified(Path::new(&project.path), artifact)
+            }
+            Render::Card { .. } => None,
+        };
         let transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
         if chat.pending_render_errors.len() >= 5 { return; }
@@ -2628,8 +2638,10 @@ impl Chats {
                 }
                 _ => return,
             },
-            Render::Canvas { canvas, version } if canvases.has_version(id, &canvas, version) => (ReportedRender::Canvas { canvas: canvas.clone(), version }, canvas),
-            _ => return,
+            Render::Artifact { artifact } => match changed {
+                Some(modified) => (ReportedRender::Artifact { artifact: artifact.clone(), modified }, artifact),
+                None => return,
+            },
         };
         if chat.reported_renders.contains(&render) { return; }
         // A record from before card digests cannot distinguish two cards at the same index.
@@ -3628,6 +3640,20 @@ pub(crate) fn stored_owner<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
     })
 }
 
+/// Where each Chat's own folder lies, outside any Project, for its Agent to write to.
+pub(crate) fn folders(data_dir: &Path) -> PathBuf {
+    std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_owned()).join("canvases")
+}
+
+pub(crate) fn folder(data_dir: &Path, id: &str) -> PathBuf {
+    folders(data_dir).join(id)
+}
+
+/// Skips reports of renders this build doesn't record, such as a Canvas version's, rather than failing to load the Chat.
+fn known_renders<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HashSet<ReportedRender>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(deserializer)?.into_iter().filter_map(|render| serde_json::from_value(render).ok()).collect())
+}
+
 /// The scratch folder a Drawer Chat started in.
 fn drawer_dir(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("drawer").join(id)
@@ -3759,6 +3785,14 @@ mod tests {
         assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
         transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };
         assert_eq!(summary(&transcript), "Usage limit reached · resets 04:00 UTC");
+    }
+
+    #[test]
+    fn a_chat_that_reported_a_canvas_version_still_loads() {
+        let mut record = serde_json::to_value(Chat::new(Owner::Project("project".to_owned()), Path::new("."), &Rig::starter(Agent::ClaudeCode), String::new(), None).unwrap()).unwrap();
+        record["reportedRenders"] = serde_json::json!([{ "canvas": "chat/page.html", "version": 2 }, { "index": 3, "digest": "card" }]);
+        let chat: Chat = serde_json::from_value(record).unwrap();
+        assert_eq!(chat.reported_renders, HashSet::from([ReportedRender::Card { index: 3, digest: Some("card".to_owned()) }]));
     }
 
     #[test]

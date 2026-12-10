@@ -11,7 +11,7 @@ import { render } from 'vitest-browser-svelte';
 const agent = (id: string, task: string, rest: Partial<Subagent> = {}): Subagent => ({ kind: 'subagent', id, task, status: 'done', outcome: 'completed', items: [], ...rest });
 const dot = (element: Element) => element.querySelector<HTMLElement>('.dot')!.style.backgroundColor;
 const words = (locator: Locator) => locator.element().textContent!.replace(/\s+/g, ' ').trim();
-const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 
 function muted(token = '--muted-fg') {
 	const probe = document.body.appendChild(document.createElement('span'));

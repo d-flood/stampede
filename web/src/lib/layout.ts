@@ -1,6 +1,5 @@
 import { claimDeviceId, deviceId, earlyLayout, type Chat, type Terminal } from '#lib/device.svelte.ts';
 import { OpenBrowser } from '#lib/browser.svelte.ts';
-import { OpenCanvas } from '#lib/canvas.svelte.ts';
 import { OpenEpic } from '#lib/epics.svelte.ts';
 import { OpenSite } from '#lib/site.svelte.ts';
 import { OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Layout as DiffMode, type Reviewing, type Selection } from '#lib/files.svelte.ts';
@@ -10,7 +9,6 @@ import { grouped, type Split, type TabGroup } from '#lib/split.ts';
 
 export type TabRef =
 	| { kind: 'browser'; id: string; url: string }
-	| { kind: 'canvas'; canvas: string }
 	| { kind: 'site'; path: string }
 	| { kind: 'terminal'; id: string }
 	| { kind: 'chat'; id: string }
@@ -42,7 +40,6 @@ export type Workspace = {
 	chats: Record<string, Chat[]>;
 	files: Record<string, OpenFile[]>;
 	browsers: Record<string, OpenBrowser[]>;
-	canvases: Record<string, OpenCanvas[]>;
 	sites: Record<string, OpenSite[]>;
 	epics: Record<string, OpenEpic[]>;
 	chosenTabs: Record<string, string>;
@@ -111,7 +108,6 @@ export function capture(workspace: Workspace): Layout {
 	const projectIds = new Set([
 		...Object.keys(workspace.files),
 		...Object.keys(workspace.browsers),
-		...Object.keys(workspace.canvases),
 		...Object.keys(workspace.sites),
 		...Object.keys(workspace.epics),
 		...Object.keys(workspace.chosenTabs),
@@ -124,14 +120,11 @@ export function capture(workspace: Workspace): Layout {
 		const terminals = workspace.terminals[projectId] ?? [];
 		const chats = workspace.chats[projectId] ?? [];
 		const browsers = workspace.browsers[projectId] ?? [];
-		const canvases = workspace.canvases[projectId] ?? [];
 		const sites = workspace.sites[projectId] ?? [];
 		const epics = workspace.epics[projectId] ?? [];
 		const find = (id: string): TabRef | null => {
 			const browser = browsers.find((browser) => browser.id === id);
 			if (browser) return { kind: 'browser', id, url: browser.url };
-			const canvas = canvases.find((canvas) => canvas.id === id);
-			if (canvas) return { kind: 'canvas', canvas: canvas.canvas };
 			const site = sites.find((site) => site.id === id);
 			if (site) return { kind: 'site', path: site.path };
 			const epic = epics.find((epic) => epic.id === id);
@@ -152,7 +145,6 @@ export function capture(workspace: Workspace): Layout {
 				...chats.map(({ id }): TabRef => ({ kind: 'chat', id })),
 				...terminals.map(({ id }): TabRef => ({ kind: 'terminal', id })),
 				...browsers.map(({ id, url }): TabRef => ({ kind: 'browser', id, url })),
-				...canvases.map(({ canvas }): TabRef => ({ kind: 'canvas', canvas })),
 				...sites.map(({ path }): TabRef => ({ kind: 'site', path })),
 				...epics.map(({ slug }): TabRef => ({ kind: 'epic', slug })),
 				...files.flatMap((file) => ref(file) ?? [])
@@ -168,20 +160,19 @@ export function capture(workspace: Workspace): Layout {
 export function restore() {
 	const files: Workspace['files'] = {};
 	const browsers: Workspace['browsers'] = {};
-	const canvases: Workspace['canvases'] = {};
 	const sites: Workspace['sites'] = {};
 	const epics: Workspace['epics'] = {};
 	const chosenTabs: Workspace['chosenTabs'] = {};
 	const splits: Workspace['splits'] = {};
 	for (const [projectId, project] of Object.entries(saved?.projects ?? {})) {
-		const id = (ref: TabRef) => {
+		// A saved layout may name a kind of Tab this build no longer opens.
+		const id = (ref: TabRef): string | undefined => {
 			if (ref.kind === 'terminal' || ref.kind === 'chat' || ref.kind === 'browser') return ref.id;
 			if (ref.kind === 'epic') return new OpenEpic(projectId, ref.slug).id;
-			if (ref.kind === 'canvas') return new OpenCanvas(projectId, ref.canvas).id;
 			if (ref.kind === 'site') return new OpenSite(projectId, ref.path).id;
-			return reopen(projectId, ref)!.id;
+			return reopen(projectId, ref)?.id;
 		};
-		const half = ({ tabs, active }: Half): TabGroup => ({ tabs: tabs.map(id), active: active ? id(active) : undefined });
+		const half = ({ tabs, active }: Half): TabGroup => ({ tabs: tabs.flatMap((ref) => id(ref) ?? []), active: active ? id(active) : undefined });
 		files[projectId] = project.tabs.flatMap((ref) => reopen(projectId, ref) ?? []);
 		browsers[projectId] = project.tabs.flatMap((ref) => {
 			if (ref.kind !== 'browser') return [];
@@ -189,13 +180,13 @@ export function restore() {
 			browser.url = ref.url;
 			return [browser];
 		});
-		canvases[projectId] = project.tabs.flatMap((ref) => (ref.kind === 'canvas' ? [new OpenCanvas(projectId, ref.canvas)] : []));
 		sites[projectId] = project.tabs.flatMap((ref) => (ref.kind === 'site' ? [new OpenSite(projectId, ref.path)] : []));
 		epics[projectId] = project.tabs.flatMap((ref) => (ref.kind === 'epic' ? [new OpenEpic(projectId, ref.slug)] : []));
 		for (const file of files[projectId]) {
 			if (file instanceof OpenDiff) file.layout = saved?.diffModes[file.id] ?? file.layout;
 		}
-		if (project.active) chosenTabs[projectId] = id(project.active);
+		const active = project.active && id(project.active);
+		if (active) chosenTabs[projectId] = active;
 		if (project.split) {
 			const { left, right, ratio } = project.split;
 			splits[projectId] = { left: half(left), right: half(right), ratio };
@@ -205,7 +196,6 @@ export function restore() {
 		chosen: saved?.focusedProject ?? undefined,
 		files,
 		browsers,
-		canvases,
 		sites,
 		epics,
 		chosenTabs,

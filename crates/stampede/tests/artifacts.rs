@@ -90,6 +90,28 @@ async fn renaming_an_artifact_moves_its_state_without_overwriting() {
     assert_eq!(fs::read_to_string(dir.join("renamed.state/viewer.json")).unwrap(), "{}");
 }
 
+#[tokio::test]
+async fn keeping_an_earlier_canvas_copies_it_into_artifacts_without_replacing_one() {
+    let server = Server::start("artifacts-keep-").await;
+    let root = server.root.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let api = project(&server, &root).await;
+    let canvas = server.root.path().join("data/canvases/0123abcd");
+    fs::create_dir_all(&canvas).unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{}/api/canvases/0123abcd/page.html/keep", server.port);
+    for (html, path) in [("<p>First</p>", ".stampede/artifacts/page"), ("<p>Edited</p>", ".stampede/artifacts/page-2")] {
+        fs::write(canvas.join("page.html"), html).unwrap();
+        let response = client.post(&url).header("content-type", "application/json")
+            .body(json!({ "projectId": api.rsplit('/').next().unwrap() }).to_string()).send().await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({ "path": path }));
+        assert_eq!(fs::read_to_string(root.join(path).join("index.html")).unwrap(), html);
+    }
+    assert_eq!(fs::read_to_string(root.join(".stampede/artifacts/page/index.html")).unwrap(), "<p>First</p>");
+    assert_eq!(fs::read_to_string(canvas.join("page.html")).unwrap(), "<p>Edited</p>");
+}
+
 /// The artifacts once the first is credited to `chat`.
 async fn credited(api: &str, chat: &str) -> Vec<Value> {
     timeout(Duration::from_secs(10), async {

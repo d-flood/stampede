@@ -21,7 +21,7 @@
 	p {
 		flex: none;
 		margin: 0;
-		padding: var(--space-2) var(--space-4);
+		padding: var(--space-2) var(--inset, var(--space-4));
 		background: color-mix(in srgb, var(--ansi-1) 7%, var(--color-bg));
 		color: var(--muted-fg);
 		font-family: var(--font-ui);

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { chatHost } from '#lib/chat/host-context.ts';
 	import { basename, isAbsolute } from '#lib/paths.ts';
-	import { canvasName } from '#lib/canvas.svelte.ts';
 	import Approval from '#lib/chat/Approval.svelte';
+	import { canvasName } from '#lib/chat/Canvas.svelte';
 	import { brief } from '#lib/chat/brief.ts';
 	import Code from '#lib/chat/Code.svelte';
 	import CodeBlock from '#lib/chat/CodeBlock.svelte';
@@ -21,7 +21,7 @@
 
 	const host = chatHost();
 
-	let { items, activity, open = false, ondiff, oncanvas, onexpand }: { items: Item[]; activity?: string | null; open?: boolean; ondiff?(path: string): void; oncanvas?(canvas: string): void; onexpand?(item: Item): void } = $props();
+	let { items, activity, open = false, ondiff, onkeep, onexpand }: { items: Item[]; activity?: string | null; open?: boolean; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(item: Item): void } = $props();
 
 	let expanded = $derived(open);
 	let watching = $state(false);
@@ -76,9 +76,7 @@
 	{#if !expanded && edits.length}
 		<div class="chips">
 			{#each edits as edit (`${edit.canvas}:${edit.path}`)}
-				{#if edit.canvas && oncanvas}
-					<Chip title={edit.path} onclick={() => oncanvas(edit.path)}>{@render chip(edit)}</Chip>
-				{:else if !edit.canvas && ondiff && !isAbsolute(edit.path, host())}
+				{#if !edit.canvas && ondiff && !isAbsolute(edit.path, host())}
 					<Chip title={edit.path} onclick={() => ondiff(edit.path)}>{@render chip(edit)}</Chip>
 				{:else}
 					<Chip element="span" title={edit.path}>{@render chip(edit)}</Chip>
@@ -112,7 +110,7 @@
 						{:else if item.kind === 'edit'}
 							<Edit {item} {ondiff} />
 						{:else if item.kind === 'canvas'}
-							<div class="call"><span class="verb">Edited canvas</span> <span class="detail">{canvasName(item.canvas)}</span>{#if item.added}<span class="added">+{item.added}</span>{/if}{#if item.removed}<span class="removed">−{item.removed}</span>{/if}{#if oncanvas}<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button>{/if}</div>
+							<div class="call"><span class="verb">Edited canvas</span> <span class="detail">{canvasName(item.canvas)}</span>{#if item.added}<span class="added">+{item.added}</span>{/if}{#if item.removed}<span class="removed">−{item.removed}</span>{/if}{#if onkeep && !item.missing}<Button variant="link" onclick={() => onkeep(item.canvas)}>Keep in Project</Button>{/if}</div>
 						{/if}
 					</div>
 				{/if}

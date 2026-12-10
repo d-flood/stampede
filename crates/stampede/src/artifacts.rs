@@ -110,6 +110,19 @@ fn entries(dir: &Path) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::
     WalkBuilder::new(dir).standard_filters(false).build().skip(1)
 }
 
+fn changed(dir: &Path) -> u64 {
+    entries(dir).flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter_map(|entry| Some(entry.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64))
+        .max().unwrap_or_default()
+}
+
+/// When any file of the artifact at `path` last changed, if `path` names one.
+pub(crate) fn modified(root: &Path, path: &str) -> Option<u64> {
+    let name = path.strip_prefix(FOLDER)?.strip_prefix('/')?;
+    Some(changed(&site(&folder(root), name)?))
+}
+
 #[derive(Serialize)]
 struct Changer {
     id: String,
@@ -145,10 +158,7 @@ pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Re
             let entry = entry.map_err(failure)?;
             let Ok(name) = entry.file_name().into_string() else { continue; };
             let Some(artifact) = describe(&root, &dir, &name) else { continue; };
-            let modified = entries(&entry.path()).flatten()
-                .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-                .filter_map(|entry| Some(entry.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64))
-                .max().unwrap_or_default();
+            let modified = changed(&entry.path());
             let saved = state.sites.saved(&root, &entry.path());
             let chat = changers.get(&name).map(|(id, title, _, session)| Changer {
                 id: id.clone(),

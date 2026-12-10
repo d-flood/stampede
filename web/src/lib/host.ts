@@ -25,7 +25,3 @@ export function mediaUrl(host: string | undefined, asset: string): string {
 export function attachmentUrl(host: string | undefined, src: string): string {
 	return src.startsWith('/api/media/') ? hostUrl(host, src) : src;
 }
-
-export function canvasUrl(host: string | undefined, canvas: string, version?: number): string {
-	return hostUrl(host, `/api/canvases/${canvas}${version ? `?version=${version}` : ''}`);
-}

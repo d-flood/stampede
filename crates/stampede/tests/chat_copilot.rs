@@ -224,7 +224,7 @@ async fn copilot_streams_using_existing_cli_auth_and_closes_its_process() {
     assert_eq!(create["params"]["permissions"]["request"], true);
     assert_eq!(create["params"]["workingDirectory"], stampede::paths::canonicalize(server.root.path().join("home")).unwrap().display().to_string());
     assert!(create["params"]["mcp"]["servers"].is_object());
-    assert!(create["params"]["systemMessage"]["content"].as_str().unwrap().contains(&format!("canvases/{id}")) || create["params"]["systemMessage"]["content"].as_str().unwrap().contains(&format!("canvases\\{id}")));
+    assert!(create["params"]["systemMessage"]["content"].as_str().unwrap().contains(".stampede/artifacts/"));
     assert_eq!(create["params"]["tools"]["excludedTools"], json!(["ask_user"]));
     assert!(received.iter().any(|message| message["method"] == "session.detach"));
 }

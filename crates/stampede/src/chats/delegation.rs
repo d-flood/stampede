@@ -51,7 +51,7 @@ impl Report {
         fs::write(directory.join(format!("{}.json", self.id)), serde_json::to_vec(self)?)?;
         let mut value = json!({ "id": self.id, "rig": self.rig, "outcome": self.outcome, "report": self.report });
         if let Some(report) = &self.report && report.len() > MAX_REPORT {
-            let directory = crate::canvas::dir(data_dir, parent_id).join("reports");
+            let directory = super::folder(data_dir, parent_id).join("reports");
             fs::create_dir_all(&directory)?;
             let path = directory.join(format!("{}.txt", self.id));
             fs::write(&path, report)?;

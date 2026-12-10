@@ -62,7 +62,7 @@ fn off(disabled: &[String], name: &str) -> bool {
     TOGGLEABLE.contains(&id) && disabled.iter().any(|tool| tool == id)
 }
 
-pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super::Chat>) -> String {
+pub fn instructions(data_dir: &Path, chat: Option<&super::Chat>) -> String {
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
     let drawer = chat.is_some_and(|chat| chat.owner == crate::holder::Owner::Drawer);
@@ -73,17 +73,12 @@ pub fn instructions(data_dir: &Path, chat_id: Option<&str>, chat: Option<&super:
         templates.push_str("\n\n");
         templates.push_str(crate::templates::WORK);
     }
-    let text = templates.lines()
-        .filter(|line| chat_id.is_some() || !line.contains("{canvas}"))
+    let mut text = templates.lines()
         .filter(|line| browser_on || !line.contains(crate::stampede_browser::PREFIX))
         .filter(|line| !drawer || !line.contains(super::project_search::TOOL))
         .filter(|line| project || !line.contains(crate::artifacts::FOLDER))
         .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word != crate::stampede_browser::TOOL && off(disabled, word)))
         .collect::<Vec<_>>().join("\n");
-    let mut text = match chat_id {
-        Some(chat_id) => text.replace("{canvas}", &crate::canvas::dir(data_dir, chat_id).display().to_string()),
-        None => text,
-    };
     if let Some(sentence) = crate::templates::data_dir_sentence(data_dir) {
         text.push_str(&format!("\n\n{sentence}"));
     }
@@ -174,7 +169,7 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             "protocolVersion": "2025-11-25",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
-            "instructions": instructions(data_dir, args.chat_id.as_deref(), record(args).as_ref()),
+            "instructions": instructions(data_dir, record(args).as_ref()),
         }),
         Some("ping") => json!({}),
         Some("tools/list") => {

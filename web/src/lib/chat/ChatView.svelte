@@ -16,7 +16,6 @@
 	import { commands } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
-	import { canvases as written } from '#lib/canvas.svelte.ts';
 	import Handoff from '#lib/chat/Handoff.svelte';
 	import { landings, mark, matcher, says } from '#lib/chat/landing.ts';
 	import { listOptions, type Options } from '#lib/chat/options.ts';
@@ -35,10 +34,11 @@
 	import { form } from '#lib/form.ts';
 	import { setChatHost } from '#lib/chat/host-context.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
-	import { projectRelative, splitPath } from '#lib/paths.ts';
+	import { projectRelative } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import { turns, type Made } from '#lib/snapshots.ts';
+	import { keep as keepCanvas } from '#lib/artifacts.ts';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 	import { prefersReducedMotion } from 'svelte/motion';
@@ -47,7 +47,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, items, saved, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, oncanvas, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; saved: string[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; oncanvas?(canvas: string): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, items, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -59,7 +59,6 @@
 	setChatHost(() => owner);
 	const host = $derived(hostOf(owner));
 	const subagents = $derived(flatten(items));
-	const canvases = $derived([...new Set([...written(items), ...saved])]);
 	const shell = $derived(chat.background ? commands(items).findLast(({ item }) => item.status === 'running')?.item.command : undefined);
 	const selected = $derived(subagents.find(({ path }) => same(path, opened))?.subagent);
 	const trail = $derived(subagents.filter(({ path }) => path.length < opened.length && same(path, opened.slice(0, path.length))));
@@ -273,6 +272,23 @@
 		card?.focus();
 	}
 
+	const keeping = new Set<string>();
+	const onkeep = $derived(onartifact && chat.owner !== 'drawer' ? keep : undefined);
+
+	async function keep(canvas: string) {
+		if (chat.owner === 'drawer' || keeping.has(canvas)) return;
+		keeping.add(canvas);
+		try {
+			onartifact?.(await keepCanvas(chat.owner.project, canvas));
+		} catch (cause) {
+			failedTitle = 'Could not keep in Project';
+			forkError = cause instanceof Error ? cause.message : String(cause);
+			forkFailed = true;
+		} finally {
+			keeping.delete(canvas);
+		}
+	}
+
 	function run(command: Builtin, value?: string | number) {
 		if (command === 'rewind') { rewindTarget = typeof value === 'number' ? value : undefined; rewinding = true; return; }
 		rewinding = false;
@@ -296,7 +312,7 @@
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
 			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(owner));
-			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(owner)), cursor: file.cursor, canvas: canvases.find((canvas) => splitPath(file.path, projectHost(owner)).join('/').endsWith(`/canvases/${canvas}`)) };
+			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(owner)), cursor: file.cursor };
 		};
 		const hide = () => {
 			clearTimeout(timer);
@@ -319,8 +335,7 @@
 				if (!link) return;
 				event.preventDefault();
 				hide();
-				if (link.canvas) oncanvas?.(link.canvas);
-				else if (link.path) onfile?.(link.path, link.cursor);
+				if (link.path) onfile?.(link.path, link.cursor);
 			}),
 			on(panel, 'pointerover', (event) => event.pointerType === 'mouse' && show(event, 400)),
 			on(panel, 'pointerout', leave),
@@ -387,7 +402,7 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {oncanvas} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -398,7 +413,7 @@
 			<div class="transcript" {@attach follow}>
 				<div class="column">
 					{#if selected.prompt}<Prompt prompt={selected.prompt} />{/if}
-					<Transcript {host} items={selected.items} main={items} {active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {oncanvas} />
+					<Transcript {host} items={selected.items} main={items} {active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
 					{#if selected.report}
 						<section class="report" aria-label="Report">
 							<span class="label">Report</span>
@@ -416,7 +431,7 @@
 			</div>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
-		<Tray {items} todos={selected ? [] : chat.todos} {canvases} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} {oncanvas} />
+		<Tray {items} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}

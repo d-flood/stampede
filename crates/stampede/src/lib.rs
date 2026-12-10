@@ -118,7 +118,6 @@ pub(crate) use dirs::{data_dir, home};
 struct AppState {
     cloud: Option<cloud::Service>,
     media_dir: PathBuf,
-    canvases: Arc<canvas::Canvases>,
     snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
@@ -229,7 +228,6 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/keybar", get(keybar))
         .route("/api/scrollback", get(scrollback))
         .route("/api/media/{asset}", get(media::read))
-        .route("/api/canvases/{dir}/{name}", get(canvas::read))
         .route("/api/canvases/{dir}/{name}/keep", post(canvas::keep))
         .route("/api/project-icons/{asset}", get(project_icons::read))
         .route("/api/project-icons/website", post(project_icons::website))
@@ -391,11 +389,11 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
     let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
-    let canvases = canvas::Canvases::watch(&args.data_dir)?;
+    std::fs::create_dir_all(chats::folders(&args.data_dir))?;
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then_some(addresses);

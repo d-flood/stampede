@@ -1,6 +1,16 @@
-use std::{io::Write, process::{Command, Stdio}};
+use std::{io::Write, path::Path, process::{Command, Stdio}};
 
 use serde_json::{Value, json};
+
+fn instructions(data_dir: &Path, chat_id: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
+        .arg("chat-tools").arg("--data-dir").arg(data_dir).args(["--chat-id", chat_id])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", json!({ "id": 1, "method": "initialize" })).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    response["result"]["instructions"].as_str().unwrap().to_owned()
+}
 
 #[test]
 fn chat_html_tool_speaks_mcp_and_validates_snippets() {
@@ -37,7 +47,6 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
 #[test]
 fn chats_receive_document_instructions_in_plain_folders_and_artifact_instructions_in_projects() {
     use std::fs;
-    use crate::chat_canvas::instructions;
 
     let root = tempfile::tempdir().unwrap();
     let repo = crate::common::init(root.path(), "repo");
@@ -50,9 +59,10 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd
         });
         fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
-        let text = instructions(root.path(), Some("0123abcd"));
+        let text = instructions(root.path(), "0123abcd");
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
         assert_eq!(text.contains(".stampede/artifacts/"), owner != "drawer", "{text}");
+        assert!(text.contains(&format!("--data-dir {}", root.path().display())), "{text}");
     }
 }
 
@@ -102,12 +112,11 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     let report = json!({ "type": "chat.render.error", "chatId": chat, "index": card["index"], "message": "ReferenceError: missing\n  at script" });
     control(&mut socket, report.clone()).await;
     control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "index": 999, "message": "invalid card" })).await;
-    let canvas = server.root.path().join("data/canvases").join(&chat).join("plot.html");
-    fs::write(canvas, "<script>throw Error('broken')</script>").unwrap();
-    let changed = timeout(Duration::from_secs(10), next_control(&mut socket, "canvas.changed")).await.unwrap();
-    assert_eq!(changed["versions"], 1);
-    let canvas_report = json!({ "type": "chat.render.error", "chatId": chat, "canvas": "plot", "version": 1, "message": "Error: broken" });
-    control(&mut socket, canvas_report.clone()).await;
+    let page = server.root.path().join("home/.stampede/artifacts/plot/index.html");
+    fs::create_dir_all(page.parent().unwrap()).unwrap();
+    fs::write(&page, "<script>throw Error('broken')</script>").unwrap();
+    let artifact_report = json!({ "type": "chat.render.error", "chatId": chat, "artifact": ".stampede/artifacts/plot", "message": "Error: broken" });
+    control(&mut socket, artifact_report.clone()).await;
     control(&mut socket, json!({ "type": "ping" })).await;
     next_control(&mut socket, "pong").await;
     assert_eq!(prompts(), ["Render a card."]);
@@ -120,7 +129,7 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     let restored = next_control(&mut socket, "chat.items").await;
     assert_eq!(restored["items"][card["index"].as_u64().unwrap() as usize], card["item"]);
     control(&mut socket, report.clone()).await;
-    control(&mut socket, canvas_report.clone()).await;
+    control(&mut socket, artifact_report.clone()).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "/grill Fix this." })).await;
     let item = timeout(Duration::from_secs(10), async {
         loop {
@@ -137,11 +146,11 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     assert_eq!(sent[1].matches("ReferenceError: missing at script").count(), 1);
     assert_eq!(sent[1].matches("Error: broken").count(), 1);
     assert!(sent[1].contains(r#"["Flow","ReferenceError"#));
-    assert!(sent[1].contains(r#"["plot","Error: broken"]"#));
+    assert!(sent[1].contains(r#"[".stampede/artifacts/plot","Error: broken"]"#));
     assert!(!sent[1].contains("invalid card"));
 
     control(&mut socket, report.clone()).await;
-    control(&mut socket, canvas_report.clone()).await;
+    control(&mut socket, artifact_report.clone()).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Again." })).await;
     done(&mut socket, &chat).await;
     assert_eq!(prompts().last().unwrap(), "Again.");
@@ -154,7 +163,7 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     let restored = next_control(&mut socket, "chat.items").await;
     assert_eq!(restored["items"][card["index"].as_u64().unwrap() as usize], card["item"]);
     control(&mut socket, report).await;
-    control(&mut socket, canvas_report).await;
+    control(&mut socket, artifact_report.clone()).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "After restart." })).await;
     done(&mut socket, &chat).await;
     assert_eq!(prompts().last().unwrap(), "After restart.");
@@ -173,9 +182,17 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     assert_eq!(next_card["item"]["title"], "Flow again");
     done(&mut socket, &chat).await;
     control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "index": next_card["index"], "message": "ReferenceError: missingAgain" })).await;
+    control(&mut socket, artifact_report.clone()).await;
+    control(&mut socket, json!({ "type": "ping" })).await;
+    next_control(&mut socket, "pong").await;
+    fs::write(&page, "<script>throw Error('still broken')</script>").unwrap();
+    fs::File::options().write(true).open(&page).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000)).unwrap();
+    control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "artifact": ".stampede/artifacts/plot", "message": "Error: still broken" })).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Fix again." })).await;
     done(&mut socket, &chat).await;
-    assert!(prompts().last().unwrap().contains(r#"["Flow again","ReferenceError: missingAgain"]"#));
+    let last = prompts().pop().unwrap();
+    assert!(last.contains(r#"["Flow again","ReferenceError: missingAgain"]"#));
+    assert!(last.contains(r#"[".stampede/artifacts/plot","Error: still broken"]"#) && !last.contains(r#""Error: broken""#), "{last}");
     close_chat(&mut socket, server.root.path(), &chat).await;
 }
 

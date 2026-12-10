@@ -2,6 +2,8 @@
 {"stdout": {"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {"models": [], "commands": []}}}}
 {"stdin": {"type": "user", "message": {"role": "user", "content": "Make a quiz."}, "parent_tool_use_id": null}}
 {"stdout": {"type": "system", "subtype": "init", "session_id": "artifact-session"}}
-{"file": {"path": ".stampede/artifacts/quiz/index.html", "text": "<title>Quiz</title><h1>Ready</h1>\n"}}
+{"stdout": {"type": "assistant", "message": {"id": "message-write", "content": [{"type": "tool_use", "id": "write-quiz", "name": "Write", "input": {"file_path": "/tmp/stampede-chat/.stampede/artifacts/quiz/index.html", "content": "<title>Quiz</title><h1>Ready</h1><script>missingQuiz()</script>\n"}}]}}}
+{"file": {"path": ".stampede/artifacts/quiz/index.html", "text": "<title>Quiz</title><h1>Ready</h1><script>missingQuiz()</script>\n"}}
+{"stdout": {"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "write-quiz", "type": "tool_result", "content": "File created successfully"}]}, "tool_use_result": {"type": "create", "filePath": "/tmp/stampede-chat/.stampede/artifacts/quiz/index.html", "content": "<title>Quiz</title><h1>Ready</h1><script>missingQuiz()</script>\n", "structuredPatch": [], "originalFile": null}}}
 {"stdout": {"type": "assistant", "message": {"id": "message-0", "content": [{"type": "text", "text": "Made a quiz."}]}}}
 {"stdout": {"type": "result", "subtype": "success"}}

@@ -1,10 +1,15 @@
+<script lang="ts" module>
+	export function canvasName(canvas: string) {
+		return canvas.split('/').at(-1)!.replace(/\.html$/, '');
+	}
+</script>
+
 <script lang="ts">
-	import { canvasName } from '#lib/canvas.svelte.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Browsers from '~icons/ph/browsers';
 
-	let { item, oncanvas }: { item: Extract<Item, { kind: 'canvas' }>; oncanvas?(canvas: string): void } = $props();
+	let { item, onkeep }: { item: Extract<Item, { kind: 'canvas' }>; onkeep?(canvas: string): void } = $props();
 </script>
 
 <div class="canvas" class:write={item.write}>
@@ -13,7 +18,7 @@
 	{#if !item.write}
 		<span class="counts"><span class="added">+{item.added}</span> <span class="removed">−{item.removed}</span></span>
 	{/if}
-	{#if oncanvas}<Button variant="link" onclick={() => oncanvas(item.canvas)}>Open</Button>{/if}
+	{#if onkeep && !item.missing}<Button variant="link" onclick={() => onkeep(item.canvas)}>Keep in Project</Button>{/if}
 </div>
 
 <style>

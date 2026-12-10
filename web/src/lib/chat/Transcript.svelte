@@ -16,7 +16,7 @@
 	import { tick } from 'svelte';
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions };
-	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, oncanvas, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; oncanvas?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 	const wrapped = new WeakMap<AnsweredQuestions, Entry>();
 	const entries = $derived.by(() => {
 		const wrap = (record: AnsweredQuestions) => wrapped.get(record) ?? wrapped.set(record, { kind: 'questions', record }).get(record)!;
@@ -127,7 +127,7 @@
 	{:else if item.kind === 'media'}
 		<Media {host} {item} />
 	{:else if item.kind === 'canvas'}
-		<Canvas {item} {oncanvas} />
+		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}
 		<Shell {item} onexpand={onexpand && (() => onexpand(items.indexOf(item)))} />
 	{:else if item.kind === 'notice'}
@@ -147,7 +147,7 @@
 					{#if block.kind === 'spawn'}
 						<Spawn subagents={block.entries.filter((item): item is Subagent => item.kind === 'subagent')} {path} main={main ?? items} {onopen} {onattend} />
 					{:else if block.kind === 'rail'}
-						<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {oncanvas} onexpand={onexpand && ((item) => onexpand(items.indexOf(item)))} />
+						<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {onkeep} onexpand={onexpand && ((item) => onexpand(items.indexOf(item)))} />
 					{:else}
 						{@render entry(block.entries[0], block.indices[0])}
 					{/if}

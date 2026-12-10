@@ -5,7 +5,7 @@ import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 const agent = (id: string, rest: Partial<Subagent> = {}): Subagent => ({ kind: 'subagent', id, task: `Task ${id}`, status: 'working', items: [], ...rest });
-const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn(), oncanvas: vi.fn() });
+const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn() });
 
 function token(name: string) {
 	const probe = document.body.appendChild(document.createElement('span'));
@@ -31,7 +31,7 @@ test('the Tray stays one row with three Subagent dots, +N, and a visible waiting
 		{ kind: 'command', command: 'pnpm dev', status: 'running', output: '' }
 	];
 	const { onattend, ...rest } = callbacks();
-	const view = await render(Tray, { items, canvases: ['/canvases/report.html'], onattend, ...rest });
+	const view = await render(Tray, { items, onattend, ...rest });
 	await vi.advanceTimersByTimeAsync(1500);
 	const tray = view.getByRole('region', { name: 'Tray' });
 	const subagents = tray.getByRole('region', { name: 'Subagents' });
@@ -41,7 +41,6 @@ test('the Tray stays one row with three Subagent dots, +N, and a visible waiting
 	const waiting = subagents.getByRole('button', { name: '1 waiting', exact: true });
 	await expect.element(waiting.getByText('1 waiting', { exact: true })).toHaveStyle({ color: token('--status-waiting') });
 	await expect.element(tray.getByRole('region', { name: 'Shells' }).getByRole('button', { name: '1 shell' })).toBeVisible();
-	await expect.element(tray.getByRole('region', { name: 'Canvases' }).getByRole('button', { name: /report/ })).toBeVisible();
 	expect(oneRow(tray.element())).toBe(true);
 	await waiting.click();
 	expect(onattend).toHaveBeenCalledWith('b');
@@ -65,7 +64,7 @@ test('five Subagents show three dots then +2, and the chip opens them grouped Ru
 	expect(onopen).toHaveBeenCalledWith(['d']);
 });
 
-test('the Tray renders nothing without Subagents, shells or canvases', async () => {
+test('the Tray renders nothing without Subagents or shells', async () => {
 	const view = await render(Tray, { items: [{ kind: 'text', text: 'Hi', phase: 'final', streaming: false }], ...callbacks() });
 	await expect.element(view.getByRole('region', { name: 'Tray' })).not.toBeInTheDocument();
 });

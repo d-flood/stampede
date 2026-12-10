@@ -1,4 +1,4 @@
-import { attachmentUrl, canvasUrl, mediaUrl, hostOf, hostUrl, projectId, projectUrl, remoteId } from '#lib/host.ts';
+import { attachmentUrl, mediaUrl, hostOf, hostUrl, projectId, projectUrl, remoteId } from '#lib/host.ts';
 import { expect, test } from 'vitest';
 
 test('Project ids and URLs distinguish their Hosts', () => {
@@ -16,14 +16,12 @@ test('Project ids and URLs distinguish their Hosts', () => {
 	}
 });
 
-test('Chat media and canvases load from their Project Host', () => {
+test('Chat media loads from its Project Host', () => {
 	for (const project of ['abc', 'abc@cloud']) {
 		const host = hostOf(project);
 		const prefix = host ? '/cloud/cloud' : '';
 		expect(mediaUrl(host, 'image 1.png')).toBe(`${prefix}/api/media/image%201.png`);
 		expect(attachmentUrl(host, '/api/media/image.png')).toBe(`${prefix}/api/media/image.png`);
 		expect(attachmentUrl(host, 'data:image/png;base64,test')).toBe('data:image/png;base64,test');
-		expect(canvasUrl(host, 'chat/report.html')).toBe(`${prefix}/api/canvases/chat/report.html`);
-		expect(canvasUrl(host, 'chat/report.html', 2)).toBe(`${prefix}/api/canvases/chat/report.html?version=2`);
 	}
 });

@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { version } from '$app/env';
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
-	import { OpenCanvas } from '#lib/canvas.svelte.ts';
 	import { OpenSite } from '#lib/site.svelte.ts';
-	import { artifactOf } from '#lib/artifacts.ts';
+	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -98,7 +97,6 @@
 
 	afterPaint(loadEditor);
 	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
-	const loadCanvasView = cached(() => import('#lib/chat/CanvasView.svelte'));
 	const loadSiteView = cached(() => import('#lib/shell/SiteView.svelte'));
 	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
 	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
@@ -139,10 +137,13 @@
 	let visible = $state(document.visibilityState === 'visible');
 	let files = $state<Record<string, OpenFile[]>>(restored.files);
 	let browsers = $state<Record<string, OpenBrowser[]>>(restored.browsers);
-	let canvases = $state<Record<string, OpenCanvas[]>>(restored.canvases);
 	let sites = $state<Record<string, OpenSite[]>>(restored.sites);
+	/** The Artifacts, by Site id, already opened beside the Chat that made them. */
 	const offered = new Set<string>();
-	const saved = new SvelteSet<string>();
+	/** The Chat seen changing each Artifact, by Site id. */
+	const changers = new Map<string, string>();
+	/** The Chats in a turn by their `chat.status`, which stays in order with their items where a Chat list can run ahead of them. */
+	const turning = new Set<string>();
 	let epicTabs = $state<Record<string, OpenEpic[]>>(restored.epics);
 	let epics = $state.raw<Record<string, Epic[]>>({});
 	const subscribed = new Set<string>();
@@ -254,7 +255,6 @@
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
-	const canvasTabs = $derived((focused && canvases[focused.id]) || []);
 	const siteTabs = $derived((focused && sites[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
@@ -262,7 +262,6 @@
 		...chatTabs.map((chat) => chat.id),
 		...tabs.map((tab) => tab.id),
 		...browserTabs.map((browser) => browser.id),
-		...canvasTabs.map((canvas) => canvas.id),
 		...siteTabs.map((site) => site.id),
 		...openEpics.map((epic) => epic.id),
 		...fileTabs.map((file) => file.id)
@@ -314,7 +313,6 @@
 			chats,
 			files,
 			browsers,
-			canvases,
 			sites,
 			epics: epicTabs,
 			chosenTabs,
@@ -374,11 +372,12 @@
 				}
 				terminals = { ...elsewhere(terminals, host), ...owned };
 				const chatsOwned: Record<string, Chat[]> = {};
-				for (const chat of message.chats) (chatsOwned[ownerKey(chat)] ??= []).push(chat);
+				for (const chat of message.chats) {
+					(chatsOwned[ownerKey(chat)] ??= []).push(chat);
+					if (chat.status === 'working') turning.add(chat.id);
+					else turning.delete(chat.id);
+				}
 				chats = { ...elsewhere(chats, host), ...chatsOwned };
-				const others = Object.values(elsewhere(chats, host)).flat();
-				for (const canvas of saved) if (!others.some(({ id }) => canvas.startsWith(`${id}/`))) saved.delete(canvas);
-				for (const canvas of message.canvases) saved.add(canvas);
 				for (const project of here) {
 					invalidate(project.id);
 					staleGit.add(project.id);
@@ -477,6 +476,8 @@
 						chat.statusSince = message.since;
 					}
 				}
+				if (message.status === 'working') turning.add(message.chatId);
+				else if (message.status === 'done') turning.delete(message.chatId);
 				break;
 			case 'chat.background':
 				for (const chat of Object.values(chats).flat()) {
@@ -497,9 +498,13 @@
 				if (opened && !elided && !subagents(message.items).some(({ path }) => same(path, opened))) delete openSubagents[message.chatId];
 				break;
 			}
-			case 'chat.item':
-				(chatItems[message.chatId] ??= [])[message.index] = message.item;
+			case 'chat.item': {
+				const items = (chatItems[message.chatId] ??= []);
+				const before = items[message.index];
+				items[message.index] = message.item;
+				follow(message.chatId, message.index, before, message.item);
 				break;
+			}
 			case 'chat.append': {
 				const item = chatItems[message.chatId]?.[message.index];
 				if (item?.kind === 'text') item.text += message.text;
@@ -609,9 +614,6 @@
 				for (const projectId in browsers) {
 					if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
 				}
-				for (const projectId in canvases) {
-					if (!projects.some((project) => project.id === projectId)) delete canvases[projectId];
-				}
 				for (const projectId in sites) {
 					if (!projects.some((project) => project.id === projectId)) delete sites[projectId];
 				}
@@ -681,15 +683,6 @@
 			case 'fs.changed':
 				invalidate(message.projectId);
 				break;
-			case 'canvas.changed': {
-				saved.add(message.canvas);
-				for (const canvas of Object.values(canvases).flat()) {
-					if (canvas.canvas === message.canvas) canvas.changed(message.versions);
-				}
-				const chat = allChats.find((chat) => message.canvas.startsWith(`${chat.id}/`));
-				if (message.versions === 1 && chat && showing(chat.id) && !offered.has(message.canvas)) openCanvas(ownerKey(chat), message.canvas, chat.id, true);
-				break;
-			}
 			case 'picker.listed':
 				directories = message.directories;
 				break;
@@ -1068,13 +1061,11 @@
 		if (!focused) return false;
 		const file = fileTabs.find((file) => file.id === tabId);
 		const browser = browserTabs.find((browser) => browser.id === tabId);
-		const canvas = canvasTabs.find((canvas) => canvas.id === tabId);
 		const site = siteTabs.find((site) => site.id === tabId);
 		const epic = openEpics.find((epic) => epic.id === tabId);
 		const chat = chatTabs.find((chat) => chat.id === tabId);
 		if (file) closeFile(file, confirmed);
 		else if (browser) closeBrowser(browser);
-		else if (canvas) closeCanvas(canvas);
 		else if (site) closeSite(site);
 		else if (epic) closeEpic(epic);
 		else if (chat) closeChat(chat, confirmed);
@@ -1149,28 +1140,48 @@
 		browsers[browser.projectId] = browsers[browser.projectId].filter((open) => open.id !== browser.id);
 	}
 
-	function openCanvas(projectId: string, name: string, beside: string, offer = false) {
-		offered.add(name);
-		canvases[projectId] ??= [];
-		let canvas = canvases[projectId].find((open) => open.canvas === name);
-		if (!canvas) {
-			canvas = new OpenCanvas(projectId, name);
-			canvases[projectId].push(canvas);
-			place(projectId, canvas.id);
-			if (projectId === focused?.id && form() === 'desktop') {
-				move(canvas.id, splits[projectId]?.right.tabs.includes(beside) ? 'left' : 'right');
-				choose(projectId, canvas.id);
-				return;
-			}
-		}
-		if (offer) return;
-		choose(projectId, canvas.id);
-		closePanel();
+	function edited(item: Item): string[] {
+		return item.kind === 'subagent' ? item.items.flatMap(edited) : item.kind === 'edit' ? [item.path] : [];
 	}
 
-	function closeCanvas(canvas: OpenCanvas) {
-		leave(canvas.projectId, canvas.id);
-		canvases[canvas.projectId] = canvases[canvas.projectId].filter((open) => open !== canvas);
+	/** Credits the Artifacts a Chat in a local Project writes to it, and opens one beside the Chat when the Chat first writes its index page. */
+	function follow(chatId: string, index: number, before: Item | undefined, item: Item) {
+		const paths = edited(item);
+		const chat = paths.length ? allChats.find((chat) => chat.id === chatId) : undefined;
+		if (!chat || chat.owner === 'drawer' || hostOf(chat.owner.project)) return;
+		const projectId = chat.owner.project;
+		const root = projects.find((project) => project.id === projectId)?.path;
+		if (!root) return;
+		const relative = (path: string) => projectRelative(root, path, projectHost(projectId));
+		const wrote = (page: string) => (item: Item) => edited(item).some((path) => relative(path) === page);
+		for (const path of new Set(paths.map(relative))) {
+			const artifact = path && artifactOf(path);
+			if (!artifact) continue;
+			const id = new OpenSite(projectId, artifact).id;
+			changers.set(id, chatId);
+			if (path !== `${artifact}/index.html` || offered.has(id) || !turning.has(chatId) || !showing(chatId)) continue;
+			if ((before && wrote(path)(before)) || chatItems[chatId].slice(0, index).some(wrote(path))) continue;
+			offered.add(id);
+			openBeside(projectId, artifact, chatId);
+		}
+	}
+
+	function openBeside(projectId: string, path: string, beside: string) {
+		sites[projectId] ??= [];
+		const site = new OpenSite(projectId, path);
+		if (sites[projectId].some((open) => open.id === site.id)) return;
+		sites[projectId].push(site);
+		place(projectId, site.id);
+		if (projectId !== focused?.id || form() !== 'desktop') return;
+		move(site.id, splits[projectId]?.right.tabs.includes(beside) ? 'left' : 'right');
+		choose(projectId, site.id);
+	}
+
+	/** Shows a script error in an Artifact to the Agent of the Chat that last changed it, with the user's next message. */
+	async function relay(site: OpenSite, message: string) {
+		if (artifactOf(site.path) !== site.path) return;
+		const chatId = changers.get(site.id) ?? (await listArtifacts(site.projectId).catch(() => [])).find((artifact) => artifact.path === site.path)?.chat?.id;
+		if (chatId) devices.of(site.projectId).send({ type: 'chat.render.error', chatId, artifact: site.path, message });
 	}
 
 	function openSite(projectId: string, path: string) {
@@ -1451,7 +1462,6 @@
 								{@const chat = chatTabs.find((chat) => chat.id === id)}
 								{@const file = fileTabs.find((file) => file.id === id)}
 								{@const browser = browserTabs.find((browser) => browser.id === id)}
-								{@const canvas = canvasTabs.find((canvas) => canvas.id === id)}
 								{@const site = siteTabs.find((site) => site.id === id)}
 								{@const epic = openEpics.find((epic) => epic.id === id)}
 								{#if tab?.state === 'closing'}
@@ -1503,13 +1513,6 @@
 										{#snippet trigger(props)}
 											<Tab {...props} data-tab={id} variant="browser" label={browser.name} bottom={phone} active={id === group.active}
 												onclose={() => closeBrowser(browser)} onclick={() => { if (!dragged) choose(projectId, id); }} />
-										{/snippet}
-									</Menu>
-								{:else if canvas}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab {...props} data-tab={id} variant="canvas" label={canvas.name} bottom={phone} active={id === group.active}
-												onclose={() => closeCanvas(canvas)} onclick={() => { if (!dragged) choose(projectId, id); }} />
 										{/snippet}
 									</Menu>
 								{:else if site}
@@ -1629,20 +1632,11 @@
 					</div>
 				{/if}
 			{/each}
-			{#each Object.values(canvases).flat() as canvas (canvas.id)}
-				<div class="view" hidden={!showing(canvas.id)} style:grid-column={column(canvas.id)} onfocusin={() => choose(canvas.projectId, canvas.id)}>
-					{#if showing(canvas.id) || warms(canvas.projectId)}
-						{#await loadCanvasView() then { default: CanvasView }}
-							<CanvasView {canvas} onerror={(version, message) => devices.of(canvas.projectId)?.send({ type: 'chat.render.error', chatId: canvas.canvas.split('/')[0], canvas: canvas.name, version, message })} />
-						{/await}
-					{/if}
-				</div>
-			{/each}
 			{#each Object.values(sites).flat() as site (site.id)}
 				<div class="view" hidden={!showing(site.id)} style:grid-column={column(site.id)} onfocusin={() => choose(site.projectId, site.id)}>
 					{#if showing(site.id) || warms(site.projectId)}
 						{#await loadSiteView() then { default: SiteView }}
-							<SiteView {site} device={devices.of(site.projectId)} />
+							<SiteView {site} device={devices.of(site.projectId)} onerror={(message) => relay(site, message)} />
 						{/await}
 					{/if}
 				</div>
@@ -1734,7 +1728,6 @@
 									movable={!hostOf(projectId) && !chat.dormant}
 									onchat={openChat}
 									items={chatItems[chat.id] ?? []}
-									saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
 									opened={openSubagents[chat.id] ?? []}
 									bind:scroller={transcripts[chat.id]}
 									onopen={(path) => (openSubagents[chat.id] = path)}
@@ -1748,7 +1741,6 @@
 									{codexResets}
 									ondiff={(path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
 									onfile={(path, cursor) => openFile(projectId, path, cursor)}
-									oncanvas={(canvas) => openCanvas(projectId, canvas, chat.id)}
 									onartifact={hostOf(projectId) ? undefined : (path) => openSite(projectId, path)}
 								/>
 							{/await}
@@ -1927,7 +1919,6 @@
 				onmoveproject={() => (movingDrawerChat = chat.id)}
 				onchat={openChat}
 				items={chatItems[chat.id] ?? []}
-				saved={[...saved].filter((canvas) => canvas.startsWith(`${chat.id}/`))}
 				opened={openSubagents[chat.id] ?? []}
 				bind:scroller={transcripts[chat.id]}
 				onopen={(path) => (openSubagents[chat.id] = path)}

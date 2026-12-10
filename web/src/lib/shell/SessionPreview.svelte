@@ -64,7 +64,7 @@
 		</header>
 		<div class="scroller" bind:this={scroller}>
 			{#if shown.items.length}
-				<Transcript bind:this={transcript} host={hostOf(shown.session.project?.id ?? DRAWER)} items={shown.items} active={false} agent={shown.session.key.agent} outlined={shown.focus} onopen={inert} onattend={inert} ondiff={inert} oncanvas={inert} />
+				<Transcript bind:this={transcript} host={hostOf(shown.session.project?.id ?? DRAWER)} items={shown.items} active={false} agent={shown.session.key.agent} outlined={shown.focus} onopen={inert} onattend={inert} ondiff={inert} />
 			{:else}
 				<ListLabel element="p">Nothing to preview yet</ListLabel>
 			{/if}

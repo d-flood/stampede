@@ -263,7 +263,7 @@ struct Tools {
 
 impl Tools {
     fn new(data_dir: &Path, chat: &Chat) -> Self {
-        let mut instructions = html::instructions(data_dir, Some(&chat.id), Some(chat));
+        let mut instructions = html::instructions(data_dir, Some(chat));
         if let Some(duty) = chat.duty {
             instructions.push_str(&format!("\n\nYour `epic` tool's actions: {}", crate::cli::description(duty)));
         }

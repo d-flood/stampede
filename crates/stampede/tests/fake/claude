@@ -209,7 +209,7 @@ if os.environ.get('CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING') == 'true':
     if '--disallowedTools' not in args or args[args.index('--disallowedTools') + 1] != 'AskUserQuestion':
         fail('built-in question tool is not disallowed')
     if '--add-dir' not in args or args[args.index('--add-dir') + 1] != str(Path(mcp['args'][2]) / 'canvases'):
-        fail(f'chat canvases are not writable: {args}')
+        fail(f'chat folders are not writable: {args}')
 
 entries = [json.loads(line) for line in fixture().read_text().splitlines()]
 start = 0
@@ -246,6 +246,7 @@ for entry in entries[start:]:
         if not any(args[i:i + len(expected)] == expected for i in range(len(args))):
             fail(f'{expected} is missing from {args}')
     elif 'file' in entry:
+        (Path.cwd() / entry['file']['path']).parent.mkdir(parents=True, exist_ok=True)
         with open(Path.cwd() / entry['file']['path'], 'ab' if entry['file'].get('append') else 'wb') as output:
             output.write(entry['file']['text'].encode())
     elif 'session' in entry:

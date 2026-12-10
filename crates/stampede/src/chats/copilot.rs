@@ -460,7 +460,7 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     server["type"] = json!("stdio");
     server["timeout"] = json!(86400000);
     let servers = serde_json::from_value(json!({ html::SERVER: server }))?;
-    let stampede = SystemMessageConfig::new().with_content(html::instructions(data_dir, Some(&chat.id), Some(chat)));
+    let stampede = SystemMessageConfig::new().with_content(html::instructions(data_dir, Some(chat)));
     let fusion = fusion_preference(client, &chat.settings.chosen).await?;
     if let Some(id) = &chat.agent_session {
         let mut config = ResumeSessionOptions::new(SessionId::new(id))

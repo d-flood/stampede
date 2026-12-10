@@ -6,7 +6,6 @@ mod browser;
 mod chat_antigravity;
 mod chat_attention;
 mod chat_browser;
-mod chat_canvas;
 mod chat_claude;
 mod chat_claude_restart;
 mod chat_codex;

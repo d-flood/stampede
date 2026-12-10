@@ -53,13 +53,13 @@ test('a reconnecting Device waits only for hello and starts afresh on wake', () 
 		expect(dials()).toBe(6);
 
 		latest().accept();
-		latest().say({ type: 'hello', terminals: [], chats: [], canvases: [] });
+		latest().say({ type: 'hello', terminals: [], chats: [] });
 		expect(device.connection).toBe('connected');
 		wake();
 		expect(latest().sent.at(-1)).toEqual({ type: 'ping' });
 		vi.advanceTimersByTime(1500);
 		expect(device.connection).toBe('reconnecting');
-		FakeSocket.dialed.at(-2)!.say({ type: 'hello', terminals: [], chats: [], canvases: [] });
+		FakeSocket.dialed.at(-2)!.say({ type: 'hello', terminals: [], chats: [] });
 		expect(device.connection).toBe('reconnecting');
 		vi.advanceTimersByTime(3000);
 		expect(dials()).toBe(8);

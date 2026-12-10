@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ScriptError from '#lib/chat/ScriptError.svelte';
 	import type { Device } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
@@ -11,8 +12,9 @@
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import DotsThree from '~icons/ph/dots-three';
 
-	let { site, device }: { site: OpenSite; device: Device } = $props();
+	let { site, device, onerror }: { site: OpenSite; device: Device; onerror?: (message: string) => void } = $props();
 	const id = $props.id();
+	let frame = $state<HTMLIFrameElement>();
 	let src = $state('');
 	let internet = $state(false);
 	let error = $state('');
@@ -93,8 +95,9 @@
 	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{#if src}
+		<ScriptError --inset="var(--space-3)" {frame} doc={`${src}#${revision}`} {onerror} />
 		{#key revision}
-			<iframe title={site.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe bind:this={frame} title={site.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{/if}
 </section>

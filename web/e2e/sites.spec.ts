@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { Page } from '@playwright/test';
 import type { AddressInfo } from 'node:net';
-import { openProject, showSidebar } from './shell.ts';
+import type { ClientMessage } from '#lib/device.svelte.ts';
+import { closeProject, newTab, openProject, showSidebar } from './shell.ts';
 
 async function openSite(page: Page, name: string, title = name) {
 	const sidebar = await showSidebar(page);
@@ -126,4 +127,33 @@ test('An artifact is listed in Artifacts instead of Files, keeps the place it is
 	await expect(repository.getByRole('radio', { name: 'Artifacts', exact: true })).toBeVisible();
 	rmSync(artifacts, { recursive: true });
 	await expect(repository.getByRole('radio', { name: 'Artifacts', exact: true })).toHaveCount(0);
+});
+
+test('An artifact a shown Chat makes opens beside it and sends its script error to that Chat', { tag: '@desktop' }, async ({ page }, { repeatEachIndex }) => {
+	let chatId = '';
+	const errors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
+	await page.routeWebSocket('**/ws', (socket) => {
+		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			if (typeof data === 'string' && JSON.parse(data).type === 'chat.render.error') errors.push(JSON.parse(data));
+			server.send(data);
+		});
+		server.onMessage((data) => {
+			if (typeof data === 'string' && JSON.parse(data).type === 'chat.created') chatId = JSON.parse(data).chat.id;
+			socket.send(data);
+		});
+	});
+	const name = `made-${repeatEachIndex}`;
+	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
+	await openProject(page, name);
+	await newTab(page, 'Fake Claude Artifact');
+	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
+	await panel.getByRole('textbox', { name: 'Composer' }).fill('Make a quiz.');
+	await panel.getByRole('button', { name: 'Send' }).click();
+	const quiz = page.getByRole('region', { name: 'Quiz', exact: true });
+	await expect(quiz.frameLocator('iframe').getByRole('heading')).toHaveText('Ready');
+	await expect(page.getByRole('tablist', { name: 'Right Tabs' }).getByRole('tab', { name: 'Quiz' })).toHaveAttribute('aria-selected', 'true');
+	await expect(quiz.getByRole('alert')).toContainText('missingQuiz');
+	await expect.poll(() => errors[0]).toEqual({ type: 'chat.render.error', chatId, artifact: '.stampede/artifacts/quiz', message: expect.stringContaining('missingQuiz') });
+	await closeProject(page, name);
 });

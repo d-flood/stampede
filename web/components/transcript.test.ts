@@ -12,7 +12,7 @@ test('messages stay visible while Activity groups update and retain their open s
 		{ kind: 'text', text: 'I’ll read the files.', phase: 'commentary', streaming: false },
 		{ kind: 'tools', calls: [{ kind: 'read', name: 'Read', detail: 'notes.txt' }] }
 	];
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	await expect.element(view.getByText('I’ll read the files.', { exact: true })).toBeVisible();
 	expect(summaries(view.container).map((element) => element.textContent)).toEqual(['Read 1 file']);
 	expect(getComputedStyle(summaries(view.container)[0]).fontFamily).toContain('Fira Sans');
@@ -47,7 +47,7 @@ test('Activity summaries count every action in order and keep failures quiet unt
 		{ kind: 'command', command: 'pnpm lint', status: 'ok', output: 'clean' },
 		{ kind: 'command', command: 'pnpm test parse', status: 'failed', output: '', elided: true }
 	];
-	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff, oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff });
 	const [summary] = summaries(view.container);
 	expect(summary.textContent).toBe('Edited 1 file, ran 2 commands, read 3 files, 1 failed');
 	const segments = [...summary.querySelectorAll('.segment')];
@@ -80,7 +80,7 @@ test('Activity summaries count every action in order and keep failures quiet unt
 test('opening an elided command requests its original item index', async () => {
 	const onexpand = vi.fn();
 	const items: Item[] = [{ kind: 'text', text: 'Output follows.', phase: 'final', streaming: false }, { kind: 'command', command: 'cat notes.txt', status: 'ok', output: '', elided: true }];
-	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	await page.elementLocator(summaries(view.container)[0]).click();
 	await expect.poll(() => onexpand.mock.calls).toEqual([[1]]);
 	await view.rerender({ items: [items[0], { kind: 'command', command: 'cat notes.txt', status: 'ok', output: 'Full command output' }] });
@@ -104,7 +104,7 @@ test('tool arguments expand faithfully, copy their source, and retain expansion 
 }`;
 	const plain = 'Arguments without JSON\n<img src=x onerror=alert(1)>';
 	const calls = [{ kind: 'mcp', name: 'mcp__documents__read_document', detail }, { kind: 'other', name: 'Custom', detail: plain }] as const;
-	const view = await render(Transcript, { host: undefined, items: [{ kind: 'tools', calls: [...calls] }], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items: [{ kind: 'tools', calls: [...calls] }], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const tools = () => [...view.container.querySelectorAll<HTMLDetailsElement>('.tool')];
 	await page.elementLocator(summaries(view.container)[0]).click();
 	expect(tools().map((tool) => tool.open)).toEqual([false, false]);
@@ -140,7 +140,7 @@ test('turns are spaced further apart than the entries within them', async () => 
 		{ kind: 'user', text: 'Check phone width too.', images: 0 },
 		{ kind: 'text', text: 'Capturing it now.', phase: 'commentary', streaming: false }
 	];
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const blocks = [...view.container.querySelectorAll('.block')];
 	const gaps = () => blocks.slice(1).map((block, index) => Math.round(block.getBoundingClientRect().top - blocks[index].getBoundingClientRect().bottom));
 	const between = matchMedia('(pointer: coarse) and (max-width: 767px)').matches ? 32 : 44;
@@ -154,7 +154,7 @@ test('a long Chat renders its newest turns first, then every older turn in order
 		{ kind: 'user', text: `Prompt ${index + 1}`, images: 0 },
 		{ kind: 'text', text: `Reply ${index + 1}`, phase: 'final', streaming: false }
 	]).flat();
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const prompts = () => [...view.container.querySelectorAll('[aria-label^="User message"]')].map((node) => node.getAttribute('aria-label'));
 	expect(prompts().length).toBeLessThan(40);
 	expect(prompts().at(-1)).toBe('User message 40');
@@ -191,6 +191,18 @@ test('a counted image that could not be cached renders as an unavailable tile', 
 	expect(images.querySelector('.unavailable')!.closest('a')).toBeNull();
 });
 
+test('a Canvas card from an earlier Chat keeps its page in the Project unless the page is gone', async () => {
+	const onkeep = vi.fn();
+	const items: Item[] = [
+		{ kind: 'canvas', canvas: 'chat/report.html', added: 3, removed: 0, write: true },
+		{ kind: 'canvas', canvas: 'chat/gone.html', added: 3, removed: 0, write: true, missing: true }
+	];
+	const view = await render(Transcript, { host: undefined, items, ...handlers, onkeep });
+	await expect.element(view.getByText('gone', { exact: true })).toBeVisible();
+	await view.getByRole('button', { name: 'Keep in Project' }).click();
+	expect(onkeep).toHaveBeenCalledExactlyOnceWith('chat/report.html');
+});
+
 test('the prompt’s ⋯ menu opens Rewind without reserving layout space', async () => {
 	const onrewind = vi.fn();
 	const items: Item[] = [
@@ -199,7 +211,7 @@ test('the prompt’s ⋯ menu opens Rewind without reserving layout space', asyn
 		{ kind: 'user', text: Array.from({ length: 20 }, (_, index) => `Line ${index + 1}`).join('\n'), images: 0 },
 		{ kind: 'user', text: '/create-epic', template: 'create-epic', images: 0 }
 	];
-	const view = await render(Transcript, { host: undefined, items, onrewind, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() });
+	const view = await render(Transcript, { host: undefined, items, onrewind, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const templated = view.getByRole('region', { name: 'User message 3', exact: true }).element();
 	expect(templated.querySelector('.template')!.getBoundingClientRect().bottom).toBeLessThan(templated.querySelector('.user')!.getBoundingClientRect().bottom);
 	const message = view.getByRole('region', { name: 'User message 1', exact: true });
@@ -231,7 +243,7 @@ import sys
 print(open(sys.argv[1]).read().count("login"))
 EOF
 ${Array.from({ length: 40 }, (_, index) => `curl -sf -o /dev/null http://127.0.0.1:44${index}/ && echo "ready ${index}"`).join('\n')}`;
-const handlers = { onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn(), oncanvas: vi.fn() };
+const handlers = { onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() };
 const highlighted = (element: Element) => element.querySelectorAll('.syntax span[class]').length;
 
 test('the live Activity reveals the current command or tool arguments on demand and follows later ones', async () => {

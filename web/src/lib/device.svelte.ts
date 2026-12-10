@@ -63,7 +63,7 @@ export type Item =
 	| { kind: 'media'; title: string; asset: string }
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
-	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true }
+	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }
 	| { kind: 'command'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; elided?: true; powershell?: true }
 	| { kind: 'shell'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; pending?: true; elided?: true }
 	| { kind: 'notice'; notice: 'compacted' | 'error' | 'limit' | 'interrupted' | 'rewound' | 'tickets' | 'speed' | 'unprotected'; text: string };
@@ -253,7 +253,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[]; canvases: string[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; terminals: Terminal[]; chats: Chat[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -297,7 +297,6 @@ export type ServerMessage =
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true }
-	| { type: 'canvas.changed'; canvas: string; versions: number }
 	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
 	| { type: 'usage.changed'; readings: Reading[]; codexResets?: ResetCredits | null }
@@ -340,7 +339,7 @@ export type ClientMessage =
 	| { type: 'sessions.search'; searchId: string; projectId: string; query: string }
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; item?: number }
 	| { type: 'sessions.dismiss'; key: SessionKey }
-	| ({ type: 'chat.render.error'; chatId: string; message: string } & ({ index: number } | { canvas: string; version: number }))
+	| ({ type: 'chat.render.error'; chatId: string; message: string } & ({ index: number } | { artifact: string }))
 	| { type: 'chat.send'; chatId: string; text: string; queue: boolean; images?: Image[] }
 	| { type: 'chat.unqueue'; chatId: string; index: number; revision: number }
 	| { type: 'chat.shell'; chatId: string; command: string }
@@ -576,7 +575,7 @@ export function establish(host?: string): Device {
 			const queued = renderErrors.filter((report) => report.chatId === message.chatId);
 			const duplicate = queued.some((report) => 'index' in report
 				? 'index' in message && report.index === message.index
-				: 'canvas' in message && report.canvas === message.canvas && report.version === message.version);
+				: 'artifact' in message && report.artifact === message.artifact);
 			if (queued.length < 5 && !duplicate) renderErrors.push(message);
 			return;
 		}

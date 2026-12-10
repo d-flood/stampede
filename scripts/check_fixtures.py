@@ -60,7 +60,7 @@ def rig(name, agent, fixture, env, shortcut=None):
 rig("Fake Claude", "claude-code", "simple-turn", claude, shortcut="c")
 rig("Fake Claude (steer)", "claude-code", "steer-queue-interrupt", {})
 rig("Fake Codex", "codex", "simple-turn", {"STAMPEDE_FAKE_THREADS": root / "codex-threads.json", **codex})
-for name, fixture in (("Tools", "tools"), ("Workflow", "workflow"), ("Edits", "edits")):
+for name, fixture in (("Tools", "tools"), ("Workflow", "workflow"), ("Edits", "edits"), ("Artifact", "artifact")):
     rig(f"Fake Claude {name}", "claude-code", fixture, claude)
 rig("Fake Codex Edits", "codex", "edits", codex)
 rig("Claude Approval", "claude-code", "approval", claude)

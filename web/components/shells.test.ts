@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
-const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn(), oncanvas: vi.fn() });
+const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn() });
 
 test('long-running commands retain nested ownership until their outputs finish', async () => {
 	vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });

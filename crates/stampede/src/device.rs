@@ -31,7 +31,6 @@ use uuid::Uuid;
 use crate::{
     AppState,
     attention::{Attention, Feed},
-    canvas::Canvases,
     chats::{self, Builtin, Chats, sessions::{SessionKey, Sessions}},
     cloud::{self, Service},
     cloud_hosts::CloudHosts,
@@ -248,7 +247,6 @@ struct Device {
     sessions: Arc<Sessions>,
     session_requests: HashMap<String, Arc<Notify>>,
     session_search: Option<tokio::task::AbortHandle>,
-    canvases: Arc<Canvases>,
     attached: HashMap<String, u64>,
     expanded: HashMap<(String, usize), u64>,
     attention: Arc<Feed>,
@@ -277,7 +275,7 @@ struct Device {
 
 async fn connect(
     socket: WebSocket,
-    AppState { cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
+    AppState { cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -307,7 +305,6 @@ async fn connect(
     let mut attention_changes = attention.subscribe();
     let mut usage_changes = usage.subscribe();
     let mut disk = disk.subscribe();
-    let mut canvas_changes = canvases.subscribe();
     let mut recorded = snapshots.subscribe();
     let mut git = git.subscribe();
     let mut switches = languages.subscribe();
@@ -325,7 +322,6 @@ async fn connect(
         sessions,
         session_requests: HashMap::new(),
         session_search: None,
-        canvases,
         attached: HashMap::new(),
         expanded: HashMap::new(),
         attention,
@@ -423,11 +419,6 @@ async fn connect(
                 Err(RecvError::Closed) => break,
             },
             changed = disk.recv() => match changed {
-                Ok(changed) => send(&device.outgoing, json!(changed)),
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            },
-            changed = canvas_changes.recv() => match changed {
                 Ok(changed) => send(&device.outgoing, json!(changed)),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
@@ -600,7 +591,6 @@ impl Device {
                     "host": self.host_info(self.config.borrow().edition),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
-                    "canvases": self.canvases.list(),
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
@@ -807,7 +797,7 @@ impl Device {
                 });
             }
             Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
-            Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.canvases),
+            Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list()),
             Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
             Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),

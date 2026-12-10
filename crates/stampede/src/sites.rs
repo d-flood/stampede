@@ -173,6 +173,7 @@ impl Sites {
         let endpoint = browser::Endpoint::serve(device, |origin| {
             let site = Arc::new(Site { root, project: project_root, internet, origin: origin.to_owned(), store: self.store.clone(), addresses: self.addresses.clone() });
             Router::new()
+                .route("/__stampede/errors.js", get(errors))
                 .route("/__stampede/store.js", get(store::script))
                 .route("/__stampede/store", post(store::get).put(store::set))
                 .route("/", get(serve)).route("/{*path}", get(serve)).with_state(site.clone())
@@ -262,6 +263,10 @@ pub(crate) fn title(dir: &Path) -> String {
 
 pub(crate) use store::within_state;
 
+async fn errors() -> impl IntoResponse {
+    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"), ("cross-origin-resource-policy", "same-origin")], include_str!("sites/errors.js"))
+}
+
 /// Answers only requests addressed to the Site's own origin and, over Tailscale, from a login the Host allows.
 async fn guard(State(site): State<Arc<Site>>, request: Request, next: Next) -> Response {
     let (scheme, authority) = site.origin.split_once("://").unwrap_or_default();
@@ -323,7 +328,7 @@ async fn file(site: &Site, path: String, uri: &Uri, headers: HeaderMap) -> Respo
     };
     if mime.essence_str() == "text/html" {
         let Ok(opened) = tokio::fs::File::open(&file).await else { return StatusCode::NOT_FOUND.into_response() };
-        let script = format!(r#"<script src="{}/__stampede/store.js"></script>"#, site.origin);
+        let script = format!(r#"<script src="{0}/__stampede/errors.js"></script><script src="{0}/__stampede/store.js"></script>"#, site.origin);
         let body = browser::script_body(tokio_util::io::ReaderStream::new(opened), script);
         return ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store".to_owned())], body).into_response();
     }
