@@ -230,7 +230,9 @@
 	);
 	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId ?? DRAWER, (map.get(item.projectId ?? DRAWER) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
-	const marks = $derived(chatMarks(attentionList));
+	const resumed = $derived(new Set(allChats.filter((chat) => chat.status === 'working').map((chat) => chat.id)));
+	// A Chat's status reaches a Device before its attention does, so a resumed Chat drops its mark at once.
+	const marks = $derived(chatMarks(attentionList.filter((item) => !('chatId' in item && resumed.has(item.chatId)))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
 	const host = $derived(focused?.host);
