@@ -51,6 +51,8 @@ test('the Rig list is in shortcut order, and dragging or moving a Rig moves its 
 	await expect(row(dialog, 'Fake Codex')).toHaveAttribute('aria-expanded', 'true');
 	await closeRig(dialog, 'Fake Codex');
 	expect((await shortcuts()).slice(0, 2)).toEqual(['Fake Claude', 'Fake Codex']);
+	// dragTo otherwise scrolls the target in after pressing, which the drag reads as pointer travel.
+	await rows.nth(0).scrollIntoViewIfNeeded();
 	await rows.nth(1).locator('.grip').dragTo(rows.nth(0));
 	await expect(dialog.getByRole('status')).toHaveText('Rig order saved.');
 	await expect(rows.nth(0).locator('.name')).toHaveText('Fake Codex');
