@@ -1,4 +1,4 @@
 ---
 bump: minor
 ---
-Hosts can now be set to the Stampede Work Edition in Settings, leaving out Terminals on offer, language servers and the dev-server Browser while keeping git surfaces on repository Projects.
+Settings has an early preview of Stampede Work, an Edition for knowledge work that leaves out the developer tools. Its official release will come later.
