@@ -504,14 +504,26 @@ export async function deleteRig(name: string) {
 	configured = await response.json();
 }
 
+/** Puts named entries in `order` at once, ahead of the save, so a reorder never springs back while it is sent. */
+function arranged<T extends { name: string }>(list: T[], order: string[]) {
+	return [...order.flatMap((name) => list.filter((entry) => entry.name === name)), ...list.filter((entry) => !order.includes(entry.name))];
+}
+
 export async function reorderRigs(order: string[]) {
-	const response = await fetch('/api/rigs/order', {
-		method: 'PUT',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(order)
-	});
-	if (!response.ok) throw new Error(await response.text());
-	configured = await response.json();
+	const previous = configured;
+	const optimistic = (configured = arranged(configured, order));
+	try {
+		const response = await fetch('/api/rigs/order', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(order)
+		});
+		if (!response.ok) throw new Error(await response.text());
+		configured = await response.json();
+	} catch (error) {
+		if (configured === optimistic) configured = previous;
+		throw error;
+	}
 }
 
 export function templates(projectId: string): Template[] {
@@ -543,13 +555,20 @@ export async function deleteClip(name: string) {
 }
 
 export async function reorderClips(order: string[]) {
-	const response = await fetch('/api/clips/order', {
-		method: 'PUT',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(order)
-	});
-	if (!response.ok) throw new Error(await response.text());
-	kept = await response.json();
+	const previous = kept;
+	const optimistic = (kept = arranged(kept, order));
+	try {
+		const response = await fetch('/api/clips/order', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(order)
+		});
+		if (!response.ok) throw new Error(await response.text());
+		kept = await response.json();
+	} catch (error) {
+		if (kept === optimistic) kept = previous;
+		throw error;
+	}
 }
 
 export function leader(): string {

@@ -6,6 +6,7 @@
 	import ProjectRow from '#lib/shell/ProjectRow.svelte';
 	import Counted from '#lib/ui/Counted.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import { sortable } from '#lib/ui/sortable.ts';
 	import type { Snippet } from 'svelte';
 	import CaretDoubleLeft from '~icons/ph/caret-double-left';
 	import CaretDoubleRight from '~icons/ph/caret-double-right';
@@ -43,48 +44,7 @@
 
 	let { open = $bindable(false), folded = $bindable([]), phone = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention, list }: Props = $props();
 
-	let surface = $state<HTMLElement>();
-	let drag = $state<{ id: string; y: number; order: string[]; moved: boolean }>();
 	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
-	let dragged = false;
-
-	const shown = $derived(
-		drag ? drag.order.flatMap((id) => projects.filter((project) => project.id === id)) : projects
-	);
-
-	function pointerdown(event: PointerEvent) {
-		const id = (event.target as HTMLElement).closest<HTMLElement>('[data-project]')?.dataset.project;
-		if (!id || event.button !== 0) return;
-		drag = { id, y: event.clientY, order: projects.map((project) => project.id), moved: false };
-		dragged = false;
-		window.addEventListener('pointermove', pointermove);
-		window.addEventListener('pointerup', end);
-		window.addEventListener('pointercancel', end);
-	}
-
-	function pointermove(event: PointerEvent) {
-		if (!drag || (!drag.moved && Math.abs(event.clientY - drag.y) < 4)) return;
-		drag.moved = true;
-		const id = drag.id;
-		const others = drag.order.filter((other) => other !== id);
-		const above = [...surface!.querySelectorAll<HTMLElement>('[data-project]')].filter((row) => {
-			const { top, height } = row.getBoundingClientRect();
-			return row.dataset.project !== id && event.clientY > top + height / 2;
-		}).length;
-		drag.order = [...others.slice(0, above), id, ...others.slice(above)];
-	}
-
-	function end(event: PointerEvent) {
-		window.removeEventListener('pointermove', pointermove);
-		window.removeEventListener('pointerup', end);
-		window.removeEventListener('pointercancel', end);
-		if (drag?.moved) {
-			dragged = true;
-			setTimeout(() => (dragged = false));
-			if (event.type === 'pointerup') onreorder(drag.order);
-		}
-		drag = undefined;
-	}
 
 	function fold(id: string, unfolded: boolean) {
 		folded = [...folded.filter((other) => other !== id && projects.some((project) => project.id === other)), ...(unfolded ? [] : [id])];
@@ -104,14 +64,11 @@
 		needs={needs.get(project.id) ?? 0}
 		trunk={trunks[project.id]}
 		{focused}
-		dragging={!!drag?.moved && drag.id === project.id}
 		{wide}
 		shown={!folded.includes(project.id)}
 		{owned}
 		onfold={(unfolded) => fold(project.id, unfolded)}
-		onfocus={(id) => {
-			if (!dragged) onfocus(id);
-		}}
+		{onfocus}
 		{onclose}
 		{ondelete}
 		{onsetup}
@@ -135,9 +92,8 @@
 					<IconButton label="Collapse project rail" aria-expanded="true" onclick={() => (open = false)}><CaretDoubleLeft /></IconButton>
 				</header>
 			{/if}
-			<!-- svelte-ignore a11y_no_static_element_interactions (Dragging a Project's row reorders the rail.) -->
-			<div class="tree" bind:this={surface} onpointerdown={phone ? undefined : pointerdown}>
-				{@render list?.(group, shown)}
+			<div class="tree" {@attach !phone && sortable({ onreorder })}>
+				{@render list?.(group, projects)}
 				<button class="add wide" onclick={onpick}><span class="plus squircle"><Plus /></span>Open Project</button>
 			</div>
 		{:else}
@@ -148,8 +104,8 @@
 					</Counted>
 				{/if}
 			</div>
-			<ol bind:this={surface} onpointerdown={pointerdown}>
-				{#each shown as project (project.id)}{@render row(project, false)}{/each}
+			<ol {@attach sortable({ onreorder })}>
+				{#each projects as project (project.id)}{@render row(project, false)}{/each}
 			</ol>
 			<button class="add plus squircle" title="Open Project" aria-label="Open Project" onclick={onpick}>
 				<Plus />

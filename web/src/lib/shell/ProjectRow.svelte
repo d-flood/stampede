@@ -29,7 +29,6 @@
 		needs?: number;
 		trunk?: Trunk;
 		focused?: string;
-		dragging?: boolean;
 		/** Names the Project beside its icon and nests its rows, then each worktree with its own rows, as the expanded rail does. */
 		wide?: boolean;
 		/** Whether a wide row shows what it nests. */
@@ -48,7 +47,7 @@
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, dragging = false, wide = false, shown = true, owned = new Map(), onfold, children, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
@@ -129,7 +128,7 @@
 	</Menu>
 {/snippet}
 
-<li class:wide data-flip={wide ? `project:${project.id}` : undefined}>
+<li class:wide data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
 	<div class="head">
 		<Menu context items={named(label, [
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
@@ -145,8 +144,6 @@
 					tabindex={0}
 					class="project squircle"
 					class:focused={project.id === focused}
-					class:dragging
-					class:phone
 					style:--hue="var(--ansi-{tint})"
 					aria-label={label}
 					aria-current={project.id === focused}
@@ -277,11 +274,6 @@
 			color var(--dur-fast);
 	}
 
-	/* Frees a phone's touch to scroll, since only the desktop rail reorders by dragging. */
-	.project:not(.phone) {
-		touch-action: none;
-	}
-
 	.project:has(:global(.monogram)) {
 		border-color: var(--border);
 	}
@@ -347,11 +339,6 @@
 	.worktree:focus-visible {
 		outline: var(--focus-ring);
 		outline-offset: var(--focus-offset);
-	}
-
-	.project.dragging {
-		box-shadow: var(--shadow-float);
-		cursor: grabbing;
 	}
 
 	.square {

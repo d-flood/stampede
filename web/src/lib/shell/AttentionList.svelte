@@ -124,7 +124,8 @@
 	$effect(() => {
 		if (!visible) return;
 		void zones;
-		if (!region) return;
+		// A drag-to-reorder has already moved its rows into place.
+		if (!region || region.closest('[data-sorting]')) return;
 		const style = getComputedStyle(region);
 		const duration = style.getPropertyValue('--dur-med').trim();
 		const ms = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);

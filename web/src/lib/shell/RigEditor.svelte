@@ -6,9 +6,11 @@
 	import Caret from '#lib/ui/Caret.svelte';
 	import Checkbox from '#lib/ui/Checkbox.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import IconButton from '#lib/ui/IconButton.svelte';
 	import Shortcut from '#lib/ui/Shortcut.svelte';
 	import Select from '#lib/ui/Select.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
+	import { sortable } from '#lib/ui/sortable.ts';
 	import CaretLeft from '~icons/ph/caret-left';
 	import CaretRight from '~icons/ph/caret-right';
 	import DotsSixVertical from '~icons/ph/dots-six-vertical';
@@ -51,12 +53,9 @@
 	let confirming = $state(false);
 	let deleting = $state(false);
 	let deleteError = $state('');
-	let dragging = $state<string>();
-	let over = $state<number>();
 	const phone = $derived(form() === 'phone');
 	const busy = $derived(saving || deleting || ordering);
 	const position = $derived(rigs().findIndex((rig) => rig.name === selected));
-	const from = $derived(rigs().findIndex((rig) => rig.name === dragging));
 	let request = 0;
 	const listed = $derived(options.models.find((choice) => choice.value === model));
 	const currentRig = $derived(rigs().find((rig) => rig.name === selected && rig.agent === agent));
@@ -180,15 +179,6 @@
 		void reorder(order);
 	}
 
-	function drop(index: number) {
-		const order = rigs().map((rig) => rig.name);
-		const source = from;
-		dragging = over = undefined;
-		if (source < 0 || source === index) return;
-		order.splice(index, 0, ...order.splice(source, 1));
-		void reorder(order);
-	}
-
 	async function remove() {
 		deleting = true;
 		deleteError = '';
@@ -284,32 +274,13 @@
 {:else}
 	<div class="list" class:phone>
 		<div class="card" class:empty={!rigs().length && selected !== ''}>
-			<ol class="rigs" aria-label="Rigs">
+			<ol class="rigs" aria-label="Rigs" {@attach sortable({ onreorder: (order) => void reorder(order), handle: '.grip', get disabled() { return busy; } })}>
 				{#each rigs() as rig, index (rig.name)}
 					{@const Logo = logos[rig.agent]}
-					<li
-						class:open={selected === rig.name}
-						class:dragged={dragging === rig.name}
-						class:before={over === index && from > index}
-						class:after={over === index && from >= 0 && from < index}
-						ondragover={(event) => { if (dragging === undefined) return; event.preventDefault(); over = index; }}
-						ondrop={(event) => { event.preventDefault(); drop(index); }}
-					>
+					<li class:open={selected === rig.name} data-sort-id={rig.name} data-sort-label={rig.name}>
 						<div class="row">
 							{#if !phone}
-								<span
-									class="grip"
-									draggable={!busy}
-									title="Drag to reorder"
-									aria-hidden="true"
-									ondragstart={(event) => {
-										dragging = rig.name;
-										event.dataTransfer?.setData('text/plain', rig.name);
-										const row = event.currentTarget.closest('li');
-										if (row) event.dataTransfer?.setDragImage(row, 16, 16);
-									}}
-									ondragend={() => (dragging = over = undefined)}
-								><DotsSixVertical /></span>
+								<IconButton class="grip" label="Reorder {rig.name}" title="Drag to reorder" disabled={busy}><DotsSixVertical /></IconButton>
 							{/if}
 							<button class="item" aria-expanded={selected === rig.name} aria-labelledby="rig-{index}-name" aria-describedby="rig-{index}-detail" disabled={busy} onclick={() => (selected === rig.name ? close() : choose(rig.name))}>
 								<span class="logo"><Logo /></span>
@@ -327,7 +298,7 @@
 					{@const Logo = logos[agent]}
 					<li class="open">
 						<div class="row">
-							<span class="grip"></span>
+							<span class="spacer"></span>
 							<button class="item" aria-expanded="true" onclick={close}>
 								<span class="logo"><Logo /></span>
 								<span class="text"><span class="name">New Rig</span><span class="detail">Not saved yet</span></span>
@@ -412,42 +383,35 @@
 		background: var(--plane);
 	}
 
-	li.dragged {
-		opacity: 0.5;
-	}
-
-	li.before {
-		box-shadow: inset 0 2px 0 var(--accent);
-	}
-
-	li.after {
-		box-shadow: inset 0 -2px 0 var(--accent);
-	}
-
 	.row {
 		display: flex;
 		align-items: stretch;
 	}
 
-	.grip {
-		display: grid;
-		flex: none;
-		place-items: center;
+	.row > :global(.grip) {
+		box-sizing: border-box;
+		align-self: center;
 		width: var(--grip);
-		padding-left: var(--space-1);
-		color: var(--muted-fg);
+		margin-left: var(--space-1);
 		opacity: 0.65;
 		cursor: grab;
 		transition:
+			background var(--dur-fast),
 			color var(--dur-fast),
 			opacity var(--dur-fast);
 	}
 
-	.row:hover .grip,
-	.row:focus-within .grip,
-	li.open .grip {
+	.row:hover > :global(.grip),
+	.row:focus-within > :global(.grip),
+	li.open > .row > :global(.grip) {
 		color: var(--color-fg);
 		opacity: 1;
+	}
+
+	.spacer {
+		flex: none;
+		width: var(--grip);
+		padding-left: var(--space-1);
 	}
 
 	.item {

@@ -13,12 +13,13 @@ test('Clips made in Settings insert at the caret of a Chat Composer and send as 
 	await openSettings(page, 'Clips');
 	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
 	const section = settings.getByRole('region', { name: 'Clips', exact: true });
-	const clip = section.getByRole('combobox', { name: 'Clip', exact: true });
+	const rows = section.getByRole('list', { name: 'Clips', exact: true }).getByRole('listitem');
+	const newClip = section.getByRole('button', { name: 'New clip', exact: true });
 	const name = section.getByRole('textbox', { name: 'Clip name', exact: true });
 	const text = section.getByRole('textbox', { name: 'Clip text', exact: true });
 	const save = section.getByRole('button', { name: 'Save clip', exact: true });
 	for (const [clipName, clipText] of [['verify', 'Run the tests.\nThen commit.'], ['review', 'Review the diff.']]) {
-		await clip.selectOption('');
+		await newClip.click();
 		await name.fill(clipName);
 		await text.fill(clipText);
 		await save.click();
@@ -27,10 +28,10 @@ test('Clips made in Settings insert at the caret of a Chat Composer and send as 
 	await name.fill('two words');
 	await save.click();
 	await expect(section.getByRole('alert')).toHaveText('Clip names cannot contain spaces');
-	await clip.selectOption('review');
+	await section.getByRole('button', { name: 'review', exact: true }).click();
 	await section.getByRole('button', { name: 'Move up', exact: true }).click();
 	await expect(section.getByRole('status')).toHaveText('Clip order saved.');
-	await expect(clip.locator('option:checked')).toHaveText('1. review');
+	await expect(rows.nth(0).getByRole('button', { name: 'review', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => settings.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 	const config = readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8');
 	expect(config.indexOf('name = "review"')).toBeLessThan(config.indexOf('name = "verify"'));
@@ -81,7 +82,7 @@ test('a Terminal Composer saves its text as a Clip and inserts it again', { tag:
 	await saveAs.click();
 	const dialog = page.getByRole('dialog', { name: 'Save as Clip', exact: true });
 	await expect(dialog.getByRole('textbox', { name: 'Clip text', exact: true })).toHaveValue('git status --short');
-	await expect(dialog.getByRole('combobox', { name: 'Clip', exact: true })).toHaveCount(0);
+	await expect(dialog.getByRole('list', { name: 'Clips', exact: true })).toHaveCount(0);
 	await dialog.getByRole('textbox', { name: 'Clip name', exact: true }).fill('st');
 	await dialog.getByRole('button', { name: 'Save clip', exact: true }).click();
 	await expect(dialog).toBeHidden();

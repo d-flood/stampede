@@ -1,12 +1,17 @@
 <script lang="ts">
 	import { clips, deleteClip, reorderClips, saveClip } from '#lib/config.svelte.ts';
+	import { form } from '#lib/form.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Select from '#lib/ui/Select.svelte';
+	import IconButton from '#lib/ui/IconButton.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
+	import { sortable } from '#lib/ui/sortable.ts';
+	import DotsSixVertical from '~icons/ph/dots-six-vertical';
+	import Plus from '~icons/ph/plus';
 
 	let { draft = '', ondone }: { draft?: string; ondone?: () => void } = $props();
+	const id = $props.id();
 
 	let selected = $state('');
 	let name = $state('');
@@ -19,6 +24,7 @@
 	let deleteError = $state('');
 	const busy = $derived(saving || deleting);
 	const position = $derived(clips().findIndex((clip) => clip.name === selected));
+	const phone = $derived(form() === 'phone');
 
 	function choose(value: string) {
 		selected = value;
@@ -46,11 +52,15 @@
 		}
 	}
 
-	async function move(offset: number) {
+	function move(offset: number) {
 		const order = clips().map((clip) => clip.name);
 		const destination = position + offset;
 		if (position < 0 || destination < 0 || destination >= order.length) return;
 		[order[position], order[destination]] = [order[destination], order[position]];
+		void reorder(order);
+	}
+
+	async function reorder(order: string[]) {
 		saving = true;
 		error = '';
 		saved = '';
@@ -82,17 +92,28 @@
 <div class="clip-editor">
 	{#if !ondone}
 		<div class="picker">
-			<label for="editing-clip">Clip</label>
-			<Select id="editing-clip" value={selected} disabled={busy} onchange={(event) => choose(event.currentTarget.value)}>
-				<option value="">New clip</option>
-				{#each clips() as clip, index (clip.name)}<option value={clip.name}>{index + 1}. {clip.name}</option>{/each}
-			</Select>
-			{#if selected}
-				<div class="order" role="group" aria-label="Clip order">
-					<Button variant="ghost" disabled={busy || position <= 0} onclick={() => move(-1)}>Move up</Button>
-					<Button variant="ghost" disabled={busy || position === clips().length - 1} onclick={() => move(1)}>Move down</Button>
-				</div>
+			{#if clips().length}
+				<ol class="clips" aria-label="Clips" {@attach sortable({ onreorder: (order) => void reorder(order), handle: '.grip', get disabled() { return busy; } })}>
+					{#each clips() as clip, index (clip.name)}
+						<li class:open={selected === clip.name} data-sort-id={clip.name} data-sort-label={clip.name}>
+							{#if !phone}<IconButton class="grip" label="Reorder {clip.name}" title="Drag to reorder" disabled={busy}><DotsSixVertical /></IconButton>{/if}
+							<button class="item" aria-pressed={selected === clip.name} aria-labelledby="{id}-{index}-name" aria-describedby="{id}-{index}-text" disabled={busy} onclick={() => choose(clip.name)}>
+								<span class="name"><span class="sigil" aria-hidden="true">;</span><span id="{id}-{index}-name">{clip.name}</span></span>
+								<span class="detail" id="{id}-{index}-text">{clip.text.split('\n')[0]}</span>
+							</button>
+						</li>
+					{/each}
+				</ol>
 			{/if}
+			<div class="tools">
+				<Button variant="link" disabled={busy} onclick={() => choose('')}><Plus /> New clip</Button>
+				{#if selected}
+					<div class="order" role="group" aria-label="Clip order">
+						<Button variant="ghost" disabled={busy || position <= 0} onclick={() => move(-1)}>Move up</Button>
+						<Button variant="ghost" disabled={busy || position === clips().length - 1} onclick={() => move(1)}>Move down</Button>
+					</div>
+				{/if}
+			</div>
 		</div>
 	{/if}
 	<fieldset disabled={busy}>
@@ -139,23 +160,113 @@
 
 	.picker {
 		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		align-items: center;
-		gap: var(--space-2) var(--space-3);
+		gap: var(--space-2);
 		margin-bottom: var(--space-2);
 		padding-bottom: var(--space-4);
 		border-bottom: var(--border-width) solid var(--border);
 	}
 
-	.picker label {
+	.clips {
+		--grip: 1.75rem;
 		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	li {
+		display: flex;
+		align-items: stretch;
+		border-radius: var(--radius-md);
+	}
+
+	li.open {
+		background: var(--selected-bg);
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
+	}
+
+	@media (hover: hover) {
+		li:not(.open):hover:has(.item:enabled) {
+			background: var(--hover);
+		}
+	}
+
+	li > :global(.grip) {
+		box-sizing: border-box;
+		align-self: center;
+		width: var(--grip);
+		margin-left: var(--space-1);
+		opacity: 0.65;
+		cursor: grab;
+		transition:
+			background var(--dur-fast),
+			color var(--dur-fast),
+			opacity var(--dur-fast);
+	}
+
+	li:hover > :global(.grip),
+	li:focus-within > :global(.grip),
+	li.open > :global(.grip) {
+		color: var(--color-fg);
+		opacity: 1;
+	}
+
+	.item {
+		display: grid;
+		flex: 1;
+		gap: var(--space-1);
+		min-width: 0;
+		min-height: calc(var(--target-min) + var(--space-2));
+		padding: var(--space-2) var(--space-3) var(--space-2) var(--space-1);
+		border: none;
+		border-radius: inherit;
+		background: none;
+		color: var(--color-fg);
+		font: inherit;
+		text-align: start;
+		cursor: pointer;
+	}
+
+	.item:only-child {
+		padding-left: var(--space-3);
+	}
+
+	.item:disabled {
+		cursor: default;
+	}
+
+	.item:focus-visible {
+		outline: var(--focus-ring);
+		outline-offset: var(--focus-inset);
+	}
+
+	.name {
 		font-weight: 600;
+		line-height: 1.2;
+	}
+
+	.sigil {
+		color: var(--muted-fg);
+		font-weight: 400;
+	}
+
+	.detail {
+		overflow: hidden;
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		line-height: 1.2;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.tools {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
 	}
 
 	.picker .order {
-		grid-column: 1 / -1;
-		justify-content: flex-start;
-		margin: 0;
+		margin: 0 0 0 auto;
 	}
 
 	@container (min-width: 30rem) {
