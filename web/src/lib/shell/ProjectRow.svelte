@@ -688,6 +688,7 @@
 	}
 
 	.nested {
+		min-height: 0;
 		margin-top: var(--space-1);
 		padding-left: var(--lane);
 		clip-path: inset(calc(-1 * var(--space-1)) -100vmax);
@@ -699,7 +700,7 @@
 	}
 
 	/* Ties what the Project nests to its icon above. */
-	.wide:has(> .nested:not(.shut) > *)::before,
+	.wide:has(> .nested > *)::before,
 	.branch:has(> .leaves)::before {
 		content: '';
 		position: absolute;
@@ -707,6 +708,11 @@
 		bottom: var(--space-2);
 		left: calc(var(--square) / 2 - var(--border-width) / 2);
 		border-left: var(--border-width) solid var(--border-strong);
+		transition: opacity var(--dur-med);
+	}
+
+	.wide:has(> .nested.shut)::before {
+		opacity: 0;
 	}
 
 	.branch {
