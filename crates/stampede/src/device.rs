@@ -238,7 +238,6 @@ impl Drop for Connected {
 }
 
 struct Device {
-    edition: Edition,
     local: bool,
     cloud: Option<Service>,
     id: String,
@@ -278,7 +277,7 @@ struct Device {
 
 async fn connect(
     socket: WebSocket,
-    AppState { edition, cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
+    AppState { cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, canvases, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -316,7 +315,6 @@ async fn connect(
     let mut review_changes = pr_reviews.subscribe();
     let mut toolkit_changes = toolkit.subscribe();
     let mut device = Device {
-        edition,
         local,
         cloud,
         id: Uuid::new_v4().to_string(),
@@ -353,7 +351,7 @@ async fn connect(
         origin: origin.clone(),
         toolkit,
     };
-    config.mark_unchanged();
+    let mut edition = config.borrow_and_update().edition;
     origin.mark_unchanged();
     loop {
         tokio::select! {
@@ -380,7 +378,14 @@ async fn connect(
                 device.outgoing.queue(0, Message::Ping(Bytes::new()));
             }
             Ok(()) = config.changed() => {
-                config.mark_unchanged();
+                let next = config.borrow_and_update().edition;
+                if next != edition {
+                    edition = next;
+                    send(&device.outgoing, json!({ "type": "host.changed", "host": device.host_info(next) }));
+                    if next.has(Tool::LanguageServers) {
+                        device.send_switches();
+                    }
+                }
                 send(&device.outgoing, json!({ "type": "config.changed" }));
             }
             Ok(()) = list.changed() => {
@@ -528,9 +533,9 @@ async fn connect(
                 Err(RecvError::Closed) => break,
             },
             switch = switches.recv() => match switch {
-                Ok(switch) if device.edition.has(Tool::LanguageServers) => device.switched(switch),
+                Ok(switch) if device.config.borrow().edition.has(Tool::LanguageServers) => device.switched(switch),
                 Ok(_) => {}
-                Err(RecvError::Lagged(_)) if device.edition.has(Tool::LanguageServers) => device.send_switches(),
+                Err(RecvError::Lagged(_)) if device.config.borrow().edition.has(Tool::LanguageServers) => device.send_switches(),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
@@ -572,6 +577,16 @@ impl Device {
         send(&self.outgoing, json!({ "type": "projects.changed", "projects": projects }));
     }
 
+    fn host_info(&self, edition: Edition) -> Value {
+        json!({
+            "os": std::env::consts::OS,
+            "home": crate::home(),
+            "edition": edition,
+            "tools": edition.tools(),
+            "local": self.local,
+        })
+    }
+
     async fn control(&mut self, control: Control) {
         match control {
             Control::Hello { device_id, browser_id } => {
@@ -582,13 +597,7 @@ impl Device {
                     "version": crate::release::version(),
                     "buildId": env!("STAMPEDE_BUILD_ID"),
                     "released": crate::released(),
-                    "host": {
-                        "os": std::env::consts::OS,
-                        "home": crate::home(),
-                        "edition": self.edition,
-                        "tools": self.edition.tools(),
-                        "local": self.local,
-                    },
+                    "host": self.host_info(self.config.borrow().edition),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "canvases": self.canvases.list(),
@@ -598,12 +607,12 @@ impl Device {
                 send(&self.outgoing, json!({ "type": "cloud.chats", "hosts": &*self.cloud_hosts.subscribe_chats().borrow() }));
                 self.usage_changed(&self.usage.snapshot());
                 send(&self.outgoing, json!(*self.origin.borrow()));
-                if self.edition.has(Tool::LanguageServers) {
+                if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
                 }
                 self.setup_changed();
             }
-            Control::Create { project_id, owner } if !self.edition.has(Tool::Terminals) => {
+            Control::Create { project_id, owner } if !self.config.borrow().edition.has(Tool::Terminals) => {
                 let mut error = json!({
                     "type": "terminal.create.error",
                     "error": "Terminals are not available in Stampede Work.",
@@ -853,7 +862,7 @@ impl Device {
             Control::SubscribePrReviews { project_id } => self.subscribe_reviews(project_id).await,
             Control::StartTicket { project_id, epic, ticket, rig } => self.start_ticket(project_id, epic, ticket, rig),
             Control::Switch { .. } | Control::OpenServer { .. } | Control::CloseServer { .. } | Control::Lsp { .. }
-                if !self.edition.has(Tool::LanguageServers) => {}
+                if !self.config.borrow().edition.has(Tool::LanguageServers) => {}
             Control::Switch { project_id, on } => self.languages.switch(&project_id, on),
             Control::OpenServer { channel } => self.open_server(channel),
             Control::CloseServer { channel } => {

@@ -32,6 +32,7 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SelectTrigger from '#lib/ui/SelectTrigger.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
+	import { setDiagnostics } from '@codemirror/lint';
 	import { Compartment, EditorState, Prec } from '@codemirror/state';
 	import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
@@ -303,6 +304,7 @@
 		serverEnabled = enabled;
 		current.dispatch({ effects: server.reconfigure(enabled ? languageServer(servers, file.projectId, loaded, true) : []) });
 		if (enabled) servers.displayed(current, displayed && !rendered);
+		else current.dispatch(setDiagnostics(current.state, []));
 	});
 
 	$effect(() => {

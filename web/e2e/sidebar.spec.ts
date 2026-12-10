@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { openProject, showSidebar } from './shell.ts';
+import { newTab, openProject, showSidebar } from './shell.ts';
 
 test('desktop sidebar resizes by dragging and keyboard within its limits', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
@@ -154,6 +154,30 @@ test.describe('Stampede Work', () => {
 		await edition.getByRole('radio', { name: 'Stampede', exact: true }).click();
 		await expect(edition.getByRole('radio', { name: 'Stampede', exact: true })).toHaveAttribute('aria-checked', 'true');
 
+		await page.keyboard.press('Escape');
+		await expect(dialog).toBeHidden();
+		await newTab(page, 'Terminal');
+		const terminal = page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab');
+		await expect(terminal).toHaveCount(1);
+		const id = await terminal.getAttribute('data-tab');
+		expect(id).toBeTruthy();
+
+		await page.getByRole('button', { name: 'Settings' }).click();
+		await edition.getByRole('radio', { name: 'Stampede Work', exact: true }).click();
+		await expect(edition.getByRole('radio', { name: 'Stampede Work', exact: true })).toHaveAttribute('aria-checked', 'true');
+		await page.keyboard.press('Escape');
+		await expect(dialog).toBeHidden();
+		await expect(terminal).toHaveCount(0);
+		await page.getByRole('button', { name: 'New Tab' }).click();
+		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+
+		await page.getByRole('button', { name: 'Settings' }).click();
+		await edition.getByRole('radio', { name: 'Stampede', exact: true }).click();
+		await expect(edition.getByRole('radio', { name: 'Stampede', exact: true })).toHaveAttribute('aria-checked', 'true');
+		await page.keyboard.press('Escape');
+		await expect(dialog).toBeHidden();
+		await expect(terminal).toHaveAttribute('data-tab', id!);
 		expect(fetched.some((url) => /\/Browser\./.test(url))).toBe(false);
 	});
 });

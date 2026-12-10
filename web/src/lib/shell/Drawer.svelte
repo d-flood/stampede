@@ -56,10 +56,11 @@
 		event.preventDefault();
 	}
 
-	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...terminals.map((terminal) => ({ id: terminal.id, terminal }))]);
+	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
+	const visibleTerminals = $derived(canTerminal ? terminals : terminals.filter((terminal) => terminal.onOffer === false));
+	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...visibleTerminals.map((terminal) => ({ id: terminal.id, terminal }))]);
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
 	const active = $derived(tabs.find((tab) => tab.id === chosen && selectable(tab)) ?? tabs.findLast(selectable));
-	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
 	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
 
 	onMount(() => device.listen({ message }));
@@ -242,7 +243,7 @@
 			{#each chats as chat (chat.id)}
 				{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
 			{/each}
-			{#each terminals as terminal (terminal.id)}
+			{#each visibleTerminals as terminal (terminal.id)}
 				<TerminalView
 					bind:this={views[terminal.id]}
 					{device}

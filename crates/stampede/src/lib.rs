@@ -116,7 +116,6 @@ pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
-    edition: Edition,
     cloud: Option<cloud::Service>,
     media_dir: PathBuf,
     canvases: Arc<canvas::Canvases>,
@@ -196,18 +195,12 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
             .route("/api/cloud-setup", post(cloud_setup::start))
             .route("/api/cloud-setup/again", post(cloud_setup::again));
     }
-    let mut developer = Router::new();
-    if state.edition.has(Tool::DevBrowser) {
-        developer = developer.route("/api/browser", post(browser::open));
-    }
-    if state.edition.has(Tool::LanguageServers) {
-        developer = developer.route("/api/lsp/log", get(language_servers::log));
-    }
     let router = Router::new()
         .merge(home_only)
         .merge(settings)
         .merge(cloud_only)
-        .merge(developer)
+        .route("/api/browser", post(browser::open).layer(middleware::from_fn_with_state((state.config.clone(), Tool::DevBrowser), require_tool)))
+        .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/version", get(version))
         .route("/api/toolkit", get(toolkit_report))
         .route("/api/sites", post(sites::open))
@@ -325,7 +318,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     program_path();
     if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
     let config = config::watch(&args.config, args.cloud.is_some())?;
-    let edition = config.borrow().edition;
     let attention = Arc::new(Feed::default());
     let projects = Arc::new(Projects::load(&args.data_dir)?);
     let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects))?);
@@ -403,7 +395,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { edition, cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), canvases, snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, sites, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then_some(addresses);
@@ -416,6 +408,13 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
     }).await
+}
+
+async fn require_tool(State((config, tool)): State<(watch::Receiver<Arc<Config>>, Tool)>, request: Request, next: Next) -> Response {
+    if !config.borrow().edition.has(tool) {
+        return (StatusCode::FORBIDDEN, "Tool is not available in Stampede Work.").into_response();
+    }
+    next.run(request).await
 }
 
 async fn refuse(_: Request, _: Next) -> files::Failure {
@@ -460,12 +459,16 @@ async fn edition(State(state): State<AppState>) -> Json<Edition> {
     Json(state.config.borrow().edition)
 }
 
-async fn set_edition(State(state): State<AppState>, Json(edition): Json<Edition>) -> Result<Json<Edition>, files::Failure> {
+async fn set_edition(State(mut state): State<AppState>, Json(edition): Json<Edition>) -> Result<Json<Edition>, files::Failure> {
     tokio::task::spawn_blocking(move || config::write_edition(&state.config_path, edition))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-        .map(Json)
-        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), state.config.wait_for(|config| config.edition == edition))
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Edition did not load.".to_owned()))?
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(edition))
 }
 
 async fn project_locations(State(state): State<AppState>) -> Json<Vec<config::ProjectLocation>> {

@@ -29,6 +29,7 @@ export type Terminal = {
 	state: 'live' | 'closing' | 'ended';
 	running?: string[];
 	pending?: string;
+	onOffer?: boolean;
 };
 
 export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'approval' | 'other'; name: string; detail: string; rationale?: string };
@@ -287,6 +288,7 @@ export type ServerMessage =
 	| { type: 'chat.settings'; chatId: string; settings: Settings }
 	| { type: 'chat.capabilities'; chatId: string; capabilities: Capabilities }
 	| { type: 'config.changed' }
+	| { type: 'host.changed'; host: HostInfo }
 	| { type: 'pong' }
 	| { type: 'projects.changed'; projects: Project[] }
 	| ({ type: 'cloud.setup' } & CloudSetup)
@@ -514,7 +516,7 @@ export function establish(host?: string): Device {
 
 	function deliver(frame: ServerMessage | ArrayBuffer) {
 		if (!(frame instanceof ArrayBuffer)) {
-			if (frame.type === 'hello' && frame.host) rememberHost(host, frame.host);
+			if ((frame.type === 'hello' || frame.type === 'host.changed') && frame.host) rememberHost(host, frame.host);
 			if (frame.type === 'config.changed') loadConfig();
 			for (const listener of listeners) listener.message?.(frame);
 			return;

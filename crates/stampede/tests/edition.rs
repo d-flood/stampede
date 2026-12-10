@@ -47,7 +47,7 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
         "edition = \"work\"\n[[rig]]\nname = \"source\"\nagent = \"{}\"\n",
         shell_command("claude-code", "antigravity"),
     );
-    let mut server = Server::with_env("edition-work-", &config, vec![
+    let server = Server::with_env("edition-work-", &config, vec![
         ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()),
     ]).await;
     let client = reqwest::Client::new();
@@ -72,14 +72,14 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
     assert_eq!(drawer_refusal["drawer"], true);
     assert!(!drawer_refusal["error"].as_str().unwrap().is_empty());
 
-    // Dev-browser and LSP routes are not registered, and LSP messages are refused.
+    // Dev-browser and LSP routes and messages are refused.
     let browser = client.post(format!("{base}/api/browser"))
         .header("content-type", "application/json")
         .body(json!({ "url": "http://127.0.0.1:3000" }).to_string())
         .send().await.unwrap();
-    assert_eq!(browser.status(), 404);
-    let lsp_log = client.get(format!("{base}/api/lsp/log?channel=lsp:{project_id}:typescript")).send().await.unwrap();
-    assert_eq!(lsp_log.status(), 404);
+    assert_eq!(browser.status(), 403);
+    let lsp_log = client.get(format!("{base}/api/lsp/log?projectId={project_id}&language=typescript")).send().await.unwrap();
+    assert_eq!(lsp_log.status(), 403);
 
     // Drain any initial startup broadcasts before asserting LSP messages stay silent.
     control(&mut socket, json!({ "type": "ping" })).await;
@@ -109,6 +109,7 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
     assert_eq!(changed["projectId"], project_id);
     assert_eq!(changed["terminals"][0]["id"], terminal_id);
     assert_eq!(changed["terminals"][0]["pending"], command);
+    assert_eq!(changed["terminals"][0]["onOffer"], false);
 
     let mut view = View::open(server.port, "observer", Some(&terminal_id)).await;
     view.settle(shell_prompt).await;
@@ -122,7 +123,7 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
     }).await.unwrap();
     control(&mut socket, json!({ "type": "terminal.close", "terminalId": terminal_id })).await;
 
-    // Edition API reads and writes config.toml, but the running Host keeps its startup Edition until restart.
+    // Edition changes apply to the running Host.
     let current = client.get(format!("{base}/api/edition")).send().await.unwrap();
     assert_eq!(current.status(), 200);
     assert_eq!(serde_json::from_str::<Value>(&current.text().await.unwrap()).unwrap(), "work");
@@ -133,6 +134,7 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
         .send().await.unwrap();
     assert_eq!(bad.status(), 422);
 
+    let (mut observer, _) = connect(server.port).await;
     let updated = client.put(format!("{base}/api/edition"))
         .header("content-type", "application/json")
         .body(json!("stampede").to_string())
@@ -141,21 +143,35 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
     assert_eq!(serde_json::from_str::<Value>(&updated.text().await.unwrap()).unwrap(), "stampede");
     assert!(fs::read_to_string(server.root.path().join("config.toml")).unwrap().contains("edition = \"stampede\""));
 
-    // Before restart, a fresh Device still sees Work Edition and terminal.create is still refused.
-    let (mut before_restart, hello_before) = connect(server.port).await;
-    assert_eq!(hello_before["host"]["edition"], "work");
-    assert_eq!(hello_before["host"]["tools"], json!([]));
-    control(&mut before_restart, json!({ "type": "terminal.create", "projectId": project_id })).await;
-    next_control(&mut before_restart, "terminal.create.error").await;
-    drop(before_restart);
-    drop(socket);
+    for device in [&mut socket, &mut observer] {
+        let changed = next_control(device, "host.changed").await;
+        assert_eq!(changed["host"]["edition"], "stampede");
+        assert_eq!(changed["host"]["tools"], json!(["terminals", "language-servers", "dev-browser"]));
+    }
+    control(&mut socket, json!({ "type": "terminal.create", "projectId": project_id })).await;
+    let created = next_control(&mut socket, "terminal.created").await;
+    assert_eq!(created["terminal"]["onOffer"], true);
+    let (mut fresh, hello) = connect(server.port).await;
+    assert_eq!(hello["host"]["edition"], "stampede");
+    assert_eq!(hello["host"]["tools"], json!(["terminals", "language-servers", "dev-browser"]));
+    let lsp_log = client.get(format!("{base}/api/lsp/log?projectId={project_id}&language=typescript")).send().await.unwrap();
+    assert_eq!(lsp_log.status(), 200);
 
-    // After restart, the Host runs in Stampede Edition with all three tools.
-    server.restart().await;
-    let (mut after_restart, hello_after) = connect(server.port).await;
-    assert_eq!(hello_after["host"]["edition"], "stampede");
-    assert_eq!(hello_after["host"]["tools"], json!(["terminals", "language-servers", "dev-browser"]));
-    control(&mut after_restart, json!({ "type": "terminal.create", "projectId": project_id })).await;
-    let created = next_control(&mut after_restart, "terminal.created").await;
-    control(&mut after_restart, json!({ "type": "terminal.close", "terminalId": created["terminal"]["id"] })).await;
+    let updated = client.put(format!("{base}/api/edition"))
+        .header("content-type", "application/json")
+        .body(json!("work").to_string())
+        .send().await.unwrap();
+    assert_eq!(updated.status(), 200);
+    control(&mut socket, json!({ "type": "terminal.create", "projectId": project_id })).await;
+    for device in [&mut observer, &mut fresh] {
+        let changed = next_control(device, "host.changed").await;
+        assert_eq!(changed["host"]["edition"], "work");
+        assert_eq!(changed["host"]["tools"], json!([]));
+    }
+    next_control(&mut socket, "terminal.create.error").await;
+    let (_, hello) = connect(server.port).await;
+    assert!(hello["terminals"].as_array().unwrap().iter().any(|terminal| {
+        terminal["id"] == created["terminal"]["id"] && terminal["state"] == "live"
+    }));
+    control(&mut socket, json!({ "type": "terminal.close", "terminalId": created["terminal"]["id"] })).await;
 }

@@ -602,7 +602,7 @@
 						<section class="row" aria-labelledby="edition-label">
 							<div class="text">
 								<span class="label" id="edition-label">Edition</span>{@render scope(true)}
-								<p id="edition-help">Stampede Work leaves out Terminals, language servers and the dev-server Browser. Takes effect when Stampede restarts.</p>
+								<p id="edition-help">Stampede Work leaves out Terminals, language servers and the dev-server Browser.</p>
 								{#if editionRefusal}<p role="alert">{editionRefusal}</p>{/if}
 							</div>
 							<div class="control">

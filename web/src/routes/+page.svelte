@@ -246,7 +246,11 @@
 		const project = projects.find((project) => project.host === host);
 		if (project) removeWorktree(project.id);
 	}
-	const tabs = $derived((focused && terminals[focused.id]) || []);
+	function visibleTerminals(projectId: string) {
+		const owned = terminals[projectId] ?? [];
+		return supports(projectHost(projectId), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false || terminal.id === setups[projectId]?.terminalId);
+	}
+	const tabs = $derived(focused ? visibleTerminals(focused.id) : []);
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
@@ -1664,9 +1668,9 @@
 					{/if}
 				</div>
 			{/each}
-			{#each Object.entries(terminals) as [projectId, owned] (projectId)}
+			{#each Object.keys(terminals) as projectId (projectId)}
 				{@const project = projects.find((project) => project.id === projectId)}
-				{#each owned as terminal (terminal.id)}
+				{#each visibleTerminals(projectId) as terminal (terminal.id)}
 					{@const ended = terminal.state === 'ended'}
 					{@const setup = setups[projectId]?.terminalId === terminal.id ? setups[projectId] : undefined}
 					<div
