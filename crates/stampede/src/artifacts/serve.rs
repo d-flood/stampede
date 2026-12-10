@@ -109,6 +109,11 @@ impl ArtifactServer {
         fs::rename(tmp, &self.file)
     }
 
+    /// Whether the Artifact at `path` may reach the internet.
+    pub(crate) fn allowed(&self, project: &str, path: &str) -> bool {
+        self.state.lock().unwrap().allowed.get(project).is_some_and(|paths| paths.contains(path))
+    }
+
     fn allow(&self, project: &str, path: &str, allowed: bool) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
         let mut next = state.allowed.clone();

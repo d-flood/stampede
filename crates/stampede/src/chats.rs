@@ -2617,12 +2617,14 @@ impl Chats {
         if let Some(entry) = self.get(id) { entry.handoff.lock().unwrap().retire(); }
     }
 
-    pub fn render_error(&self, id: &str, render: Render, message: &str, projects: &[Project]) {
+    pub fn render_error(&self, id: &str, render: Render, message: &str, projects: &[Project], artifacts: &crate::artifacts::serve::ArtifactServer) {
         let Some(entry) = self.get(id) else { return };
         let changed = match &render {
             Render::Artifact { artifact } => {
                 let Owner::Project(project) = entry.chat.lock().unwrap().owner.clone() else { return };
                 let Some(project) = projects.iter().find(|open| open.id == project) else { return };
+                // A page that may reach the internet can pass off fetched text as its error.
+                if artifacts.allowed(&project.id, artifact) { return; }
                 crate::artifacts::modified(Path::new(&project.path), artifact)
             }
             Render::Card { .. } => None,

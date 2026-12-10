@@ -188,11 +188,20 @@ env = { STAMPEDE_FAKE_FIXTURE = "render-errors" }
     fs::write(&page, "<script>throw Error('still broken')</script>").unwrap();
     fs::File::options().write(true).open(&page).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000)).unwrap();
     control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "artifact": ".stampede/artifacts/plot", "message": "Error: still broken" })).await;
+    let online = server.root.path().join("home/.stampede/artifacts/online/index.html");
+    fs::create_dir_all(online.parent().unwrap()).unwrap();
+    fs::write(&online, "<script>throw Error('fetched text')</script>").unwrap();
+    let origin = format!("http://127.0.0.1:{}", server.port);
+    let allowed = reqwest::Client::new().put(format!("{origin}/api/artifacts/internet")).header("origin", &origin).header("content-type", "application/json")
+        .body(json!({ "projectId": project, "path": ".stampede/artifacts/online", "allowed": true }).to_string()).send().await.unwrap();
+    assert_eq!(allowed.status(), 204);
+    control(&mut socket, json!({ "type": "chat.render.error", "chatId": chat, "artifact": ".stampede/artifacts/online", "message": "Error: fetched text" })).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Fix again." })).await;
     done(&mut socket, &chat).await;
     let last = prompts().pop().unwrap();
     assert!(last.contains(r#"["Flow again","ReferenceError: missingAgain"]"#));
     assert!(last.contains(r#"[".stampede/artifacts/plot","Error: still broken"]"#) && !last.contains(r#""Error: broken""#), "{last}");
+    assert!(!last.contains("fetched text"), "{last}");
     close_chat(&mut socket, server.root.path(), &chat).await;
 }
 

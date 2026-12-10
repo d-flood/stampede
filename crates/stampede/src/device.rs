@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
+    artifacts::serve::ArtifactServer,
     attention::{Attention, Feed},
     chats::{self, Builtin, Chats, sessions::{SessionKey, Sessions}},
     cloud::{self, Service},
@@ -252,6 +253,7 @@ struct Device {
     attention: Arc<Feed>,
     usage: Arc<Usage>,
     projects: Arc<Projects>,
+    artifact_server: Arc<ArtifactServer>,
     cloud_hosts: Arc<CloudHosts>,
     cloud_setup: watch::Receiver<Option<Run>>,
     config: watch::Receiver<Arc<Config>>,
@@ -275,7 +277,7 @@ struct Device {
 
 async fn connect(
     socket: WebSocket,
-    AppState { cloud, terminals, chats, sessions, attention, usage, projects, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
+    AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
     local: bool,
 ) {
     let _connected = devices.connect();
@@ -327,6 +329,7 @@ async fn connect(
         attention,
         usage,
         projects,
+        artifact_server,
         cloud_hosts,
         cloud_setup: setup.clone(),
         config: config.clone(),
@@ -797,7 +800,7 @@ impl Device {
                 });
             }
             Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
-            Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list()),
+            Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list(), &self.artifact_server),
             Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
             Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),
