@@ -178,7 +178,7 @@ test('Drawer keeps focus while a Project Terminal initializes',{ tag: '@desktop'
 	await expect.poll(() => drawer.evaluate((element) => getComputedStyle(element).transform)).toBe('none');
 	await page.evaluate(() => document.dispatchEvent(new Event('release-terminal-font')));
 	await expect(page.getByRole('main').locator('.terminal canvas')).toBeVisible();
-	await expect(drawer).toBeFocused();
+	await expect(drawer.getByRole('button', { name: 'Fake Claude', exact: true })).toBeFocused();
 	await page.keyboard.press('Control+Shift+T');
 	await expect(drawer.getByRole('tab')).toHaveCount(1);
 	await expect(drawer.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();

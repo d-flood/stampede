@@ -1,19 +1,21 @@
 <script lang="ts">
-	import { rigs, type Rig } from '#lib/config.svelte.ts';
+	import { rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { warm } from '#lib/paint.svelte.ts';
 	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
-	import { drawerItems } from '#lib/shell/new-tab.ts';
+	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
+	import { drawerItems, drawerMenu } from '#lib/shell/new-tab.ts';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
+	import { loadToolkit, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import type { Status } from '#lib/ui/TabMarks.svelte';
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
@@ -29,9 +31,12 @@
 		/** Renders a Chat's view: `active` while it's the current Tab on screen, `focused` while that Tab is open. */
 		chatView: Snippet<[chat: Chat, active: boolean, focused: boolean]>;
 		onclosechat(chat: Chat): void;
+		/** Opens the picker listing every Rig. */
+		onrigs(): void;
+		onsetup?(agent: Agent, step: SetupStep): void;
 	};
 
-	let { device, open = $bindable(false), chats, status, chatView, onclosechat }: Props = $props();
+	let { device, open = $bindable(false), chats, status, chatView, onclosechat, onrigs, onsetup }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
@@ -62,6 +67,7 @@
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
 	const active = $derived(tabs.find((tab) => tab.id === chosen && selectable(tab)) ?? tabs.findLast(selectable));
 	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
+	const menuItems = $derived(drawerMenu(items));
 
 	onMount(() => device.listen({ message }));
 
@@ -102,7 +108,19 @@
 		open = true;
 		await tick();
 		if (active && 'terminal' in active) views[active.id]?.focus();
-		else if (!active || form() === 'phone') panel.focus();
+		else if (!active) focusStart();
+		else if (form() === 'phone') panel.focus();
+	}
+
+	function focusStart() {
+		((form() === 'desktop' && panel.querySelector<HTMLElement>('.start button.primary')) || panel).focus();
+	}
+
+	function enter() {
+		void loadToolkit();
+		untrack(() => {
+			if (open && (panel.contains(document.activeElement) || document.activeElement === document.body)) focusStart();
+		});
 	}
 
 	/** Opens the Drawer on one of its Tabs. */
@@ -121,7 +139,7 @@
 	}
 
 	export function menu() {
-		return items;
+		return menuItems;
 	}
 
 	export function newTerminal() {
@@ -216,8 +234,8 @@
 				{/if}
 			{/each}
 		</div>
-		{#if items.length}
-			<Menu {items}>
+		{#if menuItems.length}
+			<Menu items={menuItems}>
 				{#snippet trigger(props)}
 					<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
 				{/snippet}
@@ -239,6 +257,15 @@
 		{/if}
 	</div>
 	<div class="tabs">
+		{#if onscreen && !active}
+			<div class="start" {@attach enter}>
+				<div class="pad">
+					<h2>Drawer</h2>
+					<p>{canTerminal ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.</p>
+					<LaunchpadCards {items} shown={4} agents={toolkit()} {onrigs} {onsetup} />
+				</div>
+			</div>
+		{/if}
 		{#if open || warm()}
 			{#each chats as chat (chat.id)}
 				{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
@@ -403,5 +430,41 @@
 	.tabs {
 		flex: 1;
 		min-height: 0;
+	}
+
+	.start {
+		display: flex;
+		flex-direction: column;
+		box-sizing: border-box;
+		height: 100%;
+		padding: var(--space-4) var(--space-6) var(--space-6);
+		overflow-y: auto;
+	}
+
+	.pad {
+		width: min(var(--measure), 100%);
+		margin: auto;
+	}
+
+	h2 {
+		margin: 0;
+		font: 600 var(--font-size-xl)/1.2 var(--font-ui);
+	}
+
+	.pad > p {
+		margin: var(--space-1) 0 var(--space-4);
+		color: var(--muted-fg);
+	}
+
+	section:not(.phone) .pad > :is(h2, p) {
+		text-align: center;
+	}
+
+	.phone .start {
+		padding: var(--space-6) var(--space-4);
+	}
+
+	.phone .pad {
+		margin: 0;
 	}
 </style>

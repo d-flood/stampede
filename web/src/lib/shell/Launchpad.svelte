@@ -6,19 +6,14 @@
 	import { ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
 	import type { Git } from '#lib/git.ts';
 	import { form } from '#lib/form.ts';
-	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
-	import AgentSetup from '#lib/shell/AgentSetup.svelte';
+	import { loadToolkit, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import ChatFinder from '#lib/shell/ChatFinder.svelte';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
-	import { openSettings } from '#lib/shell/Settings.svelte';
+	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
 	import type { TabItems } from '#lib/shell/new-tab.ts';
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
-	import Button from '#lib/ui/Button.svelte';
-	import Card from '#lib/ui/Card.svelte';
-	import Shortcut from '#lib/ui/Shortcut.svelte';
 	import { untrack } from 'svelte';
 	import GitBranch from '~icons/ph/git-branch';
-	import Plus from '~icons/ph/plus';
 
 	type Props = {
 		projectId: string;
@@ -49,11 +44,8 @@
 	const phone = $derived(form() === 'phone');
 	const changes = $derived(git?.isRepo ? git.changes.length : undefined);
 	const meta = $derived([git?.branch, changes === undefined ? undefined : changes ? `${changes} changed file${changes === 1 ? '' : 's'}` : 'clean'].filter(Boolean).join(' · '));
-	const rigs = $derived(items.rigs.slice(0, phone ? 4 : 6));
 	const local = $derived(!hostOf(projectId));
 	const agents = $derived(local ? toolkit() : undefined);
-	const unready = $derived(agents && !agents.some(ready));
-	const adding = $derived(agents?.some((entry) => !ready(entry)) && !unready);
 
 	function enter(node: HTMLElement) {
 		untrack(onread);
@@ -66,54 +58,7 @@
 	<div class="pad">
 		<h2 id="{id}-name">{name}</h2>
 		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{shortenHome(path, projectHost(projectId))}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
-		{#if unready && agents}
-			<section aria-labelledby="{id}-setup">
-				<h3 id="{id}-setup">Set up an Agent to start a Chat</h3>
-				<AgentSetup {agents} {onsetup} />
-			</section>
-		{:else}
-			<div class="rigs">
-				{#each rigs as { label, icon: Icon, model, shortcut, onselect }, index (label)}
-					<Card primary={index === 0} aria-labelledby="{id}-rig-{index}" aria-describedby="{id}-model-{index}" onclick={onselect}>
-						<span class="rig">
-							{#if Icon}<span class="logo"><Icon /></span>{/if}
-							<span class="meta">
-								<span class="label" id="{id}-rig-{index}">{label}</span>
-								<span class="model" id="{id}-model-{index}">{model || 'Default model'}</span>
-							</span>
-							{#if shortcut && !phone}<span class="hint" aria-hidden="true"><Shortcut keys={shortcut} /></span>{/if}
-						</span>
-					</Card>
-				{:else}
-					<Card primary aria-labelledby="{id}-create" aria-describedby="{id}-create-help" onclick={() => openSettings('rigs')}>
-						<span class="rig">
-							<span class="logo"><Plus /></span>
-							<span class="meta">
-								<span class="label" id="{id}-create">Create a Rig</span>
-								<span class="model" id="{id}-create-help">Pick an Agent, model and mode</span>
-							</span>
-						</span>
-					</Card>
-				{/each}
-			</div>
-			{#if items.rigs.length > rigs.length || adding}
-				<div class="all" class:adding>
-					{#if adding}<Button variant="link" onclick={() => openSettings('agents')}>Add another Agent</Button>{/if}
-					{#if items.rigs.length > rigs.length}<Button variant="link" onclick={onrigs}>All {items.rigs.length} Rigs…</Button>{/if}
-				</div>
-			{/if}
-		{/if}
-		<div class="tools" class:single={items.tools.length === 1}>
-			{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
-				<Card onclick={onselect}>
-					<span class="tool">
-						{#if Icon}<Icon />{/if}
-						<span class="label">{label}</span>
-						{#if shortcut && !phone}<span class="hint" aria-hidden="true"><Shortcut keys={shortcut} /></span>{/if}
-					</span>
-				</Card>
-			{/each}
-		</div>
+		<LaunchpadCards {items} shown={phone ? 4 : 6} {agents} {onrigs} {onsetup} />
 		{#if waiting.length}
 			<section class="recent" aria-labelledby="{id}-waiting">
 				<h3 id="{id}-waiting">Waiting</h3>
@@ -198,88 +143,6 @@
 		gap: var(--space-1);
 	}
 
-	.rigs {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: var(--space-2);
-	}
-
-	.rigs > :global(:only-child) {
-		grid-column: 1 / -1;
-	}
-
-	.all {
-		display: flex;
-		justify-content: flex-end;
-		margin-top: var(--space-1);
-	}
-
-	.all.adding {
-		justify-content: space-between;
-	}
-
-	.rig {
-		display: flex;
-		align-items: center;
-		gap: var(--space-3);
-		height: 100%;
-	}
-
-	.logo {
-		display: grid;
-		place-items: center;
-		font-size: var(--font-size-lg);
-	}
-
-	.meta {
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-	}
-
-	.label,
-	.model {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.rig .label {
-		font-weight: 500;
-	}
-
-	.model {
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
-	}
-
-	.hint {
-		margin-left: auto;
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
-		white-space: nowrap;
-	}
-
-	.tools {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(0, 1fr);
-		gap: var(--space-2);
-		margin-top: var(--space-3);
-	}
-
-	.tool {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.tool :global(svg) {
-		flex: none;
-		color: var(--muted-fg);
-	}
-
 	.recent {
 		margin-top: 1.75rem;
 	}
@@ -303,22 +166,6 @@
 
 	.phone h2 {
 		font-size: 1.625rem;
-	}
-
-	.phone .rigs {
-		grid-template-columns: minmax(0, 1fr);
-	}
-
-	.phone .tool {
-		flex-direction: column;
-		gap: var(--space-1);
-		font-size: var(--font-size-sm);
-	}
-
-	.phone .tools.single .tool {
-		flex-direction: row;
-		gap: var(--space-2);
-		font-size: var(--font-size-base);
 	}
 
 </style>

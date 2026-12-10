@@ -1028,8 +1028,8 @@
 		devices.of(projectId).send({ type: 'terminal.close', terminalId });
 	}
 
-	function openTabPicker() {
-		tabTarget = drawer?.ownsFocus() ? DRAWER : focused?.id;
+	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		tabTarget = target;
 		if (!tabTarget) return;
 		if (tabTarget !== DRAWER) readSessions(tabTarget);
 		palette = 'tabs';
@@ -1907,7 +1907,16 @@
 	{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
 {/if}
 
-<Drawer bind:this={drawer} bind:open={drawerOpen} device={home} chats={drawerChats} status={chatStatus} onclosechat={closeChat}>
+<Drawer
+	bind:this={drawer}
+	bind:open={drawerOpen}
+	device={home}
+	chats={drawerChats}
+	status={chatStatus}
+	onclosechat={closeChat}
+	onrigs={() => openTabPicker(DRAWER)}
+	onsetup={focused && !hostOf(focused.id) ? (agent, step) => (home.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
+>
 	{#snippet chatView(chat, active, focused)}
 		{#await loadChatView() then { default: ChatView }}
 			<ChatView

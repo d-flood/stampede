@@ -1,0 +1,27 @@
+import { saveRig } from '#lib/config.svelte.ts';
+import type { Device } from '#lib/device.svelte.ts';
+import { rememberHost } from '#lib/host-info.svelte.ts';
+import Drawer from '#lib/shell/Drawer.svelte';
+import { createRawSnippet } from 'svelte';
+import { expect, test, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+
+test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers Terminals', async () => {
+	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }, { name: 'Codex', agent: 'codex' }]));
+	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
+	const send = vi.fn();
+	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
+	const view = await render(Drawer, { device: { send, listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
+	await view.component.toggle();
+	const drawer = view.getByRole('region', { name: 'Drawer' });
+	await expect.element(drawer.getByText('Chats and Terminals that belong to no Project, for quick one-offs.')).toBeVisible();
+	await drawer.getByRole('button', { name: 'Terminal', exact: true }).click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'terminal.create', owner: 'drawer' });
+	await drawer.getByRole('button', { name: 'Codex', exact: true }).click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'chat.create', owner: 'drawer', rig: 'Codex' });
+
+	rememberHost(undefined, { os: 'linux', home: '/home/user', edition: 'work', tools: [] });
+	await expect.element(drawer.getByText('Chats that belong to no Project, for quick one-offs.')).toBeVisible();
+	await expect.element(drawer.getByRole('button', { name: 'Terminal', exact: true })).not.toBeInTheDocument();
+	await expect.element(drawer.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
+});
