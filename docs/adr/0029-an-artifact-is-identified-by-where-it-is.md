@@ -9,4 +9,4 @@ An Artifact is a folder with an index page in the Project's `.stampede/artifacts
 - Renaming or moving an Artifact in another app can't leave a stale record behind, and another Host sees the same Artifacts.
 - Only the display order lives on the Host, keyed by folder name, so losing it costs only the order.
 - Rejected: a record of which Project files are Artifacts, because it drifts when files move outside Stampede and doesn't travel with the folder.
-- Rejected: keeping Artifacts in Stampede's storage like Canvases, because they would lose search, Snapshots and sync.
+- Rejected: keeping Artifacts in Stampede's own storage, because they would lose search, Snapshots and sync.
