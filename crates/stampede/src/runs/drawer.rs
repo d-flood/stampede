@@ -98,7 +98,17 @@ struct Transfer {
 impl Transfer {
     fn start(scratch: PathBuf, project: PathBuf) -> io::Result<Self> {
         let parked = scratch.with_file_name(format!(".moving-{}", uuid::Uuid::new_v4()));
-        rename_new(&scratch, &parked)?;
+        #[cfg(windows)]
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match rename_new(&scratch, &parked) {
+                Ok(()) => break,
+                #[cfg(windows)]
+                Err(error) if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+                    && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => return Err(io::Error::new(error.kind(), format!("Could not move {}: {error}", scratch.display()))),
+            }
+        }
         let mut transfer = Self { scratch, parked, project, moved: Vec::new(), copied: Vec::new(), committed: false };
         for name in available(&transfer.parked, &transfer.project)? {
             let from = transfer.parked.join(&name);
