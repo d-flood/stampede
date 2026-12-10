@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-A Chat's Tab, in a Project or the Drawer, now carries the unseen mark while it is done and not yet viewed, just as its Attention list row does.
+A Chat that needs attention now shows the same unseen or failed mark as its Attention list row on its Tab, in the Project or the Drawer, and in the Chats list, Launchpad and Command Palette.

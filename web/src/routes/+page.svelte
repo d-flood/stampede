@@ -3,6 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
+	import { chatMarks } from '#lib/attention.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -229,7 +230,7 @@
 	);
 	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId ?? DRAWER, (map.get(item.projectId ?? DRAWER) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
-	const unseenChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item && item.status === 'done' ? [item.chatId] : []))));
+	const marks = $derived(chatMarks(attentionList));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
 	const host = $derived(focused?.host);
@@ -1355,6 +1356,7 @@
 			searchable={!!searchable[project.host ?? '']}
 			{selectable}
 			waiting={allChats.filter((chat) => waitingChats.has(chat.id) && projects.find((other) => other.id === ownerKey(chat))?.worktree?.parent === project.id)}
+			{marks}
 			labels={projectLabels}
 			onread={() => readSessions(project.id)}
 			onrigs={() => (phone ? (starting = true) : openTabPicker())}
@@ -1499,7 +1501,7 @@
 												dormant={chat.dormant}
 												status={chat.dormant ? undefined : chatStatus(chat)}
 												fresh={!chat.title}
-												unseen={unseenChats.has(chat.id)}
+												{...marks.get(chat.id)}
 												label={chat.title ?? chat.rig}
 												tooltip={chat.title && `${chat.title}\n${chat.rig}`}
 												active={id === group.active}
@@ -1590,6 +1592,7 @@
 							chats={chatTabs.filter((chat) => !chat.closing)}
 							status={chatStatus}
 							waiting={waitingChats}
+							{marks}
 							sessions={sessions[projectId] ?? []}
 							reading={!!readingSessions[projectId]}
 							search={searching(projectId)}
@@ -1915,7 +1918,7 @@
 	device={home}
 	chats={drawerChats}
 	status={chatStatus}
-	unseen={unseenChats}
+	{marks}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
 	onsetup={focused && !hostOf(focused.id) ? (agent, step) => (home.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
@@ -2004,6 +2007,7 @@
 					actions={palette === 'tabs' ? tabActions : [{ label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
+					{marks}
 					{sessions}
 					loadingSessions={!!readingSessions[palette === 'tabs' ? tabTarget ?? '' : focused?.id ?? '']}
 					search={focused && searching(focused.id)}

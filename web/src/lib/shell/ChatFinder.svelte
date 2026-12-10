@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Marks } from '#lib/attention.ts';
 	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import SessionPreview from '#lib/shell/SessionPreview.svelte';
@@ -26,6 +27,7 @@
 		status?(chat: Chat): Status;
 		/** Open Chats that need attention, which lead the list under their own heading. */
 		waiting?: Set<string>;
+		marks?: Map<string, Marks>;
 		/** Renders the search field as a flush top row with a hairline below. */
 		flush?: boolean;
 		/** Holds the list at the recent sessions' height, or room for a few found rows, while searching, so little around it moves. */
@@ -35,7 +37,7 @@
 		onsession(session: Session | FoundSession, query?: string): void;
 	};
 
-	let { label, sessions, reading, search, labels, selectable, chats, status, waiting, flush = false, steady = false, onchat, onsession }: Props = $props();
+	let { label, sessions, reading, search, labels, selectable, chats, status, waiting, marks, flush = false, steady = false, onchat, onsession }: Props = $props();
 
 	let query = $state('');
 	let command: Command.Root | undefined;
@@ -121,7 +123,7 @@
 										{@render heading(group.name)}
 										<Command.GroupItems>
 											{#each group.chats as chat (chat.id)}
-												<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} status={status?.(chat)} fresh={!chat.title} size="md" onselect={() => onchat?.(chat)} />
+												<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} size="md" onselect={() => onchat?.(chat)} />
 											{/each}
 										</Command.GroupItems>
 									</Command.Group>

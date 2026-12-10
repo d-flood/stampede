@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Marks } from '#lib/attention.ts';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
@@ -29,6 +30,7 @@
 		selectable(session: Session): boolean;
 		/** Chats in this Project's worktrees that need attention. */
 		waiting: Chat[];
+		marks: Map<string, Marks>;
 		labels: Map<string, string>;
 		onread: () => void;
 		/** Opens the picker listing every Rig. */
@@ -38,7 +40,7 @@
 		onsetup(agent: Agent, step: SetupStep): void;
 	};
 
-	let { projectId, name, path, git, items, sessions, reading, search, searchable, selectable, waiting, labels, onread, onrigs, onsession, onchat, onsetup }: Props = $props();
+	let { projectId, name, path, git, items, sessions, reading, search, searchable, selectable, waiting, marks, labels, onread, onrigs, onsession, onchat, onsetup }: Props = $props();
 
 	const id = $props.id();
 	const phone = $derived(form() === 'phone');
@@ -64,7 +66,7 @@
 				<h3 id="{id}-waiting">Waiting</h3>
 				<div class="waiting">
 					{#each waiting as chat (chat.id)}
-						<ChatItem plain value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(ownerKey(chat))} status={chat.status} fresh={!chat.title} size="md" onselect={() => onchat(chat)} />
+						<ChatItem plain value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(ownerKey(chat))} status={chat.status} fresh={!chat.title} {...marks.get(chat.id)} size="md" onselect={() => onchat(chat)} />
 					{/each}
 				</div>
 			</section>

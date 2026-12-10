@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Marks } from '#lib/attention.ts';
 	import { rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
@@ -28,7 +29,7 @@
 		open?: boolean;
 		chats: Chat[];
 		status(chat: Chat): Status;
-		unseen?: Set<string>;
+		marks?: Map<string, Marks>;
 		/** Renders a Chat's view: `active` while it's the current Tab on screen, `focused` while that Tab is open. */
 		chatView: Snippet<[chat: Chat, active: boolean, focused: boolean]>;
 		onclosechat(chat: Chat): void;
@@ -37,7 +38,7 @@
 		onsetup?(agent: Agent, step: SetupStep): void;
 	};
 
-	let { device, open = $bindable(false), chats, status, unseen, chatView, onclosechat, onrigs, onsetup }: Props = $props();
+	let { device, open = $bindable(false), chats, status, marks, chatView, onclosechat, onrigs, onsetup }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
@@ -207,7 +208,7 @@
 									dormant={chat.dormant}
 									status={chat.dormant ? undefined : status(chat)}
 									fresh={!chat.title}
-									unseen={unseen?.has(chat.id)}
+									{...marks?.get(chat.id)}
 									label={chat.title ?? chat.rig}
 									tooltip={chat.title && `${chat.title}\n${chat.rig}`}
 									active={tab.id === active?.id}

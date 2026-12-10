@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+	import type { Marks } from '#lib/attention.ts';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { DRAWER, type Chat, type Coverage, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
@@ -38,6 +39,7 @@
 		/** Open Chats across every open Project. */
 		chats?: Chat[];
 		status?(chat: Chat): Status;
+		marks?: Map<string, Marks>;
 		/** Past sessions read so far, by Project. */
 		sessions?: Record<string, Session[]>;
 		loadingSessions?: boolean;
@@ -58,7 +60,7 @@
 	};
 	type Entry = { value: string; label: string; parent?: string; icon?: Component; projectIcon?: string; hint?: string; shortcut?: string; onselect(): void };
 
-	let { scope, projects, labels, focused, actions = [], chats = [], status, sessions = {}, loadingSessions = false, search, coverage, selectable, onproject, onrig, onfile, onchat, onsession, wide = $bindable(false) }: Props = $props();
+	let { scope, projects, labels, focused, actions = [], chats = [], status, marks, sessions = {}, loadingSessions = false, search, coverage, selectable, onproject, onrig, onfile, onchat, onsession, wide = $bindable(false) }: Props = $props();
 
 	let query = $state('');
 	let command: Command.Root | undefined;
@@ -235,7 +237,7 @@
 									{@render heading('Open Chats')}
 									<Command.GroupItems>
 										{#each open as chat (chat.id)}
-											<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} onselect={() => onchat?.(chat)} />
+											<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
 										{/each}
 									</Command.GroupItems>
 								</Command.Group>

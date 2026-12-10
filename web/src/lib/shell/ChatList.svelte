@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Marks } from '#lib/attention.ts';
 	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import ChatFinder from '#lib/shell/ChatFinder.svelte';
@@ -15,6 +16,7 @@
 		status(chat: Chat): Status;
 		/** Chats that need attention. */
 		waiting: Set<string>;
+		marks?: Map<string, Marks>;
 		sessions: Session[];
 		reading: boolean;
 		search: Searching;
@@ -25,7 +27,7 @@
 		onsession(session: Session | FoundSession, query?: string): void;
 	};
 
-	let { chats, status, waiting, sessions, reading, search, labels, selectable, onopen, onchat, onsession }: Props = $props();
+	let { chats, status, waiting, marks, sessions, reading, search, labels, selectable, onopen, onchat, onsession }: Props = $props();
 
 	let open = $state(false);
 	const attention = $derived(chats.some((chat) => waiting.has(chat.id)));
@@ -67,6 +69,7 @@
 		{chats}
 		{status}
 		{waiting}
+		{marks}
 		{sessions}
 		{reading}
 		{search}
