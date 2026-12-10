@@ -808,6 +808,9 @@ impl Live {
                         .map(|entry| entry["path"].as_str().unwrap_or_default().to_owned()).collect()
                 } else { Vec::new() },
             },
+            _ if let Some(swarm) = swarm_call(&call) => RequestKind::Other {
+                id: id.clone(), title: format!("Google Antigravity: {}", swarm.name), detail: input.to_string(),
+            },
             _ => RequestKind::Other {
                 id: id.clone(), title: "Google Antigravity requests permission".to_owned(),
                 detail: call["title"].as_str().map(str::to_owned).unwrap_or_else(|| input.to_string()),
@@ -898,6 +901,47 @@ fn result(call: &Value) -> Value {
     let raw = &call["rawOutput"];
     if raw.get("content").is_some() || raw.get("structuredContent").is_some() { return raw.clone(); }
     json!({ "content": texts(call).iter().map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>() })
+}
+
+fn swarm_call(call: &Value) -> Option<ToolCall> {
+    if call["kind"] != "other" { return None; }
+    let input = &call["rawInput"];
+    let worker = input["name"].as_str().map(|name| format!(" @{name}")).unwrap_or_default();
+    let name = match call["name"].as_str()? {
+        "swarm" => match input["action"].as_str() {
+            Some("title") => "Name swarm".to_owned(),
+            Some("add") => format!("Add swarm worker{worker}"),
+            Some("kill") => format!("Stop swarm worker{worker}"),
+            Some("model") => format!("Change swarm worker model{worker}"),
+            Some("status") => "Check swarm status".to_owned(),
+            Some("models") => "List swarm models".to_owned(),
+            _ => "Coordinate swarm".to_owned(),
+        },
+        "post_message" => "Post to swarm board".to_owned(),
+        "read_board" => "Read swarm board".to_owned(),
+        "swarm_wait" => "Wait for swarm messages".to_owned(),
+        _ => return None,
+    };
+    let detail = if !call["rawOutput"].is_null() {
+        json!({ "input": input, "output": call["rawOutput"] }).to_string()
+    } else {
+        let output = texts(call).join("\n");
+        if !output.is_empty() {
+            json!({ "input": input, "output": output }).to_string()
+        } else if call["name"] == "post_message" && input.as_object().is_some_and(|args| args.len() == 1) {
+            input["text"].as_str().map(str::to_owned).unwrap_or_else(|| input.to_string())
+        } else {
+            input.to_string()
+        }
+    };
+    let mut tool = ToolCall::new(ToolKind::Swarm, name, detail);
+    tool.status = match call["status"].as_str() {
+        Some("completed") => Some(CommandStatus::Ok),
+        Some("failed") => Some(CommandStatus::Failed),
+        Some("pending" | "in_progress") => Some(CommandStatus::Running),
+        _ => None,
+    };
+    Some(tool)
 }
 
 /// Which of Stampede's tools a call is, read from its title since ACP names no MCP server.
@@ -1162,6 +1206,7 @@ impl Transcript {
 
     fn item(&mut self, call: &Value, started_at: Option<u64>, history_session: Option<&str>) -> Item {
         let status = call["status"].as_str();
+        if let Some(swarm) = swarm_call(call) { return Item::Tools { calls: vec![swarm] }; }
         if call["kind"] == "execute" {
             let status = match status { Some("completed") => CommandStatus::Ok, Some("failed") => CommandStatus::Failed, _ => CommandStatus::Running };
             let started_at = started_at.filter(|_| status == CommandStatus::Running);
@@ -1328,6 +1373,51 @@ mod tests {
 
     fn session_update(update: Value) -> Value {
         json!({ "method": "session/update", "params": { "update": update } })
+    }
+
+    #[tokio::test]
+    async fn swarm_activity_and_approvals_preserve_operations_across_live_and_history() {
+        let root = tempfile::tempdir().unwrap();
+        let recording = include_str!("../../tests/fixtures/chats/antigravity/swarm.synthetic.jsonl");
+        for history in [false, true] {
+            let (mut live, mut received) = test_live(root.path());
+            let mut approvals = 0;
+            for step in recording.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()) {
+                if let Some(update) = step.get("update") {
+                    live.handle(session_update(update.clone()), history).await;
+                    if update["status"] == "pending" {
+                        assert!(matches!(live.transcript.items.last(), Some(Item::Tools { calls }) if calls[0].status == Some(CommandStatus::Running)));
+                    }
+                } else if !history && let Some(permission) = step.get("permission") {
+                    approvals += 1;
+                    live.handle(json!({ "method": "session/request_permission", "id": approvals, "params": permission }), false).await;
+                    let request = std::iter::from_fn(|| received.try_recv().ok()).find_map(|event| match event {
+                        Event::Request(request) => Some(request),
+                        _ => None,
+                    }).unwrap();
+                    let RequestKind::Other { id, title, detail } = request.kind else { panic!("Expected a swarm approval"); };
+                    let action = if approvals == 1 { "Add swarm worker @parser" } else { "Post to swarm board" };
+                    assert_eq!(title, format!("Google Antigravity: {action}"));
+                    assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), permission["toolCall"]["rawInput"]);
+                    assert_eq!(live.permissions[&id].0, json!(approvals));
+                    live.answer(&id, Answer::Allow).await.unwrap();
+                }
+            }
+            assert_eq!(approvals, if history { 0 } else { 2 });
+            assert!(live.permissions.is_empty());
+            let calls: Vec<_> = live.transcript.items.iter().filter_map(|item| match item {
+                Item::Tools { calls } => Some(&calls[0]),
+                _ => None,
+            }).collect();
+            assert_eq!(calls.iter().map(|call| (&call.kind, call.name.as_str(), call.status)).collect::<Vec<_>>(), [
+                (&ToolKind::Swarm, "Add swarm worker @parser", Some(CommandStatus::Ok)),
+                (&ToolKind::Swarm, "Post to swarm board", Some(CommandStatus::Ok)),
+                (&ToolKind::Swarm, "Read swarm board", Some(CommandStatus::Failed)),
+            ]);
+            assert_eq!(calls[1].detail, "@coordinator [done] Parser review found two issues.");
+            assert_eq!(serde_json::from_str::<Value>(&calls[2].detail).unwrap()["output"], "Board temporarily unavailable.");
+            assert_eq!(live.transcript.capabilities.commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(), ["swarm", "boost", "teamwork", "run-workflow"]);
+        }
     }
 
     #[tokio::test]

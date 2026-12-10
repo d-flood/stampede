@@ -89,9 +89,9 @@
 			{#each rail as item, index (index)}
 				{#if item.kind === 'tools'}
 					{#each (watching && tool && index === items.length - 1 ? item.calls.slice(0, -1) : item.calls) as call, number (number)}
-						<div class="step" data-dot={call.kind === 'approval' && call.name !== 'approved' ? 'failed' : 'done'}>
+						<div class="step" data-dot={call.status ?? (call.kind === 'approval' && call.name !== 'approved' ? 'failed' : 'done')}>
 							{@render marker(toolIcon(call))}
-							{#if call.kind === 'mcp' || call.kind === 'other'}
+							{#if call.kind === 'mcp' || call.kind === 'other' || call.kind === 'swarm'}
 								<Tool {call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />
 							{:else if call.kind === 'approval'}
 								<Approval {call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />

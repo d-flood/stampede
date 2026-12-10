@@ -32,7 +32,7 @@ export type Terminal = {
 	onOffer?: boolean;
 };
 
-export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'approval' | 'other'; name: string; detail: string; rationale?: string };
+export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'approval' | 'swarm' | 'other'; name: string; detail: string; rationale?: string; status?: 'running' | 'ok' | 'failed' };
 
 export type Subagent = {
 	kind: 'subagent';

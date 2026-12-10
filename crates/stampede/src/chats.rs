@@ -179,12 +179,14 @@ pub struct ToolCall {
     pub name: String,
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<CommandStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationale: Option<String>,
 }
 
 impl ToolCall {
     pub fn new(kind: ToolKind, name: impl Into<String>, detail: String) -> Self {
-        Self { kind, name: name.into(), detail, rationale: None }
+        Self { kind, name: name.into(), detail, status: None, rationale: None }
     }
 }
 
@@ -197,6 +199,7 @@ pub enum ToolKind {
     Web,
     Mcp,
     Approval,
+    Swarm,
     Other,
 }
 

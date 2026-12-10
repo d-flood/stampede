@@ -24,6 +24,7 @@ export const icons: Record<ToolCall['kind'] | 'command' | 'edit' | 'write' | 'to
 	write: FilePlus,
 	mcp: Plug,
 	approval: ShieldCheck,
+	swarm: Robot,
 	other: Wrench,
 	todos: ListChecks,
 	subagent: Robot

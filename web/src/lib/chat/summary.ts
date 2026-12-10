@@ -5,7 +5,7 @@ export type Chip = { path: string; added: number; removed: number; canvas?: true
 export function summarize(items: Item[]): string[] {
 	const calls = items.flatMap((item) => (item.kind === 'tools' ? item.calls : []));
 	const commands = items.filter((item) => item.kind === 'command');
-	const failed = commands.filter((item) => item.status === 'failed').length;
+	const failed = commands.filter((item) => item.status === 'failed').length + calls.filter((call) => call.status === 'failed').length;
 	const count = (...kinds: ToolCall['kind'][]) => calls.filter((call) => kinds.includes(call.kind)).length;
 	const counts: [number, string, string][] = [
 		[chips(items).length, 'edited', 'file'],
@@ -20,6 +20,11 @@ export function summarize(items: Item[]): string[] {
 	const denied = approvals.filter((call) => call.name === 'denied').length;
 	const timedOut = approvals.filter((call) => call.name === 'timedOut').length;
 	const segments = counts.filter(([count]) => count).map(([count, verb, noun]) => `${verb} ${count} ${noun}${count === 1 ? '' : 's'}`);
+	const swarm = count('swarm');
+	if (swarm) {
+		const running = calls.filter((call) => call.kind === 'swarm' && call.status === 'running').length;
+		segments.unshift(`Swarm · ${swarm} action${swarm === 1 ? '' : 's'}`, ...(running ? [`${running} in progress`] : []));
+	}
 	if (failed) segments.push(`${failed} failed`);
 	if (denied) segments.push(`${denied} ${denied === 1 ? 'approval' : 'approvals'} denied`);
 	if (timedOut) segments.push(`${timedOut} ${timedOut === 1 ? 'approval' : 'approvals'} timed out`);

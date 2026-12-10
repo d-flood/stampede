@@ -11,7 +11,7 @@
 
 <details class="tool" bind:open>
 	<summary>
-		<Caret /><span class="name" title={call.name}>{call.name}</span>
+		<Caret /><span class="name" title={call.name}>{#if call.status === 'failed'}Failed: {/if}{call.name}</span>
 		{#if !open}<span class="preview" title={call.detail}><Code code={call.detail} path="arguments.json" /></span>{/if}
 	</summary>
 	{#if open}<CodeBlock code={call.detail} formatted={formatted ?? call.detail} path={formatted === undefined ? 'arguments.txt' : 'arguments.json'} />{/if}

@@ -2064,7 +2064,7 @@ impl Transcript {
         let status = review["status"].as_str().filter(|status| !status.is_empty()).unwrap_or("failed");
         let detail = review_action(&self.cwd, &params["action"]);
         let rationale = review["rationale"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
-        self.push_call(ToolCall { kind: ToolKind::Approval, name: status.to_owned(), detail, rationale });
+        self.push_call(ToolCall { kind: ToolKind::Approval, name: status.to_owned(), detail, status: None, rationale });
     }
 
     fn spawn(&mut self, thread: &str, task: &str) {
@@ -2243,7 +2243,7 @@ mod tests {
             Event::Item(0, item) => Some(item),
             _ => None,
         }).last() else { panic!() };
-        assert_eq!(calls, [ToolCall { kind: ToolKind::Approval, name: "denied".to_owned(), detail: "touch /elsewhere".to_owned(), rationale: Some("Too risky.".to_owned()) }]);
+        assert_eq!(calls, [ToolCall { kind: ToolKind::Approval, name: "denied".to_owned(), detail: "touch /elsewhere".to_owned(), status: None, rationale: Some("Too risky.".to_owned()) }]);
         assert!(transcript.subagents.is_empty());
 
         let cwd = Path::new("/project");
