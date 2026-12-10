@@ -17,6 +17,7 @@
 		status?: Status;
 		/** Never run yet, so a done status means ready rather than finished. */
 		fresh?: boolean;
+		unseen?: boolean;
 		active?: boolean;
 		dirty?: boolean;
 		deleted?: boolean;
@@ -37,6 +38,7 @@
 		against,
 		status,
 		fresh = false,
+		unseen = false,
 		active = false,
 		dirty = false,
 		deleted = false,
@@ -80,7 +82,7 @@
 		<TabIcon {variant} {agent} {label} />
 		<span class="label">{label}</span>
 		{#if variant === 'diff' && against}<span class="vs">· {against}</span>{/if}
-		{#if !dormant}<TabMarks {status} {dirty} {fresh} />{/if}
+		{#if !dormant}<TabMarks {status} {dirty} {fresh} {unseen} />{/if}
 	</button>
 {/snippet}
 

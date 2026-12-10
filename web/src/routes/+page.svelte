@@ -229,6 +229,7 @@
 	);
 	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId ?? DRAWER, (map.get(item.projectId ?? DRAWER) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
+	const unseenChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item && item.status === 'done' ? [item.chatId] : []))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
 	const host = $derived(focused?.host);
@@ -1498,6 +1499,7 @@
 												dormant={chat.dormant}
 												status={chat.dormant ? undefined : chatStatus(chat)}
 												fresh={!chat.title}
+												unseen={unseenChats.has(chat.id)}
 												label={chat.title ?? chat.rig}
 												tooltip={chat.title && `${chat.title}\n${chat.rig}`}
 												active={id === group.active}
@@ -1913,6 +1915,7 @@
 	device={home}
 	chats={drawerChats}
 	status={chatStatus}
+	unseen={unseenChats}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
 	onsetup={focused && !hostOf(focused.id) ? (agent, step) => (home.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
