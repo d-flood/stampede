@@ -115,7 +115,7 @@ impl Ignores {
         exclude.add(root.join(".git/info/exclude"));
         let exclude = exclude.build().unwrap_or_else(|_| Gitignore::empty());
         let global = GitignoreBuilder::new(root).build_global().0;
-        Self { root: root.to_owned(), artifacts: crate::artifacts::folder(root), dirs: HashMap::new(), excludes: [exclude, global] }
+        Self { root: root.to_owned(), artifacts: crate::artifacts::location(root), dirs: HashMap::new(), excludes: [exclude, global] }
     }
 
     fn read(&mut self, dir: &Path) {
@@ -125,8 +125,16 @@ impl Ignores {
         }
     }
 
+    /// Whether `path` or a directory holding it is ignored, though nothing in the Artifacts folder is.
     fn ignored(&self, path: &Path, dir: bool) -> bool {
         if path.starts_with(&self.artifacts) { return false; }
+        path.ancestors()
+            .take_while(|ancestor| *ancestor != self.root)
+            .enumerate()
+            .any(|(depth, ancestor)| self.matched(ancestor, dir || depth > 0))
+    }
+
+    fn matched(&self, path: &Path, dir: bool) -> bool {
         let local = path
             .ancestors()
             .skip(1)
@@ -144,17 +152,18 @@ impl Ignores {
 
 /// What the watcher sees of `dir` in `root`: what the ignore rules leave, and the Artifacts folder whatever they say.
 fn walk(root: &Path, dir: &Path) -> impl Iterator<Item = DirEntry> {
-    let artifacts = crate::artifacts::folder(root);
-    let inside = dir.starts_with(&artifacts);
-    let skip = artifacts.clone();
-    let walk = WalkBuilder::new(dir)
+    let location = crate::artifacts::location(root);
+    let folder = crate::artifacts::folder(root);
+    let inside = dir.starts_with(&location);
+    let enter = !inside || folder.is_some() && fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir());
+    let walk = enter.then(|| WalkBuilder::new(dir)
         .standard_filters(!inside)
         .hidden(false)
         .require_git(false)
-        .filter_entry(move |entry| entry.file_name() != ".git" && entry.path() != skip)
-        .build();
-    let artifacts = (!inside && artifacts.starts_with(dir)).then(|| WalkBuilder::new(artifacts).standard_filters(false).build());
-    walk.chain(artifacts.into_iter().flatten()).flatten()
+        .filter_entry(move |entry| entry.file_name() != ".git" && entry.path() != location)
+        .build());
+    let artifacts = folder.filter(|folder| !inside && folder.starts_with(dir)).map(|folder| WalkBuilder::new(folder).standard_filters(false).build());
+    walk.into_iter().flatten().chain(artifacts.into_iter().flatten()).flatten()
 }
 
 /// The Git directories holding `root`'s HEAD, index, and refs: a worktree's own, the one it shares, and those of

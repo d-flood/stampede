@@ -1,5 +1,5 @@
 import type { SessionKey } from '#lib/device.svelte.ts';
-import { json, list as entries, RequestError } from '#lib/files.svelte.ts';
+import { json, RequestError } from '#lib/files.svelte.ts';
 import { projectUrl } from '#lib/host.ts';
 
 /** The Artifacts folder's path in the Project. */
@@ -22,12 +22,7 @@ export function touches(path: string) {
 
 /** Whether the Project's Artifacts folder holds at least one artifact. */
 export async function any(projectId: string): Promise<boolean> {
-	try {
-		return (await entries(projectId, FOLDER, true)).some((entry) => entry.hasIndex && artifactOf(entry.path));
-	} catch (cause) {
-		if (cause instanceof RequestError && cause.status === 404) return false;
-		throw cause;
-	}
+	return (await list(projectId)).length > 0;
 }
 
 function send(projectId: string, path: string, method: string, body?: object) {

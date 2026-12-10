@@ -58,13 +58,27 @@ impl Artifacts {
 /// The Artifacts folder's path in the Project.
 pub(crate) const FOLDER: &str = ".stampede/artifacts";
 
-pub(crate) fn folder(root: &Path) -> PathBuf {
+/// Where the Artifacts folder belongs in the Project, whether or not it is there.
+pub(crate) fn location(root: &Path) -> PathBuf {
     root.join(paths::from_wire(FOLDER))
 }
 
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// The Artifacts folder, when it and the folders holding it in the Project are directories rather than symlinks.
+pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
+    let dir = location(root);
+    dir.ancestors().take_while(|path| *path != root).all(real_dir).then_some(dir)
+}
+
 fn ensure_folder(root: &Path) -> Result<PathBuf, Failure> {
-    let dir = folder(root);
-    fs::create_dir_all(&dir).map_err(failure)?;
+    let dir = location(root);
+    for path in dir.ancestors().take_while(|path| *path != root).collect::<Vec<_>>().into_iter().rev() {
+        if let Err(error) = fs::create_dir(path) && error.kind() != io::ErrorKind::AlreadyExists { return Err(failure(error)); }
+        if !real_dir(path) { return Err((StatusCode::FORBIDDEN, format!("{FOLDER} is not a folder in the Project"))); }
+    }
     Ok(dir)
 }
 
@@ -87,14 +101,15 @@ pub(crate) struct Made {
     pub title: String,
 }
 
-fn indexed_folder(dir: &Path, name: &str) -> Option<PathBuf> {
+/// The Artifact named `name`: a directory, not a symlink, holding an index page in the Artifacts folder.
+fn find(root: &Path, name: &str) -> Option<PathBuf> {
     if !valid(name) { return None; }
-    let path = dir.join(name);
-    (fs::symlink_metadata(&path).ok()?.is_dir() && resolve(&path, "index.html").ok()?.is_file()).then_some(path)
+    let path = folder(root)?.join(name);
+    (real_dir(&path) && resolve(&path, "index.html").ok()?.is_file()).then_some(path)
 }
 
-pub(crate) fn describe(root: &Path, dir: &Path, name: &str) -> Option<Made> {
-    let path = indexed_folder(dir, name)?;
+pub(crate) fn describe(root: &Path, name: &str) -> Option<Made> {
+    let path = find(root, name)?;
     Some(Made { name: name.to_owned(), path: wire(root, &path), title: serve::title(&path) })
 }
 
@@ -105,7 +120,7 @@ pub(crate) fn changed_name(path: &str) -> Option<&str> {
 
 fn artifact(root: &Path, name: &str) -> Result<PathBuf, Failure> {
     if !valid(name) { return Err(bad()); }
-    let path = indexed_folder(&folder(root), name).ok_or_else(|| (StatusCode::NOT_FOUND, format!("Artifact {name} not found")))?;
+    let path = find(root, name).ok_or_else(|| (StatusCode::NOT_FOUND, format!("Artifact {name} not found")))?;
     resolve(root, &wire(root, &path))
 }
 
@@ -123,7 +138,7 @@ fn changed(dir: &Path) -> u64 {
 /// When any file of the artifact at `path` last changed, if `path` names one.
 pub(crate) fn modified(root: &Path, path: &str) -> Option<u64> {
     let name = path.strip_prefix(FOLDER)?.strip_prefix('/')?;
-    Some(changed(&indexed_folder(&folder(root), name)?))
+    Some(changed(&find(root, name)?))
 }
 
 #[derive(Serialize)]
@@ -147,8 +162,7 @@ struct Listed {
 pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Result<Response, Failure> {
     let root = root(&state, &id)?;
     blocking(move || {
-        let dir = folder(&root);
-        if !dir.is_dir() { return Ok(Json(json!([])).into_response()); }
+        let Some(dir) = folder(&root) else { return Ok(Json(json!([])).into_response()); };
         let order = state.artifacts.order.lock().unwrap().get(&id).cloned().unwrap_or_default();
         let mut artifacts = Vec::new();
         let mut changers = HashMap::new();
@@ -160,7 +174,7 @@ pub async fn list(State(state): State<AppState>, Param(id): Param<String>) -> Re
         for entry in fs::read_dir(&dir).map_err(failure)? {
             let entry = entry.map_err(failure)?;
             let Ok(name) = entry.file_name().into_string() else { continue; };
-            let Some(artifact) = describe(&root, &dir, &name) else { continue; };
+            let Some(artifact) = describe(&root, &name) else { continue; };
             let modified = changed(&entry.path());
             let saved = state.artifact_server.saved(&root, &entry.path());
             let chat = changers.get(&name).map(|(id, title, _, session)| Changer {
@@ -314,7 +328,7 @@ pub async fn adopt(State(state): State<AppState>, Param(id): Param<String>, Json
         let requested = root.join(paths::from_wire(&input.path));
         if fs::symlink_metadata(&requested).map_err(failure)?.is_symlink() { return Err(bad()); }
         let source_key = source.strip_prefix(&root).ok().and_then(paths::wire).ok_or_else(bad)?;
-        let dir = folder(&root);
+        let dir = location(&root);
         if source == root || store::within_state(&root, &source) || source.starts_with(&dir) || requested.starts_with(&dir) { return Err(bad()); }
         let indexed = source.is_dir() && resolve(&source, "index.html").is_ok_and(|path| path.is_file());
         let stem = if indexed { source.file_name() } else if source.is_file()

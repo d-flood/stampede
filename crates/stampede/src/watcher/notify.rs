@@ -78,7 +78,7 @@ impl Tree {
                 continue;
             }
             let dir = path.is_dir();
-            if self.ignored(&path, dir) && !self.opened.iter().any(|opened| opened.starts_with(&path)) {
+            if self.ignores.ignored(&path, dir) && !self.opened.iter().any(|opened| opened.starts_with(&path)) {
                 continue;
             }
             rescan |= path.file_name().is_some_and(|name| name == ".gitignore");
@@ -111,14 +111,6 @@ impl Tree {
             }
         }
         files
-    }
-
-    /// Whether `path` or a directory holding it is ignored, since notify reports inside ignored directories too.
-    fn ignored(&self, path: &Path, dir: bool) -> bool {
-        path.ancestors()
-            .take_while(|ancestor| *ancestor != self.root)
-            .enumerate()
-            .any(|(depth, ancestor)| self.ignores.ignored(ancestor, dir || depth > 0))
     }
 }
 

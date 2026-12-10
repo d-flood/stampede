@@ -4,8 +4,10 @@ use std::{fs, path::Path, time::{Duration, UNIX_EPOCH}};
 
 use common::{Server, chat_turn, close_chat, control, next_control, watching};
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
-use tokio_tungstenite::connect_async;
+use tokio::{net::TcpStream, time::{sleep, timeout}};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn project(server: &Server, root: &Path) -> String {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
@@ -99,7 +101,7 @@ async fn renaming_an_artifact_moves_its_state_without_overwriting() {
 }
 
 #[tokio::test]
-async fn keeping_an_earlier_canvas_copies_it_into_artifacts_without_replacing_one() {
+async fn keeping_an_earlier_canvas_copies_it_into_artifacts_without_replacing_one_or_following_a_symlink() {
     let server = Server::start("artifacts-keep-").await;
     let root = server.root.path().join("project");
     fs::create_dir_all(&root).unwrap();
@@ -118,6 +120,18 @@ async fn keeping_an_earlier_canvas_copies_it_into_artifacts_without_replacing_on
     }
     assert_eq!(fs::read_to_string(root.join(".stampede/artifacts/page/index.html")).unwrap(), "<p>First</p>");
     assert_eq!(fs::read_to_string(canvas.join("page.html")).unwrap(), "<p>Edited</p>");
+
+    #[cfg(unix)]
+    {
+        let outside = server.root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::remove_dir_all(root.join(".stampede")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".stampede")).unwrap();
+        let response = client.post(&url).header("content-type", "application/json")
+            .body(json!({ "projectId": api.rsplit('/').next().unwrap() }).to_string()).send().await.unwrap();
+        assert_eq!(response.status(), 403);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
 }
 
 /// The artifacts once the first is credited to `chat`.
@@ -131,37 +145,54 @@ async fn credited(api: &str, chat: &str) -> Vec<Value> {
     }).await.expect("the artifact was never credited to its Chat")
 }
 
+/// Every path the watcher reports in `project` until it reports `path`.
+async fn reported(socket: &mut Socket, project: &str, path: &str) -> Vec<String> {
+    let mut reported = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        while !reported.iter().any(|listed| listed == path) {
+            let changed = next_control(socket, "fs.changed").await;
+            if changed["projectId"] != project { continue; }
+            reported.extend(changed["paths"].as_array().unwrap().iter().map(|path| path.as_str().unwrap().to_owned()));
+        }
+    }).await.unwrap_or_else(|_| panic!("the watcher never reported {path}, only {reported:?}"));
+    reported
+}
+
 #[tokio::test]
 async fn artifacts_a_repository_ignores_are_still_watched_listed_and_credited_to_their_chat() {
     let config = "[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"artifact\" }\n";
     let server = Server::with_config("artifacts-ignored-", config).await;
-    let repo = common::init(server.root.path(), "repo");
-    fs::write(repo.join(".gitignore"), ".stampede/artifacts\n").unwrap();
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "artifacts" })).await;
     next_control(&mut socket, "hello").await;
-    control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
-    let project_id = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
-    watching(&mut socket, &repo).await;
+    for (name, ignored) in [("listed", ".stampede/artifacts\n"), ("wholesale", ".stampede/\n")] {
+        let repo = common::init(server.root.path(), name);
+        fs::write(repo.join(".gitignore"), ignored).unwrap();
+        control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
+        let project_id = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
+        watching(&mut socket, &repo).await;
 
-    artifact(&repo, "quiz", "<title>Draft</title>", 1000);
-    timeout(Duration::from_secs(10), async {
-        while !next_control(&mut socket, "fs.changed").await["paths"].as_array().unwrap().iter().any(|path| path == ".stampede/artifacts/quiz/index.html") {}
-    }).await.expect("the watcher never reported the ignored artifact");
+        artifact(&repo, "quiz", "<title>Draft</title>", 1000);
+        reported(&mut socket, &project_id, ".stampede/artifacts/quiz/index.html").await;
+        fs::write(repo.join(".stampede/notes.txt"), "notes").unwrap();
+        fs::write(repo.join(".stampede/artifacts/quiz/app.js"), "").unwrap();
+        let paths = reported(&mut socket, &project_id, ".stampede/artifacts/quiz/app.js").await;
+        assert_eq!(paths.iter().any(|path| path == ".stampede/notes.txt"), name == "listed", "{name}: {paths:?}");
 
-    control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "claude" })).await;
-    let chat = next_control(&mut socket, "chat.created").await["chat"].clone();
-    let chat_id = chat["id"].as_str().unwrap().to_owned();
-    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
-    next_control(&mut socket, "chat.items").await;
-    chat_turn(&mut socket, &chat_id, &chat["status"], "Make a quiz.").await;
+        control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "claude" })).await;
+        let chat = next_control(&mut socket, "chat.created").await["chat"].clone();
+        let chat_id = chat["id"].as_str().unwrap().to_owned();
+        control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+        next_control(&mut socket, "chat.items").await;
+        chat_turn(&mut socket, &chat_id, &chat["status"], "Make a quiz.").await;
 
-    let api = format!("http://127.0.0.1:{}/api/projects/{project_id}", server.port);
-    let listed = credited(&api, &chat_id).await;
-    assert_eq!((&listed[0]["title"], &listed[0]["chat"]["session"]["sessionId"]), (&json!("Quiz"), &json!("artifact-session")));
-    let turns = get(&format!("{api}/snapshots/turns?chat={chat_id}")).await;
-    assert_eq!(turns.iter().map(|turn| turn["made"].clone()).collect::<Vec<_>>(), [json!([{ "name": "quiz", "path": ".stampede/artifacts/quiz", "title": "Quiz" }])]);
+        let api = format!("http://127.0.0.1:{}/api/projects/{project_id}", server.port);
+        let listed = credited(&api, &chat_id).await;
+        assert_eq!((&listed[0]["title"], &listed[0]["chat"]["session"]["sessionId"]), (&json!("Quiz"), &json!("artifact-session")));
+        let turns = get(&format!("{api}/snapshots/turns?chat={chat_id}")).await;
+        assert_eq!(turns.iter().map(|turn| turn["made"].clone()).collect::<Vec<_>>(), [json!([{ "name": "quiz", "path": ".stampede/artifacts/quiz", "title": "Quiz" }])]);
 
-    close_chat(&mut socket, server.root.path(), &chat_id).await;
-    assert_eq!(credited(&api, &chat_id).await[0]["chat"]["session"]["sessionId"], "artifact-session");
+        close_chat(&mut socket, server.root.path(), &chat_id).await;
+        assert_eq!(credited(&api, &chat_id).await[0]["chat"]["session"]["sessionId"], "artifact-session");
+    }
 }

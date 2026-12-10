@@ -196,11 +196,11 @@ impl Snapshots {
     fn walk(&self, root: &Path, enter: impl Fn(&Path) -> bool + Clone + Send + Sync + 'static) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
         let excluded = (self.data_dir.starts_with(root) && self.data_dir != root).then(|| self.data_dir.clone());
         let keep = move |entry: &ignore::DirEntry| entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path()) && enter(entry.path());
-        let artifacts = crate::artifacts::folder(root);
-        let skip = artifacts.clone();
+        let skip = crate::artifacts::location(root);
         let filter = keep.clone();
         let walk = WalkBuilder::new(root).hidden(false).filter_entry(move |entry| entry.path() != skip && filter(entry)).build();
-        walk.chain(WalkBuilder::new(artifacts).standard_filters(false).filter_entry(keep).build())
+        let artifacts = crate::artifacts::folder(root).map(|dir| WalkBuilder::new(dir).standard_filters(false).filter_entry(keep).build());
+        walk.chain(artifacts.into_iter().flatten())
     }
 
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
@@ -410,7 +410,6 @@ impl Snapshots {
     fn turns(&self, project: &str, chat: &str, root: &Path) -> Vec<Turned> {
         let history = self.history(project);
         let history = history.lock().unwrap();
-        let dir = crate::artifacts::folder(root);
         let mut described = HashMap::new();
         let mut turns = BTreeMap::new();
         let mut made: HashMap<usize, Vec<crate::artifacts::Made>> = HashMap::new();
@@ -424,7 +423,7 @@ impl Snapshots {
                     if matches!(file.state, FileState::Deleted) { continue; }
                     let Some(name) = crate::artifacts::changed_name(&file.path) else { continue };
                     if artifacts.iter().any(|item| item.name == name) { continue; }
-                    if let Some(artifact) = described.entry(name).or_insert_with(|| crate::artifacts::describe(root, &dir, name)) {
+                    if let Some(artifact) = described.entry(name).or_insert_with(|| crate::artifacts::describe(root, name)) {
                         artifacts.push(artifact.clone());
                     }
                 }

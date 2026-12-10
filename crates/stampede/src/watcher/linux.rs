@@ -77,6 +77,7 @@ impl Tree {
         };
         tree.watch_git_dirs();
         tree.scan(&tree.root.clone());
+        tree.reach_artifacts();
         tree
     }
 
@@ -123,12 +124,15 @@ impl Tree {
                 continue;
             }
             let dir = mask.contains(EventMask::ISDIR) || path.is_dir();
+            let gone = mask.intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF)
+                || mask.contains(EventMask::ISDIR) && mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM);
             if self.ignores.ignored(&path, dir) && !self.opened.iter().any(|opened| opened.starts_with(&path)) {
+                if self.ignores.artifacts.starts_with(&path) {
+                    if gone { self.forget(&path); } else if dir { paths.extend(self.reach_artifacts()); }
+                }
                 continue;
             }
             rescan |= path.file_name().is_some_and(|name| name == ".gitignore");
-            let gone = mask.intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF)
-                || mask.contains(EventMask::ISDIR) && mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM);
             if gone {
                 self.forget(&path);
             } else if dir {
@@ -142,6 +146,7 @@ impl Tree {
             }
             self.ignores.dirs.clear();
             self.scan(&self.root.clone());
+            self.reach_artifacts();
             for path in self.opened.clone() { self.open(path); }
         }
         (paths, git)
@@ -181,6 +186,17 @@ impl Tree {
             eprintln!("cannot watch all of {}: {error}", dir.display());
         }
         files
+    }
+
+    /// Watches the directories holding the Artifacts folder even when ignored, to see it appear, giving its files.
+    fn reach_artifacts(&mut self) -> Vec<String> {
+        let artifacts = self.ignores.artifacts.clone();
+        for dir in artifacts.ancestors().skip(1).take_while(|dir| *dir != self.root) {
+            if let Ok(wd) = self.watches.add(dir, CHANGES | WatchMask::DONT_FOLLOW | WatchMask::ONLYDIR) {
+                self.dirs.insert(wd, dir.to_owned());
+            }
+        }
+        self.scan(&artifacts)
     }
 
     fn forget(&mut self, path: &Path) {

@@ -194,7 +194,7 @@ async fn artifact(root: PathBuf, path: &str) -> Result<(PathBuf, String), Failur
         let name = path.strip_prefix(super::FOLDER).and_then(|path| path.strip_prefix('/'))
             .filter(|name| super::valid(name)).ok_or_else(forbidden)?;
         let dir = super::artifact(&root, name)?;
-        if dir != super::folder(&root).join(name) { return Err(forbidden()); }
+        if super::folder(&root).is_none_or(|folder| folder.join(name) != dir) { return Err(forbidden()); }
         let key = super::wire(&root, &dir);
         Ok((dir, key))
     })
