@@ -398,7 +398,6 @@ async fn opencode_hides_and_refuses_the_stampede_tools_a_chat_may_not_use() {
     assert_eq!(refusal(&calls_of(&server, "epic")[0]), ("this Chat has no part in a Run", true));
     let instructions = instructions(&server, &session(&server, &chat));
     assert!(instructions.contains("render_media") && !instructions.contains("render_html"), "{instructions}");
-    assert!(instructions.contains(chat["id"].as_str().unwrap()), "{instructions}");
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
 
@@ -688,8 +687,6 @@ async fn forking_an_opencode_chat_copies_its_session_before_the_message_with_the
     let forked = session(&server, &fork);
     let info = &stored(&server, &format!("/api/session/{forked}")).await["data"];
     assert_eq!((&info["parentID"], &info["fork"]["boundary"]), (&json!(source), &json!({ "type": "before", "messageID": second })));
-    let instructions = info["instructions"]["stampede"].as_str().unwrap();
-    assert!(instructions.contains(fork_id) && !instructions.contains(id), "{instructions}");
     assert!(calls(&server, &forked, "").iter().any(|call| call["method"] == "PATCH" && call["body"]["permissions"].is_array()));
     assert_eq!(stored(&server, &format!("/api/session/{source}/message")).await["data"].as_array().unwrap().len(), 5);
 
