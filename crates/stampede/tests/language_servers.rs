@@ -79,6 +79,14 @@ async fn a_server_starts_only_for_its_language_and_stops_after_the_grace() {
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
     assert_eq!(state(&mut socket, &channel).await, "starting");
     assert_eq!(state(&mut socket, &channel).await, "on");
+    edition(&server, "work").await;
+    assert_eq!(state(&mut socket, &channel).await, "off");
+    stopped(&server).await;
+
+    edition(&server, "stampede").await;
+    control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
+    assert_eq!(state(&mut socket, &channel).await, "starting");
+    assert_eq!(state(&mut socket, &channel).await, "on");
     control(&mut socket, json!({ "type": "project.close", "projectId": project_id })).await;
     assert_eq!(state(&mut socket, &channel).await, "off");
     stopped(&server).await;
@@ -203,6 +211,12 @@ async fn open(server: &Server, project: &PathBuf) -> (Socket, String) {
     control(&mut socket, json!({ "type": "project.open", "path": project })).await;
     let opened = next_control(&mut socket, "project.opened").await;
     (socket, opened["projectId"].as_str().unwrap().to_owned())
+}
+
+async fn edition(server: &Server, edition: &str) {
+    let response = reqwest::Client::new().put(format!("http://127.0.0.1:{}/api/edition", server.port))
+        .header("content-type", "application/json").body(json!(edition).to_string()).send().await.unwrap();
+    assert_eq!(response.status(), 200);
 }
 
 async fn switch(socket: &mut Socket, project_id: &str, on: bool) {

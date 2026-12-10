@@ -383,6 +383,8 @@ async fn connect(
                     send(&device.outgoing, json!({ "type": "host.changed", "host": device.host_info(next) }));
                     if next.has(Tool::LanguageServers) {
                         device.send_switches();
+                    } else {
+                        device.stop_servers(|_| true);
                     }
                 }
                 send(&device.outgoing, json!({ "type": "config.changed" }));
