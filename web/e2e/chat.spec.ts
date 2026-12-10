@@ -66,11 +66,17 @@ test('a Drawer Chat answers without changing the Focused Project or its Tabs', {
 	await drawer.getByRole('textbox', { name: 'Composer' }).fill('Greet the reader');
 	await drawer.getByRole('button', { name: 'Send' }).click();
 	await expect(drawer.getByText(/^Hello and welcome!/)).toBeVisible();
+	await expect(drawer.getByRole('tab').getByTitle('done')).toBeVisible();
 
 	await page.keyboard.press('Control+Backquote');
 	await expect(drawer).toHaveAttribute('inert', '');
 	await expect(page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'true');
 	expect(await tabs.evaluateAll((found) => found.map((tab) => [tab.dataset.tab, tab.getAttribute('aria-selected')]))).toEqual(before);
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
+	const row = page.getByRole('list', { name: 'Chats in Drawer' }).getByRole('button', { name: /in Drawer/ });
+	await expect(row).toBeVisible();
+	await row.click();
+	await expect(drawer.getByText(/^Hello and welcome!/)).toBeVisible();
 });
 
 test('a closed Chat stays disabled until its Agent exits', { tag: '@desktop' }, async ({ page }, { project }) => {
@@ -598,7 +604,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	const notification = { projectId, chatId, label: 'Fake Claude', status: 'done' };
 	if (project.name === 'pixel') {
 		await showProjects(page);
-		const shownRow = list.locator('[aria-current="true"]');
+		const shownRow = list.locator('[data-row] [aria-current="true"]');
 		await longPress(shownRow, () => expect(page.getByRole('dialog', { name: 'Peek' })).toBeVisible());
 	}
 	await page.evaluate((data) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data })), notification);

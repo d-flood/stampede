@@ -29,7 +29,7 @@ export type Layout = {
 	focusedProject: string | null;
 	projects: Record<string, { tabs: TabRef[]; active: TabRef | null; split: SplitState | null }>;
 	sidebar: { open: boolean; section: Section };
-	rail?: { open: boolean };
+	rail?: { open: boolean; folded?: string[] };
 	diffModes: Record<string, DiffMode>;
 	markdownMode: MarkdownMode;
 	documentTheme?: DocumentTheme;

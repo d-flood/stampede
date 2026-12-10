@@ -345,7 +345,7 @@ _Avoid_: reviewed, seen, read
 ### Layout
 
 **Project rail**:
-The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it shows the Attention list beside the icons. On a phone it slides in from the left over the current Tab.
+The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it names each Project and nests under it its open Chats and live Runs, then each worktree with its own Chats, below the Attention list; the user can collapse any Project. On a phone it slides in from the left over the current Tab, always expanded.
 _Avoid_: project list, project sidebar
 
 **Tab**:
@@ -393,7 +393,7 @@ True of a Tab whose Agent is waiting, or is done and not yet viewed on any Devic
 _Avoid_: unread, alert
 
 **Attention list**:
-The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, followed by live Runs and every other open Chat, newest first. With the rail collapsed, its toggle carries the count of Tabs needing attention.
+The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, at the top of the expanded Project rail; collapsing a Project never hides its rows here. With the rail collapsed, its toggle carries the count of Tabs needing attention.
 _Avoid_: notification center, inbox
 
 **Peek**:

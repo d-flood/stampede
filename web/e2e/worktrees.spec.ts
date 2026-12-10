@@ -108,15 +108,18 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 
 	const toggle = rail.getByRole('button', { name: 'Expand project rail' });
 	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-	const before = await square.boundingBox();
 	await toggle.click();
 	const list = page.getByRole('region', { name: 'Attention list' });
 	await expect(list).toBeVisible();
-	expect(await square.boundingBox()).toEqual(before);
+	await expect(worktrees.getByRole('button')).toHaveCount(2);
+	await rail.getByRole('button', { name: 'Collapse alpha', exact: true }).click();
+	await expect(worktrees.getByRole('button')).toHaveCount(0);
 
 	await page.reload();
 	await expect(rail.getByRole('button', { name: 'Collapse project rail' })).toHaveAttribute('aria-expanded', 'true');
 	await expect(list).toBeVisible();
+	await expect(rail.getByRole('button', { name: 'Expand alpha', exact: true })).toHaveAttribute('aria-expanded', 'false');
+	await expect(worktrees.getByRole('button')).toHaveCount(0);
 });
 
 test('a working Chat in a worktree spins on its Project square and tile', { tag: '@desktop' }, async ({ page }) => {
