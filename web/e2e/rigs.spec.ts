@@ -33,6 +33,7 @@ test('the Rig list is in shortcut order, and dragging or moving a Rig moves its 
 	await name.fill('Unsaved name');
 	await page.route('**/api/rigs/order', (route) => route.fulfill({ status: 400, body: 'Order failed' }));
 	const up = dialog.getByRole('button', { name: 'Move up', exact: true });
+	const orderSaved = dialog.getByRole('status').filter({ hasText: /^Rig order saved\.$/ });
 	await up.click();
 	await expect(dialog.getByRole('alert')).toHaveText('Order failed');
 	await expect(name).toHaveValue('Unsaved name');
@@ -40,7 +41,7 @@ test('the Rig list is in shortcut order, and dragging or moving a Rig moves its 
 	await page.unroute('**/api/rigs/order');
 	for (const index of [1, 0]) {
 		await up.click();
-		await expect(dialog.getByRole('status')).toHaveText('Rig order saved.');
+		await expect(orderSaved).toBeVisible();
 		await expect(rows.nth(index).locator('.name')).toHaveText('Fake Codex');
 	}
 	await expect(up).toBeDisabled();
@@ -54,7 +55,7 @@ test('the Rig list is in shortcut order, and dragging or moving a Rig moves its 
 	// dragTo otherwise scrolls the target in after pressing, which the drag reads as pointer travel.
 	await rows.nth(0).scrollIntoViewIfNeeded();
 	await rows.nth(1).locator('.grip').dragTo(rows.nth(0));
-	await expect(dialog.getByRole('status')).toHaveText('Rig order saved.');
+	await expect(orderSaved).toBeVisible();
 	await expect(rows.nth(0).locator('.name')).toHaveText('Fake Codex');
 	expect((await shortcuts()).slice(0, 2)).toEqual(['Fake Codex', 'Fake Claude']);
 	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
