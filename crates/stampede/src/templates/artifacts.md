@@ -1,6 +1,7 @@
-Build activities and pages as Artifacts at .stampede/artifacts/<name>/index.html. Visual mockups, quizzes, flash cards, stateful and stateless pages that are best served as an HTML page rather than a PDF or Word document. These are also good for posters and infographics. Use Stampede Artifacts instead other equivalents such as Claude Artifacts or ChatGPT visualizations unless the user explicitely requests them. The user is here in Stampede and wants your output right in front of them.
+Write quizzes and visualizations to .stampede/artifacts/<name>/index.html.
 
-- Give the index page a <title> so Stampede can list the Artifact by name. Dashboards and interactive review tables are also Artifacts.
+When the visual or activity is the deliverable, write a standalone HTML page as a Stampede Artifact. This includes interactive visualizations, quizzes, flashcards, simulations, dashboards, review tables, mockups, posters and infographics. Give the page a <title> so Stampede can list it. For saved progress, follow the storage instructions in the Stampede tool descriptions.
+
 - To save state in an Artifact, call `await stampede.store.set(key, value)` and `await stampede.store.get(key)`. Do not write a server and do not use localStorage for anything that must last.
 - An Artifact's saved state is the JSON file in the folder named <name>.state beside the Artifact. You may read it.
 - When you change what an Artifact stores, raise its version: <meta name="stampede-store-version" content="2">.

@@ -53,8 +53,11 @@ async fn a_claude_rig_without_a_mode_launches_in_auto_mode() {
 
 #[tokio::test]
 async fn a_codex_chat_starts_its_thread_with_its_rig_settings() {
-    let config = CONFIG.replace("mode = \"read-only\"\n", "speed = \"priority\"\nmode = \"read-only\"\n");
+    let config = CONFIG.replace("mode = \"read-only\"\n", "disabled_tools = ['render_media']\nspeed = \"priority\"\nmode = \"read-only\"\n");
     let (server, mut socket, project_id) = open_with_config(&config).await;
+    let home = server.root.path().join("home/.codex");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("config.toml"), "developer_instructions = 'Keep this instruction.'").unwrap();
     let chat = create(&mut socket, &project_id, "codex").await;
     assert_eq!(chat["settings"], json!({ "model": "gpt-6-luna", "effort": "low", "speed": "priority", "mode": "read-only" }));
     wait_ready(&mut socket, &chat["id"]).await;
@@ -63,12 +66,18 @@ async fn a_codex_chat_starts_its_thread_with_its_rig_settings() {
     let log = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
     let received: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let mut methods: Vec<_> = received.iter().map(|message| message["method"].as_str().unwrap()).collect();
-    assert_eq!(methods.len(), 6);
-    methods[3..5].sort_unstable();
-    assert_eq!(methods, ["initialize", "initialized", "thread/start", "model/list", "skills/list", "thread/unsubscribe"]);
+    assert_eq!(methods.len(), 7);
+    methods[4..6].sort_unstable();
+    assert_eq!(methods, ["initialize", "initialized", "config/read", "thread/start", "model/list", "skills/list", "thread/unsubscribe"]);
+    let instructions = received[3]["params"]["developerInstructions"].as_str().unwrap();
+    assert!(instructions.starts_with("Keep this instruction.\n\n"));
+    assert!(instructions.contains(".stampede/artifacts/<name>/index.html") && instructions.contains("render_html"));
+    assert!(instructions.contains("ChatGPT visualize") && !instructions.contains("stampede.store"));
+    assert!(!instructions.contains("render_media"));
     assert_eq!(
-        common::without_storage(&received[2]["params"]),
+        common::without_storage(&received[3]["params"]),
         json!({
+            "developerInstructions": instructions,
             "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(),
             "model": "gpt-6-luna",
             "serviceTier": "priority",

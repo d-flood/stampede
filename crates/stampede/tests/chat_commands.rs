@@ -368,7 +368,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
         json!({ "model": "gpt-6-luna", "effort": "low", "mode": "plan", "pending": ["model", "effort", "mode"] })
     );
     assert_eq!(view.capabilities["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
-    assert_eq!(methods(&server), ["initialize", "initialized", "thread/start", "model/list", "skills/list"]);
+    assert_eq!(methods(&server), ["initialize", "initialized", "config/read", "thread/start", "model/list", "skills/list"]);
 
     view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": OK })).await;
     assert_eq!(view.last()["pending"], json!([]), "the overrides went out with the turn");
@@ -396,6 +396,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
         [
             "initialize",
             "initialized",
+            "config/read",
             "thread/start",
             "model/list",
             "skills/list",
@@ -406,7 +407,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
     );
     let params: Vec<&Value> = log.iter().map(|message| &message["params"]).collect();
     assert_eq!(
-        params[5],
+        params[6],
         &json!({
             "threadId": first,
             "input": [{ "type": "text", "text": OK, "text_elements": [] }],
@@ -418,7 +419,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
     let path = "/home/user/.codex/skills/.system/openai-docs/SKILL.md";
     let skill = json!({ "type": "skill", "name": "openai-docs", "path": path });
     assert_eq!(
-        common::without_storage(params[6]),
+        common::without_storage(params[7]),
         json!({
             "threadId": first,
             "input": [{ "type": "text", "text": SKILL, "text_elements": [] }, skill],
@@ -430,7 +431,7 @@ async fn codex_built_ins_ride_the_next_turn_or_reach_the_daemon_as_requests() {
             "sandboxPolicy": { "type": "workspaceWrite" },
         })
     );
-    assert_eq!(params[7], &json!({ "threadId": first }));
+    assert_eq!(params[8], &json!({ "threadId": first }));
     close_chat(&mut socket, server.root.path(), &chat_id).await;
     let closed = received(&server).pop().unwrap();
     assert_eq!((&closed["method"], &closed["params"]), (&json!("thread/unsubscribe"), &json!({ "threadId": first })));
@@ -459,8 +460,8 @@ async fn a_codex_choice_made_while_a_turn_starts_stays_pending_for_the_next_turn
     view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": SKILL })).await;
     assert_eq!(view.last()["effort"], "high");
     assert_eq!(view.last()["pending"], json!([]));
-    assert_eq!(received(&server)[5]["params"]["effort"], "low");
-    assert_eq!(received(&server)[6]["params"]["effort"], "high");
+    assert_eq!(received(&server)[6]["params"]["effort"], "low");
+    assert_eq!(received(&server)[7]["params"]["effort"], "high");
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 }
 

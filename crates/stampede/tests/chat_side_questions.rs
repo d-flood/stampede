@@ -143,6 +143,7 @@ env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
             assert_eq!(fork["params"]["sandbox"], "read-only");
             assert_eq!(fork["params"]["excludeTurns"], true);
             assert_eq!(fork["params"]["config"], main["params"]["config"]);
+            assert_eq!(fork["params"]["developerInstructions"], main["params"]["developerInstructions"]);
             assert_eq!(fork["params"]["threadId"], "01a14644-9d4c-76e3-85ad-597b2ce8db9f");
             assert_eq!(fork["params"]["model"], main["params"]["model"]);
             assert_eq!(fork["params"]["cwd"], main["params"]["cwd"]);

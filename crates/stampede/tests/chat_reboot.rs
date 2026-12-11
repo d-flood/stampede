@@ -200,12 +200,14 @@ async fn said(socket: &mut Socket, server: &Server, chat_id: &str, view: &mut Vi
     let mut expected = vec![
             "initialize",
             "initialized",
+            "config/read",
             "thread/start",
             "model/list",
             "skills/list",
             "turn/start",
             "initialize",
             "initialized",
+            "config/read",
             "thread/resume",
             "thread/items/list",
             "thread/turns/list",
@@ -213,7 +215,7 @@ async fn said(socket: &mut Socket, server: &Server, chat_id: &str, view: &mut Vi
             "thread/unsubscribe",
     ];
     if restored {
-        expected.splice(11..11, ["model/list", "skills/list"]);
+        expected.splice(13..13, ["model/list", "skills/list"]);
     }
     assert_eq!(methods, expected);
 }

@@ -116,11 +116,11 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new("", &chat.cwd, events);
     transcript.data_dir = Some(data_dir.to_owned());
-    transcript.chat_id = chat.id.clone();
+    transcript.chat_tools = ChatTools::new(chat);
     transcript.settings = Settings { chosen: chat.settings.chosen.clone(), pending: Vec::new() };
     // Runs give up a Claim when its Chat can't start, so they wait for Codex.
     if chat.duty.is_some() {
-        let (connection, proxy, thread, started) = establish(data_dir.to_owned(), chat.id.clone(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone()).await?;
+        let (connection, proxy, thread, started) = establish(data_dir.to_owned(), transcript.chat_tools.clone(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone()).await?;
         transcript.connected(thread, &started);
         return Ok((run(connection, proxy, transcript, data_dir, &chat.cwd, env), received));
     }
@@ -135,13 +135,14 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
 
 async fn establish(
     data_dir: PathBuf,
-    chat_id: String,
+    chat_tools: ChatTools,
     cwd: PathBuf,
     env: BTreeMap<String, String>,
     settings: AgentSettings,
 ) -> io::Result<(Connection, Child, String, Value)> {
-    let (mut connection, proxy) = connect(&cwd, &env).await?;
-    let started = connection.call("thread/start", thread(&data_dir, &chat_id, &cwd, &settings, &env)).await?;
+    let (mut connection, proxy, mut params) = chat_tools.connect(&data_dir, &cwd, &env).await?;
+    apply_settings(&mut params, &settings);
+    let started = connection.call("thread/start", params).await?;
     let thread = started["thread"]["id"].as_str().ok_or_else(|| io::Error::other("thread/start gave no thread"))?.to_owned();
     Ok((connection, proxy, thread, started))
 }
@@ -152,7 +153,7 @@ async fn boot(mut pending: UnboundedReceiver<Request>, mut transcript: Transcrip
     loop {
         transcript.ready = false;
         transcript.declare();
-        let opening = establish(data_dir.clone(), transcript.chat_id.clone(), cwd.clone(), env.clone(), transcript.settings.chosen.clone());
+        let opening = establish(data_dir.clone(), transcript.chat_tools.clone(), cwd.clone(), env.clone(), transcript.settings.chosen.clone());
         tokio::pin!(opening);
         let opened = loop {
             tokio::select! {
@@ -239,7 +240,7 @@ pub async fn resume(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(thread, &chat.cwd, events);
     transcript.data_dir = Some(data_dir.to_owned());
-    transcript.chat_id = chat.id.clone();
+    transcript.chat_tools = ChatTools::new(chat);
     transcript.status = chat.status;
     transcript.settings = chat.settings.clone();
     transcript.plan_resolved = chat.plan_resolved.clone();
@@ -249,8 +250,8 @@ pub async fn resume(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>
 
 /// Copies `source`, or with `turn` only through the turn before it, into a thread for `chat` with its settings, giving `None` when `turn` is the first.
 pub async fn fork(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, source: &str, turn: Option<&str>) -> io::Result<Option<String>> {
-    let (mut connection, _proxy) = connect(&chat.cwd, env).await?;
-    let mut params = thread(data_dir, &chat.id, &chat.cwd, &chat.settings.chosen, env);
+    let (mut connection, _proxy, mut params) = ChatTools::new(chat).connect(data_dir, &chat.cwd, env).await?;
+    apply_settings(&mut params, &chat.settings.chosen);
     params["threadId"] = json!(source);
     params["excludeTurns"] = json!(true);
     if let Some(turn) = turn {
@@ -269,8 +270,8 @@ pub async fn fork(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, 
 pub async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, prompt: &str, cancel: &mut oneshot::Receiver<()>) -> SideOutcome {
     let fork = async {
         let source = chat.agent_session.as_deref().ok_or_else(|| io::Error::other("the chat has no thread"))?;
-        let (mut connection, proxy) = connect(&chat.cwd, env).await?;
-        let mut params = thread(data_dir, &chat.id, &chat.cwd, &chat.settings.chosen, env);
+        let (mut connection, proxy, mut params) = ChatTools::new(chat).connect(data_dir, &chat.cwd, env).await?;
+        apply_settings(&mut params, &chat.settings.chosen);
         params["threadId"] = json!(source);
         params["ephemeral"] = json!(true);
         params["excludeTurns"] = json!(true);
@@ -303,8 +304,9 @@ async fn rejoin(
     env: &BTreeMap<String, String>,
     transcript: &mut Transcript,
 ) -> io::Result<(Connection, Child)> {
-    let (mut connection, proxy) = connect(cwd, env).await?;
-    let params = json!({ "threadId": transcript.thread, "cwd": cwd, "excludeTurns": true, "config": tool_config(data_dir, &transcript.chat_id, env) });
+    let (mut connection, proxy, mut params) = transcript.chat_tools.connect(data_dir, cwd, env).await?;
+    params["threadId"] = json!(transcript.thread);
+    params["excludeTurns"] = json!(true);
     let id = connection.request("thread/resume", params).await?;
     let mut replay = Vec::new();
     let resumed = loop {
@@ -471,12 +473,12 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
             cursor = listed["nextCursor"].clone();
             if cursor.is_null() { break; }
         }
-        let config = connection.call("config/read", json!({ "includeLayers": false, "cwd": cwd })).await?;
+        let config = connection.config(cwd).await?;
         let default = models.iter().find(|model| model["isDefault"] == true);
-        let model = settings.model.as_deref().or(config["config"]["model"].as_str())
+        let model = settings.model.as_deref().or(config["model"].as_str())
             .or_else(|| default.and_then(|model| model["model"].as_str()));
         let listed = models.iter().find(|listed| listed["model"].as_str() == model);
-        let effort = settings.effort.as_deref().or(config["config"]["model_reasoning_effort"].as_str())
+        let effort = settings.effort.as_deref().or(config["model_reasoning_effort"].as_str())
             .or_else(|| listed.and_then(|model| model["defaultReasoningEffort"].as_str()));
         let settings = AgentSettings { model: model.map(str::to_owned), effort: effort.map(str::to_owned), ..settings.clone() };
         Ok((models, settings))
@@ -816,8 +818,29 @@ fn readings(snapshot: &Value) -> Vec<Reading> {
     windows.collect()
 }
 
-fn thread(data_dir: &Path, chat_id: &str, cwd: &Path, settings: &AgentSettings, env: &BTreeMap<String, String>) -> Value {
-    let mut params = json!({ "cwd": cwd, "config": tool_config(data_dir, chat_id, env) });
+#[derive(Clone, Default)]
+struct ChatTools {
+    chat_id: String,
+    routing: String,
+}
+
+impl ChatTools {
+    fn new(chat: &Chat) -> Self {
+        Self { chat_id: chat.id.clone(), routing: html::routing(chat) }
+    }
+
+    async fn connect(&self, data_dir: &Path, cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child, Value)> {
+        let (mut connection, proxy) = connect(cwd, env).await?;
+        let config = connection.config(cwd).await?;
+        let mut instructions = config["developer_instructions"].as_str().unwrap_or_default().to_owned();
+        if !instructions.is_empty() { instructions.push_str("\n\n"); }
+        instructions.push_str(&self.routing);
+        let params = json!({ "cwd": cwd, "config": tool_config(data_dir, &self.chat_id, env), "developerInstructions": instructions });
+        Ok((connection, proxy, params))
+    }
+}
+
+fn apply_settings(params: &mut Value, settings: &AgentSettings) {
     if let Some(model) = &settings.model {
         params["model"] = json!(model);
     }
@@ -832,7 +855,6 @@ fn thread(data_dir: &Path, chat_id: &str, cwd: &Path, settings: &AgentSettings, 
         params["sandbox"] = json!(sandbox);
         params["approvalsReviewer"] = json!(reviewer);
     }
-    params
 }
 
 fn tool_config(data_dir: &Path, chat_id: &str, env: &BTreeMap<String, String>) -> Value {
@@ -1003,6 +1025,11 @@ impl Connection {
         Ok(id)
     }
 
+    async fn config(&mut self, cwd: &Path) -> io::Result<Value> {
+        let mut result = self.call("config/read", json!({ "includeLayers": false, "cwd": cwd })).await?;
+        Ok(result["config"].take())
+    }
+
     async fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
         self.hold(method, params, &mut Vec::new()).await
     }
@@ -1126,7 +1153,7 @@ struct Transcript {
     data_dir: Option<PathBuf>,
     last_input: Option<Value>,
     thread: String,
-    chat_id: String,
+    chat_tools: ChatTools,
     cwd: PathBuf,
     storage_roots: Vec<String>,
     events: UnboundedSender<Event>,
@@ -1250,7 +1277,7 @@ impl Transcript {
             data_dir: None,
             last_input: None,
             thread: thread.to_owned(),
-            chat_id: String::new(),
+            chat_tools: ChatTools::default(),
             cwd: cwd.to_owned(),
             storage_roots: Vec::new(),
             events,
@@ -2418,7 +2445,8 @@ mod tests {
     #[test]
     fn approve_for_me_starts_with_automatic_review_inside_the_workspace() {
         let settings = AgentSettings { mode: Some("approve-for-me".to_owned()), ..AgentSettings::default() };
-        let params = thread(Path::new("/data"), "chat", Path::new("/project"), &settings, &BTreeMap::new());
+        let mut params = json!({});
+        apply_settings(&mut params, &settings);
         assert_eq!(params["approvalPolicy"], "on-request");
         assert_eq!(params["sandbox"], "workspace-write");
         assert_eq!(params["approvalsReviewer"], "auto_review");

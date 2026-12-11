@@ -72,6 +72,8 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
         let artifacts = owner != "drawer";
         let discovery = text.lines().next().unwrap();
+        assert!(discovery.len() <= 220 && discovery.contains("ChatGPT"), "{discovery}");
+        assert!(!text.contains("mcp__stampede_chat__epic"));
         assert_eq!(discovery.contains(".stampede/artifacts/<name>/index.html"), artifacts, "{discovery}");
         for tool in ["render_html", "ask_questions"] {
             assert_eq!(discovery.contains(tool), !disabled.contains(&tool), "{discovery}");

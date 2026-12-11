@@ -42,11 +42,11 @@ async fn a_codex_chat_streams_a_turn_and_closing_stops_its_proxy() {
     let methods: Vec<Value> = received.iter().map(|message| message["method"].clone()).collect();
     assert_eq!(
         methods,
-        ["initialize", "initialized", "thread/start", "model/list", "skills/list", "turn/start", "thread/unsubscribe"]
+        ["initialize", "initialized", "config/read", "thread/start", "model/list", "skills/list", "turn/start", "thread/unsubscribe"]
     );
-    assert_eq!(received[2]["params"]["approvalPolicy"], "on-request");
-    assert_eq!(received[2]["params"]["sandbox"], "workspace-write");
-    assert_eq!(received[2]["params"]["approvalsReviewer"], "auto_review");
+    assert_eq!(received[3]["params"]["approvalPolicy"], "on-request");
+    assert_eq!(received[3]["params"]["sandbox"], "workspace-write");
+    assert_eq!(received[3]["params"]["approvalsReviewer"], "auto_review");
 }
 
 #[tokio::test]
@@ -74,6 +74,7 @@ async fn closing_a_working_codex_chat_interrupts_its_turn() {
         [
             "initialize",
             "initialized",
+            "config/read",
             "thread/start",
             "model/list",
             "skills/list",
@@ -83,7 +84,7 @@ async fn closing_a_working_codex_chat_interrupts_its_turn() {
         ]
     );
     assert_eq!(
-        received[6]["params"],
+        received[7]["params"],
         json!({ "threadId": "01a1464b-f380-7053-b351-54717787b916", "turnId": "01a1464b-f40b-7c53-af63-840ce5e8a92b" })
     );
 }

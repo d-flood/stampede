@@ -504,10 +504,12 @@ async fn a_past_codex_thread_opens_dormant_and_resumes_from_the_first_codex_rig(
     let received: Vec<_> = received(&server).into_iter().filter(|message| message["catalogue"] != true).collect();
     let methods: Vec<Value> = received.iter().map(|message| message["method"].clone()).collect();
     assert_eq!(methods, [
-        "initialize", "initialized", "thread/resume", "thread/items/list", "thread/items/list", "thread/turns/list",
+        "initialize", "initialized", "config/read", "thread/resume", "thread/items/list", "thread/items/list", "thread/turns/list",
         "model/list", "skills/list", "turn/start", "thread/unsubscribe",
     ]);
-    assert_eq!(common::without_storage(&received[2]["params"]), json!({ "threadId": THREAD, "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(), "excludeTurns": true, "config": {
+    let instructions = received[3]["params"]["developerInstructions"].as_str().unwrap();
+    assert!(instructions.contains(".stampede/artifacts/"));
+    assert_eq!(common::without_storage(&received[3]["params"]), json!({ "developerInstructions": instructions, "threadId": THREAD, "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(), "excludeTurns": true, "config": {
         "tools.update_plan": { "enabled": true },
         "tools.experimental_request_user_input": { "enabled": false },
         "mcp_servers.stampede_chat": { "command": env!("CARGO_BIN_EXE_stampede"), "args": ["chat-tools", "--data-dir", server.root.path().join("data"), "--chat-id", chat_id], "tool_timeout_sec": 86400 },

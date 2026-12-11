@@ -63,30 +63,44 @@ fn off(disabled: &[String], name: &str) -> bool {
 }
 
 pub fn instructions(data_dir: &Path, chat: Option<&super::Chat>) -> String {
+    guidance(chat, Some(data_dir))
+}
+
+pub(super) fn routing(chat: &super::Chat) -> String {
+    guidance(Some(chat), None)
+}
+
+fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
-    let browser_on = !off(disabled, crate::stampede_browser::TOOL) && crate::stampede_browser::ready(data_dir);
-    let drawer = chat.is_some_and(|chat| chat.owner == crate::holder::Owner::Drawer);
-    let artifacts = chat.is_some_and(|chat| matches!(chat.owner, crate::holder::Owner::Project(_)));
-    let mut templates = if artifacts {
-        let (summary, details) = crate::templates::ARTIFACTS.split_once("\n\n").unwrap();
-        format!("{summary}\n{}\n\n{details}", crate::templates::STAMPEDE)
-    } else {
-        crate::templates::STAMPEDE.to_owned()
+    let browser_on = !off(disabled, crate::stampede_browser::TOOL) && data_dir.is_some_and(crate::stampede_browser::ready);
+    let enabled = |line: &&str| {
+        if !browser_on && line.contains(crate::stampede_browser::PREFIX) { return false; }
+        if line.contains("mcp__stampede_chat__epic") { return chat.is_some_and(|chat| chat.duty.is_some()); }
+        let Some(chat) = chat else { return true };
+        !line.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word != crate::stampede_browser::TOOL && unavailable(chat, word).is_some())
     };
-    if let Some(chat) = chat && !crate::git::in_repository(&chat.cwd)
-    {
-        templates.push_str("\n\n");
-        templates.push_str(crate::templates::WORK);
+    let project = chat.is_some_and(|chat| matches!(chat.owner, crate::holder::Owner::Project(_)));
+    // Codex truncates the first line before tool discovery. Keep setup details in MCP only.
+    let mut summary = Vec::new();
+    let mut body = Vec::new();
+    let mut details = Vec::new();
+    for template in project.then_some(crate::templates::ARTIFACTS).into_iter().chain([crate::templates::STAMPEDE]) {
+        let (intro, rest) = template.split_once("\n\n").unwrap();
+        let (routing, reference) = rest.split_once("\n\n").unwrap();
+        summary.extend(intro.lines().filter(enabled));
+        body.push(routing);
+        details.push(reference);
     }
-    let text = templates.lines()
-        .filter(|line| browser_on || !line.contains(crate::stampede_browser::PREFIX))
-        .filter(|line| !drawer || !line.contains(super::project_search::TOOL))
-        .filter(|line| !line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word != crate::stampede_browser::TOOL && off(disabled, word)))
-        .collect::<Vec<_>>().join("\n");
-    // Codex shows only the first line before tool discovery.
-    let (summary, details) = text.split_once("\n\n").unwrap();
-    let mut text = format!("{}\n\n{details}", summary.replace('\n', " "));
-    if let Some(sentence) = crate::templates::data_dir_sentence(data_dir) {
+    if data_dir.is_some() {
+        body.extend(details);
+        if let Some(chat) = chat && !crate::git::in_repository(&chat.cwd) {
+            body.push(crate::templates::WORK);
+        }
+    }
+    let body = body.join("\n\n").lines().filter(enabled).collect::<Vec<_>>().join("\n");
+    let mut text = format!("{}\n\n{body}", summary.join(" "));
+    if let Some(sentence) = data_dir.and_then(crate::templates::data_dir_sentence) {
         text.push_str(&format!("\n\n{sentence}"));
     }
     text

@@ -115,12 +115,14 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
         [
             "initialize",
             "initialized",
+            "config/read",
             "thread/start",
             "model/list",
             "skills/list",
             "turn/start",
             "initialize",
             "initialized",
+            "config/read",
             "thread/resume",
             "thread/items/list",
             "thread/turns/list",
@@ -129,6 +131,7 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
             "turn/start",
             "initialize",
             "initialized",
+            "config/read",
             "thread/resume",
             "thread/items/list",
             "thread/items/list",
@@ -138,12 +141,12 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
             "thread/unsubscribe",
         ]
     );
-    assert_eq!(common::without_storage(&received[8]["params"]), json!({ "threadId": THREAD, "cwd": server.root.path().join("home"), "excludeTurns": true, "config": {
+    assert_eq!(common::without_storage(&received[10]["params"]), json!({ "developerInstructions": received[3]["params"]["developerInstructions"], "threadId": THREAD, "cwd": server.root.path().join("home"), "excludeTurns": true, "config": {
         "tools.update_plan": { "enabled": true },
         "tools.experimental_request_user_input": { "enabled": false },
         "mcp_servers.stampede_chat": { "command": env!("CARGO_BIN_EXE_stampede"), "args": ["chat-tools", "--data-dir", server.root.path().join("data"), "--chat-id", chat_id], "tool_timeout_sec": 86400 },
     } }));
-    assert_eq!(common::without_storage(&received[16]["params"]), json!({ "threadId": THREAD, "cwd": server.root.path().join("home"), "excludeTurns": true, "config": {
+    assert_eq!(common::without_storage(&received[19]["params"]), json!({ "developerInstructions": received[3]["params"]["developerInstructions"], "threadId": THREAD, "cwd": server.root.path().join("home"), "excludeTurns": true, "config": {
         "tools.update_plan": { "enabled": true },
         "tools.experimental_request_user_input": { "enabled": false },
         "mcp_servers.stampede_chat": { "command": env!("CARGO_BIN_EXE_stampede"), "args": ["chat-tools", "--data-dir", server.root.path().join("data"), "--chat-id", chat_id], "tool_timeout_sec": 86400 },
