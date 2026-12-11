@@ -2,18 +2,15 @@
 
 ## Cutting a Release
 
-Every user-visible change on main carries a changeset in `.changeset/`. Pushing main with changesets pending releases them: `.github/workflows/checks.yml` runs `./check` on Linux (`x86_64` and `aarch64`) and the Windows suite for every push to main, and when it passes, `.github/workflows/release.yml` runs on that commit, one run at a time, and publishes only if every job passes:
+Every user-visible change on main carries a changeset in `.changeset/`. Successful Checks on main start Release. A manual Release also requires successful Checks on the same commit. Only one Release runs at a time.
 
-1. **Pending**: stops when no changesets are pending, and, with a warning, while either trusted key is a placeholder.
-2. **Cut**: `./release` folds the changesets into the version and `CHANGELOG.md`, bumping minor if any changeset is `minor` and patch otherwise, commits, and tags. The job pushes the commit and tag to main. If main has moved on, it stops, and the newer commit's run releases instead.
-3. **Verify**: the tag is `v` plus the crate version, the commit is on main, `CHANGELOG.md` has that version, and neither trusted key is a placeholder. Run the same checks locally with `scripts/release_verify.py v<version>`.
-4. **Build**: `scripts/release_build.py` on each platform (`x86_64` and `aarch64` on Linux and macOS, `x86_64` on Windows), without secrets. On macOS and Windows, `scripts/release_work.py` bundles the same Host binary and the Tauri app into a desktop installer, and `--work` builds a small native Release verifier.
-5. **Assemble**: `release.json`, `install.sh` and `install.ps1` beside the archives; generate the Work installers' command-line scripts with the Release version, verifier checksums and trusted public keys.
-6. **Sign**: `scripts/release_sign` signs the archives, Work installers, verifiers and manifest with the `STAMPEDE_SIGNING_KEY` secret, in a job that runs no build code, then verifies the signatures.
-7. **Gate**: `scripts/release_gate.py` checks Work installers on macOS and Windows, including rejection of an invalid signature and the installed Host version. On each platform it installs the previous Release with `install.sh` (or `install.ps1` on Windows), Updates it to the signed candidate with a Terminal open, then checks that a `gate` build restores itself after a throwaway-signed Release that cannot start. It installs real programs and services, so run it only on disposable computers.
-8. **Publish**: a GitHub Release with every file, its notes from the changelog, marked latest unless a newer Release already is.
+1. **Prepare** checks for changesets and trusted keys. On the checked revision, `./release` folds the notes into `CHANGELOG.md`, bumps the minor version if any changeset is minor or the patch version otherwise, commits and tags. CI verifies the tag, changelog and keys and saves a Git bundle as `release-commit`. Nothing has been pushed yet.
+2. **Build** produces Host archives on Linux and macOS (x86_64 and aarch64) and Windows (x86_64). macOS and Windows also build Stampede Work installers and native verifiers. In parallel, **Rollback** on Linux and macOS builds a Host with throwaway keys and checks that it restores itself after a broken Update.
+3. **Assemble** creates the manifest and installer scripts. **Sign** runs separately from build code, signs the archives, Work installers, verifiers and manifest with `STAMPEDE_SIGNING_KEY`, then verifies the signatures and checksums.
+4. **Gate** checks the signed candidate on every platform. It tests the Work installers where available, installs the previous Release and Updates with a Terminal open. Both Gate and Rollback install real programs and services. Run them only on disposable computers.
+5. **Publish** waits for Gate and Rollback. It pushes main and the tag atomically and creates the GitHub Release. If main advanced during the build, a clean merge preserves newer changesets for the next run. The tag still points to exactly what was built. A conflict stops the push.
 
-Don't run `./release` yourself: a tag pushed by hand starts no workflow. If a job after Cut fails, the tag stays; fix the cause and re-run the failed jobs from the run's page. If Checks failed or Cut never ran, run Checks on main again from the Actions tab; Release follows when it passes.
+Re-run failed jobs to retry the same candidate, including a failure after the atomic push. If main needs a fix, push the fix and let Checks run again. To start over manually, run Checks on main from the Actions tab. Pushing a tag by hand starts no workflow.
 
 No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
@@ -40,12 +37,22 @@ The recovery key signs the next Release by hand and becomes the signing key; a n
 1. `gh secret delete STAMPEDE_SIGNING_KEY`, so CI cannot sign.
 2. Generate a new recovery key as above and keep it offline.
 3. In `release.rs`, put the current recovery public key over `SIGNING` and the new one over `RECOVERY`, removing the leaked key. Add a changeset and push. CI cuts the Release and stops at Sign.
-4. Download the unsigned files from that run, sign them with the recovery key (needs `minisign`), and publish them:
+4. From a clean clone at the checked commit, download both artifacts from the same run. Verify the base and Release commit against Prepare, inspect the version bump, then sign with the recovery key using `minisign` and publish. Substitute the run ID and version below.
 
    ```sh
-   gh run download <run-id> -n unsigned -D DIR
-   STAMPEDE_SIGNING_KEY="$(cat recovery.key)" scripts/release_sign DIR
-   gh release create v<version> DIR/* --verify-tag --latest --title "Stampede <version>" --notes-file NOTES
+   run=RUN_ID
+   tag=vVERSION
+   gh run download "$run" -n unsigned -D unsigned
+   gh run download "$run" -n release-commit -D prepared
+   git fetch prepared/release.bundle "refs/tags/$tag:refs/tags/$tag"
+   git show --stat "$tag"
+   git diff HEAD "$tag"
+   ```
+
+   ```sh
+   STAMPEDE_SIGNING_KEY="$(cat recovery.key)" scripts/release_sign unsigned
+   scripts/release_push prepared/release.bundle "$tag" "$(git rev-parse HEAD)" "$(git rev-parse "$tag^{commit}")" &&
+     gh release create "$tag" unsigned/* --verify-tag --latest --title "Stampede ${tag#v}" --notes-file NOTES
    ```
 
 5. When you trust CI again, store the old recovery key as `STAMPEDE_SIGNING_KEY`.

@@ -1,41 +1,27 @@
 import { expect, test } from './fixtures.ts';
-import type { WebSocketRoute } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
 import { openProject } from './shell.ts';
 
-test('a socket that died while the page was hidden is replaced as soon as the page shows', { tag: '@desktop' }, async ({ page }) => {
+test('waking replaces a silent socket and reconnects until a Host answers', { tag: '@desktop' }, async ({ page }) => {
 	let connections = 0;
 	let silenced = false;
+	const now = Date.now();
+	await page.clock.install({ time: now });
 	await page.routeWebSocket('**/ws', (socket) => {
-		const first = ++connections === 1;
+		if (++connections === 2) return;
+		const first = connections === 1;
 		const server = socket.connectToServer();
 		socket.onMessage((data) => !(first && silenced) && server.send(data));
 		server.onMessage((data) => !(first && silenced) && socket.send(data));
 	});
-	const name = 'reconnect-silent';
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
-	await openProject(page, name);
+	await openProject(page, 'alpha');
+	const reconnecting = page.getByRole('status').filter({ hasText: 'Reconnecting…' });
+	await page.clock.pauseAt(now + 60_000);
 	silenced = true;
 	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-	await expect.poll(() => connections, { timeout: 3_000 }).toBe(2);
-	await expect(page.getByRole('status').filter({ hasText: 'Reconnecting…' })).toBeHidden();
-});
-
-test('a reconnect the server never answers is retried instead of waited on', { tag: '@desktop' }, async ({ page }) => {
-	let connections = 0;
-	let route: WebSocketRoute | undefined;
-	await page.routeWebSocket('**/ws', (socket) => {
-		if (++connections === 2) return;
-		route = socket;
-		socket.connectToServer();
-	});
-	const name = 'reconnect-unanswered';
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
-	await openProject(page, name);
-	const reconnecting = page.getByRole('status').filter({ hasText: 'Reconnecting…' });
-	await route!.close();
+	await page.clock.fastForward(1_500);
 	await expect(reconnecting).toBeVisible();
 	await expect.poll(() => connections).toBe(2);
-	await expect(reconnecting).toBeHidden({ timeout: 6_000 });
+	await page.clock.fastForward(3_000);
+	await expect(reconnecting).toBeHidden();
 	expect(connections).toBe(3);
 });

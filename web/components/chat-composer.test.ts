@@ -43,6 +43,19 @@ function paste(composer: Element, files: { name: string; type?: string; size?: n
 	return composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
 }
 
+test('slash commands match substrings and select a prefix match first', async () => {
+	const commands = ['code-review', 'lint', 'init'].map((name) => ({ name, description: '', hint: '' }));
+	const { view, composer } = await mount({}, { capabilities: { ...capabilities, ready: true, commands } });
+	const menu = view.getByRole('region', { name: 'Commands' });
+	await composer.fill('/review');
+	await expect.element(menu.getByRole('button', { name: /^\/code-review/ })).toBeVisible();
+	await composer.fill('/in');
+	await expect.element(menu.getByRole('button', { name: /^\/rewind/ })).toBeVisible();
+	await expect.element(menu.getByRole('button', { name: /^\/init/ })).toBeVisible();
+	await userEvent.keyboard('{Enter}');
+	await expect.element(composer).toHaveValue('/init ');
+});
+
 test.skipIf(phone)('text paste stays native and pasted images can be removed', async () => {
 	const { view, composer, attachments } = await mount();
 	expect(paste(composer.element(), [], 'plain text')).toBe(true);

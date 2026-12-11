@@ -10,7 +10,7 @@ const { applyTheme } = await import('#lib/config.svelte.ts');
 const files = import.meta.glob<string>('../../crates/stampede/themes/*', { query: '?raw', import: 'default', eager: true });
 const catalog = import.meta.glob<string>('../../crates/stampede/vendor/ghostty-themes/themes/*', { query: '?raw', import: 'default', eager: true });
 
-type Parsed = { background: string; foreground: string; palette?: string[] };
+type Parsed = { background: string; foreground: string; palette: string[] };
 
 function parse(text: string): Parsed {
 	const values = Object.fromEntries(text.split('\n').filter(Boolean).map((line) => line.split(/\s*=\s*(.*)/s).slice(0, 2)));
@@ -18,14 +18,11 @@ function parse(text: string): Parsed {
 	return { background: values.background, foreground: values.foreground, palette };
 }
 
-const palettes: Record<string, Parsed> = {
-	...Object.fromEntries(Object.entries(files).map(([path, text]) => [path.split('/').at(-1)!, parse(text)])),
-	'Monokai Pro Light': { background: '#faf4f2', foreground: '#29242a' }
-};
+const palettes = Object.fromEntries(Object.entries(files).map(([path, text]) => [path.split('/').at(-1)!, parse(text)]));
 
 test('reads all five Stampede themes', () => {
-	expect(Object.keys(palettes).sort()).toEqual(['Jet', 'Limestone', 'Monokai Pro Light', 'Shale', 'Vellum', 'Walnut']);
-	for (const { palette } of Object.values(palettes)) if (palette) expect(palette).toHaveLength(16);
+	expect(Object.keys(palettes).sort()).toEqual(['Jet', 'Limestone', 'Shale', 'Vellum', 'Walnut']);
+	for (const { palette } of Object.values(palettes)) expect(palette).toHaveLength(16);
 });
 
 const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
@@ -60,7 +57,7 @@ function measure(name: string, { background, foreground, palette: colors }: Pars
 		name,
 		background,
 		foreground,
-		palette: colors ?? Array(16).fill(foreground),
+		palette: colors,
 		cursor: foreground,
 		cursorText: background,
 		selectionBackground: foreground,
@@ -119,7 +116,10 @@ for (const scheme of ['light', 'dark'] as const) {
 	test(`every catalog theme's muted text reads at 4.5:1 on the background and first surface in ${scheme}`, () => {
 		const failing = Object.entries(catalog).flatMap(([path, text]) => {
 			const name = path.split('/').at(-1)!;
-			const { page, surface, muted } = measure(name, parse(text), scheme);
+			const parsed = parse(text);
+			const { page, surface, muted, steps } = measure(name, parsed, scheme);
+			expect(page, name).toEqual(rendered(parsed.background));
+			expect(steps.at(-1), name).toBeGreaterThan(0);
 			const worst = Math.min(contrast(muted, page), contrast(muted, surface));
 			return worst < 4.5 ? [`${name} ${worst.toFixed(2)}`] : [];
 		});

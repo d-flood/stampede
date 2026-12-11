@@ -365,7 +365,8 @@ pub(crate) fn swap(installed: &Installed, version: &str, new: &UpdateFiles) -> i
     if folder.exists() { remove_release(&folder)?; }
     let staged = tempfile::tempdir_in(&root)?;
     for (file, bytes) in new { fs::write(staged.path().join(file), bytes)?; }
-    fs::rename(staged.path(), &folder)?;
+    crate::files::rename_when_unlocked(staged.path(), &folder)
+        .map_err(|error| io::Error::new(error.kind(), format!("cannot move the staged Release to {}: {error}", folder.display())))?;
     Ok(folder.join("stampede.exe"))
 }
 

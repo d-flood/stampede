@@ -1433,7 +1433,8 @@ mod tests {
                     live.answer(&id, Answer::Allow).await.unwrap();
                 }
             }
-            assert_eq!(approvals, if history { 0 } else { 2 });
+            if !history { assert_eq!(approvals, 2); }
+            assert!(!std::iter::from_fn(|| received.try_recv().ok()).any(|event| matches!(event, Event::Request(_))));
             assert!(live.permissions.is_empty());
             let calls: Vec<_> = live.transcript.items.iter().filter_map(|item| match item {
                 Item::Tools { calls } => Some(&calls[0]),
@@ -1507,15 +1508,16 @@ mod tests {
         let driver = tokio::spawn(live.drive(actions_rx, shells_rx, false));
         let mut finalized = false;
         timeout(Duration::from_secs(2), async {
-            while let Some(event) = received.recv().await {
-                match event {
+            loop {
+                match received.recv().await.expect("Agent stopped before settling the turn") {
                     Event::Item(3, Item::Text { text, streaming: false, phase: Phase::Final }) if text == "All clean." => finalized = true,
-                    Event::Status(Status::Done) if finalized => break,
+                    Event::Status(Status::Done) => break,
                     _ => {}
                 }
             }
         }).await.expect("unsolicited turn never settled");
-        let _ = actions_tx.send(Action::Close);
+        assert!(finalized);
+        actions_tx.send(Action::Close).unwrap();
         driver.await.unwrap();
     }
 
@@ -1580,18 +1582,19 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn new_chat_opens_without_waiting_for_agy_startup() {
+        use crate::chats::startup_tests;
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("slow-agy");
         std::fs::write(&script, r#"#!/usr/bin/env python3
 import json, os, sys, time
-delay = float(os.environ.get("SLOW_AGY_DELAY", "0.4"))
 for line in sys.stdin:
     req = json.loads(line)
     method = req.get("method")
     if method == "initialize":
-        time.sleep(delay)
+        while not os.path.exists("ready"):
+            time.sleep(0.01)
         resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": 1}}
     elif method == "session/new":
         resp = {"jsonrpc": "2.0", "id": req["id"], "result": {
@@ -1613,47 +1616,32 @@ for line in sys.stdin:
 "#).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let chat = |id: &str| Chat {
-            id: id.to_owned(), owner: crate::holder::Owner::Project("p".to_owned()), rig: "Neon".to_owned(), agent: Agent::Antigravity,
-            cwd: root.path().to_owned(), created: 0, agent_session: None, session_store: String::new(), title: None, resume_at: None,
-            plan_resolved: None, status: Status::Done, status_since: 0, attention_why: None, attention_failed: false, closing: false, activity: None, background: false,
-            running: Vec::new(), viewed_since_done: true, context: None, tokens: None, settings: Settings::default(),
-            queued: Vec::new(), queue_revision: 0, queued_images: Vec::new(), reported_renders: Default::default(), pending_render_errors: Vec::new(), create_epic: None, todos: Vec::new(),
-            answered_questions: Vec::new(), handoff_from: None, forked_from: None, forking: false, dormant: false, rigs: Vec::new(), ended: None, gone: false, continued_from: None, continuation: None, landing: None, parent: None,
-            duty: None, draft: None, draft_images: Vec::new(), shell_context: Vec::new(), disabled_tools: Vec::new(), side_questions: Vec::new(), side_runs: Vec::new(),
-        };
-
-        let env = BTreeMap::from([
-            ("AGY_CLI_PATH".to_owned(), script.display().to_string()),
-            ("SLOW_AGY_DELAY".to_owned(), "0.4".to_owned()),
-        ]);
-        let (driver, mut events) = start(root.path(), &chat("early-send"), &env).await;
-
-        driver.send("Hi", &[]);
-        let (mut saw_user, mut saw_starting, mut saw_reply) = (false, false, false);
+        let env = BTreeMap::from([("AGY_CLI_PATH".to_owned(), script.display().to_string())]);
+        let ready = root.path().join("ready");
         timeout(Duration::from_secs(5), async {
-            while let Some(event) = events.recv().await {
-                match event {
-                    Event::Item(_, Item::User { text, .. }) if text == "Hi" => saw_user = true,
-                    Event::Activity(Some(label)) if label == "Starting…" => saw_starting = true,
+            let chat = startup_tests::chat(root.path(), Agent::Antigravity);
+            let (driver, mut events) = start(root.path(), &chat, &env).await;
+            startup_tests::send_early(&driver, &mut events).await;
+            std::fs::write(&ready, "").unwrap();
+            let mut saw_reply = false;
+            loop {
+                match events.recv().await.expect("Agent stopped before completing the prompt") {
                     Event::Item(_, Item::Text { text, streaming: false, phase: Phase::Final }) if text == "Ready." => saw_reply = true,
-                    Event::Status(Status::Done) if saw_reply => break,
+                    Event::Status(Status::Done) => break,
                     _ => {}
                 }
             }
+            assert!(saw_reply);
+            driver.close();
+            while events.recv().await.is_some() {}
         }).await.expect("early prompt never finished");
-        assert!(saw_user && saw_starting);
-        driver.close();
 
-        let env = BTreeMap::from([
-            ("AGY_CLI_PATH".to_owned(), script.display().to_string()),
-            ("SLOW_AGY_DELAY".to_owned(), "10".to_owned()),
-        ]);
-        let (driver, mut events) = start(root.path(), &chat("early-close"), &env).await;
-        let closing = Instant::now();
-        driver.close();
-        timeout(Duration::from_secs(2), async { while events.recv().await.is_some() {} })
-            .await.expect("closing mid-startup hung");
-        assert!(closing.elapsed() < Duration::from_secs(2));
+        std::fs::remove_file(ready).unwrap();
+        timeout(Duration::from_secs(2), async {
+            let chat = startup_tests::chat(root.path(), Agent::Antigravity);
+            let (driver, mut events) = start(root.path(), &chat, &env).await;
+            driver.close();
+            while events.recv().await.is_some() {}
+        }).await.expect("closing mid-startup hung");
     }
 }

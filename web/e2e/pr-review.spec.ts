@@ -64,7 +64,7 @@ async function openPr(page: Page) {
 	return compare;
 }
 
-test('A PR review opens from the picker, refreshes, and closes back to the plain Comparison', async ({ page }) => {
+test('A PR review opens from the picker, refreshes, and closes back to the plain Comparison', { tag: '@desktop' }, async ({ page }) => {
 	signIn('OPEN');
 	const { git, push } = repository();
 	await openProject(page, 'widgets');
@@ -129,39 +129,12 @@ test('Without gh signed in, the PR button is disabled and says why', async ({ pa
 	await expect(page.getByRole('dialog', { name: 'Open a pull request' })).toHaveCount(0);
 });
 
-test('Viewed & next marks the file Viewed and moves to the next file', async ({ page }) => {
-	signIn('OPEN');
-	const { push } = repository();
-	push('gadget.ts', 'widget.ts');
-	await openProject(page, 'widgets');
-	let compare = await openPr(page);
-	const files = compare.getByRole('list', { name: 'Compared files' });
-	await expect(compare.getByText('0/2 viewed')).toBeVisible();
-	await files.getByRole('button', { name: 'gadget.ts', exact: true }).click();
-	const diff = page.locator('.diff:not([hidden])');
-	await expect(diff.locator('.path')).toHaveText('src/gadget.ts');
-
-	await diff.getByRole('button', { name: 'Viewed & next' }).click();
-	await expect(diff.locator('.path')).toHaveText('src/widget.ts');
-	compare = await comparePanel(page);
-	await expect(compare.getByText('1/2 viewed')).toBeVisible();
-	const boxes = files.getByRole('checkbox', { name: 'Viewed' });
-	await expect(boxes).toHaveCount(2);
-	await expect(boxes.first()).toBeChecked();
-	await expect(boxes.last()).not.toBeChecked();
-
-	await boxes.first().uncheck();
-	await expect(compare.getByText('0/2 viewed')).toBeVisible();
-});
-
-test('Draft comments start from the gutter or a tapped line number, show inline and listed, and survive a reload', async ({ page }, { project }) => {
+test('an inline draft survives reload, is Displaced on force-push and can be re-placed', async ({ page }, { project }) => {
 	signIn('OPEN');
 	const { push } = repository();
 	push(['list.ts', LIST.replace('line15 = 15', 'line15 = 0')]);
 	await openProject(page, 'widgets');
-	const compare = await comparePanel(page);
-	await compare.getByRole('button', { name: 'Pull request…' }).click();
-	await page.getByRole('dialog', { name: 'Open a pull request' }).getByRole('option', { name: /Add widgets/ }).click();
+	let compare = await openPr(page);
 	await compare.getByRole('list', { name: 'Compared files' }).getByRole('button', { name: 'list.ts', exact: true }).click();
 	const diff = page.locator('.diff:not([hidden])');
 	await expect(diff.locator('.cm-changedLine', { hasText: 'line15 = 0' })).toBeVisible();
@@ -172,8 +145,11 @@ test('Draft comments start from the gutter or a tapped line number, show inline 
 	const lines = await adds.evaluateAll((elements) => elements.map((element) => Number((element as HTMLElement).dataset.line)));
 	expect(lines.every((line) => line >= 12 && line <= 18)).toBe(true);
 
-	if (desktop) await diff.locator('.cm-draftAdd[data-side="source"][data-line="15"]').click();
-	else await diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^15$/ }).click();
+	const pick = (line: number) =>
+		desktop
+			? diff.locator(`.cm-draftAdd[data-side="source"][data-line="${line}"]`).click()
+			: diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: new RegExp(`^${line}$`) }).click();
+	await pick(15);
 	const box = page.getByRole('textbox', { name: 'Draft comment on line 15' });
 	await box.click();
 	await page.keyboard.type('Why **zero**?');
@@ -193,27 +169,6 @@ test('Draft comments start from the gutter or a tapped line number, show inline 
 	await expect(reloaded).toContainText('src/list.ts:15');
 	await reloaded.click();
 	await expect(inline).toBeInViewport();
-});
-
-test('After a force-push and Refresh, a draft on a rewritten line is Displaced until Re-place puts it back inline', async ({ page }, { project }) => {
-	signIn('OPEN');
-	const { push } = repository();
-	push(['list.ts', LIST.replace('line15 = 15', 'line15 = 0')]);
-	await openProject(page, 'widgets');
-	let compare = await openPr(page);
-	await compare.getByRole('list', { name: 'Compared files' }).getByRole('button', { name: 'list.ts', exact: true }).click();
-	const diff = page.locator('.diff:not([hidden])');
-	const desktop = project.name === 'desktop';
-	const pick = (line: number) =>
-		desktop
-			? diff.locator(`.cm-draftAdd[data-side="source"][data-line="${line}"]`).click()
-			: diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: new RegExp(`^${line}$`) }).click();
-	await pick(15);
-	await page.getByRole('textbox', { name: 'Draft comment on line 15' }).click();
-	await page.keyboard.type('Why zero?');
-	await diff.getByRole('button', { name: 'Save' }).click();
-	const inline = diff.locator('.cm-draftComment[data-draft]');
-	await expect(inline).toHaveCount(1);
 
 	push(['list.ts', LIST.replace('line15 = 15', 'line15 = -1')]);
 	compare = await comparePanel(page);
@@ -221,7 +176,13 @@ test('After a force-push and Refresh, a draft on a rewritten line is Displaced u
 	const displaced = compare.getByRole('list', { name: 'Displaced' });
 	await expect(displaced.getByRole('listitem')).toHaveCount(1);
 	await expect(displaced).toContainText('src/list.ts:15');
-	await expect(displaced).toContainText('Why zero?');
+	await expect(displaced).toContainText('Why **zero**?');
+	await expect(compare.getByRole('button', { name: 'Send review…' })).toBeDisabled();
+	await expect(inline).toHaveCount(0);
+	await page.reload();
+	await expect(diff.locator('.cm-changedLine', { hasText: 'line15 = -1' })).toBeVisible();
+	compare = await comparePanel(page);
+	await expect(displaced).toContainText('Why **zero**?');
 	await expect(compare.getByRole('button', { name: 'Send review…' })).toBeDisabled();
 	await expect(compare).toContainText('Re-place or delete the Displaced draft to send.');
 	await expect(compare.getByRole('list', { name: 'Draft comments' })).toHaveCount(0);
@@ -247,18 +208,33 @@ function sentReviews(): { args: string[]; stdin: Record<string, unknown> }[] {
 	return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
 }
 
-test('Send review posts every draft as one review, keeps them when GitHub refuses, and keeps Viewed marks', async ({ page }, { project }) => {
+test('Viewed & next advances to the file being reviewed, and retrying Send preserves Viewed marks', async ({ page }, { project }) => {
 	const { git, push } = repository();
-	push(['list.ts', LIST.replace('line15 = 15', 'line15 = 0')]);
+	push('gadget.ts', ['list.ts', LIST.replace('line15 = 15', 'line15 = 0')]);
 	const message = 'Validation Failed: Pull request review thread line must be part of the diff';
 	signIn('OPEN', { fail: message });
 	await openProject(page, 'widgets');
 	let compare = await openPr(page);
 	const files = compare.getByRole('list', { name: 'Compared files' });
-	await files.getByRole('checkbox', { name: 'Viewed' }).check();
-	await expect(compare.getByText('1/1 viewed')).toBeVisible();
-	await files.getByRole('button', { name: 'list.ts', exact: true }).click();
+	await expect(compare.getByText('0/2 viewed')).toBeVisible();
+	await files.getByRole('button', { name: 'gadget.ts', exact: true }).click();
 	const diff = page.locator('.diff:not([hidden])');
+	await expect(diff.locator('.path')).toHaveText('src/gadget.ts');
+
+	await diff.getByRole('button', { name: 'Viewed & next' }).click();
+	await expect(diff.locator('.path')).toHaveText('src/list.ts');
+	compare = await comparePanel(page);
+	await expect(compare.getByText('1/2 viewed')).toBeVisible();
+	const boxes = files.getByRole('checkbox', { name: 'Viewed' });
+	await expect(boxes).toHaveCount(2);
+	await expect(boxes.first()).toBeChecked();
+	await expect(boxes.last()).not.toBeChecked();
+
+	await boxes.first().uncheck();
+	await expect(compare.getByText('0/2 viewed')).toBeVisible();
+	await boxes.last().check();
+	await expect(compare.getByText('1/2 viewed')).toBeVisible();
+	await files.getByRole('button', { name: 'list.ts', exact: true }).click();
 	if (project.name === 'desktop') await diff.locator('.cm-draftAdd[data-side="source"][data-line="15"]').click();
 	else await diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^15$/ }).click();
 	await page.getByRole('textbox', { name: 'Draft comment on line 15' }).click();
@@ -286,7 +262,9 @@ test('Send review posts every draft as one review, keeps them when GitHub refuse
 	await dialog.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(dialog).toBeHidden();
 	await expect(drafts).toHaveCount(0);
-	await expect(compare.getByText('1/1 viewed')).toBeVisible();
+	await expect(compare.getByText('1/2 viewed')).toBeVisible();
+	await expect(boxes.last()).toBeChecked();
+	await expect(boxes.first()).not.toBeChecked();
 	const sent = sentReviews();
 	expect(sent).toHaveLength(2);
 	expect(sent[1].args).toEqual(['api', '--method', 'POST', 'repos/acme/widgets/pulls/7/reviews', '--input', '-']);
@@ -296,33 +274,8 @@ test('Send review posts every draft as one review, keeps them when GitHub refuse
 	});
 });
 
-test('Own PRs offer only Comment, and Displaced drafts disable sending', async ({ page }) => {
+test('accepting a Suggested draft on your own PR enables sending as a Comment only', async ({ page }) => {
 	signIn('OPEN', { author: 'david' });
-	repository();
-	await openProject(page, 'widgets');
-	const compare = await openPr(page);
-	await compare.getByRole('button', { name: 'Send review…' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Send review of #7' });
-	await expect(dialog.getByRole('radio')).toHaveCount(1);
-	await expect(dialog.getByRole('radio', { name: /^Comment/ })).toBeChecked();
-	await expect(dialog.getByRole('radio', { name: /^Approve/ })).toHaveCount(0);
-	await expect(dialog.getByRole('radio', { name: /^Request changes/ })).toHaveCount(0);
-	await dialog.getByRole('button', { name: 'Cancel' }).click();
-
-	const reviews = `${process.env.STAMPEDE_E2E_ROOT}/data/pr-reviews`;
-	const record = readdirSync(reviews).map((dir) => `${reviews}/${dir}/7.json`).find(existsSync)!;
-	const review = JSON.parse(readFileSync(record, 'utf8'));
-	const draft = { id: 'displaced', path: 'src/widget.ts', side: 'source', line: 1, body: 'Stranded', commit: review.source.commit, displaced: true };
-	writeFileSync(record, JSON.stringify({ ...review, drafts: [draft] }));
-	await page.reload();
-	await expect(page.getByRole('list', { name: 'Displaced' })).toContainText('Stranded');
-	const reloaded = await comparePanel(page);
-	await expect(reloaded.getByRole('button', { name: 'Send review…' })).toBeDisabled();
-	await expect(reloaded).toContainText('Re-place or delete the Displaced draft to send.');
-});
-
-test('A Suggested draft holds the send until Accept makes it a plain Draft comment', async ({ page }) => {
-	signIn('OPEN');
 	repository();
 	await openProject(page, 'widgets');
 	await openPr(page);
@@ -351,6 +304,13 @@ test('A Suggested draft holds the send until Accept makes it a plain Draft comme
 	await expect(compare.getByRole('list', { name: 'Suggested' })).toHaveCount(0);
 	await expect(compare.getByRole('list', { name: 'Draft comments' })).toContainText('Name it widgets?');
 	await expect(compare.getByRole('button', { name: 'Send review…' })).toBeEnabled();
+	await compare.getByRole('button', { name: 'Send review…' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Send review of #7' });
+	await expect(dialog.getByRole('radio')).toHaveCount(1);
+	await expect(dialog.getByRole('radio', { name: /^Comment/ })).toBeChecked();
+	await expect(dialog.getByRole('radio', { name: /^Approve/ })).toHaveCount(0);
+	await expect(dialog.getByRole('radio', { name: /^Request changes/ })).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
 });
 
 const RANGES = LIST.replace('line5 = 5', 'line5 = 0').replace('line6 = 6', 'line6 = 0').replace('line25 = 25', 'line25 = 0');
@@ -408,7 +368,7 @@ test('A gutter drag highlights its range, can end over the code, and sends as on
 	expect(sentReviews()[0].stdin.comments).toEqual([{ path: 'src/list.ts', body: 'Why zero?', side: 'RIGHT', line: 7, start_line: 3, start_side: 'RIGHT' }]);
 });
 
-test('A drag stays within the hunk it started in, and line numbers drag like the gutter', { tag: '@desktop' }, async ({ page }) => {
+test('gutter and line number drags respect hunk boundaries and stay on their original side', { tag: '@desktop' }, async ({ page }) => {
 	const diff = await rangesDiff(page);
 	await press(page, add(diff, 3));
 	await dragOver(page, add(diff, 24));
@@ -420,6 +380,20 @@ test('A drag stays within the hunk it started in, and line numbers drag like the
 	await dragOver(page, lineNumber(diff, 26));
 	await page.mouse.up();
 	await expect(commenting(page, 'lines 23–26')).toBeVisible();
+	await diff.getByRole('button', { name: 'Cancel' }).click();
+
+	await page.getByRole('button', { name: 'Single column' }).click();
+	await press(page, add(diff, 5, 'target'));
+	await dragOver(page, add(diff, 8));
+	await expect(diff.locator('.cm-draftAddOn')).toHaveCount(2);
+	await page.mouse.up();
+	await expect(commenting(page, 'deleted lines 5–6')).toBeVisible();
+	await diff.getByRole('button', { name: 'Cancel' }).click();
+
+	await press(page, add(diff, 4));
+	await dragOver(page, add(diff, 7));
+	await page.mouse.up();
+	await expect(commenting(page, 'lines 4–7')).toBeVisible();
 });
 
 test('Shift-click extends the open draft either way, and every move keeps what was typed', { tag: '@desktop' }, async ({ page }) => {
@@ -439,7 +413,7 @@ test('Shift-click extends the open draft either way, and every move keeps what w
 	await expect(commenting(page, 'line 25')).toHaveText('');
 });
 
-test('A long range survives scrolling: typed text outlasts the composer unmounting, and Shift-click reaches far lines', { tag: '@desktop' }, async ({ page }) => {
+test('a long draft survives scrolling and a distant comment stays visible after switching layout', { tag: '@desktop' }, async ({ page }) => {
 	const diff = await rangesDiff(page, 'long.ts');
 	const scroller = diff.locator('.cm-mergeView');
 	await add(diff, 5).click();
@@ -455,6 +429,14 @@ test('A long range survives scrolling: typed text outlasts the composer unmounti
 	await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
 	await add(diff, 295).click({ modifiers: ['Shift'] });
 	await expect(commenting(page, 'lines 5–295')).toHaveText('half-written');
+	await diff.getByRole('button', { name: 'Cancel' }).click();
+	await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
+	await add(diff, 295).click();
+	await expect(commenting(page, 'line 295')).toBeFocused();
+	await page.keyboard.type('far down');
+	await page.getByRole('button', { name: 'Single column' }).click();
+	await expect(commenting(page, 'line 295')).toHaveText('far down');
+	await expect(commenting(page, 'line 295')).toBeInViewport();
 });
 
 test('Dragging to the edge of a long hunk autoscrolls in both layouts', { tag: '@desktop' }, async ({ page }) => {
@@ -471,22 +453,6 @@ test('Dragging to the edge of a long hunk autoscrolls in both layouts', { tag: '
 		await diff.getByRole('button', { name: 'Cancel' }).click();
 		if (selector === '.cm-mergeView') await page.getByRole('button', { name: 'Single column' }).click();
 	}
-});
-
-test('In one column a drag stays on the side it started on', { tag: '@desktop' }, async ({ page }) => {
-	const diff = await rangesDiff(page);
-	await page.getByRole('button', { name: 'Single column' }).click();
-	await press(page, add(diff, 5, 'target'));
-	await dragOver(page, add(diff, 8));
-	await expect(diff.locator('.cm-draftAddOn')).toHaveCount(2);
-	await page.mouse.up();
-	await expect(commenting(page, 'deleted lines 5–6')).toBeVisible();
-	await diff.getByRole('button', { name: 'Cancel' }).click();
-
-	await press(page, add(diff, 4));
-	await dragOver(page, add(diff, 7));
-	await page.mouse.up();
-	await expect(commenting(page, 'lines 4–7')).toBeVisible();
 });
 
 test('On a phone a tap extends the open draft within its hunk, and elsewhere moves it with its text', { tag: '@phone' }, async ({ page }) => {
@@ -546,15 +512,4 @@ test('Switching layout keeps open comments, their text and range, and unsaved ed
 	await single.click();
 	await expect(saved).toHaveText('saved and edited');
 	await expect(diff.getByRole('button', { name: 'Save' })).toBeVisible();
-});
-
-test('Switching layout scrolls a far-down open comment back into view', { tag: '@desktop' }, async ({ page }) => {
-	const diff = await rangesDiff(page, 'long.ts');
-	await diff.locator('.cm-mergeView').evaluate((element) => (element.scrollTop = element.scrollHeight));
-	await add(diff, 295).click();
-	await expect(commenting(page, 'line 295')).toBeFocused();
-	await page.keyboard.type('far down');
-	await page.getByRole('button', { name: 'Single column' }).click();
-	await expect(commenting(page, 'line 295')).toHaveText('far down');
-	await expect(commenting(page, 'line 295')).toBeInViewport();
 });

@@ -385,10 +385,11 @@ mod tests {
     #[test]
     fn compact_results_preserve_full_reports_and_legacy_replay() {
         let data = tempfile::tempdir().unwrap();
+        let prefix = "x".repeat(MAX_REPORT - 1);
         let mut report = Report {
             id: "0123456789abcdef".to_owned(), parent_session: None, rig: "Reviewer".to_owned(), agent: Some(crate::config::Agent::Codex), task: "Review this task".to_owned(),
             model: Some("model".to_owned()), started_at: 42, outcome: Some(Outcome::Completed),
-            report: Some("界".repeat(MAX_REPORT)), totals: Totals { duration_ms: 1000, tools: 3, tokens: Some(100) },
+            report: Some(format!("{prefix}界")), totals: Totals { duration_ms: 1000, tools: 3, tokens: Some(100) },
         };
         for outcome in [Outcome::Completed, Outcome::Failed, Outcome::Stopped] {
             report.outcome = Some(outcome);
@@ -397,7 +398,7 @@ mod tests {
             let reply = &result["structuredContent"];
             for field in ["task", "model", "started_at", "totals"] { assert!(reply.get(field).is_none()); }
             assert_eq!(reply["truncated"], true);
-            assert!(reply["report"].as_str().unwrap().len() <= MAX_REPORT);
+            assert_eq!(reply["report"], prefix);
             assert_eq!(fs::read_to_string(reply["report_path"].as_str().unwrap()).unwrap(), report.report.as_deref().unwrap());
             let expected = report.item(Status::Done, None, vec![Item::Text { text: report.report.clone().unwrap(), streaming: false, phase: Phase::Final }]);
             assert_eq!(item(&json!({ "content": serde_json::to_string(&report).unwrap() }), None), Some(expected.clone()));

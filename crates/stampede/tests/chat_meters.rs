@@ -19,6 +19,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Windows = BTreeMap<(String, String), (f64, u64)>;
 
+const HOUR: u64 = 3_600_000;
 const USAGE: &str = r#"
 [[rig]]
 name = "claude"
@@ -87,7 +88,8 @@ async fn codex_resets_refresh_all_devices_and_retries_do_not_spend_twice() {
 }
 
 #[tokio::test]
-async fn a_claude_chat_reports_its_context_and_tokens() {
+async fn a_claude_chat_reports_its_context_tokens_and_cache() {
+    let started = now();
     let (server, mut socket, chat) = launch("claude-code", "simple-turn", Vec::new()).await;
     let chat_id = chat["id"].as_str().unwrap();
     assert_eq!(meters(&chat), json!({ "context": null, "tokens": null }));
@@ -97,12 +99,16 @@ async fn a_claude_chat_reports_its_context_and_tokens() {
         "tokens": { "input": 22834, "output": 32 },
     });
     assert_eq!(turn(&mut socket, chat_id, &chat).await, expected);
-    assert_eq!(meters(&record(&server, chat_id)), expected);
+    let stored = record(&server, chat_id);
+    assert_eq!(meters(&stored), expected);
+    let cache = &stored["context"]["cache"];
+    assert_eq!(cache["then"], "cold", "{cache}");
+    assert!((started - 60_000 + HOUR..=now() + HOUR).contains(&cache["expires"].as_u64().unwrap()), "{cache}");
     assert_eq!(reconnect(server.port, chat_id).await.1, expected);
 }
 
 #[tokio::test]
-async fn a_codex_chat_reports_its_context_and_tokens() {
+async fn a_codex_chat_reports_its_context_tokens_and_cache() {
     let (server, mut socket, chat) = launch("codex", "simple-turn", Vec::new()).await;
     let chat_id = chat["id"].as_str().unwrap();
     assert_eq!(meters(&chat), json!({ "context": null, "tokens": null }));
@@ -112,26 +118,11 @@ async fn a_codex_chat_reports_its_context_and_tokens() {
         "tokens": { "input": 22044, "output": 14 },
     });
     assert_eq!(turn(&mut socket, chat_id, &chat).await, expected);
-    assert_eq!(meters(&record(&server, chat_id)), expected);
-    assert_eq!(reconnect(server.port, chat_id).await.1, expected);
-}
-
-#[tokio::test]
-async fn a_chat_estimates_when_its_prompt_cache_lapses() {
-    const HOUR: u64 = 3_600_000;
-    let started = now();
-    let (server, mut socket, chat) = launch("claude-code", "simple-turn", Vec::new()).await;
-    let chat_id = chat["id"].as_str().unwrap();
-    turn(&mut socket, chat_id, &chat).await;
-    let cache = &record(&server, chat_id)["context"]["cache"];
-    assert_eq!(cache["then"], "cold", "{cache}");
-    assert!((started - 60_000 + HOUR..=now() + HOUR).contains(&cache["expires"].as_u64().unwrap()), "{cache}");
-
-    let (server, mut socket, chat) = launch("codex", "simple-turn", Vec::new()).await;
-    let chat_id = chat["id"].as_str().unwrap();
-    turn(&mut socket, chat_id, &chat).await;
+    let stored = record(&server, chat_id);
+    assert_eq!(meters(&stored), expected);
     let cache = json!({ "expires": 1792180267514u64 + HOUR, "then": "probably-warm" });
-    assert_eq!(record(&server, chat_id)["context"]["cache"], cache, "an hour from Codex's last usage report");
+    assert_eq!(stored["context"]["cache"], cache, "an hour from Codex's last usage report");
+    assert_eq!(reconnect(server.port, chat_id).await.1, expected);
 }
 
 #[tokio::test]

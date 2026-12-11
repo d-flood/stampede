@@ -57,6 +57,31 @@ class Release(unittest.TestCase):
         self.assertEqual(self.git("log", "-1", "--format=%s"), "Release 0.2.0\n")
         self.assertEqual(self.git("status", "--porcelain"), "?? unrelated.txt\n")
 
+    def test_publishing_a_checked_commit_preserves_later_changesets(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        remote = self.root / "remote.git"
+        self.git("clone", "--bare", ".", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        subprocess.run([str(self.root / "release")], cwd=self.root, env=self.environment, check=True)
+        release = self.git("rev-parse", "HEAD").strip()
+        bundle = self.root / "release.bundle"
+        self.git("bundle", "create", str(bundle), "^" + base, "refs/tags/v0.2.0")
+        other = self.root / "other"
+        self.git("clone", str(remote), str(other))
+        (other / ".changeset/later.md").write_text("---\nbump: patch\n---\nLater.\n")
+        self.git("-C", str(other), "add", ".changeset/later.md")
+        self.git("-C", str(other), "commit", "-m", "Later")
+        self.git("-C", str(other), "push", "origin", "main")
+        newer = self.git("-C", str(other), "rev-parse", "HEAD").strip()
+        publish = [str(SCRIPT.parent / "scripts/release_push"), str(bundle), "v0.2.0", base, release]
+        subprocess.run(publish, cwd=other, env=self.environment, check=True)
+        self.assertEqual(self.git("--git-dir", str(remote), "rev-parse", "v0.2.0^{commit}").strip(), release)
+        self.assertEqual(self.git("--git-dir", str(remote), "log", "-1", "--format=%P", "main").split(), [newer, release])
+        self.assertEqual(self.git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main", ".changeset").split(), [".changeset/later.md"])
+        published = self.git("--git-dir", str(remote), "show-ref")
+        subprocess.run(publish, cwd=other, env=self.environment, check=True)
+        self.assertEqual(self.git("--git-dir", str(remote), "show-ref"), published)
+
 
 class ReleaseArchive(unittest.TestCase):
     def test_windows_archive_and_manifest(self):
@@ -66,8 +91,7 @@ class ReleaseArchive(unittest.TestCase):
             program.mkdir(parents=True)
             for name in ("stampede.exe", "conpty.dll", "OpenConsole.exe"):
                 (program / name).write_text(name)
-            verifier = program / "examples/verify_release.exe"
-            verifier.parent.mkdir()
+            verifier = program / "verify_release.exe"
             verifier.write_text("verifier")
             out = Path(scratch) / "out"
             with patch.object(release_build, "operating_system", return_value="windows"), \
@@ -76,8 +100,10 @@ class ReleaseArchive(unittest.TestCase):
                  patch.object(release_build, "run", return_value=subprocess.CompletedProcess([], 0, stdout="commit")) as run, \
                  patch.object(release_build, "fetch"), patch.object(release_build, "check"):
                 release_build.build(out, work=True)
-            host_build, = [call.args for call in run.call_args_list if "--bin" in call.args]
+            host_build, = [call.args for call in run.call_args_list if "-p" in call.args and "stampede" in call.args]
             self.assertNotIn("--example", host_build)
+            verifier_build, = [call.args for call in run.call_args_list if "-p" in call.args and "stampede-verify" in call.args]
+            self.assertIn("verify_release", verifier_build)
             archive = out / "stampede-x86_64-windows.tar.gz"
             with tarfile.open(archive) as tar:
                 self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})

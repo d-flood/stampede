@@ -366,8 +366,12 @@ impl Host {
         fs::read_to_string(self.root.path().join("bin/calls")).unwrap()
     }
 
-    fn progress(&self) -> Value {
-        fs::read(self.root.path().join("data/update.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fn progress(&self) -> Option<Value> {
+        match fs::read(self.root.path().join("data/update.json")) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).expect("invalid update.json")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot read update.json: {error}"),
+        }
     }
 
     async fn version(&self) -> Option<String> {
@@ -551,11 +555,11 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
     sleep(Duration::from_secs(2)).await;
-    assert_eq!((host.calls(), host.progress()), (host.start_call(), interrupted));
+    assert_eq!((host.calls(), host.progress()), (host.start_call(), Some(interrupted)));
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.1", "endsTerminals": false })).await;
     timeout(Duration::from_secs(60), async {
-        while !host.restarted() || !host.progress().is_null() { sleep(Duration::from_millis(50)).await; }
+        while !host.restarted() || host.progress().is_some() { sleep(Duration::from_millis(50)).await; }
     }).await.expect("the Update never finished");
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
     common::control(&mut socket, json!({ "type": "hello", "deviceId": "update-device" })).await;
@@ -586,12 +590,15 @@ async fn an_archive_whose_signature_fails_is_refused_and_leaves_the_host_alone()
 async fn a_release_that_cannot_start_is_replaced_by_the_previous() {
     let host = Host::install(release(1, b"#!/bin/sh\nexit 1\n", None).await).await;
     let original = fs::read(&host.program).unwrap();
-    let first = host.command(&host.program).args(["update", "--unit-name", UNIT]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let expire = host.root.path().join("expire");
+    let first = host.command(&host.program).env("STAMPEDE_GATE_EXPIRE", &expire)
+        .args(["update", "--unit-name", UNIT]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     timeout(Duration::from_secs(20), async {
-        while host.progress()["state"] != "restarting" { sleep(Duration::from_millis(50)).await; }
+        while !host.progress().is_some_and(|progress| progress["state"] == "restarting") { sleep(Duration::from_millis(50)).await; }
     }).await.expect("the Update never restarted the service");
     let second = host.update(env!("CARGO_BIN_EXE_stampede"), &[]).await;
     assert!(stderr(&second).contains("another update or ./rebuild is running"), "{}", stderr(&second));
+    fs::write(expire, "").unwrap();
 
     let output = first.wait_with_output().await.unwrap();
     assert!(!output.status.success(), "{}", stderr(&output));
@@ -629,7 +636,11 @@ async fn a_release_that_no_longer_speaks_a_terminals_protocol_ends_it() {
         before.send(&format!("\r$env:PATH = [IO.File]::ReadAllText('{}'); & '{}' update --unit-name {UNIT} --yes > '{}' 2>&1\r", path_file.display(), shim.display(), log.display())).await;
     }
     timeout(Duration::from_secs(60), async {
-        while host.version().await.as_deref() != Some("0.3.1") { sleep(Duration::from_millis(250)).await; }
+        while host.version().await.as_deref() != Some("0.3.1") {
+            let output = fs::read_to_string(&log).unwrap_or_default();
+            assert!(!output.contains("stampede update:"), "{output}");
+            sleep(Duration::from_millis(250)).await;
+        }
     }).await.unwrap_or_else(|_| panic!("the Update typed in the Terminal never finished: {}", fs::read_to_string(&log).unwrap_or_default()));
     assert!(!alive(pid), "the Terminal's shell {pid} outlived the Update");
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();

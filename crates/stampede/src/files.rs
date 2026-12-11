@@ -623,7 +623,9 @@ mod windows;
 #[cfg(windows)]
 use windows::{stage_upload, publish_upload, copy_symlink};
 #[cfg(windows)]
-pub(crate) use windows::{create_private_file, rename_new};
+pub(crate) use windows::{create_private_file, rename_new, rename_when_unlocked};
+#[cfg(unix)]
+pub(crate) use rename_new as rename_when_unlocked;
 
 pub(crate) fn remove_entry(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;

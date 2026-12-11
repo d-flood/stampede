@@ -113,6 +113,17 @@ export async function openSettings(page: Page, section: 'General' | 'Projects' |
 	return settings;
 }
 
+export async function terminalCommand(page: Page, command: string) {
+	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/[>$#]\s*$/);
+	await page.locator('.terminal:visible textarea').evaluate((input, command) => {
+		input.focus();
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/plain', command);
+		input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	}, command);
+	await page.keyboard.press('Enter');
+}
+
 export function screen(page: Page) {
 	return page.evaluate(() => {
 		const buffer = window.terminal?.buffer.active;

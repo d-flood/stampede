@@ -386,14 +386,13 @@ def gate_program():
             environment.pop(name, None)
         run("pnpm", "-C", "web", "install", "--frozen-lockfile", env=environment)
         run("pnpm", "-C", "web", "build", env=environment)
-        run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede", "--example", "minisign",
+        run("cargo", "build", "--locked", "-p", "stampede", "--bin", "stampede", "--example", "minisign",
             "--features", "gate", env=environment)
-    return target / "release/stampede", target / "release/examples/minisign"
+    return target / "debug/stampede", target / "debug/examples/minisign"
 
 
 def restores(releases, scratch):
     print("\nleg 3: a gate build restores itself after a Release that cannot start", flush=True)
-    run(LINK, "uninstall", "--purge")
     program, signer = gate_program()
     version = json.loads(subprocess.run([program, "release-info"], check=True, capture_output=True, text=True).stdout)["version"]
     staged = scratch / "gate"
@@ -488,7 +487,7 @@ def install_work(releases, version, scratch):
     print(f"Stampede Work {version}: installer rejects bad signatures and installs the matching Host", flush=True)
 
 
-def gate(previous_files, candidate_files):
+def validate(previous_files, candidate_files):
     archive_name = f"stampede-{architecture()}-{OS}.tar.gz"
     for name in ("release.json", INSTALLER, archive_name):
         if not (candidate_files / name).is_file():
@@ -501,6 +500,12 @@ def gate(previous_files, candidate_files):
             for name in ("release.json", INSTALLER):
                 if not (previous_files / name).is_file():
                     raise Failure(f"{previous_files / name} is missing")
+    return previous_files
+
+
+def gate(previous_files, candidate_files, rollback):
+    if candidate_files:
+        previous_files = validate(previous_files, candidate_files)
     with tempfile.TemporaryDirectory(prefix="stampede-gate-") as scratch:
         scratch = Path(scratch)
         site = scratch / "site"
@@ -514,14 +519,17 @@ def gate(previous_files, candidate_files):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             address = f"http://127.0.0.1:{server.server_port}"
-            published = Releases(site / "published", f"{address}/published")
-            previous = published.add(previous_files) if previous_files else None
-            candidate = published.add(candidate_files)
-            install_work(published, candidate, scratch)
-            install_and_update(published, previous, candidate, scratch)
-            if OS == "windows":
-                windows_uninstall()
-            else:
+            if candidate_files:
+                published = Releases(site / "published", f"{address}/published")
+                previous = published.add(previous_files) if previous_files else None
+                candidate = published.add(candidate_files)
+                install_work(published, candidate, scratch)
+                install_and_update(published, previous, candidate, scratch)
+                if OS == "windows":
+                    windows_uninstall()
+                else:
+                    run(LINK, "uninstall", "--purge")
+            if rollback:
                 restores(Releases(site / "gate", f"{address}/gate"), scratch)
         finally:
             server.shutdown()
@@ -534,12 +542,21 @@ def main():
         description="Install the previous Release, Update it to the candidate, and check that a failed Update restores. "
                     "Installs a real stampede user service: run only on a disposable computer.")
     parser.add_argument("--previous", type=Path, metavar="DIR", help="the previous Release's files, if there is one")
-    parser.add_argument("candidate", type=Path, metavar="DIR", help="the candidate Release's signed files")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rollback-only", action="store_true")
+    mode.add_argument("--candidate-only", action="store_true")
+    parser.add_argument("candidate", type=Path, nargs="?", metavar="DIR", help="the candidate Release's signed files")
     arguments = parser.parse_args()
+    if arguments.rollback_only:
+        if arguments.candidate or arguments.previous or OS == "windows":
+            parser.error("--rollback-only takes no Release files and requires Linux or macOS")
+    elif not arguments.candidate:
+        parser.error("provide the signed candidate directory")
     if installed := installed_services():
         raise Failure(f"refusing to run: the Stampede service {', '.join(installed)} is installed here, and the gate "
                       "installs, updates and purges a real stampede user service; run it only on a disposable computer")
-    gate(arguments.previous and arguments.previous.resolve(), arguments.candidate.resolve())
+    gate(arguments.previous and arguments.previous.resolve(), arguments.candidate and arguments.candidate.resolve(),
+         rollback=OS != "windows" and not arguments.candidate_only)
 
 
 if __name__ == "__main__":

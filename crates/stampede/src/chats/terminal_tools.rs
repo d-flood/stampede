@@ -119,14 +119,11 @@ mod tests {
     fn output_keeps_latest_lines_and_bounds_unicode_bytes() {
         assert_eq!(tail("first\nsecond\nthird", 2, MAX_OUTPUT), ("second\nthird", true));
         assert_eq!(tail("first\nsecond", 2, MAX_OUTPUT), ("first\nsecond", false));
-        let output = format!("x{}", "界".repeat(MAX_OUTPUT));
-        let (text, truncated) = tail(&output, 200, DEFAULT_OUTPUT);
-        assert!(truncated);
-        assert!(text.len() <= DEFAULT_OUTPUT);
-        assert!(text.chars().all(|character| character == '界'));
-        let (expanded, _) = tail(&output, 200, MAX_OUTPUT);
-        assert!(expanded.len() > text.len());
-        assert!(expanded.len() <= MAX_OUTPUT);
+        let output = format!("{}末", "界".repeat(MAX_OUTPUT));
+        for limit in [DEFAULT_OUTPUT, MAX_OUTPUT] {
+            let expected = format!("{}末", "界".repeat(limit / 3 - 1));
+            assert_eq!(tail(&output, 200, limit), (expected.as_str(), true));
+        }
         assert_eq!(tail("界", 1, 1), ("", true));
         let defaults: Read = serde_json::from_value(json!({ "terminal_id": "terminal" })).unwrap();
         assert_eq!(defaults.lines, 50);

@@ -39,7 +39,16 @@ export default defineConfig({
 						provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }),
 						instances: [
 							{ browser: 'chromium', name: 'desktop-components', viewport: { width: 1280, height: 800 } },
-							{ browser: 'chromium', name: 'pixel-components', viewport: { width: 448, height: 998 }, provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { ...devices['Pixel 8 Pro'], reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } }) }
+							{
+								browser: 'chromium',
+								name: 'pixel-components',
+								viewport: { width: 448, height: 998 },
+								exclude: [
+									'src/lib/markdown-editor/{markup,smart-quotes,tables}.test.ts',
+									'components/{device,highlighting,language-servers,sync,theme}.test.ts'
+								],
+								provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { ...devices['Pixel 8 Pro'], reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } })
+							}
 						],
 						commands: {
 							async hardwareGpu({ context }) {

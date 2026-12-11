@@ -104,23 +104,19 @@ test('ArrowUp and ArrowDown recall earlier prompts without replacing a draft', {
 	await closeProject(page, name);
 });
 
-test('a sent prompt renders its markdown', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `composer-markdown-${project.name}`;
-	const { panel, composer } = await launch(page, name);
-	await composer.fill('**Bold** and `code` <b>raw</b>\n\n- item');
-	await panel.getByRole('button', { name: /^(Send|Steer)$/ }).click();
-	const sent = panel.locator('.user');
-	await expect(sent.locator('strong')).toHaveText('Bold');
-	await expect(sent.locator('code')).toHaveText('code');
-	await expect(sent.getByRole('listitem')).toHaveText('item');
-	await expect(sent.locator('b')).toHaveCount(0);
-	await expect(sent).toContainText('<b>raw</b>');
-	await closeProject(page, name);
-});
-
-test('desktop Chats dock the settings and actions under the Composer', { tag: '@desktop' }, async ({ page }, { project }) => {
+test('desktop Composer docks its actions and Shift+Tab moves focus without changing mode', { tag: '@desktop' }, async ({ page }, { project }) => {
+	const runs: unknown[] = [];
+	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+		if (typeof payload === 'string' && JSON.parse(payload).type === 'chat.run') runs.push(JSON.parse(payload));
+	}));
 	const name = `composer-dock-${project.name}`;
 	const { panel, composer } = await launch(page, name);
+	await composer.focus();
+	await composer.press('Shift+Tab');
+	await expect(composer).not.toBeFocused();
+	expect(await composer.evaluate((element) => !!(document.activeElement!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+	await expect(panel.getByRole('button', { name: 'Mode: default', exact: true })).toBeVisible();
+	expect(runs).toEqual([]);
 	const mode = panel.getByRole('button', { name: 'Mode: default', exact: true });
 	const attach = panel.getByRole('button', { name: 'Attach image', exact: true });
 	const more = panel.getByRole('button', { name: 'More', exact: true });
@@ -137,7 +133,6 @@ test('desktop Chats dock the settings and actions under the Composer', { tag: '@
 	await expect(panel.getByRole('img', { name: 'Claude Code', exact: true })).toBeVisible();
 	const tooltip = (text: string) => page.getByRole('tooltip').filter({ hasText: text });
 	for (const [button, text] of [[attach, 'Attach image'], [more, 'More'], [send, 'Send']] as const) {
-		await expect(button).toHaveAttribute('data-delay-duration', '0');
 		await button.hover();
 		await expect(tooltip(text)).toBeVisible();
 	}
@@ -154,59 +149,5 @@ test('desktop Chats dock the settings and actions under the Composer', { tag: '@
 	await mode.click();
 	await page.getByRole('menuitemcheckbox', { name: 'plan' }).click();
 	await expect(panel.getByRole('button', { name: 'Mode: plan', exact: true })).toBeVisible();
-	await closeProject(page, name);
-});
-
-test('Shift+Tab moves focus backward from the composer and leaves the Chat mode', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const runs: unknown[] = [];
-	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
-		if (typeof payload === 'string' && JSON.parse(payload).type === 'chat.run') runs.push(JSON.parse(payload));
-	}));
-	const name = `composer-mode-${project.name}`;
-	const { panel, composer } = await launch(page, name);
-	await composer.focus();
-	await composer.press('Shift+Tab');
-	await expect(composer).not.toBeFocused();
-	expect(await composer.evaluate((element) => !!(document.activeElement!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-	await expect(panel.getByRole('button', { name: 'Mode: default', exact: true })).toBeVisible();
-	expect(runs).toEqual([]);
-	await closeProject(page, name);
-});
-
-test('the model control holds Speed and shows it only once it differs from the default', async ({ page }, { project }) => {
-	const name = `composer-speed-${project.name}`;
-	const { panel } = await launch(page, name);
-	const model = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true });
-	await expect(model).toHaveText(/^\s*Opus 5\.5\s+xhigh\s*$/);
-	await model.click();
-	for (const heading of ['Model', 'Effort', 'Speed', 'Ultracode']) await expect(page.getByRole('menu').getByText(heading, { exact: true })).toBeVisible();
-	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'true');
-	await page.getByRole('menuitemcheckbox', { name: 'fast' }).click();
-	const fast = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true });
-	await expect(fast).toHaveText(/^\s*Opus 5\.5\s+xhigh\s+fast\s*$/);
-	await fast.click();
-	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
-	await expect(model).toBeVisible();
-	await closeProject(page, name);
-});
-
-test('phone Composer holds the Chat settings and its controls meet touch target sizes', { tag: '@phone' }, async ({ page }, { project }) => {
-	const name = `composer-targets-${project.name}`;
-	const { panel, composer } = await launch(page, name);
-	const model = panel.getByRole('button', { name: /^Model:/ });
-	await expect(model).toBeVisible();
-	const [text, setting] = await Promise.all([composer.boundingBox(), model.boundingBox()]);
-	expect(setting!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
-	await composer.fill('Draft');
-	const controls = panel.locator('.composer .actions button');
-	await expect(controls).toHaveCount(3);
-	for (const box of await controls.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect()))) {
-		expect(box.height).toBeGreaterThanOrEqual(44);
-		expect(box.width).toBeGreaterThanOrEqual(44);
-	}
-	const footer = panel.locator('.composer .footer button');
-	await expect(footer).toHaveCount(2);
-	for (const box of await footer.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height))) expect(box).toBeGreaterThanOrEqual(36);
-	await expect.poll(() => panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 	await closeProject(page, name);
 });

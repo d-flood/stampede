@@ -95,7 +95,11 @@ test('the initial message stays below the navigator at the top of a chat', async
 	}
 	await transcript.evaluate((node) => { node.scrollTop = 0; });
 	await hidden();
-	const unobscured = () => expect.poll(() => transcript.evaluate((node) => getComputedStyle(node).paddingTop === getComputedStyle(node).getPropertyValue('--space-6').trim())).toBe(true);
+	const unobscured = () => expect.poll(() => message.evaluate((node) => {
+		const port = node.closest('.transcript')!.getBoundingClientRect();
+		const bounds = node.getBoundingClientRect();
+		return bounds.top >= port.top && bounds.bottom <= port.bottom;
+	})).toBe(true);
 	await unobscured();
 	if (phone) await expect(nav.getByRole('button', { name: 'Previous message', exact: true })).toBeDisabled();
 	await openSettings(page, 'Appearance');

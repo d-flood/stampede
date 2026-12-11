@@ -151,8 +151,8 @@ def run(command):
     print(f'fake claude ran {command}: {ran.returncode} {ran.stdout}{ran.stderr}', file=sys.stderr)
 
 
-def gate(name):
-    gates = os.environ.get('STAMPEDE_FAKE_GATES')
+def gate(name, gates=None):
+    gates = gates or os.environ.get('STAMPEDE_FAKE_GATES')
     if not gates:
         return
     path = Path(gates) / name
@@ -167,7 +167,7 @@ def gate(name):
 
 
 def slow_exit(*_):
-    time.sleep(1)
+    gate('.fake-exiting', Path.cwd())
     sys.exit(0)
 
 
@@ -271,4 +271,4 @@ for entry in entries[start:]:
 while read({}) is not None:
     pass
 if Path('.fake-slow-exit').exists():
-    time.sleep(1)
+    slow_exit()

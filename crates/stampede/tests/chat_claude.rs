@@ -59,17 +59,11 @@ async fn a_claude_chat_streams_a_turn_and_closing_stops_its_agent() {
 }
 
 #[tokio::test]
-async fn a_claude_subagent_is_named_by_its_type_except_general_purpose() {
-    assert_eq!(subagent_name("Explore").await, Some(json!("Explore")));
-    assert_eq!(subagent_name("general-purpose").await, None);
-}
-
-/// The name of the Subagent the recorded Subagent turn spawns, recorded as an Explore Subagent, as a `kind` one instead.
-async fn subagent_name(kind: &str) -> Option<Value> {
+async fn a_general_purpose_claude_subagent_is_unnamed() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chats/claude-code/subagents.recorded.jsonl")).unwrap();
     let fixture = directory.path().join("subagents.recorded.jsonl");
-    fs::write(&fixture, recording.replace(r#""subagent_type": "Explore""#, &format!(r#""subagent_type": "{kind}""#))).unwrap();
+    fs::write(&fixture, recording.replace(r#""subagent_type": "Explore""#, r#""subagent_type": "general-purpose""#)).unwrap();
     let config = format!("[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}' }}\n", fixture.display());
     let server = Server::with_config("chat", &config).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
@@ -84,5 +78,5 @@ async fn subagent_name(kind: &str) -> Option<Value> {
     next_control(&mut socket, "chat.items").await;
     let (_, items) = chat_turn(&mut socket, chat_id, &chat["status"], "Find needle using a subagent and track the steps.").await;
     let subagent = items.iter().find(|item| item["kind"] == "subagent").expect("no Subagent spawned");
-    subagent.get("name").cloned()
+    assert!(subagent.get("name").is_none(), "{subagent}");
 }

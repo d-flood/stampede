@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/stampede"]
+members = ["crates/stampede", "crates/verify-release"]
 exclude = ["app"]
 resolver = "3"
 

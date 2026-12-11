@@ -1,6 +1,6 @@
 use std::{fs, io, os::windows::{ffi::OsStrExt, fs::{FileTypeExt, OpenOptionsExt, symlink_dir, symlink_file}, io::FromRawHandle}, path::Path, ptr};
 use windows_sys::Win32::{
-    Foundation::{ERROR_PRIVILEGE_NOT_HELD, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
     Security::{SECURITY_ATTRIBUTES, Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}},
     Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, MoveFileExW},
 };
@@ -18,6 +18,18 @@ pub(super) fn publish_upload(staged: StagedUpload, file: fs::File, path: &Path) 
     drop(file);
     let StagedUpload::Named(temporary) = staged;
     rename_new(&temporary, path)
+}
+
+pub(crate) fn rename_when_unlocked(from: &Path, to: &Path) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match rename_new(from, to) {
+            Err(error) if matches!(error.raw_os_error().map(|code| code as u32), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
+                && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            result => return result,
+        }
+    }
 }
 
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {

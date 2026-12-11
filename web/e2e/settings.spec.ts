@@ -1,12 +1,10 @@
 import type { ServerMessage } from '#lib/device.svelte.ts';
-import type { WebSocketRoute } from '@playwright/test';
+import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
-import { hostCommand, closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
+import { terminalCommand, closeProject, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
 
-test('Fira Sans loads for the UI, Literata for chat text and JetBrains Mono for code', { tag: '@desktop' }, async ({ page }) => {
-	await page.goto('/');
-	const settings = await openSettings(page, 'Appearance');
+async function expectBundledFonts(page: Page, settings: Locator) {
 	for (const element of [
 		page.locator('body'), settings, settings.locator('h2'),
 		settings.getByRole('radio', { name: 'System', exact: true }), settings.locator('.preview span:first-child')
@@ -38,14 +36,15 @@ test('Fira Sans loads for the UI, Literata for chat text and JetBrains Mono for 
 	} finally {
 		await session.detach();
 	}
-});
+}
 
-test('UI, chat and code sizes default per device, change, persist, and reset', async ({ page }, { project }) => {
+test('UI, Chat and code load their bundled fonts and keep per-device size choices', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
 	const defaults = { ui: phone ? 16 : 13, chat: phone ? 17 : 15, code: phone ? 16 : 13 };
 	await page.goto('/');
 	await expect(page.locator('body')).toHaveCSS('font-size', `${defaults.ui}px`);
 	const settings = await openSettings(page, 'Appearance');
+	if (!phone) await expectBundledFonts(page, settings);
 	const samples = { ui: page.locator('body'), chat: settings.locator('.preview .chat'), code: settings.locator('.preview code') };
 	const sizes = {
 		ui: settings.getByRole('combobox', { name: 'UI font size', exact: true }),
@@ -92,11 +91,7 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await sidebar.getByRole('button', { name: 'greeting.ts', exact: true }).click();
 	await expect(page.locator('.cm-editor')).toBeVisible();
 	await newTab(page, 'Terminal');
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
-	const input = page.getByRole('tabpanel').locator('.terminal textarea');
-	await input.focus();
-	await page.keyboard.type(hostCommand('echo size-before'));
-	await page.keyboard.press('Enter');
+	await terminalCommand(page, 'echo size-before');
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	const columns = await page.evaluate(() => window.terminal!.cols);
 	const settings = await openSettings(page, 'Appearance');
@@ -106,10 +101,8 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	await expect(page.locator('.cm-editor')).toHaveCSS('font-size', '20px');
 	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
-	await input.focus();
 	await expect(settings).toBeHidden();
-	await page.keyboard.type(hostCommand('echo size-after'), { delay: 15 });
-	await page.keyboard.press('Enter');
+	await terminalCommand(page, 'echo size-after');
 	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
 	await page.reload();
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.fontSize)).toBe(20);

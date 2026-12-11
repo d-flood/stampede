@@ -133,11 +133,9 @@ def build(out, work=False):
                 }
             else:
                 target = "x86_64-pc-windows-msvc"
-            cargo = ["cargo", "build", "--release", "--locked", "-p", "stampede", "--target", target]
+            run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede", "--target", target, cwd=ROOT, env=environment)
             if work:
-                # Building an example enables the test keys through dev-dependencies.
-                run(*cargo, "--example", "verify_release", cwd=ROOT, env=environment)
-            run(*cargo, "--bin", "stampede", cwd=ROOT, env=environment)
+                run("cargo", "build", "--release", "--locked", "-p", "stampede-verify", "--bin", "verify_release", "--target", target, cwd=ROOT, env=environment)
     program = directory / target / "release" / ("stampede.exe" if os_name == "windows" else "stampede")
     if os_name == "windows":
         fetch(program.parent)
@@ -146,7 +144,7 @@ def build(out, work=False):
     out.mkdir(parents=True, exist_ok=True)
     if work:
         extension = ".exe" if os_name == "windows" else ""
-        shutil.copy2(program.parent / "examples" / f"verify_release{extension}", out / f"stampede-verify-{arch}-{os_name}{extension}")
+        shutil.copy2(program.parent / f"verify_release{extension}", out / f"stampede-verify-{arch}-{os_name}{extension}")
     archive = out / f"stampede-{arch}-{os_name}.tar.gz"
 
     def anonymous(info):

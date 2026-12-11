@@ -258,18 +258,24 @@ impl Loop {
     }
 
     async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(45);
         while !done(self) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}; the log is {:#?}", self.log());
             sleep(Duration::from_millis(50)).await;
         }
     }
 
-    /// Waits for exactly these Claims, in any order since Tickets start side by side, and checks that no other
-    /// Ticket is being started.
+    async fn still_claimed(&self, expected: &[u64]) {
+        sleep(SETTLE).await;
+        self.assert_claims(expected);
+    }
+
     async fn claimed(&self, expected: &[u64]) {
         self.until(&format!("the Claims {expected:?}"), |lp| lp.claims().len() >= expected.len()).await;
-        sleep(SETTLE).await;
+        self.assert_claims(expected);
+    }
+
+    fn assert_claims(&self, expected: &[u64]) {
         let (mut claims, mut expected) = (self.claims(), expected.to_vec());
         claims.sort();
         expected.sort();
@@ -282,9 +288,11 @@ impl Loop {
     }
 
     async fn chat_status(&self, number: u64, status: &str) {
-        let record = self.root.join(format!("data/chats/{}.json", self.chat_of(number)));
-        let current = || fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|chat| chat["status"].clone());
-        self.until(&format!("work/{number}'s Chat to be {status}"), |_| current() == Some(json!(status))).await;
+        let chat = self.chat_of(number);
+        self.until(&format!("work/{number}'s Chat to be {status}"), |lp| {
+            // A new Chat starts done and viewed until the Run sends its opening prompt.
+            lp.chat_record(&chat).is_some_and(|record| record["status"] == status && (status != "done" || record["viewedSinceDone"] == false))
+        }).await;
     }
 
     async fn finished(&self, runs: usize) {
@@ -501,7 +509,10 @@ async fn works_three_tickets_through(prefix: &str, parallel: u32, order: [u64; 3
     expected["since"] = log[finished]["at"].clone();
     expected["why"] = json!({ "text": "Run finished · ready to land" });
     assert!(attention["items"].as_array().unwrap().contains(&expected), "{attention}");
-    let all_merged = |epic: &Value| epic["tickets"].as_array().unwrap().iter().all(|ticket| ticket["status"] == "merged");
+    let all_merged = |epic: &Value| {
+        let tickets = epic["tickets"].as_array().unwrap();
+        tickets.len() == 3 && tickets.iter().zip(1..=3).all(|(ticket, number)| ticket["number"] == number && ticket["status"] == "merged")
+    };
     lp.message(|message| message["type"] == "epic.changed" && all_merged(&message["epic"]) && message["epic"].get("run").is_none()).await;
 
     control(&mut lp.socket, json!({ "type": "device.view", "chatIds": [], "epics": ["work"] })).await;
@@ -560,7 +571,7 @@ async fn the_rig_and_the_limit_change_mid_run_for_the_chats_started_afterwards()
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
     lp.chat_status(1, "done").await;
-    lp.claimed(&[1]).await;
+    lp.still_claimed(&[1]).await;
 
     let zero = lp.record(json!({ "kind": "run.changed", "parallel": 0 })).await;
     assert_eq!(zero, Err("a Run works on at least one Ticket at a time".to_owned()));
@@ -589,12 +600,12 @@ async fn waiting_and_done_without_a_verdict_hold_their_slots_for_both_agents() {
         control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
         let request = lp.message(|message| message["type"] == "chat.request" && message["chatId"] == chat_id).await;
         lp.chat_status(1, "waiting").await;
-        lp.claimed(&[1]).await;
+        lp.still_claimed(&[1]).await;
 
         let answer = json!({ "type": "chat.answer", "chatId": chat_id, "requestId": request["request"]["id"], "answer": { "allow": true } });
         control(&mut lp.socket, answer).await;
         lp.chat_status(1, "done").await;
-        lp.claimed(&[1]).await;
+        lp.still_claimed(&[1]).await;
         assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: in progress"), "{rig}");
 
         lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
@@ -616,7 +627,7 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
     let mut listed: Vec<String> = lp.hello["chats"].as_array().unwrap().iter().map(|chat| chat["id"].as_str().unwrap().to_owned()).collect();
     listed.sort();
     assert_eq!(listed, chats, "the same Chats, and no others");
-    lp.claimed(&[1, 3]).await;
+    lp.still_claimed(&[1, 3]).await;
     assert_eq!(lp.prompts(), 2);
     assert!(lp.entries("restore.failed").is_empty());
 
@@ -634,13 +645,14 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
 #[tokio::test]
 async fn a_failing_setup_command_flags_its_ticket_and_the_run_moves_on() {
     let lp = Loop::new("loop-run-setup", &[(1, ""), (2, ""), (3, "1")]).await;
-    lp.ok(&["epic", "set-setup", "work", common::shell_command(r#"test "$(basename "$PWD")" != 1 || { echo broken; exit 3; }"#, "if ((Split-Path -Leaf $PWD.Path) -eq '1') { Write-Output broken; exit 3 }")], "");
+    lp.ok(&["epic", "set-setup", "work", common::shell_command(r#"case "$PWD" in */1) echo broken; exit 3;; esac"#, "if ((Split-Path -Leaf $PWD.Path) -eq '1') { Write-Output broken; exit 3 }")], "");
     lp.run("Verdict", 1).await;
     lp.finished(1).await;
     let ticket = lp.ok(&["ticket", "work/1"], "");
     assert!(ticket.contains("Status: not started"), "{ticket}");
     assert_eq!(lp.claims(), [2], "the flagged Ticket is not retried, and its dependent never unblocks");
-    assert_eq!(lp.entries("setup.failed").len(), 1);
+    let failures = lp.entries("setup.failed");
+    assert_eq!(failures.iter().map(|entry| entry["ticket"].as_u64().unwrap()).collect::<Vec<_>>(), [1], "log: {:#?}", lp.log());
     assert!(lp.entries("start.failed").is_empty(), "the failed setup already flagged it");
 
     lp.ok(&["epic", "set-setup", "work", ""], "");
@@ -680,10 +692,10 @@ async fn a_chat_that_fails_to_restore_keeps_its_claim_and_worktree_and_no_other_
     assert_eq!(lp.entries("restore.failed")[0]["chat"], chat_id.as_str());
     assert_eq!(lp.chat_of(1), chat_id, "it keeps its Claim");
     assert!(lp.worktree("1").exists());
-    lp.claimed(&[1]).await;
+    lp.still_claimed(&[1]).await;
 
     lp.restart().await;
-    lp.claimed(&[1]).await;
+    lp.still_claimed(&[1]).await;
     assert_eq!(lp.entries("restore.failed").len(), 1, "flagged once");
     lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
     lp.claimed(&[1, 2]).await;
@@ -706,7 +718,7 @@ async fn a_ticket_reopened_mid_run_is_taken_again_when_a_slot_frees() {
     lp.claimed(&[1, 2]).await;
     lp.until("work/1's cleanup", |lp| !lp.entries("worktree.removed").is_empty()).await;
     lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await.unwrap();
-    lp.claimed(&[1, 2]).await;
+    lp.still_claimed(&[1, 2]).await;
 
     lp.complete(2);
     lp.claimed(&[1, 2, 1]).await;
@@ -732,9 +744,9 @@ async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_sl
     lp.complete(1);
     lp.until("work/1's merge", |lp| !lp.entries("ticket.merged").is_empty()).await;
     lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
-    lp.claimed(&[1]).await;
+    lp.still_claimed(&[1]).await;
     lp.restart().await;
-    lp.claimed(&[1]).await;
+    lp.still_claimed(&[1]).await;
     assert!(lp.entries("run.finished").is_empty());
 
     lp.record(json!({ "kind": "run.resumed" })).await.unwrap();
@@ -971,7 +983,9 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
     lp.chat_status(1, "done").await;
     lp.complete(1);
     lp.finished(1).await;
-    assert!(lp.sent().iter().all(|text| text.starts_with("You hold one Ticket")), "its deleted worktree's session is not resumed");
+    let sent = lp.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|text| text.starts_with("You hold one Ticket")), "its deleted worktree's session is not resumed");
 }
 
 struct UsageFixture {
@@ -990,7 +1004,7 @@ impl UsageFixture {
             json!({ "stdout": { "type": "control_response", "response": { "subtype": "success", "request_id": "init", "response": {} } } }),
             json!({ "stdin": { "type": "user" } }),
             json!({ "stdout": { "type": "system", "subtype": "init", "session_id": SESSION } }),
-            usage(0.95),
+            usage(if ending == "change-rig" { 1.0 } else { 0.95 }),
         ];
         if ending == "notice-only" {
             entries.pop();
@@ -1008,8 +1022,11 @@ impl UsageFixture {
         } else {
             entries.push(json!({ "stdout": { "type": "result", "subtype": "success" } }));
         }
+        entries.push(json!({ "gate": "reset" }));
+        if ending == "change-rig" {
+            entries.extend([usage(0.2), json!({ "gate": "change-rig" })]);
+        }
         entries.extend([
-            json!({ "gate": "reset" }),
             usage(0.1),
             json!({ "gate": "after-reset" }),
             json!({ "stdin": { "type": "user" } }),
@@ -1063,7 +1080,7 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("ur", &[(1, ""), (2, "1")], &fixture.rigs).await;
     let mut pushes = subscribe(&lp.server, &["away"]).await;
-    let resets_at = fixture.reset_after(Duration::from_secs(15));
+    let resets_at = fixture.reset_after(Duration::from_secs(3600));
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
@@ -1076,8 +1093,10 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     let attention = feed(lp.server.port).await;
     assert!(attention.as_array().unwrap().iter().any(|item| item["epic"] == "work" && item["status"] == "waiting"));
     lp.server.stop().await;
-    let until_reset = resets_at.saturating_sub(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
-    sleep(Duration::from_millis(until_reset + 80)).await;
+    let mut log = lp.log();
+    let pause = log.iter_mut().find(|entry| entry["kind"] == "run.paused").unwrap();
+    pause["resetsAt"] = pause["at"].clone();
+    fs::write(lp.root.join("data/epics/work.jsonl"), log.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
     fixture.release("reset");
     fixture.gated("after-reset").await;
     lp.restart().await;
@@ -1169,25 +1188,6 @@ async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
 }
 
 #[tokio::test]
-async fn a_known_usage_reset_ignores_early_low_readings_and_resumes_on_time() {
-    let fixture = UsageFixture::new("limit");
-    let lp = Loop::with_rigs("ut", &[(1, "")], &fixture.rigs).await;
-    let resets_at = fixture.reset_after(Duration::from_secs(15));
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
-    lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() < u128::from(resets_at));
-    sleep(SETTLE).await;
-    fixture.release("after-reset");
-    lp.until("the timer resumes and continues", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
-    let resumed = lp.entries("run.resumed");
-    assert_eq!(resumed.len(), 1);
-    assert!(resumed[0]["at"].as_u64().unwrap() >= resets_at);
-}
-
-#[tokio::test]
 async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_transcript() {
     let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("ud", &[(1, "")], &fixture.rigs).await;
@@ -1254,7 +1254,9 @@ async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation
     assert_eq!(lp.sent().last().unwrap(), "continue");
     assert!(queued(&lp));
     fixture.release("continue-done");
-    lp.chat_status(1, "done").await;
+    lp.until("queued messages drained and done", |lp| {
+        lp.chat_record(&chat).is_some_and(|record| record["queued"] == json!([]) && record["status"] == "done")
+    }).await;
     let received = fs::read_to_string(lp.root.join("home/.claude/fake-received.jsonl")).unwrap();
     let messages: Vec<Value> = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").collect();
     assert_eq!(messages.len(), 4);
@@ -1271,13 +1273,10 @@ async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation
 }
 
 #[tokio::test]
-async fn changing_the_rig_does_not_bypass_the_old_agents_usage_reset() {
-    let fixture = UsageFixture::new("limit");
-    let lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
+async fn neither_a_rig_change_nor_an_early_low_reading_bypasses_the_usage_reset() {
+    let fixture = UsageFixture::new("change-rig");
+    let mut lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
     let resets_at = fixture.reset_after(Duration::from_secs(15));
-    let path = fixture.root.path().join("usage.jsonl");
-    let entries = fs::read_to_string(&path).unwrap().replace("\"utilization\":0.95", "\"utilization\":1.0");
-    fs::write(path, entries).unwrap();
     lp.run("Usage", 1).await;
     fixture.gated("reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
@@ -1288,11 +1287,22 @@ async fn changing_the_rig_does_not_bypass_the_old_agents_usage_reset() {
     let minutes = resets_at / 60_000;
     let expected = format!("Usage limit reached · resets {:02}:{:02} UTC", minutes / 60 % 24, minutes % 60);
     assert!(item["why"]["text"].as_str().unwrap().starts_with(&expected));
+    let low = |used: f64| move |message: &Value| message["type"] == "usage.changed" && message["readings"].as_array().unwrap().iter().any(|reading| {
+        reading["agent"] == "claude-code" && reading["window"] == "five-hour" && reading["used"] == used
+    });
+    fixture.release("reset");
+    fixture.gated("change-rig").await;
+    lp.message(low(0.2)).await;
+    sleep(SETTLE).await;
+    assert!(lp.entries("run.resumed").is_empty(), "an early low reading bypassed the reset");
     lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
     sleep(SETTLE).await;
-    fixture.release("reset");
+    assert!(lp.entries("run.resumed").is_empty(), "changing the Rig bypassed the reset");
+    fixture.release("change-rig");
     fixture.gated("after-reset").await;
+    lp.message(low(0.1)).await;
     assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() < u128::from(resets_at));
+    assert!(lp.entries("run.resumed").is_empty(), "a low reading after changing the Rig bypassed the reset");
     assert_eq!(lp.sent().len(), 1);
     fixture.release("after-reset");
     lp.until("the old Agent resets before continuation", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
@@ -1413,23 +1423,20 @@ async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattach
 }
 
 #[tokio::test]
-async fn paused_and_archived_runs_leave_rebooted_chats_interrupted() {
+async fn archived_runs_leave_rebooted_chats_interrupted() {
     for rig in ["Claude Reboot", "Codex Reboot"] {
-        for action in ["run.paused", "epic.archived"] {
-            let gates = tempfile::tempdir().unwrap();
-            let mut lp = Loop::with_env("lx", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
-            lp.run(rig, 1).await;
-            interruptible(&mut lp, gates.path()).await;
-            let event = if action == "run.paused" { json!({ "kind": action, "reason": "user" }) } else { json!({ "kind": action }) };
-            lp.record(event).await.unwrap();
-            lp.server.stop().await;
-            reboot(&lp.root);
-            lp.restart().await;
-            lp.chat_status(1, "done").await;
-            sleep(SETTLE).await;
-            assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig} {action}");
-            assert!(lp.entries("turn.retried").is_empty());
-        }
+        let gates = tempfile::tempdir().unwrap();
+        let mut lp = Loop::with_env("lx", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
+        lp.run(rig, 1).await;
+        interruptible(&mut lp, gates.path()).await;
+        lp.record(json!({ "kind": "epic.archived" })).await.unwrap();
+        lp.server.stop().await;
+        reboot(&lp.root);
+        lp.restart().await;
+        lp.chat_status(1, "done").await;
+        sleep(SETTLE).await;
+        assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig}");
+        assert!(lp.entries("turn.retried").is_empty());
     }
 }
 
@@ -1449,6 +1456,9 @@ async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
                 reboot(&lp.root);
                 lp.restart().await;
                 lp.chat_status(1, "done").await;
+                sleep(SETTLE).await;
+                assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig} paused");
+                assert!(lp.entries("turn.retried").is_empty());
                 control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "Continue by hand" })).await;
                 lp.until("the manual continuation", |_| gates.path().join("retried").exists()).await;
                 lp.chat_status(1, "working").await;

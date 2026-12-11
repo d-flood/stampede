@@ -2379,13 +2379,14 @@ mod tests {
         let (events, mut received) = mpsc::unbounded_channel();
         let mut transcript = Transcript::new("thread", Path::new("/project"), events);
         let arguments = json!({ "title": "Flow", "html": "<b>Start → Finish</b>" });
+        let expected = Item::Html { elided: false, title: "Flow".to_owned(), html: "<b>Start → Finish</b>".to_owned() };
         let item = json!({ "type": "mcpToolCall", "id": "snippet", "server": html::SERVER,
             "tool": html::TOOL, "arguments": arguments, "status": "completed", "result": { "content": [] } });
         transcript.completed(&item, 0);
-        assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if Some(&snippet) == html::item(&arguments).as_ref()));
+        assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if snippet == expected));
         transcript.resumed(&[json!({ "id": "turn", "status": "completed", "items": [item] })]);
         assert!(matches!(received.try_recv().unwrap(), Event::Truncate(0)));
-        assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if Some(&snippet) == html::item(&arguments).as_ref()));
+        assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if snippet == expected));
         let mut failed = item.clone();
         failed["status"] = json!("failed");
         transcript.completed(&failed, 0);
@@ -2395,6 +2396,7 @@ mod tests {
     #[test]
     fn media_renders_live_and_from_resumed_threads_without_the_source_file() {
         let asset = json!({ "title": "Screen recording", "asset": "f382e7e5-ff76-42cc-b150-cb8b59c8aefa.webm" });
+        let expected = Item::Media { title: "Screen recording".to_owned(), asset: "f382e7e5-ff76-42cc-b150-cb8b59c8aefa.webm".to_owned() };
         for result in [json!({ "structuredContent": asset }), json!({ "content": [{ "type": "text", "text": asset.to_string() }] })] {
             let (events, mut received) = mpsc::unbounded_channel();
             let mut transcript = Transcript::new("thread", Path::new("/project"), events);
@@ -2402,10 +2404,10 @@ mod tests {
                 "tool": crate::media::TOOL, "arguments": { "path": "/removed/recording.webm", "title": "Screen recording" },
                 "status": "completed", "result": result });
             transcript.completed(&item, 0);
-            assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if Some(&media) == crate::media::item(&result).as_ref()));
+            assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if media == expected));
             transcript.resumed(&[json!({ "id": "turn", "status": "completed", "items": [item] })]);
             assert!(matches!(received.try_recv().unwrap(), Event::Truncate(0)));
-            assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if Some(&media) == crate::media::item(&result).as_ref()));
+            assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if media == expected));
             let mut failed = item.clone();
             failed["result"]["isError"] = json!(true);
             transcript.completed(&failed, 0);
@@ -2511,51 +2513,18 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn new_chat_opens_without_waiting_for_codex_startup() {
+        use crate::chats::startup_tests;
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("codex");
-        std::fs::write(&script, "#!/bin/sh\nsleep 10\n").unwrap();
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 10\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let inherited = std::env::var("PATH").unwrap_or_default();
         let path = std::env::join_paths(std::iter::once(root.path().to_owned()).chain(std::env::split_paths(&inherited))).unwrap().into_string().unwrap();
         let env = BTreeMap::from([("PATH".to_owned(), path)]);
 
-        let chat = Chat {
-            id: "early".to_owned(), owner: crate::holder::Owner::Project("p".to_owned()), rig: "Codex".to_owned(), agent: Agent::Codex,
-            cwd: root.path().to_owned(), created: 0, agent_session: None, session_store: String::new(), title: None, resume_at: None,
-            plan_resolved: None, status: Status::Done, status_since: 0, attention_why: None, attention_failed: false, closing: false, activity: None, background: false,
-            running: Vec::new(), viewed_since_done: true, context: None, tokens: None, settings: Settings::default(),
-            queued: Vec::new(), queue_revision: 0, queued_images: Vec::new(), reported_renders: Default::default(), pending_render_errors: Vec::new(), create_epic: None, todos: Vec::new(),
-            answered_questions: Vec::new(), handoff_from: None, forked_from: None, forking: false, dormant: false, rigs: Vec::new(), ended: None, gone: false, continued_from: None, continuation: None, landing: None, parent: None,
-            duty: None, draft: None, draft_images: Vec::new(), shell_context: Vec::new(), disabled_tools: Vec::new(), side_questions: Vec::new(), side_runs: Vec::new(),
-        };
-        let (driver, mut events) = start(root.path(), &chat, &env).await.unwrap();
-
-        driver.send("Hi", &[]);
-        let (mut saw_user, mut saw_starting) = (false, false);
-        timeout(Duration::from_secs(2), async {
-            while let Some(event) = events.recv().await {
-                match event {
-                    Event::Item(_, Item::User { text, .. }) if text == "Hi" => saw_user = true,
-                    Event::Activity(Some(label)) if label == "Starting…" => saw_starting = true,
-                    _ => {}
-                }
-                if saw_user && saw_starting { break; }
-            }
-        }).await.expect("early send did not emit user message and Starting… activity");
-
-        driver.interrupt();
-        timeout(Duration::from_secs(2), async {
-            while let Some(event) = events.recv().await {
-                if matches!(event, Event::Status(Status::Done)) { break; }
-            }
-        }).await.expect("early interrupt never settled");
-
-        let closing = Instant::now();
-        driver.close();
-        timeout(Duration::from_secs(2), async { while events.recv().await.is_some() {} })
-            .await.expect("closing mid-startup hung");
-        assert!(closing.elapsed() < Duration::from_secs(2));
+        let chat = startup_tests::chat(root.path(), Agent::Codex);
+        startup_tests::interrupt_startup(start(root.path(), &chat, &env)).await;
     }
 }

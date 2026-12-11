@@ -9,13 +9,13 @@ import { page, type Locator } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 const agent = (id: string, task: string, rest: Partial<Subagent> = {}): Subagent => ({ kind: 'subagent', id, task, status: 'done', outcome: 'completed', items: [], ...rest });
-const dot = (element: Element) => element.querySelector<HTMLElement>('.dot')!.style.backgroundColor;
+const dot = (element: Element) => getComputedStyle(element.querySelector('.dot')!).backgroundColor;
 const words = (locator: Locator) => locator.element().textContent!.replace(/\s+/g, ' ').trim();
 const callbacks = () => ({ onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 
-function muted(token = '--muted-fg') {
+function token(name: string) {
 	const probe = document.body.appendChild(document.createElement('span'));
-	probe.style.color = `var(${token})`;
+	probe.style.color = `var(${name})`;
 	const color = getComputedStyle(probe).color;
 	probe.remove();
 	return color;
@@ -35,7 +35,7 @@ test('a Codex Subagent shows its nickname followed by its muted role', async () 
 	const name = view.getByText('Heisenberg', { exact: true });
 	const role = view.getByText('explorer', { exact: true });
 	await expect.element(name).toBeVisible();
-	await expect.element(role).toHaveStyle({ color: muted() });
+	await expect.element(role).toHaveStyle({ color: token('--muted-fg') });
 	expect(name.element().compareDocumentPosition(role.element()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	await expect.element(view.getByRole('img')).not.toBeInTheDocument();
 	await expect.element(view.getByText(/Stampede delegate|Harness/)).not.toBeInTheDocument();
@@ -45,31 +45,34 @@ test('a Subagent keeps its spawn-order color on its transcript line, menu row an
 	const nested = agent('nested', 'Search deeper', { name: 'Explore' });
 	const parent = agent('parent', 'Find the file', { items: [{ kind: 'text', text: 'Looking.', phase: 'commentary', streaming: false }, nested] });
 	const main: Item[] = [parent, agent('sibling', 'Review the diff', { status: 'working', outcome: undefined })];
+	const [first, second, third] = [1, 2, 3].map((index) => token(`--subagent-${index}`));
 
 	const transcript = await render(Transcript, { host: undefined, items: parent.items, main, path: ['parent'], ...callbacks() });
-	expect(dot(transcript.getByRole('button', { name: /Search deeper/ }).element())).toBe('var(--subagent-2)');
+	await expect.poll(() => dot(transcript.getByRole('button', { name: /Search deeper/ }).element())).toBe(second);
 	const top = await render(Transcript, { host: undefined, items: main, ...callbacks() });
-	expect(dot(top.getByRole('button', { name: /Find the file/ }).element())).toBe('var(--subagent-1)');
-	expect(dot(top.getByRole('button', { name: /Review the diff/ }).element())).toBe('var(--subagent-3)');
+	await expect.poll(() => dot(top.getByRole('button', { name: /Find the file/ }).element())).toBe(first);
+	await expect.poll(() => dot(top.getByRole('button', { name: /Review the diff/ }).element())).toBe(third);
 
 	const tray = await render(Tray, { items: main, ...callbacks() });
 	await tray.getByRole('button', { name: /^Subagents/ }).click();
 	const phone = document.body.classList.contains('phone');
 	const row = phone ? page.getByRole('dialog').getByRole('button', { name: /Search deeper/ }) : page.getByRole('menuitem', { name: /Search deeper/ });
 	await expect.element(row).toBeVisible();
-	expect(dot(row.element())).toBe('var(--subagent-2)');
+	await expect.poll(() => dot(row.element())).toBe(second);
 
 	const header = await render(SubagentHeader, { subagent: nested, path: ['parent', 'nested'], trail: subagents(main).slice(0, 1), main, onopen: vi.fn() });
 	const breadcrumb = header.getByRole('navigation', { name: 'Breadcrumb' });
-	expect(dot(breadcrumb.getByRole('button', { name: 'Find the file' }).element())).toBe('var(--subagent-1)');
-	expect(dot(breadcrumb.getByText('Search deeper').element().closest('[aria-current]')!)).toBe('var(--subagent-2)');
+	await expect.poll(() => dot(breadcrumb.getByRole('button', { name: 'Find the file' }).element())).toBe(first);
+	await expect.poll(() => dot(breadcrumb.getByText('Search deeper').element().closest('[aria-current]')!)).toBe(second);
 });
 
 test('seven Subagents cycle back to the first color', async () => {
 	const main = Array.from({ length: 7 }, (_, index) => agent(`agent-${index}`, `Task ${index}`));
 	const view = await render(Transcript, { host: undefined, items: main, ...callbacks() });
-	const lines = view.getByRole('button', { name: /^Task \d/ }).elements();
-	expect(lines.map(dot)).toEqual([1, 2, 3, 4, 5, 6, 1].map((index) => `var(--subagent-${index})`));
+	const lines = view.getByRole('button', { name: /^Task \d/ });
+	const palette = [1, 2, 3, 4, 5, 6].map((index) => token(`--subagent-${index}`));
+	expect(new Set(palette).size).toBe(6);
+	await expect.poll(() => lines.elements().map(dot)).toEqual([...palette, palette[0]]);
 });
 
 test('a transcript line states its Subagent outcome and a waiting line attends its request', async () => {
@@ -86,7 +89,7 @@ test('a transcript line states its Subagent outcome and a waiting line attends i
 	expect(words(line('Broken task'))).toBe('Broken task failed');
 	expect(words(line('New task'))).toBe('New task started');
 	expect(words(line('Review the file'))).toBe('Reviewer reviewer Review the file waiting for you');
-	await expect.element(line('Review the file').getByText('waiting for you')).toHaveStyle({ color: muted('--status-waiting') });
+	await expect.element(line('Review the file').getByText('waiting for you')).toHaveStyle({ color: token('--status-waiting') });
 	await expect.element(line('Review the file').getByRole('img', { name: 'Codex' })).toBeVisible();
 	await line('Review the file').click();
 	expect(onattend).toHaveBeenCalledWith('waiting');

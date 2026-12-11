@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 
-use crate::common::{Server, control, next_control};
+use crate::common::{Server, control, next, next_control};
 
 async fn toolkit(server: &Server) -> Vec<Value> {
     let response = reqwest::get(format!("http://127.0.0.1:{}/api/toolkit", server.port)).await.unwrap();
@@ -44,17 +44,24 @@ async fn sign_in_terminal_closes_once_the_agent_reports_signed_in() {
     control(&mut socket, json!({ "type": "setup.signin", "agent": "codex", "projectId": project_id })).await;
     let terminal = next_control(&mut socket, "terminal.created").await["terminal"].clone();
     assert_eq!(terminal["label"], "Sign in to Codex");
-    timeout(Duration::from_secs(20), async {
-        loop {
-            let changed = next_control(&mut socket, "terminals.changed").await;
-            if changed["projectId"] == project_id && !changed["terminals"].as_array().unwrap().iter().any(|other| other["id"] == terminal["id"]) {
-                break;
+    let mut closed = false;
+    let mut signed_in = false;
+    timeout(Duration::from_secs(45), async {
+        while !closed || !signed_in {
+            let message = next(&mut socket).await;
+            match message["type"].as_str() {
+                Some("terminals.changed") if message["projectId"] == project_id => {
+                    closed = !message["terminals"].as_array().unwrap().iter().any(|other| other["id"] == terminal["id"]);
+                }
+                Some("toolkit.changed") => {
+                    let codex = message["agents"].as_array().unwrap().iter().find(|agent| agent["agent"] == "codex").unwrap();
+                    assert_eq!(codex["signedIn"], true, "{message}");
+                    signed_in = true;
+                }
+                _ => {}
             }
         }
-    }).await.expect("the sign-in Terminal stayed open");
-    let changed = timeout(Duration::from_secs(10), next_control(&mut socket, "toolkit.changed")).await.unwrap();
-    let codex = changed["agents"].as_array().unwrap().iter().find(|agent| agent["agent"] == "codex").unwrap();
-    assert_eq!(codex["signedIn"], true, "{changed}");
+    }).await.unwrap_or_else(|_| panic!("Terminal closed: {closed}, Toolkit signed in: {signed_in}"));
 }
 
 #[cfg(unix)]

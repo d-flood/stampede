@@ -5,9 +5,10 @@ import { closeTab, expectCurrent, openProject } from './shell.ts';
 
 test.use({ starterRigs: true });
 
-test('New Tab shows session loading and fits the loaded sessions', async ({ page }, { project }) => {
+test('the Launchpad and New Tab load the same sessions and actions, then closing the last Tab restores the Launchpad', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
 	const item = phone ? 'button' : 'menuitem';
+	const session = 'Continue investigating the manuscript transcription workflow';
 	let release: (() => void) | undefined;
 	let requests = 0;
 	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -19,7 +20,8 @@ test('New Tab shows session loading and fits the loaded sessions', async ({ page
 			if (typeof message === 'string') {
 				const data = JSON.parse(message);
 				if (data.type === 'sessions.listed') {
-					release = () => socket.send(JSON.stringify({ ...data, sessions: [{ key: { agent: 'codex', store: '/codex', sessionId: 'past-session' }, project: { id: data.projectId, path: '/project' }, title: 'Continue investigating the manuscript transcription workflow', updatedAt: Date.now() }] }));
+					release = () => socket.send(JSON.stringify({ ...data, sessions: [{ key: { agent: 'codex', store: '/codex', sessionId: 'past-session' }, project: { id: data.projectId, path: '/project' }, title: session, updatedAt: Date.now() }] }));
+					if (requests > 2) release();
 					return;
 				}
 			}
@@ -40,7 +42,14 @@ test('New Tab shows session loading and fits the loaded sessions', async ({ page
 		const bounds = element.getBoundingClientRect();
 		return bounds.left >= 0 && bounds.right <= innerWidth;
 	})).toBe(true);
-	await page.keyboard.press('Escape');
+	const rigs = ['Claude Code', 'Codex'];
+	const tools = ['Terminal', 'Browser', 'Open file', session, 'Search sessions…'];
+	if (!phone) {
+		const items = menu.getByRole('menuitem');
+		await expect(items).toHaveCount(rigs.length + tools.length);
+		for (const [index, label] of [...rigs, ...tools].entries()) await expect(items.nth(index)).toHaveAccessibleName(label);
+		await page.keyboard.press('Escape');
+	}
 	release = undefined;
 	await page.keyboard.press('Control+T');
 	const picker = page.getByRole('dialog', { name: 'New Tab', exact: true });
@@ -49,39 +58,16 @@ test('New Tab shows session loading and fits the loaded sessions', async ({ page
 	release!();
 	await expect(picker.getByRole('status')).toHaveCount(0);
 	await expect(picker.getByRole('combobox')).toBeFocused();
-});
+	await page.keyboard.press('Escape');
+	await expect(picker).toBeHidden();
 
-test('the Launchpad offers the New Tab items and comes back focused when the last Tab closes', async ({ page }, { project }) => {
-	const phone = project.name === 'pixel';
-	await page.routeWebSocket('**/ws', (socket) => {
-		const server = socket.connectToServer();
-		server.onMessage((message) => {
-			if (typeof message === 'string' && JSON.parse(message).type === 'sessions.listed') {
-				const data = JSON.parse(message);
-				socket.send(JSON.stringify({ ...data, sessions: [{ key: { agent: 'codex', store: '/codex', sessionId: 'past-session' }, project: { id: data.projectId, path: '/project' }, title: 'Continue the collation', updatedAt: Date.now() }] }));
-				return;
-			}
-			socket.send(message);
-		});
-	});
-	await openProject(page, 'alpha');
 	const launchpad = page.getByRole('region', { name: 'alpha', exact: true });
 	await expect(launchpad.getByText(/^main · (clean|\d+ changed files?)$/)).toBeVisible();
-	const rigs = ['Claude Code', 'Codex'];
-	const tools = ['Terminal', 'Browser', 'Open file', 'Continue the collation', 'Search sessions…'];
 	for (const label of tools.slice(0, 3)) await expect(launchpad.getByRole('button', { name: new RegExp(`^${label}`) })).toBeVisible();
 	const recent = launchpad.getByRole('region', { name: 'Recent sessions' });
 	await expect(recent.getByRole('combobox', { name: 'Search sessions' })).toBeVisible();
-	await expect(recent.getByRole('option', { name: /^Continue the collation/ })).toBeVisible();
+	await expect(recent.getByRole('option', { name: /^Continue investigating/ })).toBeVisible();
 	for (const [index, label] of rigs.entries()) await expect(launchpad.getByRole('button').nth(index)).toHaveAccessibleName(label);
-
-	if (!phone) {
-		await page.getByRole('button', { name: 'New Tab', exact: true }).click();
-		const items = page.getByRole('menu').getByRole('menuitem');
-		await expect(items).toHaveCount(rigs.length + tools.length);
-		for (const [index, label] of [...rigs, ...tools].entries()) await expect(items.nth(index)).toHaveAccessibleName(label);
-		await page.keyboard.press('Escape');
-	}
 
 	const primary = launchpad.getByRole('button', { name: 'Claude Code', exact: true });
 	await primary.click();
@@ -92,7 +78,7 @@ test('the Launchpad offers the New Tab items and comes back focused when the las
 	if (!phone) await expect(primary).toBeFocused();
 });
 
-test('a Launchpad without Rigs offers Create a Rig, which opens Rigs settings', async ({ page }) => {
+test('a Launchpad without Rigs offers Create a Rig, which opens Rigs settings', { tag: '@desktop' }, async ({ page }) => {
 	await page.route('**/api/rigs', (route) => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.fallback());
 	await openProject(page, 'alpha');
 	const launchpad = page.getByRole('region', { name: 'alpha', exact: true });

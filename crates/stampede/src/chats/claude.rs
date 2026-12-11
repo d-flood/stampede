@@ -3012,43 +3012,42 @@ mod cache_tests {
         })
     }
 
-    fn call(transcript: &mut Transcript, usage: Value) -> (u64, Cache) {
-        let before = super::super::now();
+    fn call(transcript: &mut Transcript, usage: Value, ttft: u64, lifetime: u64) -> Cache {
         let message = json!({ "id": Uuid::new_v4().to_string(), "model": "claude-opus-5-5", "content": [], "usage": usage });
-        transcript.read(&json!({ "type": "stream_event", "ttft_ms": 1000, "event": { "type": "message_start", "message": message } }));
-        (before - 1000, transcript.cache.unwrap())
+        let before = super::super::now();
+        transcript.read(&json!({ "type": "stream_event", "ttft_ms": ttft, "event": { "type": "message_start", "message": message } }));
+        let after = super::super::now();
+        let cache = transcript.cache.unwrap();
+        assert!((before - ttft + lifetime..=after - ttft + lifetime).contains(&cache.expires), "{cache:?}");
+        cache
     }
 
     #[test]
     fn a_call_keeps_the_cache_warm_for_the_lifetime_it_wrote() {
         let mut transcript = Transcript::new(mpsc::unbounded_channel().0, Path::new("/project"));
-        let (started, cache) = call(&mut transcript, usage(0, 8933));
+        let cache = call(&mut transcript, usage(0, 8933), 2 * MINUTE, HOUR);
         assert_eq!(cache.then, Lapse::Cold);
-        assert!((started + HOUR..started + HOUR + MINUTE).contains(&cache.expires), "{cache:?}");
-
-        let (started, cache) = call(&mut transcript, usage(0, 0));
-        assert!((started + HOUR..started + HOUR + MINUTE).contains(&cache.expires), "a read keeps the hour: {cache:?}");
-
-        let (started, cache) = call(&mut transcript, usage(120, 8933));
-        assert!((started + 5 * MINUTE..started + 6 * MINUTE).contains(&cache.expires), "the shorter lifetime wins: {cache:?}");
+        call(&mut transcript, usage(0, 0), MINUTE, HOUR);
+        call(&mut transcript, usage(120, 8933), 1000, 5 * MINUTE);
     }
 
     #[test]
     fn a_read_of_unknown_lifetime_is_probably_cold_after_five_minutes_and_cold_after_an_hour() {
         let mut transcript = Transcript::new(mpsc::unbounded_channel().0, Path::new("/project"));
-        let (started, cache) = call(&mut transcript, usage(0, 0));
+        let cache = call(&mut transcript, usage(0, 0), 2 * MINUTE, 5 * MINUTE);
         assert_eq!(cache.then, Lapse::ProbablyCold);
-        assert!((started + 5 * MINUTE..started + 6 * MINUTE).contains(&cache.expires), "{cache:?}");
         assert_eq!(cache.settles.map(|settles| settles - cache.expires), Some(HOUR - 5 * MINUTE));
     }
 
     #[test]
     fn a_replayed_session_dates_its_cache_from_the_last_response() {
         let mut transcript = Transcript::new(mpsc::unbounded_channel().0, Path::new("/project"));
-        transcript.recorded(&json!({
-            "type": "assistant", "timestamp": "2026-10-16T20:41:23.293Z",
-            "message": { "id": "msg_1", "role": "assistant", "content": [], "usage": usage(0, 8933) },
-        }));
+        for (id, timestamp) in [("msg_1", "2026-10-16T20:38:11.100Z"), ("msg_2", "2026-10-16T20:41:23.293Z")] {
+            transcript.recorded(&json!({
+                "type": "assistant", "timestamp": timestamp,
+                "message": { "id": id, "role": "assistant", "content": [], "usage": usage(0, 8933) },
+            }));
+        }
         assert_eq!(transcript.cache, Some(Cache { expires: 1792183283293 + HOUR, then: Lapse::Cold, settles: None }));
     }
 }
@@ -3860,7 +3859,7 @@ mod render_tests {
                 if denied {
                     assert!(items.is_empty());
                 } else {
-                    assert!(matches!(items.as_slice(), [(0, item)] if Some(item) == html::item(&arguments).as_ref()));
+                    assert_eq!(items, [(0, Item::Html { elided: false, title: "Flow".to_owned(), html: "<b>Start → Finish</b>".to_owned() })]);
                 }
                 assert!(transcript.snippets.is_empty());
             }
@@ -3889,7 +3888,7 @@ mod render_tests {
                         _ => None,
                     }).collect();
                     if denied { assert!(items.is_empty()); }
-                    else { assert_eq!(items, [crate::media::item(&block).unwrap()]); }
+                    else { assert_eq!(items, [Item::Media { title: "Screenshot".to_owned(), asset: "f382e7e5-ff76-42cc-b150-cb8b59c8aefa.png".to_owned() }]); }
                     assert!(transcript.media.is_empty());
                 }
             }

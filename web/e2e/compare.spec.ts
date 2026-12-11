@@ -122,7 +122,7 @@ test('Compare walks what the Source changed since it split off the Target in one
 	await expect(files.getByRole('button', { name: /\.ts$/ })).toHaveCount(4);
 });
 
-test('An open Comparison Diff follows its file when it becomes a rename', async ({ page }) => {
+test('An open Comparison Diff follows its file when it becomes a rename', { tag: '@desktop' }, async ({ page }) => {
 	const { root, git } = repository('compare-rename');
 	const lines = Array.from({ length: 30 }, (_, n) => `export const line${n} = ${n};\n`).join('');
 	writeFileSync(`${root}/old.ts`, lines);
@@ -148,7 +148,7 @@ test('An open Comparison Diff follows its file when it becomes a rename', async 
 	await expect(diff.locator('.cm-changedLine', { hasText: 'line6 = 6' })).toHaveCount(0);
 });
 
-test('Compare names a branch that no longer exists and keeps its pickers usable', async ({ page }) => {
+test('Compare names a branch that no longer exists and keeps its pickers usable', { tag: '@desktop' }, async ({ page }) => {
 	const { git } = repository('vanished');
 	git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
 	git('branch', 'gone');

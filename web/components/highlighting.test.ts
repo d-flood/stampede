@@ -21,10 +21,8 @@ async function colored(root: Element, text: string, variable: string) {
 }
 
 test.each([
-	['pnpm -C web check', [['pnpm', '--ansi-4'], ['-C', '--ansi-3']]],
-	["sed -n '1,125p' file.ts", [['sed', '--ansi-4'], ["'1,125p'", '--ansi-2']]],
-	["ps -eo pid,ppid,comm | rg 'pnpm|node|zsh'", [['ps', '--ansi-4'], ['rg', '--ansi-4'], ['|', '--muted-fg']]],
-	['cat file.ts | head -42; git diff', [['head', '--ansi-4'], ['git', '--ansi-4']]],
+	["pnpm -C web check | sed -n '1,125p'", [['pnpm', '--ansi-4'], ['-C', '--ansi-3'], ['sed', '--ansi-4'], ["'1,125p'", '--ansi-2']]],
+	["ps -eo pid,ppid,comm | rg 'pnpm|node|zsh'; git diff", [['ps', '--ansi-4'], ['rg', '--ansi-4'], ['|', '--muted-fg'], ['git', '--ansi-4']]],
 	["python3 -c 'import json; print(json.dumps(1))' | head", [['import', '--ansi-5'], ['head', '--ansi-4']]],
 	["python3 -I - <<'EOF'\nfor line in open('x'):\n    print(line)\nEOF\necho done", [['for', '--ansi-5'], ['echo', '--ansi-4']]]
 ] as const)('highlights shell and embedded Python in %s', async (code, tokens) => {

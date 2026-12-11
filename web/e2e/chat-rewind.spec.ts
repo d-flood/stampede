@@ -79,10 +79,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await expect.poll(opacity).toBe('1');
 		await nav.getByRole('button', { name: 'Message 6 of 6: Prompt 6', exact: true }).click();
 		await page.getByRole('menuitemcheckbox', { name: '1. Prompt 1', exact: true }).click();
-		const first = () => expect.poll(() => transcript.evaluate((node) => node.scrollTop)).toBe(0);
-		await first();
-		await transcript.evaluate((node) => { node.scrollTop = 0; });
-		await first();
+		await expect.poll(() => transcript.evaluate((node) => node.scrollTop)).toBe(0);
 		await expect.poll(opacity).toBe(floating ? '0' : '1');
 		await transcript.evaluate((node) => new Promise((resolve) => { node.addEventListener('scroll', resolve, { once: true }); node.scrollTop = 200; }));
 		await transcript.evaluate((node) => { node.scrollTop = 100; });

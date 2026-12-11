@@ -82,17 +82,26 @@ test('terminal and drawer tabs close directly on desktop and tablet', async ({ p
 	await expect(drawer.getByRole('tab')).toHaveCount(0);
 });
 
-test('tab shortcuts create, activate, and close tabs in the focused area', { tag: '@desktop' }, async ({ page }) => {
+test('Tab shortcuts target the focused area and ignore held keys', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
 	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
 	const count = await tabs.count();
-	for (let i = 1; i <= 2; i++) {
-		await chooseNewTab(page, 'Terminal');
-		await expect(tabs).toHaveCount(count + i);
-		await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
-		await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
-	}
-	const first = await tabs.nth(count).getAttribute('data-tab');
+	await chooseNewTab(page, 'Terminal');
+	await expect(tabs).toHaveCount(count + 1);
+	await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+	await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
+	const first = await tabs.last().getAttribute('data-tab');
+	await page.keyboard.down('Control');
+	await page.keyboard.down('Shift');
+	await page.keyboard.down('t');
+	await expect(tabs).toHaveCount(count + 2);
+	await page.keyboard.down('t');
+	await page.keyboard.up('t');
+	await page.keyboard.up('Shift');
+	await page.keyboard.up('Control');
+	await expect(tabs).toHaveCount(count + 2);
+	await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+	await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
 	await page.keyboard.press('Control+W');
 	await expect(tabs).toHaveCount(count + 1);
 	await expect(page.locator(`[data-tab="${first}"]`)).toHaveAttribute('aria-selected', 'true');
@@ -101,7 +110,8 @@ test('tab shortcuts create, activate, and close tabs in the focused area', { tag
 	const drawer = page.getByRole('region', { name: 'Drawer' });
 	await expect.poll(() => drawer.evaluate((element) => getComputedStyle(element).transform)).toBe('none');
 	for (let i = 1; i <= 2; i++) {
-		await chooseNewTab(page, 'Terminal');
+		if (i === 1) await page.keyboard.press('Control+Shift+T');
+		else await chooseNewTab(page, 'Terminal');
 		await expect(drawer.getByRole('tab')).toHaveCount(i);
 		await expect(drawer.getByRole('tab').last()).toHaveAttribute('aria-selected', 'true');
 		await expect(drawer.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
@@ -116,48 +126,6 @@ test('tab shortcuts create, activate, and close tabs in the focused area', { tag
 	await expect(drawer).toHaveAttribute('inert', '');
 	await page.keyboard.press('Control+W');
 	await expect(tabs).toHaveCount(count);
-});
-
-test('Ctrl+Shift+T opens terminals in the focused area and ignores repeats and dialogs', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'beta');
-	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
-	await page.keyboard.press('Control+Shift+T');
-	await expect(tabs).toHaveCount(1);
-	await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
-	await page.keyboard.down('Control');
-	await page.keyboard.down('Shift');
-	await page.keyboard.down('t');
-	await expect(tabs).toHaveCount(2);
-	await page.keyboard.down('t');
-	await page.keyboard.up('t');
-	await page.keyboard.up('Shift');
-	await page.keyboard.up('Control');
-	await expect(tabs).toHaveCount(2);
-	await page.keyboard.press('Control+Backquote');
-	const drawer = page.getByRole('region', { name: 'Drawer' });
-	await expect.poll(() => drawer.evaluate((element) => getComputedStyle(element).transform)).toBe('none');
-	await page.keyboard.press('Control+Shift+T');
-	await expect(drawer.getByRole('tab')).toHaveCount(1);
-	await expect(drawer.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
-	await page.keyboard.press('Control+Backquote');
-	await page.keyboard.press('Control+T');
-	const picker = page.getByRole('dialog', { name: 'New Tab', exact: true });
-	await expect(picker.getByRole('combobox')).toBeFocused();
-	await page.keyboard.press('Control+Shift+T');
-	await page.keyboard.press('Control+Shift+1');
-	await expect(picker).toBeVisible();
-	await page.keyboard.press('Escape');
-	await expect(tabs).toHaveCount(2);
-});
-
-test('Ctrl+Shift+O opens Open File, as the Launchpad hints', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'beta');
-	await expect(page.getByRole('region', { name: 'beta', exact: true }).getByRole('button', { name: 'Open file', exact: true })).toContainText('Ctrl ⇧ O');
-	await page.keyboard.press('Control+Shift+O');
-	const files = page.getByRole('dialog', { name: 'Open File', exact: true });
-	await expect(files.getByRole('combobox')).toBeFocused();
-	await page.keyboard.press('Escape');
-	await expect(files).toBeHidden();
 });
 
 test('Drawer keeps focus while a Project Terminal initializes',{ tag: '@desktop' }, async ({ page }) => {
@@ -221,11 +189,18 @@ test('created tabs activate before the tab list broadcast arrives', { tag: '@des
 	await closeProject(page, folder);
 });
 
-test('new tab picker matches the menu and focuses the selected content', { tag: '@desktop' }, async ({ page, context }) => {
+test('the Open File shortcut and New Tab picker focus the selected content', { tag: '@desktop' }, async ({ page, context }) => {
 	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 	const folder = 'tab-picker';
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}`, { recursive: true });
 	await openProject(page, folder);
+	await expect(page.getByRole('region', { name: folder, exact: true }).getByRole('button', { name: 'Open file', exact: true })).toContainText('Ctrl ⇧ O');
+	await page.keyboard.press('Control+Shift+O');
+	const files = page.getByRole('dialog', { name: 'Open File', exact: true });
+	await expect(files.getByRole('combobox')).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(files).toBeHidden();
+
 	await newTab(page, 'Terminal');
 	const terminal = page.locator('.terminal:visible [contenteditable="true"]');
 	await expect(terminal).toBeVisible();
@@ -240,6 +215,8 @@ test('new tab picker matches the menu and focuses the selected content', { tag: 
 	await expect(picker.getByRole('option')).toHaveCount(labels.length);
 	expect(await picker.locator('.item .label').allTextContents()).toEqual(labels);
 	await page.keyboard.press('Control+W');
+	await page.keyboard.press('Control+Shift+T');
+	await page.keyboard.press('Control+Shift+1');
 	await expect(picker).toBeVisible();
 	await expect(tabs).toHaveCount(count);
 	await page.keyboard.press('Escape');
@@ -264,7 +241,6 @@ test('new tab picker matches the menu and focuses the selected content', { tag: 
 	await page.keyboard.press('Control+W');
 	await expect(chat).toHaveCount(0);
 	await chooseNewTab(page, 'Open file');
-	const files = page.getByRole('dialog', { name: 'Open File', exact: true });
 	await expect(files.getByRole('combobox')).toBeFocused();
 	await expect(files.getByRole('combobox')).toHaveValue('');
 	await page.keyboard.press('Escape');

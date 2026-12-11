@@ -26,7 +26,7 @@ async function paste(composer: Locator, files: { name: string; type?: string; si
 }
 
 for (const agent of ['Claude', 'Codex']) {
-	test(`${agent} sends a pasted image and preserves the draft`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page, context }, { project }) => {
+	test(`${agent} sends a pasted image and preserves the draft`, { tag: agent === 'Codex' ? '@desktop' : '@phone' }, async ({ page, context }, { project }) => {
 		const name = `paste-${agent}-${project.name}`;
 		const { panel, composer } = await launch(page, name, `Fake ${agent}`);
 		await composer.fill('Look at this');
@@ -92,9 +92,17 @@ test('image-only messages show every attachment within the transcript bounds', a
 	await closeProject(page, name);
 });
 
-test('image paste respects pending approval and offline restrictions', { tag: '@desktop' }, async ({ page, context }, { project }) => {
+test('a Chat accepts dragged images and blocks paste during approval and offline', { tag: '@desktop' }, async ({ page, context }, { project }) => {
 	const name = `paste-blocked-${project.name}`;
 	const { panel, composer } = await launch(page, name, 'Claude Approval');
+	const allowed = await panel.locator('.transcript').first().evaluate((element, png) => {
+		const dataTransfer = new DataTransfer();
+		dataTransfer.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], 'dropped.png', { type: 'image/png' }));
+		return ['dragover', 'drop'].map((type) => element.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
+	}, png);
+	expect(allowed).toEqual([false, false]);
+	await expect(panel.getByRole('img', { name: 'dropped.png' })).toBeVisible();
+	await panel.getByRole('button', { name: 'Remove dropped.png' }).click();
 	await composer.fill('Run the shell command `mkdir -p out && touch out/approved.txt` exactly as written, then reply with the single word Done.');
 	await panel.getByRole('button', { name: 'Send', exact: true }).click();
 	const card = panel.getByRole('region', { name: 'Approval' });
@@ -110,17 +118,3 @@ test('image paste respects pending approval and offline restrictions', { tag: '@
 	await context.setOffline(false);
 	await closeProject(page, name);
 });
-
-test('images dropped anywhere on a Chat attach without leaving the page', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `drop-${project.name}`;
-	const { panel } = await launch(page, name);
-	const allowed = await panel.locator('.transcript').first().evaluate((element, png) => {
-		const dataTransfer = new DataTransfer();
-		dataTransfer.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], 'dropped.png', { type: 'image/png' }));
-		return ['dragover', 'drop'].map((type) => element.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
-	}, png);
-	expect(allowed).toEqual([false, false]);
-	await expect(panel.getByRole('img', { name: 'dropped.png' })).toBeVisible();
-	await closeProject(page, name);
-});
-

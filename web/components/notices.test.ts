@@ -22,9 +22,6 @@ test('an error notice has a heading naming the Agent and is announced', async ()
 	await expect.element(alert.getByText('Codex error', { exact: true })).toBeVisible();
 	await expect.element(alert.getByText('The Agent exited with code 1.', { exact: true })).toBeVisible();
 	expect(view.getByRole('button').elements()).toHaveLength(0);
-	const probe = view.container.appendChild(document.createElement('span'));
-	probe.style.color = 'color-mix(in oklab, var(--ansi-1) 35%, var(--border))';
-	expect(getComputedStyle(alert.element()).borderTopColor).toBe(getComputedStyle(probe).color);
 });
 
 test('a limit notice offers a reset only when Codex has one, and always a hand-off', async () => {

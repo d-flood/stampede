@@ -70,32 +70,6 @@ test('the Rig list is in shortcut order, and dragging or moving a Rig moves its 
 	await expect(rows.nth(0).locator('.name')).toHaveText('Fake Codex');
 });
 
-test('a Rig edits in place below its row, one at a time', { tag: '@desktop' }, async ({ page, request }) => {
-	await openProject(page, 'alpha');
-	const dialog = await openSettings(page, 'Rigs');
-	const codex = item(dialog, 'Fake Codex');
-	await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveCount(0);
-	await row(dialog, 'Fake Codex').click();
-	await expect(row(dialog, 'Fake Codex')).toHaveAttribute('aria-expanded', 'true');
-	await expect(codex.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Fake Codex');
-	const model = codex.getByRole('combobox', { name: 'Model', exact: true });
-	await expect(model).toBeEnabled();
-	await model.selectOption('gpt-6-sol');
-	await codex.getByRole('combobox', { name: 'Effort level', exact: true }).selectOption('xhigh');
-	await codex.getByRole('button', { name: 'Save rig', exact: true }).click();
-	await expect(codex.getByRole('status')).toHaveText('Rig saved.');
-	await expect(row(dialog, 'Fake Codex')).toHaveAccessibleDescription(/^gpt-6-sol · xhigh · /);
-	expect((await (await request.get('/api/rigs')).json()).find((rig: { name: string }) => rig.name === 'Fake Codex')).toMatchObject({ model: 'gpt-6-sol', effort: 'xhigh' });
-	await row(dialog, 'Fake Claude').click();
-	await expect(row(dialog, 'Fake Codex')).toHaveAttribute('aria-expanded', 'false');
-	await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveCount(1);
-	await expect(item(dialog, 'Fake Claude').getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Fake Claude');
-	await dialog.getByRole('button', { name: 'New Rig', exact: true }).click();
-	await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveCount(1);
-	await expect(list(dialog).getByRole('listitem').last().getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('');
-	await expect(dialog.getByRole('button', { name: 'New Rig', exact: true })).toHaveCount(0);
-});
-
 test('on phone a Rig opens a full-screen editor and back returns to the list', { tag: '@phone' }, async ({ page }) => {
 	await openProject(page, 'alpha');
 	const dialog = await openSettings(page, 'Rigs');
@@ -202,12 +176,28 @@ test.describe('starter rigs', () => {
 	});
 });
 
-test('named rigs can be created, selected and renamed', async ({ page }) => {
+test('named Rigs can be edited one at a time, selected and renamed', async ({ page }, { project }) => {
 	await openProject(page, 'alpha');
 	await openSettings(page, 'Rigs');
 	const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-	await dialog.getByRole('button', { name: 'New Rig', exact: true }).click();
 	const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+	const create = dialog.getByRole('button', { name: 'New Rig', exact: true });
+	if (project.name === 'desktop') {
+		await expect(name).toHaveCount(0);
+		await row(dialog, 'Fake Codex').click();
+		await expect(row(dialog, 'Fake Codex')).toHaveAttribute('aria-expanded', 'true');
+		await expect(item(dialog, 'Fake Codex').getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Fake Codex');
+		await row(dialog, 'Fake Claude').click();
+		await expect(row(dialog, 'Fake Codex')).toHaveAttribute('aria-expanded', 'false');
+		await expect(name).toHaveCount(1);
+		await expect(item(dialog, 'Fake Claude').getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Fake Claude');
+	}
+	await create.click();
+	await expect(name).toHaveCount(1);
+	if (project.name === 'desktop') {
+		await expect(list(dialog).getByRole('listitem').last().getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('');
+		await expect(create).toHaveCount(0);
+	}
 	const provider = dialog.getByRole('combobox', { name: 'Provider', exact: true });
 	const model = dialog.getByRole('combobox', { name: 'Model', exact: true });
 	const effort = dialog.getByRole('combobox', { name: 'Effort level', exact: true });
@@ -269,6 +259,7 @@ test('named rigs can be created, selected and renamed', async ({ page }) => {
 	await dialog.getByRole('button', { name: 'Save rig', exact: true }).click();
 	await expect(dialog.getByRole('status')).toHaveText('Rig saved.');
 	await expect(name).toHaveValue('Fake Codex');
+	if (project.name === 'desktop') await expect(row(dialog, 'Fake Codex')).toHaveAccessibleDescription(/^gpt-6-sol · xhigh · /);
 	const config = readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8');
 	expect(config).toContain('STAMPEDE_FAKE_THREADS');
 	const response = await page.request.get('/api/rigs');

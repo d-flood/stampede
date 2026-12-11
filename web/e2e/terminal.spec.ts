@@ -38,16 +38,24 @@ test('a Terminal runs echo hi and a deep link reveals its Tab', async ({ page },
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^hi$/m);
 	await expect.poll(() => target).toBeDefined();
-	await expectShown(page, target!.id);
+	const { id, owner } = target!;
+	await expectShown(page, id);
+	const saved = page.waitForResponse((response) => {
+		const request = response.request();
+		return request.method() === 'PUT' && response.ok() && request.url().endsWith('/layout')
+			&& request.postDataJSON().projects?.[owner.project]?.active?.kind === 'chat';
+	});
+	await newTab(page, 'Fake Claude');
+	await expectShown(page, id, false);
+	await saved;
 	if (project.name === 'pixel') {
 		await showProjects(page);
 		await page.getByRole('button', { name: 'Drawer', exact: true }).click();
 	} else await page.keyboard.press('Control+Backquote');
 	const drawer = page.getByRole('region', { name: 'Drawer', includeHidden: true });
 	await expect.poll(() => drawer.evaluate((element) => getComputedStyle(element).transform)).toBe('none');
-	expect(target).toBeDefined();
-	await page.goto(`/?project=${target!.owner.project}&tab=${target!.id}`);
+	await page.goto(`/?project=${owner.project}&tab=${id}`);
 	await expect(drawer).toHaveAttribute('inert', '');
 	await expect.poll(() => drawer.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(0);
-	await expectShown(page, target!.id);
+	await expectShown(page, id);
 });

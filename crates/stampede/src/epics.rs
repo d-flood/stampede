@@ -1722,14 +1722,14 @@ mod tests {
             ),
             (
                 "merges queue in Verdict order",
-                vec![claimed(3), claimed(1), completed(3), completed(1)],
+                vec![claimed(1), claimed(3), completed(3), completed(1)],
                 [Merging, NotStarted, Merging],
                 vec![],
                 vec![3, 1],
             ),
             (
                 "a merge leaves the rest of the queue",
-                vec![claimed(3), claimed(1), completed(3), completed(1), event("ticket.merged", 3)],
+                vec![claimed(1), claimed(3), completed(3), completed(1), event("ticket.merged", 3)],
                 [Merging, NotStarted, Merged],
                 vec![],
                 vec![1],
@@ -2224,7 +2224,7 @@ mod tests {
             worktree: PathBuf::from(format!("/w/review-{reviewer}")),
         };
         let finding = |finding| Event::FindingAdded { finding, rig: "Codex".to_owned(), title: "T".to_owned(), body: "B".to_owned() };
-        let judged = |finding| Event::FindingJudged { finding, accepted: true, reason: "R".to_owned() };
+        let judged = |finding, accepted| Event::FindingJudged { finding, accepted, reason: "R".to_owned() };
         let remediation = || Event::RemediationStarted { rig: "Claude".to_owned(), chat: "remediator".to_owned() };
         let remediated = || Event::Remediated { commit: "abc".to_owned() };
         let reviewers = || Event::RunChanged { rig: None, parallel: None, reviewers: Some(vec![]), remediator: None };
@@ -2245,16 +2245,19 @@ mod tests {
             (Event::ReviewerFailed { reviewer: 2, rig: "Claude".to_owned(), reason: "W".to_owned() }, Ok(())),
             (finding(1), Ok(())),
             (finding(1), Err("loop already has Finding 1")),
+            (finding(2), Ok(())),
             (remediation(), Err("loop's Reviewers have not all reported")),
             (Event::ReviewerReported { reviewer: 1 }, Ok(())),
             (Event::ReviewerReported { reviewer: 1 }, Err("loop's Reviewer 1 is done")),
-            (judged(1), Err("loop is not remediating")),
+            (judged(1, true), Err("loop is not remediating")),
             (remediation(), Ok(())),
             (remediated(), Err("loop's Finding 1 is not judged yet; accept or reject every Finding first")),
-            (judged(2), Err("loop has no Finding 2")),
-            (judged(1), Ok(())),
+            (judged(3, true), Err("loop has no Finding 3")),
+            (judged(1, true), Ok(())),
+            (remediated(), Err("loop's Finding 2 is not judged yet; accept or reject every Finding first")),
+            (judged(2, false), Ok(())),
             (remediated(), Ok(())),
-            (judged(1), Err("loop is not remediating")),
+            (judged(1, true), Err("loop is not remediating")),
             (Event::RunFinished, Ok(())),
             (Event::ReviewStarted, Err("loop has no live Run")),
         ];
@@ -2271,6 +2274,7 @@ mod tests {
         assert_eq!(states, [(1, true, None), (2, false, Some("W"))]);
         assert_eq!(review.remediator.as_ref().unwrap().commit.as_deref(), Some("abc"));
         assert_eq!(epic.findings[0].judgment, Some(Judgment { accepted: true, reason: "R".to_owned(), at: 9 }));
+        assert_eq!(epic.findings[1].judgment, Some(Judgment { accepted: false, reason: "R".to_owned(), at: 9 }));
 
         let unremediated = Event::RunStarted { rig: "Claude".to_owned(), parallel: 1, reviewers: vec!["Codex".to_owned()], remediator: None };
         assert_eq!(epic.check(&unremediated), Err(UNREMEDIATED.to_owned()));

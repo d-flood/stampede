@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{fs, io::Write, iter, path::Path, time::Duration};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 use common::{Server, View, apply, control, expand, next, next_control, watching};
 use serde_json::{Value, json};
@@ -37,6 +37,7 @@ fn turn(events: impl Iterator<Item = Value>) -> NamedTempFile {
     let mut entries = recorded("simple-turn");
     let at = entries.iter().position(|entry| entry["stdout"]["event"]["type"] == "content_block_delta").unwrap();
     let streamed: Vec<Value> = events.map(|event| {
+        if event.get("gate").is_some() { return event; }
         let mut entry = entries[at].clone();
         entry["stdout"]["event"] = event;
         entry
@@ -193,14 +194,19 @@ async fn a_device_that_stops_reading_is_cut_off() {
 
 #[tokio::test]
 async fn streamed_text_reaches_a_device_as_appends() {
-    let delta = json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "x".repeat(4096) } });
-    let fixture = turn(iter::repeat_n(delta, 400));
-    let server = launch(fixture.path().to_str().unwrap()).await;
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("midway");
+    let chunk = |i| format!("{i:04}{}", "x".repeat(4092));
+    let delta = |i| json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": chunk(i) } });
+    let fixture = turn((0..200).map(delta).chain([json!({ "gate": "midway" })]).chain((200..400).map(delta)));
+    let config = CONFIG.replace("PATH_TO_FIXTURE", fixture.path().to_str().unwrap());
+    let server = Server::with_env("memory", &config, vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
     let mut socket = device(server.port, "reader").await;
     let chat_id = attached_chat(&mut socket).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Greet the reader." })).await;
 
     let (mut items, mut received, mut working) = (Vec::new(), 0, false);
+    let mut streaming = false;
     timeout(Duration::from_secs(60), async {
         loop {
             let message = next(&mut socket).await;
@@ -208,6 +214,11 @@ async fn streamed_text_reaches_a_device_as_appends() {
                 "chat.item" | "chat.append" => {
                     received += message.to_string().len();
                     apply(&mut items, &message);
+                    if !streaming && message["type"] == "chat.append" {
+                        while !gate.exists() { sleep(Duration::from_millis(20)).await; }
+                        fs::remove_file(&gate).unwrap();
+                        streaming = true;
+                    }
                 }
                 "chat.status" if message["status"] == "working" => working = true,
                 "chat.status" if message["status"] == "done" && working => break,
@@ -219,7 +230,9 @@ async fn streamed_text_reaches_a_device_as_appends() {
     .expect("the streaming turn never ended");
 
     let text = items.iter().find(|item| item["kind"] == "text").unwrap()["text"].as_str().unwrap();
-    assert_eq!(text.matches('x').count(), 400 * 4096, "the appended text lost or doubled deltas");
+    assert!(streaming);
+    assert_eq!(text.matches('x').count(), 400 * 4092);
+    assert!(text.contains(&(0..400).map(chunk).collect::<String>()), "lost, reordered or duplicated deltas");
     assert!(received < 4 * text.len(), "the Device received {received} bytes for {} bytes of text", text.len());
 }
 
@@ -229,7 +242,9 @@ async fn a_terminal_flood_stays_bounded_while_a_device_stops_reading() {
     let server = Server::start("resync").await;
     let mut view = View::open(server.port, "slow", None).await;
     view.settle(|text| text.contains('$')).await;
-    view.send(&format!("yes {}\r", "0123456789".repeat(8))).await;
+    let row = "0123456789".repeat(8);
+    view.send(&format!("yes {row}\r")).await;
+    view.read_until(|view, _| view.text().lines().filter(|line| *line == row).count() >= 3).await;
     let holder = holder(server.root.path(), &view.terminal_id);
 
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -258,11 +273,21 @@ async fn replaying_a_long_session_leaves_the_server_near_its_idle_size() {
     let session = fs::read_dir(&projects).unwrap().flatten().flat_map(|project| fs::read_dir(project.path()).unwrap().flatten())
         .map(|entry| entry.path()).find(|path| path.extension().is_some_and(|extension| extension == "jsonl")).unwrap();
     let filler = json!({ "type": "progress", "isSidechain": true, "data": "x".repeat(100 << 10) }).to_string() + "\n";
-    let mut appended = fs::OpenOptions::new().append(true).open(&session).unwrap();
-    for _ in 0..400 { appended.write_all(filler.as_bytes()).unwrap(); }
+    server.stop().await;
+    common::reboot(server.root.path());
+    let history = fs::read_to_string(&session).unwrap().replace("All steps are done:", "Read from disk:");
+    let mut file = fs::File::create(&session).unwrap();
+    for _ in 0..400 { file.write_all(filler.as_bytes()).unwrap(); }
+    file.write_all(history.as_bytes()).unwrap();
+    drop(file);
 
     server.restart().await;
-    device(server.port, "device").await;
+    let mut restored = device(server.port, "device").await;
+    control(&mut restored, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let snapshot = timeout(Duration::from_secs(10), next_control(&mut restored, "chat.items")).await.unwrap();
+    assert_eq!(snapshot["chatId"], chat_id);
+    let last = snapshot["items"].as_array().unwrap().last().unwrap();
+    assert!(last["text"].as_str().unwrap().starts_with("Read from disk:"), "{snapshot}");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let resident = resident_bytes(server.pid());

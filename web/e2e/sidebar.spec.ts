@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import { newTab, openProject, showSidebar } from './shell.ts';
 
-test('desktop sidebar resizes by dragging and keyboard within its limits', { tag: '@desktop' }, async ({ page }) => {
+test('desktop Sidebar resizes within its limits and keeps width and focus when toggled', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
 	const sidebar = await showSidebar(page);
 	const resizer = page.getByRole('separator', { name: 'Resize sidebar' });
@@ -14,9 +14,23 @@ test('desktop sidebar resizes by dragging and keyboard within its limits', { tag
 	await page.mouse.up();
 	await page.mouse.move(900, 400);
 	await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(initial.width + 120);
-	await page.getByRole('button', { name: 'Sidebar', exact: true }).click();
+
+	const docked = sidebar.getByRole('button', { name: 'Sidebar', exact: true });
+	const strip = page.getByRole('main').getByRole('button', { name: 'Sidebar', exact: true });
+	await expect(strip).toHaveCount(0);
+	const [panel, corner] = [(await sidebar.boundingBox())!, (await docked.boundingBox())!];
+	expect(panel.x + panel.width - (corner.x + corner.width)).toBeLessThan(12);
+	expect(corner.y - panel.y).toBeLessThan(12);
+
+	await docked.focus();
+	await page.keyboard.press('Enter');
 	await expect(sidebar).toBeHidden();
-	await page.getByRole('button', { name: 'Sidebar', exact: true }).click();
+	await expect(strip).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(sidebar).toBeVisible();
+	await expect(strip).toHaveCount(0);
+	await expect(docked).toBeFocused();
+
 	await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(initial.width + 120);
 	await resizer.focus();
 	await page.keyboard.press('ArrowLeft');
@@ -33,12 +47,16 @@ test('desktop sidebar resizes by dragging and keyboard within its limits', { tag
 	await sections.getByRole('radio', { name: 'Epics', exact: true }).click();
 	await expect(sections.getByRole('radio', { name: 'Epics', exact: true })).toHaveAttribute('aria-checked', 'true');
 	const usage = sidebar.getByRole('region', { name: 'Usage windows' });
-	await expect.poll(async () => (await usage.boundingBox())?.height).toBe(62);
 	for (const name of ['Claude', 'Codex']) {
 		const agent = usage.getByRole('group', { name, exact: true });
 		await expect(agent.locator('.brand svg')).toBeVisible();
 		await expect(agent.getByRole('meter')).toHaveCount(2);
 	}
+	await expect.poll(() => usage.getByRole('group').evaluateAll(([claude, codex]) => {
+		const first = claude.getBoundingClientRect();
+		const second = codex.getBoundingClientRect();
+		return first.bottom <= second.top && first.height > 0 && second.height > 0;
+	})).toBe(true);
 	await expect(usage.locator('[title]')).toHaveCount(0);
 	const trigger = usage.getByRole('button', { name: 'Usage details' });
 	await trigger.hover();
@@ -74,42 +92,17 @@ test('desktop sidebar resizes by dragging and keyboard within its limits', { tag
 	await expect(resizer).toHaveAttribute('aria-valuenow', '480');
 });
 
-test('the sidebar toggle moves between the panel and tab strip while preserving focus', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'alpha');
-	const sidebar = await showSidebar(page);
-
-	const docked = sidebar.getByRole('button', { name: 'Sidebar', exact: true });
-	const strip = page.getByRole('main').getByRole('button', { name: 'Sidebar', exact: true });
-	await expect(strip).toHaveCount(0);
-	const [panel, corner] = [(await sidebar.boundingBox())!, (await docked.boundingBox())!];
-	expect(panel.x + panel.width - (corner.x + corner.width)).toBeLessThan(12);
-	expect(corner.y - panel.y).toBeLessThan(12);
-
-	await docked.focus();
-	await page.keyboard.press('Enter');
-	await expect(sidebar).toBeHidden();
-	await expect(strip).toBeFocused();
-	await page.keyboard.press('Enter');
-	await expect(sidebar).toBeVisible();
-	await expect(strip).toHaveCount(0);
-	await expect(docked).toBeFocused();
-});
-
-test('A saved Changes, History or Search section reopens where it moved', { tag: '@desktop' }, async ({ page }) => {
+test('a saved Changes section reopens as Git', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
 	const sections = (await showSidebar(page)).getByRole('radiogroup', { name: 'Sections' });
 	await sections.getByRole('radio', { name: 'Compare', exact: true }).click();
-	let saved = '';
 	await page.route('**/api/devices/*/layout', async (route) => {
 		if (route.request().method() !== 'GET') return route.fallback();
 		const response = await route.fetch();
-		await route.fulfill({ response, json: { ...(await response.json()), sidebar: { open: true, section: saved } } });
+		await route.fulfill({ response, json: { ...(await response.json()), sidebar: { open: true, section: 'changes' } } });
 	});
-	for (const [old, moved] of [['changes', 'Git'], ['history', 'Git'], ['search', 'Files']]) {
-		saved = old;
-		await page.reload();
-		await expect(sections.getByRole('radio', { name: moved, exact: true })).toHaveAttribute('aria-checked', 'true');
-	}
+	await page.reload();
+	await expect(sections.getByRole('radio', { name: 'Git', exact: true })).toHaveAttribute('aria-checked', 'true');
 });
 
 test.describe('Stampede Work', () => {

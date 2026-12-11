@@ -530,8 +530,10 @@ async fn branches_are_created_from_head_under_valid_new_names() {
     let server = Server::start("git-branch").await;
     let repo = repository(&server, "branch");
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
+    git(&repo, &["checkout", "-q", "--detach"]);
     let id = open(server.port, &repo).await;
     let url = format!("/api/projects/{id}/git");
+    assert_eq!(get(server.port, &url).await["branch"], rev_parse(&repo, "HEAD")[..7]);
     let create = |branch: &str| {
         let (path, body) = (format!("/api/projects/{id}/git/branch"), json!({ "branch": branch }));
         async move { post(server.port, &path, body).await }
@@ -668,20 +670,6 @@ effort = "high"
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while get(server.port, "/api/commit-rig").await != "Antigravity" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
     }).await.unwrap();
-}
-
-#[tokio::test]
-async fn a_detached_head_is_named_by_its_short_commit() {
-    let server = Server::start("git").await;
-    let repo = server.root.path().join("detached");
-    fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
-    git(&repo, &["checkout", "-q", "--detach"]);
-
-    let id = open(server.port, &repo).await;
-    let status = get(server.port, &format!("/api/projects/{id}/git")).await;
-    assert_eq!(status["branch"], rev_parse(&repo, "HEAD")[..7]);
 }
 
 #[tokio::test]

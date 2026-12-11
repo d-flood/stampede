@@ -122,33 +122,7 @@ test('worktrees are counted on their Project and listed under it, grouped in the
 	await expect(worktrees.getByRole('button')).toHaveCount(0);
 });
 
-test('a working Chat in a worktree spins on its Project square and tile', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'alpha');
-	await mint(page, 'spin');
-	const rail = page.getByRole('navigation', { name: 'Projects' });
-	const square = rail.getByRole('button', { name: 'alpha', exact: true });
-	const tile = rail.getByRole('group', { name: 'Worktrees of alpha' }).getByRole('button', { name: /^spin/ });
-	await tile.click();
-
-	await newTab(page, 'Fake Claude');
-	const tab = await pinned(page.getByRole('tab', { name: /^Fake Claude/ }));
-	await expect(tab.getByTitle('done')).toBeVisible();
-	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	await composer.fill('Greet the reader');
-	await panel.getByRole('button', { name: 'Send' }).click();
-	await expect(panel.getByText(/^Hello and welcome!/)).toBeVisible();
-	await expect(square.getByTitle('working')).toHaveCount(0);
-	await expect(tile.getByTitle('working')).toHaveCount(0);
-	await composer.fill('Anything else?');
-	await panel.getByRole('button', { name: 'Send' }).click();
-	await expect(tab.getByTitle('working')).toBeVisible();
-	await expect(square.getByTitle('working')).toBeVisible();
-	await expect(tile.getByTitle('working')).toBeVisible();
-	await expect(tile).toHaveAccessibleName('spin, working');
-});
-
-test('a worktree tile carries the shell and attention marks of its Chats, and its parent selects one only once it lists it', { tag: '@desktop' }, async ({ page }) => {
+test('a worktree reports Chat activity on its tile and parent, then transfers selection when listed', { tag: '@desktop' }, async ({ page }) => {
 	let route: WebSocketRoute;
 	let chat: Chat;
 	let projects: Project[];
@@ -178,7 +152,16 @@ test('a worktree tile carries the shell and attention marks of its Chats, and it
 
 	const rail = page.getByRole('navigation', { name: 'Projects' });
 	const tile = rail.getByRole('group', { name: 'Worktrees of alpha' }).getByRole('button', { name: /^marks/ });
+	const square = rail.getByRole('button', { name: 'alpha', exact: true });
 	await expect(tile).toHaveAccessibleName('marks');
+	route!.send(JSON.stringify({ type: 'chat.status', chatId: chat!.id, status: 'working' }));
+	await expect(tab.getByTitle('working')).toBeVisible();
+	await expect(square.getByTitle('working')).toBeVisible();
+	await expect(tile.getByTitle('working')).toBeVisible();
+	await expect(tile).toHaveAccessibleName('marks, working');
+	route!.send(JSON.stringify({ type: 'chat.status', chatId: chat!.id, status: 'done' }));
+	await expect(square.getByTitle('working')).toHaveCount(0);
+	await expect(tile.getByTitle('working')).toHaveCount(0);
 	route!.send(JSON.stringify({ type: 'chat.background', chatId: chat!.id, background: true }));
 	await expect(tile.getByTitle('background')).toBeVisible();
 	await expect(tile).toHaveAccessibleName('marks, background');

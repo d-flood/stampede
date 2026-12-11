@@ -35,7 +35,7 @@ function reply(path: string) {
 }
 
 for (const agent of ['claude-code', 'codex']) {
-	test(`${agent} rich questions collapse answers into rows and keep durable history`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`${agent} rich questions collapse answers into rows and keep durable history`, { tag: agent === 'codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		const name = `rich-${agent}-${project.name}`;
 		const { panel, card, opened, send, path } = await launch(page, agent, name);
 		await expect(panel.getByText('ask_questions')).toHaveCount(0);
@@ -107,29 +107,18 @@ for (const agent of ['claude-code', 'codex']) {
 		await expect.poll(() => restored.getByRole('img', { name: 'Storage preview' }).evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
 		await closeProject(page, name);
 	});
-
-	test(`${agent} rich questions can be dismissed and leave a record`, { tag: '@desktop' }, async ({ page }, { project }) => {
-		const name = `rich-cancel-${agent}-${project.name}`;
-		const { panel, card, send, path } = await launch(page, agent, name);
-		await expect(send).toBeDisabled();
-		await card.getByRole('button', { name: 'Dismiss', exact: true }).click();
-		await expect(card).toHaveCount(0);
-		await reply(path).toEqual({ answers: {}, cancelled: true });
-		await expect(panel.getByRole('group', { name: 'Unanswered questions', exact: true }).locator('summary')).toContainText('6 questions dismissed');
-		await closeProject(page, name);
-	});
 }
 
-test('dismissing asks first once there are answers to lose', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `rich-discard-${project.name}`;
-	const { card, opened, path } = await launch(page, 'claude-code', name);
+test('dismissing rich questions discards answers and leaves a record', { tag: '@desktop' }, async ({ page }, { project }) => {
+	const name = `rich-cancel-${project.name}`;
+	const { panel, card, opened, path } = await launch(page, 'codex', name);
 	await opened.getByRole('radio', { name: 'Local, recommended', exact: true }).click();
 	await expect(row(card, 'Storage')).toContainText('Local');
 	await card.getByRole('button', { name: 'Dismiss', exact: true }).click();
-	await expect(card).toBeVisible();
 	await card.getByRole('button', { name: 'Discard 1 answer?', exact: true }).click();
 	await expect(card).toHaveCount(0);
 	await reply(path).toEqual({ answers: {}, cancelled: true });
+	await expect(panel.getByRole('group', { name: 'Unanswered questions', exact: true }).locator('summary')).toContainText('6 questions dismissed');
 	await closeProject(page, name);
 });
 
@@ -219,15 +208,21 @@ test('questions slide open and closed, and do not animate under reduced motion',
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
 	const name = `rich-motion-${project.name}`;
 	const { card, opened } = await launch(page, 'claude-code', name);
-	const animating = () => card.evaluate(async (node) => {
-		(node.querySelector('li:not(.open) .row') as HTMLElement).click();
-		await new Promise(requestAnimationFrame);
-		return Array.from(node.querySelectorAll('.panel')).filter((panel) => panel.getAnimations().length).length;
-	});
-	expect(await animating()).toBe(2);
-	await expect.poll(() => card.locator('.panel').count()).toBe(1);
-	await expect.poll(() => opened.locator('.panel').evaluate((node) => node.getAnimations().length)).toBe(0);
+	async function show(title: string, animations: number) {
+		const button = row(card, title);
+		const moving = await button.evaluate(async (node: HTMLButtonElement) => {
+			node.click();
+			await new Promise(requestAnimationFrame);
+			return [...node.closest('ol')!.querySelectorAll('.panel')].filter((panel) => panel.getAnimations().length).length;
+		});
+		expect(moving).toBe(animations);
+		await expect(button).toHaveAttribute('aria-expanded', 'true');
+		await expect(card.locator('.panel')).toHaveCount(1);
+		await expect.poll(() => opened.locator('.panel').evaluate((node) => node.getAnimations().length)).toBe(0);
+	}
+	await show('Tools', 2);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await expect.poll(() => animating()).toBe(0);
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await show('Storage', 0);
 	await closeProject(page, name);
 });

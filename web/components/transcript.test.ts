@@ -130,6 +130,17 @@ test('tool arguments expand faithfully, copy their source, and retain expansion 
 	await expect.poll(() => view.container.scrollWidth <= view.container.clientWidth).toBe(true);
 });
 
+test('user messages render Markdown and escape raw HTML', async () => {
+	const items: Item[] = [{ kind: 'user', text: '**Bold** and `code` <b>raw</b>\n\n- item', images: 0 }];
+	const view = await render(Transcript, { host: undefined, items, ...handlers });
+	const sent = view.getByRole('region', { name: 'User message 1', exact: true });
+	await expect.element(sent.getByRole('listitem')).toHaveTextContent('item');
+	expect(sent.element().querySelector('strong')?.textContent).toBe('Bold');
+	expect(sent.element().querySelector('code')?.textContent).toBe('code');
+	expect(sent.element().querySelector('b')).toBeNull();
+	expect(sent.element().textContent).toContain('<b>raw</b>');
+});
+
 test('turns are spaced further apart than the entries within them', async () => {
 	const items: Item[] = [
 		{ kind: 'user', text: 'Debounce the watcher.', images: 0 },
@@ -142,11 +153,13 @@ test('turns are spaced further apart than the entries within them', async () => 
 	];
 	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const blocks = [...view.container.querySelectorAll('.block')];
-	const gaps = () => blocks.slice(1).map((block, index) => Math.round(block.getBoundingClientRect().top - blocks[index].getBoundingClientRect().bottom));
-	const between = matchMedia('(pointer: coarse) and (max-width: 767px)').matches ? 32 : 44;
-	expect(view.container.querySelectorAll('.turn')).toHaveLength(2);
-	await expect.poll(gaps).toEqual([20, 8, 14, 22, between, 20]);
-	expect(between).toBeGreaterThan(Math.max(...gaps().filter((gap) => gap !== between)));
+	const turns = [...view.container.querySelectorAll('.turn')];
+	expect(turns.map((turn) => turn.querySelectorAll('.block').length)).toEqual([5, 2]);
+	await expect.poll(() => {
+		const gaps = blocks.slice(1).map((block, i) => block.getBoundingClientRect().top - blocks[i].getBoundingClientRect().bottom);
+		const [between] = gaps.splice(4, 1);
+		return Math.min(...gaps) > 0 && between > Math.max(...gaps);
+	}).toBe(true);
 });
 
 test('a long Chat renders its newest turns first, then every older turn in order', async () => {

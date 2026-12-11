@@ -47,7 +47,7 @@ async fn a_finished_chat_needs_attention_until_viewed_and_pushes_to_browsers_not
     let pushed = pushed(&mut pushes).await;
     let item = json!({ "projectId": project_id, "chatId": seen, "label": "claude", "status": "done", "since": since(&server, &seen), "why": {"text": "Hello and welcome! 👋"} });
     assert_eq!(pushed, ("away".into(), item));
-    assert!(pushes.try_recv().is_err(), "a browser showing the Chat was pushed to");
+    assert!(timeout(Duration::from_millis(500), pushes.recv()).await.is_err(), "a browser showing the Chat was pushed to");
     control(&mut socket, json!({ "type": "hello", "deviceId": "device", "browserId": "showing" })).await;
     assert_eq!(feed(&mut socket).await, json!([]));
 }
@@ -69,8 +69,7 @@ async fn a_done_chat_with_a_running_shell_waits_for_the_shell_before_it_needs_at
     let seen = settled(&mut socket, &chat_id).await;
     let running = json!(["chat.background", [{ "kind": "command", "label": "pnpm test" }]]);
     assert!(seen.contains(&running), "the shell is running when the turn ends: {seen:?}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(pushes.try_recv().is_err(), "a done Chat with a running shell was pushed");
+    assert!(timeout(Duration::from_secs(2), pushes.recv()).await.is_err(), "a done Chat with a running shell was pushed");
 
     let gate = gates.path().join("shell");
     timeout(Duration::from_secs(10), async { while !gate.exists() { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.unwrap();
@@ -78,8 +77,7 @@ async fn a_done_chat_with_a_running_shell_waits_for_the_shell_before_it_needs_at
     assert_eq!(settled(&mut socket, &chat_id).await, [json!(["chat.background", []]), json!(["chat.status", "working"]), json!(["chat.status", "done"])]);
     let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "done", "since": since(&server, &chat_id), "why": {"text": "Hello and welcome! 👋"} });
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item));
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(pushes.try_recv().is_err(), "the resumed turn was announced twice");
+    assert!(timeout(Duration::from_secs(2), pushes.recv()).await.is_err(), "the resumed turn was announced twice");
 }
 
 #[tokio::test]
@@ -102,8 +100,7 @@ async fn a_shell_that_finishes_without_the_agent_resuming_announces_the_chat_onc
     let item = json!({ "projectId": project_id, "chatId": chat_id, "label": "claude", "status": "done", "since": since(&server, &chat_id) });
     assert_eq!(feed(&mut socket).await, json!([item]));
     assert_eq!(pushed(&mut pushes).await, ("away".into(), item));
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(pushes.try_recv().is_err(), "the Chat was announced twice");
+    assert!(timeout(Duration::from_secs(2), pushes.recv()).await.is_err(), "the Chat was announced twice");
 }
 
 fn since(server: &Server, id: &str) -> u64 {

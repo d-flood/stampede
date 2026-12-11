@@ -31,7 +31,7 @@ afterEach(() => {
 	view.destroy();
 });
 
-test('formats every line of an unfocused editor', async () => {
+test('live preview formats the document and reveals source only on touched lines', async () => {
 	await mount();
 	await expect.poll(() => line(1).textContent).toBe('Title');
 	expect(line(1).classList).toContain('cm-lp-h1');
@@ -45,10 +45,7 @@ test('formats every line of an unfocused editor', async () => {
 	await expect.element(page.getByRole('cell', { name: '2', exact: true })).toBeVisible();
 	expect(view.contentDOM.textContent).not.toContain('|');
 	expect(getComputedStyle(line(3)).fontFamily).toContain('Literata');
-});
 
-test('shows the source of the touched lines only', async () => {
-	await mount();
 	await touch(1);
 	await expect.poll(() => line(1).textContent).toBe('# Title');
 	expect(line(3).textContent).toBe('Some bold words.');

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
 import { closeProject, newTab, openProject, pinned } from './shell.ts';
 
-test('@ references a tracked file by its plain path', async ({ page }, { project }) => {
+test('@ recovers after a failed file lookup and sends plain paths', async ({ page }, { project }) => {
 	const sent: string[] = [];
 	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
 		if (typeof payload !== 'string') return;
@@ -25,7 +25,27 @@ test('@ references a tracked file by its plain path', async ({ page }, { project
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Files' });
 
-	await composer.fill('Compare @vie');
+	if (project.name === 'desktop') {
+		let fail = true;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route('**/api/projects/*/paths', async (route) => {
+			if (fail) return route.fulfill({ status: 500, body: 'walk failed' });
+			await held;
+			await route.continue();
+		});
+		await composer.fill('@re');
+		await expect(menu.getByRole('alert')).toHaveText('Could not read files');
+		await composer.press('Escape');
+		await expect(menu).toBeHidden();
+		fail = false;
+		await composer.fill('Compare @');
+		await expect(menu.getByRole('status')).toHaveText('Reading files…');
+		await composer.pressSequentially('vie');
+		await expect(menu.getByRole('status')).toHaveText('Reading files…');
+		release();
+		await expect(menu.getByRole('status')).toHaveCount(0);
+	} else await composer.fill('Compare @vie');
 	await expect(menu.getByRole('button')).toHaveText(['src/lib/viewer.ts']);
 	if (project.name === 'desktop') await composer.press('Enter');
 	else await menu.getByRole('button', { name: 'src/lib/viewer.ts' }).click();
@@ -59,39 +79,5 @@ test('@ references a tracked file by its plain path', async ({ page }, { project
 
 	await panel.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect.poll(() => sent).toEqual([expected]);
-	await closeProject(page, name);
-});
-
-test('@ shows progress while the file list loads and recovers from a failed load', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `chat-files-loading-${project.name}`;
-	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
-	mkdirSync(root, { recursive: true });
-	writeFileSync(`${root}/README.md`, '');
-	let fail = true;
-	let release!: () => void;
-	const held = new Promise<void>((resolve) => (release = resolve));
-	await page.route('**/api/projects/*/paths', async (route) => {
-		if (fail) return route.fulfill({ status: 500, body: 'walk failed' });
-		await held;
-		await route.continue();
-	});
-	await openProject(page, name);
-	await newTab(page, 'Fake Claude');
-	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	const menu = panel.getByRole('region', { name: 'Files' });
-
-	await composer.fill('@re');
-	await expect(menu.getByRole('alert')).toHaveText('Could not read files');
-	await composer.press('Escape');
-	await expect(menu).toBeHidden();
-	fail = false;
-	await composer.fill('@');
-	await expect(menu.getByRole('status')).toHaveText('Reading files…');
-	await composer.pressSequentially('read');
-	await expect(menu.getByRole('status')).toHaveText('Reading files…');
-	release();
-	await expect(menu.getByRole('button')).toHaveText(['README.md']);
-	await expect(menu.getByRole('status')).toHaveCount(0);
 	await closeProject(page, name);
 });

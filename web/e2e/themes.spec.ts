@@ -93,14 +93,40 @@ test('theme selection updates the UI, editor, and running Terminal and survives 
 	await expect.poll(() => page.locator('.cm-editor').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(40, 42, 54)');
 });
 
-test('light and dark themes follow the system color scheme', async ({ page }, { project }) => {
+test('Appearance cards and the theme picker share independent light and dark choices', async ({ page }, { project }) => {
 	const background = () => page.locator('body').evaluate((element) => getComputedStyle(element).backgroundColor);
 	const config = () => readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8');
-	await page.emulateMedia({ colorScheme: 'dark' });
+	await page.emulateMedia({ colorScheme: 'light' });
 	await openProject(page, project.name === 'desktop' ? 'alpha' : 'beta');
-	await openSettings(page, 'Appearance');
-	await page.getByRole('button', { name: 'More Ghostty themes' }).click();
+	const original = config();
+	const settings = await openSettings(page, 'Appearance');
+	const lightCards = settings.getByRole('group', { name: 'Light theme' });
+	const darkCards = settings.getByRole('group', { name: 'Dark theme' });
+	await expect(lightCards.getByRole('button')).toHaveText(['Vellum', 'Limestone']);
+	await expect(darkCards.getByRole('button')).toHaveText(['Walnut', 'Shale', 'Jet']);
+	await expect(lightCards.getByRole('button', { name: 'Limestone' })).toHaveAttribute('aria-pressed', 'true');
+	await expect(lightCards.getByRole('button', { name: 'Vellum' })).toHaveAttribute('aria-pressed', 'false');
+	await expect(darkCards.getByRole('button', { name: 'Shale' })).toHaveAttribute('aria-pressed', 'true');
+	await expect(darkCards.getByRole('button', { name: 'Jet' })).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+	await expect(lightCards.getByRole('button', { name: 'Vellum' })).toHaveCSS('background-color', 'rgb(242, 237, 229)');
+	await expect.poll(background).toBe('rgb(249, 250, 250)');
+	expect(config()).toBe(original);
+
+	await darkCards.getByRole('button', { name: 'Walnut' }).click();
+	await expect(darkCards.getByRole('button', { name: 'Walnut' })).toHaveAttribute('aria-pressed', 'true');
+	await expect(darkCards.getByRole('button', { name: 'Shale' })).toHaveAttribute('aria-pressed', 'false');
+	await expect(lightCards.getByRole('button', { name: 'Limestone' })).toHaveAttribute('aria-pressed', 'true');
+	expect(config()).toContain('theme = "light:Limestone,dark:Walnut"');
+	await expect.poll(background).toBe('rgb(249, 250, 250)');
+	await page.emulateMedia({ colorScheme: 'dark' });
+	await expect.poll(background).toBe('rgb(30, 25, 21)');
+	await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+	await settings.getByRole('button', { name: 'More Ghostty themes' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Choose a theme' });
+	await expect(dialog.getByRole('combobox', { name: 'Search themes' })).toBeFocused();
+	await expect(dialog.getByRole('option', { name: /^Walnut/ }).getByLabel('Current theme')).toBeVisible();
+
 	const search = dialog.getByRole('combobox', { name: 'Search themes' });
 	const light = dialog.getByRole('button', { name: /^Light/ });
 	const dark = dialog.getByRole('button', { name: /^Dark/ });
@@ -108,6 +134,7 @@ test('light and dark themes follow the system color scheme', async ({ page }, { 
 	await expect(dark).toHaveAttribute('aria-pressed', 'true');
 	await expect(light).toHaveAttribute('aria-pressed', 'false');
 	await all.check();
+	await expect(dialog.getByRole('option', { name: 'Dracula', exact: true })).toBeAttached();
 	await search.fill('Dracula');
 	await dialog.getByRole('option', { name: 'Dracula', exact: true }).click();
 	await expect.poll(background).toBe('rgb(40, 42, 54)');
@@ -131,7 +158,6 @@ test('light and dark themes follow the system color scheme', async ({ page }, { 
 	await dialog.getByRole('button', { name: 'Apply theme', exact: true }).click();
 	await expect(dialog).toBeHidden();
 	expect(config()).toContain('theme = "light:Alabaster,dark:Dracula"');
-	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await expect(settings).toContainText('Light: Alabaster · Dark: Dracula');
 	await expect.poll(background).toBe('rgb(40, 42, 54)');
 	await page.emulateMedia({ colorScheme: 'light' });
@@ -273,41 +299,4 @@ test('the command palette previews themes in the app and applies one', { tag: '@
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: /^Appearance/ }).click();
 	await expect(page.getByRole('button', { name: 'More Ghostty themes' })).toHaveAttribute('title', `Theme: Light: ${name} · Dark: Shale`);
-});
-
-test('Appearance cards choose one slot and keep the other', async ({ page }, { project }) => {
-	const background = () => page.locator('body').evaluate((element) => getComputedStyle(element).backgroundColor);
-	const config = () => readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8');
-	await page.emulateMedia({ colorScheme: 'light' });
-	await openProject(page, project.name === 'desktop' ? 'alpha' : 'beta');
-	const original = config();
-	const settings = await openSettings(page, 'Appearance');
-	const light = settings.getByRole('group', { name: 'Light theme' });
-	const dark = settings.getByRole('group', { name: 'Dark theme' });
-	await expect(light.getByRole('button')).toHaveText(['Vellum', 'Limestone']);
-	await expect(dark.getByRole('button')).toHaveText(['Walnut', 'Shale', 'Jet']);
-	await expect(light.getByRole('button', { name: 'Limestone' })).toHaveAttribute('aria-pressed', 'true');
-	await expect(light.getByRole('button', { name: 'Vellum' })).toHaveAttribute('aria-pressed', 'false');
-	await expect(dark.getByRole('button', { name: 'Shale' })).toHaveAttribute('aria-pressed', 'true');
-	await expect(dark.getByRole('button', { name: 'Jet' })).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-	await expect(light.getByRole('button', { name: 'Vellum' })).toHaveCSS('background-color', 'rgb(242, 237, 229)');
-	await expect.poll(background).toBe('rgb(249, 250, 250)');
-	expect(config()).toBe(original);
-
-	await dark.getByRole('button', { name: 'Walnut' }).click();
-	await expect(dark.getByRole('button', { name: 'Walnut' })).toHaveAttribute('aria-pressed', 'true');
-	await expect(dark.getByRole('button', { name: 'Shale' })).toHaveAttribute('aria-pressed', 'false');
-	await expect(light.getByRole('button', { name: 'Limestone' })).toHaveAttribute('aria-pressed', 'true');
-	expect(config()).toContain('theme = "light:Limestone,dark:Walnut"');
-	await expect.poll(background).toBe('rgb(249, 250, 250)');
-	await page.emulateMedia({ colorScheme: 'dark' });
-	await expect.poll(background).toBe('rgb(30, 25, 21)');
-	await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-	await settings.getByRole('button', { name: 'More Ghostty themes' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Choose a theme' });
-	await expect(dialog.getByRole('combobox', { name: 'Search themes' })).toBeFocused();
-	await expect(dialog.getByRole('option', { name: /^Walnut/ }).getByLabel('Current theme')).toBeVisible();
-	await dialog.getByRole('checkbox', { name: 'Show all themes' }).check();
-	await expect(dialog.getByRole('option', { name: 'Dracula', exact: true })).toBeAttached();
 });

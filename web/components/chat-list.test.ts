@@ -30,6 +30,8 @@ test('the Chats list leads with waiting Chats, then running, then the rest, and 
 	await expect.element(groups.nth(3)).toBeVisible();
 	expect(groups.elements().map((group) => document.getElementById(group.getAttribute('aria-labelledby') ?? '')?.textContent)).toEqual(['Waiting', 'Running', 'Open', 'Recent sessions']);
 	expect(groups.nth(0).getByRole('option').elements().map((option) => option.textContent?.match(/Unseen|Blocked/)?.[0])).toEqual(['Unseen', 'Blocked']);
+	await expect.element(list.getByRole('group', { name: 'Running' }).getByRole('option')).toMatchTextContent('Busy');
+	await expect.element(list.getByRole('group', { name: 'Open' }).getByRole('option')).toMatchTextContent('Viewed');
 	await list.getByRole('combobox').fill('B');
 	await expect.element(list.getByRole('group', { name: 'Open Chats' })).toBeVisible();
 	await expect.element(list.getByRole('group', { name: 'Waiting' })).not.toBeInTheDocument();

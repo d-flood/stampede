@@ -318,6 +318,8 @@ mod tests {
         assert!(session.cache.exists());
         let cache = session.cache.clone();
         drop(session);
+        storage.trim(u64::MAX, Duration::MAX, &HashSet::new()).unwrap();
+        assert_eq!(fs::read(cache.join("data")).unwrap(), vec![0; 8192]);
         storage.trim(u64::MAX, Duration::ZERO, &HashSet::new()).unwrap();
         assert!(!cache.exists());
         let session = storage.prepare("setup-2", root.path(), &BTreeMap::new()).await.unwrap();
@@ -336,11 +338,14 @@ mod tests {
         let session = storage.prepare("setup", root.path(), &BTreeMap::new()).await.unwrap();
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("keep"), b"source").unwrap();
-        std::os::unix::fs::symlink(outside.path(), storage.root.join("cache/linked")).unwrap();
+        let link = storage.root.join("cache/linked");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         storage.maintain(&config::Storage { cache_max_gib: 0, cache_max_age_days: 0, ..config::Storage::default() }).unwrap();
         assert!(session.scratch.exists());
         assert!(session.cache.exists());
-        assert!(outside.path().join("keep").exists());
+        assert_eq!(fs::read_link(link).unwrap(), outside.path());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"source");
     }
 
     #[tokio::test]

@@ -195,17 +195,30 @@ async fn a_clean_landing_merges_the_epic_branch_into_its_base_and_removes_the_in
 }
 
 #[tokio::test]
-async fn landing_into_a_dirty_checkout_is_refused_and_changes_nothing() {
+async fn a_dirty_then_conflicting_checkout_is_left_untouched() {
     let mut lp = Landed::new("loop-landing-dirty").await;
     fs::write(lp.repo.join("README"), "David is editing this.\n").unwrap();
     fs::write(lp.repo.join("scratch.txt"), "Not yet added.\n").unwrap();
     let repo = lp.repo.display().to_string();
     lp.refused(&format!("{repo} has uncommitted changes in README, scratch.txt; commit them or put them aside and land again")).await;
     assert_eq!(fs::read_to_string(lp.repo.join("README")).unwrap(), "David is editing this.\n");
+    assert_eq!(fs::read_to_string(lp.repo.join("scratch.txt")).unwrap(), "Not yet added.\n");
 
     fs::remove_file(lp.repo.join("scratch.txt")).unwrap();
     git(&lp.repo, &["add", "README"]);
+    let staged = output(&lp.repo, &["rev-parse", ":README"]);
     lp.refused(&format!("{repo} has uncommitted changes in README;")).await;
+    assert_eq!(output(&lp.repo, &["rev-parse", ":README"]), staged);
+    assert_eq!(fs::read_to_string(lp.repo.join("README")).unwrap(), "David is editing this.\n");
+
+    git(&lp.repo, &["commit", "-q", "-m", "Conflicting"]);
+    let base = lp.base.clone();
+    lp.refused(&format!(
+        "merging stampede/work/epic into {base} would conflict in README, so Stampede left {repo} untouched; merge {base} into the Integration Worktree, resolve it there, and land again"
+    ))
+    .await;
+    assert_eq!(fs::read_to_string(lp.repo.join("README")).unwrap(), "David is editing this.\n");
+    assert_eq!(output(&lp.worktree("integration"), &["status", "--porcelain"]), "");
 }
 
 #[tokio::test]
@@ -221,20 +234,6 @@ async fn landing_from_a_checkout_on_another_branch_is_refused_and_changes_nothin
     lp.refused(&format!("{repo} is not on a branch; check out {base} and land again")).await;
     assert_eq!(lp.kinds().iter().filter(|kind| *kind == "landing.refused").count(), 3);
     assert_eq!(lp.epic["notes"].as_array().unwrap().len(), 3);
-}
-
-#[tokio::test]
-async fn a_landing_that_would_conflict_is_refused_and_changes_nothing() {
-    let mut lp = Landed::new("loop-landing-conflict").await;
-    fs::write(lp.repo.join("README"), "David's line.\n").unwrap();
-    git(&lp.repo, &["commit", "-q", "-am", "Conflicting"]);
-    let (repo, base) = (lp.repo.display().to_string(), lp.base.clone());
-    lp.refused(&format!(
-        "merging stampede/work/epic into {base} would conflict in README, so Stampede left {repo} untouched; merge {base} into the Integration Worktree, resolve it there, and land again"
-    ))
-    .await;
-    assert_eq!(fs::read_to_string(lp.repo.join("README")).unwrap(), "David's line.\n");
-    assert_eq!(output(&lp.worktree("integration"), &["status", "--porcelain"]), "");
 }
 
 #[tokio::test]

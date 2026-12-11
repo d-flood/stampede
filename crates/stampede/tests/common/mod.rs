@@ -309,6 +309,10 @@ impl View {
     }
 
     pub async fn wait(&mut self, until: impl Fn(&Self) -> bool) {
+        self.read_until(|view, idle| idle && until(view)).await;
+    }
+
+    pub async fn read_until(&mut self, until: impl Fn(&Self, bool) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(Instant::now() < deadline, "timed out with label {:?} and screen:\n{}", self.label, self.text());
@@ -340,9 +344,12 @@ impl View {
                 }
                 Ok(Some(Ok(_))) => {}
                 Ok(other) => panic!("the socket ended: {other:?}"),
-                Err(_) if until(self) => return,
-                Err(_) => {}
+                Err(_) => {
+                    if until(self, true) { return; }
+                    continue;
+                }
             }
+            if until(self, false) { return; }
         }
     }
 }
@@ -458,7 +465,8 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     .await
     .unwrap_or_else(|_| panic!("the chat never closed; running: {:?}", leftovers(root)));
     assert!(!root.join(format!("data/chats/{chat_id}.json")).exists());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Let the Agent exhaust its five-second shutdown deadline before checking for leaks.
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         #[cfg(unix)]
         let running = leftovers(root);

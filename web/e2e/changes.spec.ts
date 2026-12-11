@@ -24,7 +24,7 @@ async function changesPanel(page: Page, name: string) {
 
 const transparent = (locator: Locator) => locator.evaluate((element) => getComputedStyle(element).backgroundColor === 'rgba(0, 0, 0, 0)');
 
-test('Changes shows a folder tree of changed files to stage, commit and undo', async ({ page }) => {
+test('Changes shows a folder tree of changed files to stage, draft, commit and undo', async ({ page }, { project }) => {
 	const { root, git } = repository('tree');
 	writeFileSync(`${root}/README.md`, '# tree\n');
 	git('add', '.');
@@ -40,12 +40,19 @@ test('Changes shows a folder tree of changed files to stage, commit and undo', a
 
 	await expect(changes.getByRole('button', { name: 'src/lib', exact: true })).toHaveAttribute('aria-expanded', 'true');
 	await expect(changes.getByRole('button', numbers)).toHaveCount(2);
+	const draft = sidebar.getByRole('button', { name: 'Draft' });
+	if (project.name === 'desktop') await expect(draft).toBeDisabled();
 	await sidebar.getByRole('button', { name: 'Stage src/lib/', exact: true }).click();
 	await expect(staged.getByRole('button', numbers)).toHaveCount(2);
 	await expect(changes.getByRole('button', numbers)).toHaveCount(0);
 	await expect(changes.getByRole('button', { name: 'README.md', exact: true })).toBeVisible();
 
 	const message = sidebar.getByRole('textbox', { name: 'Commit message' });
+	if (project.name === 'desktop') {
+		await expect(draft).toHaveAttribute('title', 'Draft a message with Fake Claude');
+		await draft.click();
+		await expect(message).toHaveValue('Hello and **welcome**! 👋');
+	}
 	await message.fill('Add numbers');
 	await sidebar.getByRole('button', { name: 'Commit', exact: true }).click();
 	await expect(staged).toHaveCount(0);
@@ -157,32 +164,15 @@ test('a whole new or deleted file is marked in the gutter without tinting its li
 	await expect.poll(() => transparent(modified)).toBe(false);
 });
 
-test('a staged file diffs HEAD with the index and an unstaged one the index with disk', { tag: '@desktop' }, async ({ page }) => {
-	const { root, git } = repository('sides');
-	writeFileSync(`${root}/file.ts`, 'export const value = 1;\n');
-	git('add', '.');
-	git('commit', '-qm', 'Initial commit');
-	writeFileSync(`${root}/file.ts`, 'export const value = 2;\n');
-	git('add', '.');
-	writeFileSync(`${root}/file.ts`, 'export const value = 3;\n');
-	const sidebar = await changesPanel(page, 'sides');
-	const diff = page.locator('.diff:not([hidden])');
-
-	await sidebar.getByRole('list', { name: 'Staged Changes' }).getByRole('button', { name: 'file.ts', exact: true }).click();
-	await expect(page.getByRole('tab', { name: /file\.ts/ })).toHaveAttribute('aria-selected', 'true');
-	await expect(diff.locator('.sides')).toHaveText('Staged');
-	await expect(diff.locator('.cm-merge-b .cm-changedLine', { hasText: 'value = 2' })).toBeVisible();
-	await (await showSidebar(page)).getByRole('list', { name: 'Changes', exact: true }).getByRole('button', { name: 'file.ts', exact: true }).click();
-	await expect(diff.locator('.sides')).toHaveText('Unstaged');
-	await expect(diff.locator('.cm-merge-b .cm-changedLine', { hasText: 'value = 3' })).toBeVisible();
-});
-
-test('both sides of an open Diff fold alike when staging changes the index', { tag: '@desktop' }, async ({ page }) => {
+test('staged and unstaged Diffs compare the right versions and keep both sides folded alike', { tag: '@desktop' }, async ({ page }) => {
 	const { root, git } = repository('folds');
 	const lines = Array.from({ length: 60 }, (_, at) => `export const value${at} = ${at};`);
 	writeFileSync(`${root}/file.ts`, `${lines.join('\n')}\n`);
 	git('add', '.');
 	git('commit', '-qm', 'Initial commit');
+	lines[19] = 'export const staged = true;';
+	writeFileSync(`${root}/file.ts`, `${lines.join('\n')}\n`);
+	git('add', '.');
 	lines[19] = 'export const edited = true;';
 	writeFileSync(`${root}/file.ts`, `${lines.join('\n')}\n`);
 	const sidebar = await changesPanel(page, 'folds');
@@ -191,7 +181,15 @@ test('both sides of an open Diff fold alike when staging changes the index', { t
 		for (const side of ['a', 'b']) await expect(diff.locator(`.cm-merge-${side} .cm-collapsedLines`)).toHaveText(expected);
 	};
 
-	await sidebar.getByRole('list', { name: 'Changes', exact: true }).getByRole('button', { name: 'file.ts', exact: true }).click();
+	await sidebar.getByRole('list', { name: 'Staged Changes' }).getByRole('button', { name: 'file.ts', exact: true }).click();
+	await expect(page.getByRole('tab', { name: /file\.ts/ })).toHaveAttribute('aria-selected', 'true');
+	await expect(diff.locator('.sides')).toHaveText('Staged');
+	await expect(diff.locator('.cm-merge-a .cm-changedLine', { hasText: 'value19 = 19' })).toBeVisible();
+	await expect(diff.locator('.cm-merge-b .cm-changedLine', { hasText: 'staged = true' })).toBeVisible();
+	await (await showSidebar(page)).getByRole('list', { name: 'Changes', exact: true }).getByRole('button', { name: 'file.ts', exact: true }).click();
+	await expect(diff.locator('.sides')).toHaveText('Unstaged');
+	await expect(diff.locator('.cm-merge-a .cm-changedLine', { hasText: 'staged = true' })).toBeVisible();
+	await expect(diff.locator('.cm-merge-b .cm-changedLine', { hasText: 'edited = true' })).toBeVisible();
 	await folds(['16 unchanged lines', '38 unchanged lines']);
 	await sidebar.getByRole('button', { name: 'Stage All Changes' }).click();
 	await folds(['61 unchanged lines']);
@@ -226,19 +224,6 @@ test('Review all changes stacks every changed file with its counts and stages on
 	await fresh.getByRole('button', { name: 'Stage fresh.ts', exact: true }).click();
 	await expect.poll(() => git('diff', '--cached', '--name-only')).toBe('fresh.ts');
 	await expect(fresh.getByRole('button', { name: 'Stage fresh.ts', exact: true })).toHaveCount(0);
-});
-
-test('the commit Rig drafts a message for the staged changes', { tag: '@desktop' }, async ({ page }) => {
-	const { root, git } = repository('draft');
-	git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
-	writeFileSync(`${root}/feature.ts`, 'export const feature = true;\n');
-	const sidebar = await changesPanel(page, 'draft');
-	const draft = sidebar.getByRole('button', { name: 'Draft' });
-	await expect(draft).toBeDisabled();
-	await sidebar.getByRole('button', { name: 'Stage All Changes' }).click();
-	await expect(draft).toHaveAttribute('title', 'Draft a message with Fake Claude');
-	await draft.click();
-	await expect(sidebar.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Hello and **welcome**! 👋');
 });
 
 test('Settings chooses the Rig and keeps the instructions for drafting commit messages', { tag: '@desktop' }, async ({ page }) => {

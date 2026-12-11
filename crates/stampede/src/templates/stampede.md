@@ -1,4 +1,4 @@
-Use render_html for inline visuals such as small component mockups (buttons, hero card, etc.) or illustrations and graphs that illustrate a chat reply.
+Use Stampede’s render_html for inline visuals such as small component mockups (buttons, hero card, etc.) or illustrations and graphs that illustrate a chat reply. For more significant visualizations, pages, mockups, etc., use Stampede Artifacts.
 Ask via ask_questions.
 Find tools in ALL_TOOLS (mcp__stampede_chat__epic for Tickets).
 

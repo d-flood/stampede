@@ -20,9 +20,9 @@ const legacy: Question[] = [
 ];
 
 const request = (list: Question[], id = 'questions'): Request => ({ kind: 'question', id, questions: list });
-async function open(list: Question[], { id = 'questions', disabled = false } = {}) {
+async function open(list: Question[], { id = 'questions' } = {}) {
 	const onanswer = vi.fn();
-	const view = await render(RequestCard, { host: undefined, request: request(list, id), agent: 'Claude', disabled, onanswer });
+	const view = await render(RequestCard, { host: undefined, request: request(list, id), agent: 'Claude', disabled: false, onanswer });
 	return { view, onanswer, row: (title: string) => view.getByRole('button', { name: new RegExp(`^${title}`) }), send: view.getByRole('button', { name: /^Send/ }) };
 }
 
@@ -91,26 +91,24 @@ test('the last answer collapses every row and hands focus to Send', async () => 
 	if (!matchMedia('(pointer: coarse) and (max-width: 767px)').matches) await expect.element(send).toHaveFocus();
 });
 
-test('a single question has no rows and sends in one step', async () => {
+test('single questions accept number shortcuts outside notes and Enter to send', async () => {
 	const { view, onanswer, send } = await open([single]);
 	await expect.element(view.getByRole('heading', { name: 'Migration' })).toBeVisible();
 	await expect.element(send).toMatchTextContent('Send answer');
 	await expect.element(send).toBeDisabled();
 	expect(view.container.querySelector('.row')).toBeNull();
-	await view.getByRole('radio', { name: 'Remote', exact: true }).click();
-	await expect.element(view.getByRole('radio', { name: 'Remote', exact: true })).toBeChecked();
-	await userEvent.keyboard('{Enter}');
-	expect(onanswer).toHaveBeenCalledExactlyOnceWith({ responses: { storage: { selected: ['remote'], text: '', skipped: false } } });
-});
-
-test('number keys work once the form has focus', async () => {
-	const { view, onanswer } = await open([single]);
 	view.component.focus();
 	await userEvent.keyboard('2');
-	await expect.element(view.getByRole('radio', { name: 'Remote', exact: true })).toBeChecked();
-	await view.getByRole('textbox', { name: NOTE }).fill('1');
-	await expect.element(view.getByRole('radio', { name: 'Remote', exact: true })).toBeChecked();
+	const remote = view.getByRole('radio', { name: 'Remote', exact: true });
+	await expect.element(remote).toBeChecked();
+	const note = view.getByRole('textbox', { name: NOTE });
+	await note.fill('1');
+	await expect.element(remote).toBeChecked();
 	expect(onanswer).not.toHaveBeenCalled();
+	await note.fill('');
+	await remote.click();
+	await userEvent.keyboard('{Enter}');
+	expect(onanswer).toHaveBeenCalledExactlyOnceWith({ responses: { storage: { selected: ['remote'], text: '', skipped: false } } });
 });
 
 test('options with images become side-by-side tiles', async () => {
@@ -177,11 +175,19 @@ test('dismissing is immediate with no answers and asks first once there are some
 });
 
 test('disabled forms keep their answers but accept no input', async () => {
-	const { view, onanswer, send } = await open(questions, { disabled: true });
-	for (const input of view.getByRole('radio').elements()) expect(input).toBeDisabled();
+	const { view, onanswer, send } = await open([single]);
+	const remote = view.getByRole('radio', { name: 'Remote', exact: true });
+	await remote.click();
+	await expect.element(send).toBeEnabled();
+	await view.rerender({ disabled: true });
+	await expect.element(view.getByRole('radio', { name: 'Local, recommended' })).toBeDisabled();
+	await expect.element(remote).toBeDisabled();
 	await expect.element(view.getByRole('textbox', { name: NOTE })).toBeDisabled();
 	await expect.element(view.getByRole('button', { name: 'Dismiss', exact: true })).toBeDisabled();
 	await expect.element(send).toBeDisabled();
+	view.component.focus();
+	await userEvent.keyboard('1{Enter}');
+	await expect.element(remote).toBeChecked();
 	expect(onanswer).not.toHaveBeenCalled();
 });
 

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bundle=$1 tag=$2 base=$3 release=$4
+git fetch "$bundle" "refs/tags/$tag:refs/tags/$tag"
+test "$(git rev-parse "$tag^{commit}")" = "$release"
+test "$(git show -s --format=%P "$release")" = "$base"
+
+for attempt in 1 2 3; do
+    git fetch origin refs/heads/main:refs/remotes/origin/main
+    current=$(git rev-parse origin/main)
+    git merge-base --is-ancestor "$base" "$current"
+    if git merge-base --is-ancestor "$release" "$current"; then
+        test "$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)" = "$release"
+        exit 0
+    fi
+    tip=$release
+    if [ "$current" != "$base" ]; then
+        tree=$(git merge-tree --write-tree "$current" "$release") || { echo "$tree" >&2; exit 1; }
+        tip=$(git commit-tree "$tree" -p "$current" -p "$release" -m "Merge Release $tag")
+    fi
+    if git push --atomic origin "$tip:refs/heads/main" "refs/tags/$tag"; then
+        exit 0
+    fi
+    echo "Atomic push failed on attempt $attempt" >&2
+done
+exit 1

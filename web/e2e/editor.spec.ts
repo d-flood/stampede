@@ -90,7 +90,7 @@ test('Markdown opens in Live, keeps edits across modes and refreshes, saves, and
 	await expect(source).toContainText('# Prose');
 });
 
-test('HTML previews render edits and disk changes in a sandbox', async ({ page }, { project }) => {
+test('HTML previews render edits and disk changes in a sandbox', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `html-${project.name}`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
 	mkdirSync(root);

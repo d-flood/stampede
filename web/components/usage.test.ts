@@ -184,28 +184,6 @@ test('every billing state reads in the tooltip without overflowing it', async ()
 	}
 });
 
-test('clicking the row opens the detail popover with Use a reset', async () => {
-	vi.useFakeTimers({ toFake: ['Date'] });
-	vi.setSystemTime(now);
-	const view = await render(Usage, { readings, codexResets: resets });
-	const trigger = view.getByRole('button', { name: 'Usage details' });
-	await trigger.hover();
-	await expect.element(tooltip()).toBeVisible();
-	await trigger.click();
-	const popover = page.getByRole('dialog', { name: 'Usage details' });
-	await expect.element(popover).toBeVisible();
-	await expect.element(tooltip()).not.toBeInTheDocument();
-	await expect.element(popover.getByRole('button', { name: 'Use a reset' })).toBeEnabled();
-	await expect.element(popover.getByText('Expires in 2d')).toBeVisible();
-	await expect.element(popover.getByText('$12.345')).toBeVisible();
-	expect([...popover.element().querySelectorAll('.countdown')].map((node) => node.textContent)).toHaveLength(3);
-	await popover.getByRole('button', { name: 'Use a reset' }).click();
-	await expect.element(popover.getByText('Use 1 reset?')).toBeVisible();
-	await trigger.hover();
-	await expect.element(tooltip()).not.toBeInTheDocument();
-	vi.useRealTimers();
-});
-
 test('reset confirmation retries the same request and presents every outcome', async () => {
 	const attempts: { idempotencyKey: string; creditId?: string }[] = [];
 	let outcome = 'reset';
@@ -227,20 +205,23 @@ test('reset confirmation retries the same request and presents every outcome', a
 	await expect.element(view.getByRole('status')).toHaveTextContent('Reset applied');
 	expect(attempts).toHaveLength(2);
 	expect(attempts[1]).toEqual(attempts[0]);
-	expect(attempts[0].creditId).toBe('next');
+	expect(attempts[0]).toEqual({ creditId: 'next', idempotencyKey: expect.stringMatching(/\S/) });
 	for (const [result, message] of [['nothingToReset', 'No eligible limit to reset'], ['noCredit', 'No resets available'], ['alreadyRedeemed', 'Reset applied']]) {
 		outcome = result;
+		await view.rerender({ credits: { availableCount: 1, creditId: result } });
 		await view.getByRole('button', { name: 'Use a reset' }).click();
 		await view.getByRole('button', { name: 'Confirm', exact: true }).click();
 		await expect.element(view.getByRole('status')).toHaveTextContent(message);
+		expect(attempts.at(-1)).toEqual({ creditId: result, idempotencyKey: expect.stringMatching(/\S/) });
 	}
+	expect(new Set(attempts.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(4);
 	await view.rerender({ credits: { availableCount: 3 } });
 	expect(view.container.querySelector('time')).toBeNull();
 	await view.rerender({ credits: { availableCount: 0 } });
 	await expect.element(view.getByRole('button', { name: 'Use a reset' })).toBeDisabled();
 });
 
-test('closing Usage details keeps a pending Reset retry', async () => {
+test('Usage details replace the tooltip and preserve a pending Reset across reopen', async () => {
 	const attempts: { idempotencyKey: string; creditId?: string }[] = [];
 	const original = globalThis.fetch;
 	vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -248,10 +229,24 @@ test('closing Usage details keeps a pending Reset retry', async () => {
 		attempts.push(JSON.parse(String(init?.body)));
 		return attempts.length === 1 ? new Response('Connection lost. Retry this reset.', { status: 502 }) : Response.json('reset');
 	});
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(now);
 	const view = await render(Usage, { readings, codexResets: resets });
+	const trigger = view.getByRole('button', { name: 'Usage details' });
+	await trigger.hover();
+	await expect.element(tooltip()).toBeVisible();
+	await trigger.click();
 	const popover = page.getByRole('dialog', { name: 'Usage details' });
-	await view.getByRole('button', { name: 'Usage details' }).click();
+	await expect.element(popover).toBeVisible();
+	await expect.element(tooltip()).not.toBeInTheDocument();
+	await expect.element(popover.getByRole('button', { name: 'Use a reset' })).toBeEnabled();
+	await expect.element(popover.getByText('Expires in 2d')).toBeVisible();
+	await expect.element(popover.getByText('$12.345')).toBeVisible();
+	expect(popover.element().querySelectorAll('.countdown')).toHaveLength(3);
 	await popover.getByRole('button', { name: 'Use a reset' }).click();
+	await expect.element(popover.getByText('Use 1 reset?')).toBeVisible();
+	await trigger.hover();
+	await expect.element(tooltip()).not.toBeInTheDocument();
 	await popover.getByRole('button', { name: 'Confirm', exact: true }).click();
 	await expect.element(popover.getByRole('alert')).toHaveTextContent('Connection lost. Retry this reset.');
 	await userEvent.keyboard('{Escape}');
@@ -261,5 +256,6 @@ test('closing Usage details keeps a pending Reset retry', async () => {
 	await popover.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect.element(popover.getByRole('status')).toHaveTextContent('Reset applied');
 	expect(attempts).toHaveLength(2);
+	expect(attempts[0]).toEqual({ creditId: 'next', idempotencyKey: expect.stringMatching(/\S/) });
 	expect(attempts[1]).toEqual(attempts[0]);
 });

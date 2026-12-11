@@ -218,6 +218,8 @@ async fn answers(port: u16, version: &str) -> Result<(), String> {
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().map_err(|error| error.to_string())?;
     let url = format!("http://127.0.0.1:{port}/api/version");
     let deadline = Instant::now() + READY;
+    #[cfg(feature = "gate")]
+    let expire = env::var_os("STAMPEDE_GATE_EXPIRE").filter(|_| version != release::version());
     loop {
         if let Ok(response) = client.get(&url).send().await
             && let Ok(body) = response.bytes().await
@@ -225,11 +227,12 @@ async fn answers(port: u16, version: &str) -> Result<(), String> {
         {
             return Ok(());
         }
-        if Instant::now() >= deadline {
-            return Err(format!("Stampede {version} did not answer within {} seconds", READY.as_secs()));
-        }
+        if Instant::now() >= deadline { break; }
+        #[cfg(feature = "gate")]
+        if expire.as_ref().is_some_and(|path| Path::new(path).exists()) { break; }
         sleep(Duration::from_millis(250)).await;
     }
+    Err(format!("Stampede {version} did not answer within {} seconds", READY.as_secs()))
 }
 
 /// The oldest Terminal and Chat holder protocols spoken among `holders`.

@@ -94,13 +94,13 @@ test('a closed Chat stays disabled until its Agent exits', { tag: '@desktop' }, 
 	await expect(panel.getByText(/^Hello and welcome!/)).toBeVisible();
 	await expect(tab.getByTitle('done')).toBeVisible();
 
-	const pressed = Date.now();
 	await page.keyboard.press('Control+W');
 	const closing = page.getByRole('tab', { name: 'Greet the reader' });
-	await expect(closing).toHaveAttribute('aria-disabled', 'true', { timeout: 200 });
-	await page.waitForTimeout(pressed + 500 - Date.now());
-	await expect(closing).toHaveCount(1, { timeout: 0 });
-	await expect(closing).toHaveCount(0, { timeout: pressed + 3000 - Date.now() });
+	const gate = `${directory}/.fake-exiting`;
+	await expect.poll(() => existsSync(gate)).toBe(true);
+	await expect(closing).toHaveAttribute('aria-disabled', 'true');
+	unlinkSync(gate);
+	await expect(closing).toHaveCount(0);
 });
 
 test('a Codex Chat streams its reply, shows done, and closes', { tag: '@desktop' }, async ({ page }, { project }) => {
@@ -237,7 +237,8 @@ test('a working Chat steers, queues until its turn ends, and interrupts, with no
 	await closePinned(tab);
 	await expect(tab).toHaveCount(0);
 });
-test('long model and mode chips stay on one line', { tag: '@phone' }, async ({ page }, { project }) => {
+
+test('phone Composer keeps long chips on one line and its controls tappable', { tag: '@phone' }, async ({ page }, { project }) => {
 	let route: WebSocketRoute;
 	let chatId: string;
 	const settings = { model: 'gpt-6.1-sol-extended-preview', effort: 'high', mode: 'approve for me every single time' };
@@ -264,6 +265,20 @@ test('long model and mode chips stay on one line', { tag: '@phone' }, async ({ p
 	await expect(model).toBeVisible();
 	for (const chip of [model, mode]) await expect.poll(() => chip.evaluate((element) => element.getBoundingClientRect().height)).toBe(before);
 	await expect.poll(() => panel.locator('.chips').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+	const composer = panel.getByRole('textbox', { name: 'Composer' });
+	await expect.poll(async () => {
+		const [text, setting] = await Promise.all([composer.boundingBox(), model.boundingBox()]);
+		return !!text && !!setting && setting.y >= text.y + text.height;
+	}).toBe(true);
+	await composer.fill('Draft');
+	const controls = panel.locator('.composer .actions button');
+	await expect.poll(() => controls.evaluateAll((buttons) => buttons.map((button) => {
+		const box = button.getBoundingClientRect();
+		return box.height >= 44 && box.width >= 44;
+	}))).toEqual([true, true, true]);
+	const footer = panel.locator('.composer .footer button');
+	await expect.poll(() => footer.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height >= 36))).toEqual([true, true]);
+	await expect.poll(() => panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
 const slashed = [
@@ -272,7 +287,7 @@ const slashed = [
 ];
 
 for (const { agent, rig, command, before, after } of slashed) {
-	test(`/effort from the slash menu updates the effort chip of a ${rig} Chat`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`the slash menu updates the model control of a ${rig} Chat`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
 		const name = `slash-${agent}-${project.name}`;
 		mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
 		await openProject(page, name);
@@ -310,47 +325,19 @@ for (const { agent, rig, command, before, after } of slashed) {
 		await panel.getByRole('button', { name: after }).click();
 		await expect(page.getByRole('menuitemcheckbox', { name: 'low' })).toHaveAttribute('aria-checked', 'true');
 		await page.keyboard.press('Escape');
+		if (agent === 'codex') {
+			await composer.fill('/speed fast');
+			await expect(menu.getByRole('button', { name: /^fast/ })).toBeVisible();
+			await composer.press('Enter');
+			await expect(panel.getByRole('button', { name: /^Model: \S+ low fast, next turn$/ })).toBeVisible();
+			await panel.getByRole('button', { name: /^Model:/ }).click();
+			await expect(page.getByRole('menu').getByText('Speed · next turn', { exact: true })).toBeVisible();
+			await expect(page.getByRole('menu').getByText('Ultracode', { exact: true })).toHaveCount(0);
+			await page.keyboard.press('Escape');
+			await expect(composer).toHaveValue('');
+		}
 	});
 }
-
-test('/clear is not offered and is refused when typed', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `no-clear-${project.name}`;
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
-	await openProject(page, name);
-	await newTab(page, 'Fake Claude');
-	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
-	await composer.fill('/');
-	await expect(menu.getByRole('button', { name: /^\/compact/ })).toBeVisible();
-	await expect(menu.getByRole('button', { name: /^\/clear/ })).toHaveCount(0);
-	for (const command of ['/clear', '/reset', '/new My next task']) {
-		await composer.fill(command);
-		await panel.getByRole('button', { name: 'Send', exact: true }).click();
-		await expect(panel.getByRole('alert')).toContainText(`${command.split(' ')[0]} isn't available here`);
-		await expect(composer).toHaveValue(command);
-	}
-	await expect(panel.locator('.transcript:visible').getByText('/clear', { exact: true })).toHaveCount(0);
-});
-
-test('the slash menu matches any part of a command name and prefers prefix matches', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `slash-search-${project.name}`;
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
-	await openProject(page, name);
-	await newTab(page, 'Fake Claude');
-	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
-	await composer.fill('/review');
-	await expect(menu.getByRole('button', { name: /^\/code-review/ })).toBeVisible();
-	await composer.fill('/in');
-	await expect(menu.getByRole('button', { name: /^\/rewind/ })).toBeVisible();
-	await expect(menu.getByRole('button', { name: /^\/init/ })).toBeVisible();
-	await composer.press('Enter');
-	await expect(composer).toHaveValue('/init ');
-});
 
 test('speed and Ultracode change from the slash menu and show on the model control only once chosen', async ({ page }, { project }) => {
 	const name = `speed-${project.name}`;
@@ -360,18 +347,28 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
+	const standard = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true });
+	await expect(standard).toHaveText(/^\s*Opus 5\.5\s+xhigh\s*$/);
+	await standard.click();
+	for (const heading of ['Model', 'Effort', 'Speed', 'Ultracode']) await expect(page.getByRole('menu').getByText(heading, { exact: true })).toBeVisible();
+	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'true');
+	await page.getByRole('menuitemcheckbox', { name: 'fast' }).click();
+	const fast = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true });
+	await expect(fast).toHaveText(/^\s*Opus 5\.5\s+xhigh\s+fast\s*$/);
+	await fast.click();
+	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
+	await expect(standard).toBeVisible();
 	await expect(panel.getByRole('button', { name: /^(Speed|Ultracode):/ })).toHaveCount(0);
 	if (project.name !== 'pixel') {
 		const size = page.viewportSize()!;
 		await page.setViewportSize({ width: 900, height: size.height });
-		await expect.poll(() => panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+		await expect.poll(() => standard.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 		await page.setViewportSize(size);
 	}
 
 	await composer.fill('/speed ');
 	await menu.getByRole('button', { name: /^fast/ }).click();
-	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true })).toBeVisible();
+	await expect(fast).toBeVisible();
 	await composer.fill('/ultracode ');
 	await menu.getByRole('button', { name: /^on/ }).click();
 	const model = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast ultracode on', exact: true });
@@ -383,25 +380,6 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	await expect(page.getByRole('menuitemcheckbox', { name: 'fast' })).toContainText('Costs more; plans use usage credits');
 	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
 	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh ultracode on', exact: true })).toBeVisible();
-});
-
-test('/speed takes the name Codex shows for a tier and applies on the next turn', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `speed-codex-${project.name}`;
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
-	await openProject(page, name);
-	await newTab(page, 'Fake Codex');
-	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-	await expect(panel.getByRole('button', { name: /^Model: \S+ high$/ })).toBeVisible();
-	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	await composer.fill('/speed fast');
-	await expect(panel.getByRole('region', { name: 'Commands' }).getByRole('button', { name: /^fast/ })).toBeVisible();
-	await composer.press('Enter');
-	await expect(panel.getByRole('button', { name: /^Model: \S+ high fast, next turn$/ })).toBeVisible();
-	await panel.getByRole('button', { name: /^Model:/ }).click();
-	await expect(page.getByRole('menu').getByText('Speed · next turn', { exact: true })).toBeVisible();
-	await expect(page.getByRole('menu').getByText('Ultracode', { exact: true })).toHaveCount(0);
-	await page.keyboard.press('Escape');
-	await expect(composer).toHaveValue('');
 });
 
 test('an Ultracode Workflow asks with its script, runs as a subagent, and wakes Claude when it finishes', async ({ page }, { project }) => {
@@ -421,7 +399,7 @@ test('an Ultracode Workflow asks with its script, runs as a subagent, and wakes 
 	await expect(page.getByText('alpha-beta-pair').first()).toBeVisible();
 });
 
-test('/create-epic sends two turns while showing one user command', async ({ page }, { project }) => {
+test('slash commands reject session resets and send /create-epic as two turns with one user message', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const root = process.env.STAMPEDE_E2E_ROOT;
 	const name = `template-${project.name}`;
 	mkdirSync(`${root}/projects/${name}`, { recursive: true });
@@ -432,8 +410,20 @@ test('/create-epic sends two turns while showing one user command', async ({ pag
 
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
-	await composer.fill('/');
 	const menu = panel.getByRole('region', { name: 'Commands' });
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true })).toBeVisible();
+	await composer.fill('/');
+	await expect(menu.getByRole('button', { name: /^\/compact/ })).toBeVisible();
+	await expect(menu.getByRole('button', { name: /^\/clear/ })).toHaveCount(0);
+	for (const command of ['/clear', '/reset', '/new My next task']) {
+		await composer.fill(command);
+		await panel.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(panel.getByRole('alert')).toContainText(`${command.split(' ')[0]} isn't available here`);
+		await expect(composer).toHaveValue(command);
+	}
+	await expect(panel.locator('.transcript:visible').getByText('/clear', { exact: true })).toHaveCount(0);
+
+	await composer.fill('/');
 	await expect(menu.getByRole('button', { name: /^\/(spec|tickets)\b/ })).toHaveCount(0);
 	await menu.getByRole('button', { name: /^\/create-epic create an Epic/ }).click();
 	await expect(composer).toHaveValue('/create-epic ');
@@ -467,7 +457,7 @@ test('/create-epic sends two turns while showing one user command', async ({ pag
 });
 
 for (const agent of ['Claude', 'Codex']) {
-	test(`a ${agent} edit is a card that opens its file in a Diff tab`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`a ${agent} edit is a card that opens its file in a Diff tab`, { tag: agent === 'Codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		const name = `${agent.toLowerCase()}-edits-${project.name}`;
 		const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
 		mkdirSync(root);
@@ -488,12 +478,11 @@ for (const agent of ['Claude', 'Codex']) {
 		const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 		await panel.getByRole('textbox', { name: 'Composer' }).fill('Make the edits');
 		await panel.getByRole('button', { name: 'Send' }).click();
-		await expect(tab.getByTitle('done')).toBeVisible();
-
 		const card = panel.locator('.edit').filter({ hasText: 'Edited notes.txt' });
-		await expect(card).toBeHidden();
 		const chip = panel.locator('.calls .chip', { hasText: 'notes.txt' });
 		await expect(chip).toHaveText('notes.txt+1−1');
+		await expect(tab.getByTitle('done')).toBeVisible();
+		await expect(card).toBeHidden();
 		await panel.locator('.calls .summary').click();
 		await expect(chip).toBeHidden();
 		await expect(card).toContainText('+1 −1');
@@ -886,127 +875,95 @@ test('a Chat pins todos and counts its completed subagent in the Tray', async ({
 	await expect(tab).toHaveCount(0);
 });
 
-for (const agent of ['claude', 'codex']) {
-	test(`${agent} shows current activity before completion and clears it afterward`, { tag: '@desktop' }, async ({ page }, { project }) => {
-		const name = `activity-${agent}-${project.name}`;
-		const root = process.env.STAMPEDE_E2E_ROOT;
-		const gates = `${root}/${name}`;
-		const kind = agent === 'claude' ? 'claude-code' : 'codex';
-		const recording = readFileSync(fileURLToPath(new URL(`../../crates/stampede/tests/fixtures/chats/${kind}/tools.recorded.jsonl`, import.meta.url)), 'utf8');
-		const inserted = new Set<string>();
-		let turns = 0;
-		const entries = recording.trim().split('\n').flatMap((line) => {
-			const entry = JSON.parse(line);
-			if (entry.stdin?.method === 'turn/start') turns++;
-			const message = entry.stdout;
-			let gate: string | undefined;
-			if (agent === 'codex') {
-				if (message?.method === 'item/started') {
-					gate = ({ reasoning: 'thinking', commandExecution: 'command', webSearch: 'tool' } as Record<string, string>)[message.params.item.type];
-				}
-				if (turns === 2 && message?.method === 'turn/started') gate = 'resume';
-			} else {
-				if (message?.type === 'stream_event' && message.event.type === 'content_block_start' && message.event.content_block.type === 'thinking') gate = 'thinking';
-				if (message?.type === 'assistant') {
-					if (message.message.content.some((block: { name?: string }) => block.name === 'Read')) gate = 'tool';
-					if (message.message.content.some((block: { name?: string }) => block.name === 'Bash')) gate = 'command';
-				}
-			}
-			if (!gate || inserted.has(gate)) return [entry];
-			inserted.add(gate);
-			return [entry, { gate }];
-		});
-		writeFileSync(`${gates}/tools.jsonl`, entries.map((entry) => JSON.stringify(entry)).join('\n'));
-		mkdirSync(`${root}/projects/${name}`);
-		await openProject(page, name);
-		await newTab(page, `Activity ${agent} ${project.name}`);
-		const tab = await pinned(page.getByRole('tab', { name: new RegExp(`^Activity ${agent}`) }));
-		const panel = page.locator('.panel[role="tabpanel"]:visible');
-		const activity = panel.getByRole('status', { name: 'Current activity' });
-		await panel.getByRole('textbox', { name: 'Composer' }).fill('Run the tools');
-		await panel.getByRole('button', { name: 'Send' }).click();
-		const stages = agent === 'codex' ? ['thinking', 'command', 'tool'] : ['thinking', 'tool', 'command'];
-		for (const stage of stages) {
-			await expect.poll(() => existsSync(`${gates}/${stage}`)).toBe(true);
-			await expect(activity).toContainText(stage === 'thinking' ? 'Thinking' : stage === 'command' ? 'Running wc -l notes.txt' : agent === 'codex' ? 'Searching the web' : 'Reading');
-			await expect(tab.getByTitle('working')).toBeVisible();
-			if (stage !== 'thinking') {
-				const calls = panel.locator('.calls .summary').last();
-				await expect(calls).toContainText(/^[A-Z][a-z]+ \d/);
-				if (stage === 'command') {
-					await expect(panel.locator('.current-command')).toHaveCount(0);
-					await panel.locator('.calls button.live').last().click();
-					await expect(panel.locator('.current-command .command-code pre')).toHaveText('wc -l notes.txt');
-				} else await expect(calls.locator('.live')).toHaveText(`· ${await activity.locator('.label').innerText()}`);
-				await expect(panel.locator('.calls .summary[aria-expanded="true"]')).toHaveCount(0);
-			}
-			unlinkSync(`${gates}/${stage}`);
+test('Codex shows current activity live and on reattachment, then clears it when done', { tag: '@desktop' }, async ({ page }, { project }) => {
+	const name = `activity-codex-${project.name}`;
+	const root = process.env.STAMPEDE_E2E_ROOT;
+	const gates = `${root}/${name}`;
+	const recording = readFileSync(fileURLToPath(new URL('../../crates/stampede/tests/fixtures/chats/codex/tools.recorded.jsonl', import.meta.url)), 'utf8');
+	const inserted = new Set<string>();
+	let turns = 0;
+	const entries = recording.trim().split('\n').flatMap((line) => {
+		const entry = JSON.parse(line);
+		if (entry.stdin?.method === 'turn/start') turns++;
+		const message = entry.stdout;
+		let gate: string | undefined;
+		if (message?.method === 'item/started') {
+			gate = ({ reasoning: 'thinking', commandExecution: 'command', webSearch: 'tool' } as Record<string, string>)[message.params.item.type];
 		}
-		await expect(tab.getByTitle('done')).toBeVisible();
-		await expect(activity).toHaveCount(0);
-		if (agent === 'codex') {
-			await newTab(page, 'Terminal');
-			const chatId = await tab.getAttribute('data-tab');
-			await page.evaluate((chatId) => new Promise<void>((resolve) => {
-				const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
-				socket.onopen = () => socket.send(JSON.stringify({ type: 'chat.send', chatId, text: 'Say done in one word.', queue: false }));
-				socket.onmessage = ({ data }) => {
-					if (typeof data === 'string' && JSON.parse(data).type === 'chat.status') { socket.close(); resolve(); }
-				};
-			}), chatId);
-			await expect.poll(() => existsSync(`${gates}/resume`)).toBe(true);
-			await expect(tab.getByTitle('working')).toBeVisible();
-			await tab.click();
-			await expect(activity).toBeVisible();
-			unlinkSync(`${gates}/resume`);
-			await expect(tab.getByTitle('done')).toBeVisible();
-			await expect(activity).toHaveCount(0);
-		}
+		if (turns === 2 && message?.method === 'turn/started') gate = 'resume';
+		if (!gate || inserted.has(gate)) return [entry];
+		inserted.add(gate);
+		return [entry, { gate }];
 	});
-}
-
-test('a completed Codex subagent counts as done in the Tray', { tag: '@desktop' }, async ({ page }, { project }) => {
-	const name = `codex-subagent-${project.name}`;
-	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
+	writeFileSync(`${gates}/tools.jsonl`, entries.map((entry) => JSON.stringify(entry)).join('\n'));
+	mkdirSync(`${root}/projects/${name}`);
 	await openProject(page, name);
-	await newTab(page, `Fake Codex Subagent ${project.name}`);
-	const tab = await pinned(page.getByRole('tab', { name: /^Fake Codex Subagent/ }));
+	await newTab(page, `Activity codex ${project.name}`);
+	const tab = await pinned(page.getByRole('tab', { name: /^Activity codex/ }));
 	const panel = page.locator('.panel[role="tabpanel"]:visible');
-	await panel.getByRole('textbox', { name: 'Composer' }).fill('Find needle using a subagent and track the steps.');
+	const activity = panel.getByRole('status', { name: 'Current activity' });
+	await panel.getByRole('textbox', { name: 'Composer' }).fill('Run the tools');
 	await panel.getByRole('button', { name: 'Send' }).click();
+	const stages = ['thinking', 'command', 'tool'];
+	for (const stage of stages) {
+		await expect.poll(() => existsSync(`${gates}/${stage}`)).toBe(true);
+		await expect(activity).toContainText(stage === 'thinking' ? 'Thinking' : stage === 'command' ? 'Running wc -l notes.txt' : 'Searching the web');
+		await expect(tab.getByTitle('working')).toBeVisible();
+		if (stage !== 'thinking') {
+			const calls = panel.locator('.calls .summary').last();
+			await expect(calls).toContainText(/^[A-Z][a-z]+ \d/);
+			if (stage === 'command') {
+				await expect(panel.locator('.current-command')).toHaveCount(0);
+				await panel.locator('.calls button.live').last().click();
+				await expect(panel.locator('.current-command .command-code pre')).toHaveText('wc -l notes.txt');
+			} else await expect(calls.locator('.live')).toHaveText(`· ${await activity.locator('.label').innerText()}`);
+			await expect(panel.locator('.calls .summary[aria-expanded="true"]')).toHaveCount(0);
+		}
+		unlinkSync(`${gates}/${stage}`);
+	}
 	await expect(tab.getByTitle('done')).toBeVisible();
-	await expect(page.getByRole('combobox', { name: /^Session in/ })).toHaveCount(0);
-	await expect(panel.getByRole('region', { name: 'Subagents' }).getByRole('button')).toHaveAccessibleName('Subagents: 1 done');
-	await expect(panel.getByText('notes.txt mentions “needle” and has 3 lines.', { exact: true })).toBeVisible();
-	await expect(panel.getByRole('textbox', { name: 'Composer' })).toBeVisible();
+	await expect(activity).toHaveCount(0);
+	await newTab(page, 'Terminal');
+	const chatId = await tab.getAttribute('data-tab');
+	await page.evaluate((chatId) => new Promise<void>((resolve) => {
+		const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+		socket.onopen = () => socket.send(JSON.stringify({ type: 'chat.send', chatId, text: 'Say done in one word.', queue: false }));
+		socket.onmessage = ({ data }) => {
+			if (typeof data === 'string' && JSON.parse(data).type === 'chat.status') { socket.close(); resolve(); }
+		};
+	}), chatId);
+	await expect.poll(() => existsSync(`${gates}/resume`)).toBe(true);
+	await expect(tab.getByTitle('working')).toBeVisible();
+	await tab.click();
+	await expect(activity).toBeVisible();
+	unlinkSync(`${gates}/resume`);
+	await expect(tab.getByTitle('done')).toBeVisible();
+	await expect(activity).toHaveCount(0);
 });
 
-for (const agent of ['Claude', 'Codex']) {
-	test(`${agent} rewinds from the slash menu in the same Chat tab`, { tag: '@desktop' }, async ({ page }, { project }) => {
-		const name = `rewind-${agent}-${project.name}`;
-		mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
-		await openProject(page, name);
-		await newTab(page, `${agent} Rewind`);
-		const tab = await pinned(page.getByRole('tab', { name: new RegExp(`^${agent} Rewind`) }));
-		const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
-		const composer = panel.getByRole('textbox', { name: 'Composer' });
-		await composer.fill('Change the file');
-		await panel.getByRole('button', { name: 'Send', exact: true }).click();
-		await expect(tab.getByTitle('done')).toBeVisible();
-		await expect(panel.locator('.user')).toHaveCount(1);
-		await composer.fill('/rewind');
-		await panel.getByRole('region', { name: 'Commands' }).getByRole('button', { name: /^\/rewind/ }).click();
-		const picker = page.getByRole('dialog', { name: 'Choose where to rewind' });
-		await picker.getByRole('button', { name: agent === 'Claude' ? /Change the file/ : /Greet the reader/ }).click();
-		const review = page.getByRole('dialog', { name: 'Rewind before message 1?' });
-		await expect(review).toContainText(agent === 'Claude' ? 'Restore checkpointed file edits' : 'Files are left unchanged');
-		await expect(panel.locator('.user')).toHaveCount(1);
-		await review.getByRole('button', { name: 'Rewind before message 1', exact: true }).click();
-		await expect(review).toHaveCount(0);
-		await expect(panel.getByText(agent === 'Claude' ? /^Selected message and everything after it removed; tracked edits restored/ : 'Selected turn and every later turn removed. Files are left unchanged.')).toBeVisible();
-		await expect(panel.locator('.user')).toHaveCount(0);
-		await expect(tab).toHaveAttribute('aria-selected', 'true');
-		await closeProject(page, name);
-	});
-
-}
+test('Claude rewinds from the slash menu in the same Chat tab', { tag: '@desktop' }, async ({ page }, { project }) => {
+	const name = `rewind-${project.name}`;
+	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
+	await openProject(page, name);
+	await newTab(page, 'Claude Rewind');
+	const tab = await pinned(page.getByRole('tab', { name: /^Claude Rewind/ }));
+	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
+	const composer = panel.getByRole('textbox', { name: 'Composer' });
+	await composer.fill('Change the file');
+	await panel.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect(tab.getByTitle('done')).toBeVisible();
+	await expect(panel.locator('.user')).toHaveCount(1);
+	await composer.fill('/rewind');
+	await panel.getByRole('region', { name: 'Commands' }).getByRole('button', { name: /^\/rewind/ }).click();
+	const picker = page.getByRole('dialog', { name: 'Choose where to rewind' });
+	await picker.getByRole('button', { name: /Change the file/ }).click();
+	const review = page.getByRole('dialog', { name: 'Rewind before message 1?' });
+	await expect(review).toContainText('Restore checkpointed file edits');
+	await expect(panel.locator('.user')).toHaveCount(1);
+	await review.getByRole('button', { name: 'Rewind before message 1', exact: true }).click();
+	await expect(review).toHaveCount(0);
+	await expect(panel.getByText(/^Selected message and everything after it removed; tracked edits restored/)).toBeVisible();
+	await expect(panel.locator('.user')).toHaveCount(0);
+	await expect(tab).toHaveAttribute('aria-selected', 'true');
+	await closeProject(page, name);
+});

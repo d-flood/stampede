@@ -47,8 +47,9 @@ with (root / "calls").open("a") as log:
     log.write(Path(sys.argv[0]).name + " " + " ".join(sys.argv[1:]) + "\\n")
 if "playwright" in sys.argv:
     import json
+    args = sys.argv[sys.argv.index("playwright") + 1:]
     with (root / "browser-runs.jsonl").open("a") as log:
-        log.write(json.dumps(dict(suite=os.environ.get("STAMPEDE_CHECK_PERF"), root=os.environ.get("STAMPEDE_E2E_ROOT"))) + "\\n")
+        log.write(json.dumps(dict(suite=os.environ.get("STAMPEDE_CHECK_PERF"), root=os.environ.get("STAMPEDE_E2E_ROOT"), args=args)) + "\\n")
 if Path(sys.argv[0]).name == "cargo":
     import json
     target = Path(os.environ.get("CARGO_TARGET_DIR", Path.cwd() / "target"))
@@ -74,12 +75,12 @@ if Path(sys.argv[0]).name == "cargo":
 if "install" in sys.argv:
     (root / "web/node_modules").mkdir(exist_ok=True)
 if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
-    if (root / "fail").exists():
-        sys.exit(1)
     (root / "web/build").mkdir(exist_ok=True)
     (root / "web/build/index.html").write_text("built")
+    if (root / "fail").exists():
+        sys.exit(1)
 '''
-        for name in ["pnpm", "cargo"]:
+        for name in ["pnpm", "cargo", "cargo-zigbuild"]:
             executable = self.root / "bin" / name
             executable.write_text(fake)
             executable.chmod(0o755)
@@ -95,16 +96,26 @@ if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
     def calls(self, command):
         return [line for line in self.log.read_text().splitlines() if command in line]
 
+    def browser_runs(self):
+        runs = [json.loads(line) for line in (self.root / "browser-runs.jsonl").read_text().splitlines()]
+        for run in runs:
+            self.assertTrue(run["root"])
+        return [(run["suite"], run["args"]) for run in runs]
+
+    def assert_functional_checks(self):
+        self.assertTrue(self.calls("pnpm -C web check"))
+        self.assertEqual(len(self.calls("vitest run")), 1)
+        rust = [call.split() for call in self.calls("cargo test --workspace")]
+        self.assertEqual(["--no-run" in args for args in rust], [True, False])
+        self.assertTrue((self.root / "runner-executed").exists())
+
     def test_default_checks_keep_performance_work_explicit(self):
         result = self.run_check()
-        self.assertTrue(self.calls("pnpm -C web check"))
-        self.assertTrue(self.calls("cargo test --workspace --no-run"))
+        self.assert_functional_checks()
         self.assertEqual(len(self.calls("cargo build")), 1)
         self.assertFalse(self.calls("--ignored"))
         self.assertFalse(self.calls("--release"))
-        browser = json.loads((self.root / "browser-runs.jsonl").read_text())
-        self.assertEqual(browser["suite"], "0")
-        self.assertTrue(browser["root"])
+        self.assertEqual(self.browser_runs(), [("0", ["test", "--project=desktop"])])
         self.assertIn("Rust test compilation passed in", result.stdout)
         self.assertIn("Browser tests passed in", result.stdout)
 
@@ -112,8 +123,7 @@ if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
         self.run_check("perf")
         self.assertTrue(self.calls("memory:: -- --ignored --test-threads=1"))
         self.assertFalse(self.calls("pnpm -C web check"))
-        browser = json.loads((self.root / "browser-runs.jsonl").read_text())
-        self.assertEqual(browser["suite"], "1")
+        self.assertEqual(self.browser_runs(), [("1", ["test"])])
 
     def test_empty_performance_suite_is_a_failure(self):
         (self.root / "empty-perf").touch()
@@ -123,17 +133,9 @@ if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
 
     def test_all_checks_include_functional_and_performance_suites(self):
         self.run_check("all")
-        browsers = [json.loads(line) for line in (self.root / "browser-runs.jsonl").read_text().splitlines()]
-        self.assertEqual([browser["suite"] for browser in browsers], ["0", "1"])
+        self.assert_functional_checks()
+        self.assertEqual(self.browser_runs(), [("0", ["test"]), ("1", ["test"])])
         self.assertTrue(self.calls("--ignored"))
-
-    def test_plain_check_leaves_the_phone_project_to_all_and_explicit_runs(self):
-        self.run_check()
-        self.assertEqual(len(self.calls("playwright test --project=desktop")), 1)
-        self.run_check("all")
-        self.run_check("e2e", "--list")
-        self.assertEqual(len(self.calls("playwright test --project=desktop")), 1)
-        self.assertEqual(len(self.calls("playwright test --list")), 1)
 
     def test_component_checks_need_neither_rust_nor_a_production_frontend(self):
         self.run_check("components", "text.test.ts")
@@ -177,11 +179,14 @@ if "build" in sys.argv and Path(sys.argv[0]).name == "pnpm":
         result = self.run_check("runner", success=False)
         self.assertEqual(result.returncode, 1)
 
-    def test_failed_rust_build_does_not_start_browser_tests(self):
+    def test_failed_rust_build_cleans_up_without_starting_browser_tests(self):
         (self.root / "fail-cargo").touch()
         result = self.run_check("e2e", success=False)
         self.assertEqual(result.returncode, 1)
         self.assertFalse(self.calls("playwright"))
+        build = json.loads((self.root / "builds.jsonl").read_text())
+        self.assertFalse(Path(build["temporary"]).exists())
+        self.assertFalse(Path(build["node_cache"]).exists())
 
     def test_pruning_is_explicit_and_does_not_build(self):
         artifact = self.root / "target/debug/deps/libold-aaaaaaaaaaaaaaaa.rlib"
@@ -213,12 +218,18 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.assertEqual(len(self.calls("cargo build")), 2)
         self.assertFalse(self.calls("--release"))
 
-    def test_unchanged_e2e_reuses_frontend_and_development_binary(self):
+    def test_e2e_reuses_frontend_until_the_lockfile_changes(self):
         self.run_check("e2e", "--list")
         self.run_check("e2e", "--list")
+        self.assertEqual(self.browser_runs(), [("0", ["test", "--list"])] * 2)
         self.assertEqual(len(self.calls(" install ")), 1)
         self.assertEqual(len(self.calls("pnpm -C web build")), 1)
         self.assertFalse(self.calls("--release"))
+
+        (self.root / "web/pnpm-lock.yaml").write_text("changed")
+        self.run_check("e2e", "--list")
+        self.assertEqual(len(self.calls(" install ")), 2)
+        self.assertEqual(len(self.calls("pnpm -C web build")), 2)
 
     def test_frontend_additions_deletions_and_version_changes_invalidate_build(self):
         self.run_check("e2e", "--list")
@@ -234,9 +245,11 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
 
     def test_missing_output_and_failed_build_are_not_cached(self):
         self.run_check("e2e", "--list")
-        (self.root / "web/build/index.html").unlink()
+        output = self.root / "web/build/index.html"
+        output.unlink()
         (self.root / "fail").touch()
         self.run_check("e2e", "--list", success=False)
+        self.assertEqual(output.read_text(), "built")
         (self.root / "fail").unlink()
         self.run_check("e2e", "--list")
         self.assertEqual(len(self.calls("pnpm -C web build")), 3)
@@ -245,13 +258,6 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.run_check("e2e", "--list")
         (self.root / "target/check/web.json").write_text("{")
         self.run_check("e2e", "--list")
-        self.assertEqual(len(self.calls("pnpm -C web build")), 2)
-
-    def test_lockfile_change_reinstalls_dependencies(self):
-        self.run_check("e2e", "--list")
-        (self.root / "web/pnpm-lock.yaml").write_text("changed")
-        self.run_check("e2e", "--list")
-        self.assertEqual(len(self.calls(" install ")), 2)
         self.assertEqual(len(self.calls("pnpm -C web build")), 2)
 
     def wait_for_lock(self, check):
@@ -282,7 +288,7 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.assertEqual(waiting.wait(timeout=10), 0)
         self.assertEqual(len(self.calls("cargo test")), 2)
 
-    def test_worktrees_share_the_check_lock(self):
+    def test_worktrees_share_the_check_lock_and_reuse_build_artifacts(self):
         def git(*args):
             subprocess.run(["git", "-C", str(self.root), "-c", "user.name=check", "-c", "user.email=check@example.invalid", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
         git("init", "-q")
@@ -298,22 +304,12 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
                 time.sleep(0.02)
             self.assertTrue((self.root / "started").exists())
             waiting = self.wait_for_lock(other / "check")
+            self.assertEqual(len(self.calls("cargo test")), 1)
         finally:
             (self.root / "hold").unlink()
-            first.communicate(timeout=10)
+            _, errors = first.communicate(timeout=10)
         self.assertEqual(waiting.wait(timeout=15), 0)
-
-    def test_worktrees_reuse_build_artifacts(self):
-        def git(*args):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=check", "-c", "user.email=check@example.invalid", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
-        git("init", "-q")
-        git("add", ".")
-        git("commit", "-qm", "fixture")
-        other = self.root / "other"
-        git("worktree", "add", "--detach", str(other))
-        self.run_check("rust")
-        result = subprocess.run([str(other / "check"), "rust"], env=self.env, capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(first.returncode, 0, errors)
         builds = [json.loads(line) for line in (self.root / "builds.jsonl").read_text().splitlines()]
         self.assertEqual([build["reused"] for build in builds], [False, True])
         self.assertEqual(builds[0]["target"], builds[1]["target"])
@@ -329,13 +325,6 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.assertTrue(temporary.is_relative_to(self.root / "target"), str(temporary))
         self.assertFalse(temporary.exists())
         self.assertTrue(Path(build["node_cache"]).is_relative_to(temporary))
-
-    def test_failed_check_cleans_temporary_build_files(self):
-        (self.root / "fail-cargo").touch()
-        self.run_check("rust", success=False)
-        build = json.loads((self.root / "builds.jsonl").read_text())
-        self.assertFalse(Path(build["temporary"]).exists())
-        self.assertFalse(Path(build["node_cache"]).exists())
 
     def test_configured_target_is_used_for_builds_and_binary(self):
         target = self.root / "custom-target"

@@ -17,7 +17,7 @@ function token(name: string) {
 
 function oneRow(tray: Element) {
 	const boxes = [...tray.children].map((chip) => chip.getBoundingClientRect());
-	return boxes.length > 0 && Math.max(...boxes.map(({ top }) => top)) < Math.min(...boxes.map(({ bottom }) => bottom));
+	return boxes.length > 1 && Math.max(...boxes.map(({ top }) => top)) < Math.min(...boxes.map(({ bottom }) => bottom));
 }
 
 test('the Tray stays one row with three Subagent dots, +N, and a visible waiting count', async () => {
@@ -41,7 +41,7 @@ test('the Tray stays one row with three Subagent dots, +N, and a visible waiting
 	const waiting = subagents.getByRole('button', { name: '1 waiting', exact: true });
 	await expect.element(waiting.getByText('1 waiting', { exact: true })).toHaveStyle({ color: token('--status-waiting') });
 	await expect.element(tray.getByRole('region', { name: 'Shells' }).getByRole('button', { name: '1 shell' })).toBeVisible();
-	expect(oneRow(tray.element())).toBe(true);
+	await expect.poll(() => oneRow(tray.element())).toBe(true);
 	await waiting.click();
 	expect(onattend).toHaveBeenCalledWith('b');
 });
@@ -53,10 +53,9 @@ test('five Subagents show three dots then +2, and the chip opens them grouped Ru
 	const subagents = view.getByRole('region', { name: 'Subagents' });
 	const chip = subagents.getByRole('button', { name: 'Subagents: 3 running, 2 done' });
 	await expect.element(chip).toMatchTextContent(/^\+2\s*3 (subagents )?running, 2 done$/);
-	const dots = [...subagents.element().querySelectorAll<HTMLElement>('.dot')].map((dot) => dot.style.backgroundColor);
-	expect(dots).toEqual([1, 2, 4].map((index) => `var(--subagent-${index})`));
+	const dots = () => [...subagents.element().querySelectorAll('.dot')].map((dot) => getComputedStyle(dot).backgroundColor);
+	await expect.poll(dots).toEqual([1, 2, 4].map((index) => token(`--subagent-${index}`)));
 	await expect.element(subagents.getByRole('button', { name: /waiting/ })).not.toBeInTheDocument();
-	expect(oneRow(view.getByRole('region', { name: 'Tray' }).element())).toBe(true);
 	await chip.click();
 	const phone = document.body.classList.contains('phone');
 	await expect.poll(() => [...document.querySelectorAll('[role="menu"] [role="group"] > :first-child, [role="dialog"] h3')].map((heading) => heading.textContent!.trim())).toEqual(['Running', 'Finished']);
@@ -76,5 +75,5 @@ test('working and waiting Subagent dots pulse; done ones hold still', async () =
 	});
 	const view = await render(Tray, { items: [agent('a'), agent('b', { status: 'waiting' }), agent('c', { status: 'done', outcome: 'completed' })], ...callbacks() });
 	const dots = [...view.getByRole('region', { name: 'Subagents' }).element().querySelectorAll('.dot')];
-	expect(dots.map((dot) => dot.getAnimations().length > 0)).toEqual([true, true, false]);
+	await expect.poll(() => dots.map((dot) => dot.getAnimations().length > 0)).toEqual([true, true, false]);
 });

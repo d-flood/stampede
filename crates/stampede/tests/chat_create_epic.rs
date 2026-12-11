@@ -69,10 +69,16 @@ async fn a_restart_preserves_the_pending_ticket_turn_without_repeating_it() {
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "/create-epic" })).await;
     gate(&server, "brief").await;
     server.restart().await;
-    drop(reconnect(&server, &chat).await);
+    socket = reconnect(&server, &chat).await;
     fs::remove_file(server.root.path().join("home/brief")).unwrap();
     gate(&server, "handoff").await;
     assert_eq!(prompts(&server, "claude-code").len(), 2);
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next(&mut socket).await;
+            if message["chatId"] == chat && message["type"] == "chat.item" && message["item"]["notice"] == "tickets" { break; }
+        }
+    }).await.expect("the Tickets notice never reached the Device");
     socket = reconnect(&server, &chat).await;
     control(&mut socket, json!({ "type": "chat.attach", "chatId": chat })).await;
     let items = next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().clone();

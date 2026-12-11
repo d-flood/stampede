@@ -52,46 +52,26 @@ async fn a_claude_rig_without_a_mode_launches_in_auto_mode() {
 }
 
 #[tokio::test]
-async fn a_claude_chat_starts_with_its_rigs_model_effort_and_mode() {
-    let (server, mut socket, project_id) = open().await;
-    let chat = create(&mut socket, &project_id, "claude").await;
-    let chat_id = chat["id"].as_str().unwrap();
-    let settings = json!({ "model": "sonnet", "effort": "low", "mode": "plan" });
-    assert_eq!(chat["settings"], settings);
-
-    let prompt = "Reply with the single word: ready";
-    let (statuses, items) = chat_turn(&mut socket, chat_id, &chat["status"], prompt).await;
-    assert_eq!(statuses, ["done", "working", "done"]);
-    assert_eq!(
-        items,
-        [
-            json!({ "kind": "user", "text": prompt, "images": 0 }),
-            json!({ "kind": "text", "text": "ready", "streaming": false, "phase": "final" }),
-        ]
-    );
-    let record: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{chat_id}.json"))).unwrap()).unwrap();
-    assert_eq!(record["settings"], settings);
-
-    close_chat(&mut socket, server.root.path(), chat_id).await;
-}
-
-#[tokio::test]
-async fn a_codex_chat_starts_its_thread_with_its_rigs_model_effort_and_mode() {
-    let (server, mut socket, project_id) = open().await;
+async fn a_codex_chat_starts_its_thread_with_its_rig_settings() {
+    let config = CONFIG.replace("mode = \"read-only\"\n", "speed = \"priority\"\nmode = \"read-only\"\n");
+    let (server, mut socket, project_id) = open_with_config(&config).await;
     let chat = create(&mut socket, &project_id, "codex").await;
-    assert_eq!(chat["settings"], json!({ "model": "gpt-6-luna", "effort": "low", "mode": "read-only" }));
+    assert_eq!(chat["settings"], json!({ "model": "gpt-6-luna", "effort": "low", "speed": "priority", "mode": "read-only" }));
     wait_ready(&mut socket, &chat["id"]).await;
 
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
     let log = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
     let received: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    let methods: Vec<&Value> = received.iter().map(|message| &message["method"]).collect();
+    let mut methods: Vec<_> = received.iter().map(|message| message["method"].as_str().unwrap()).collect();
+    assert_eq!(methods.len(), 6);
+    methods[3..5].sort_unstable();
     assert_eq!(methods, ["initialize", "initialized", "thread/start", "model/list", "skills/list", "thread/unsubscribe"]);
     assert_eq!(
         common::without_storage(&received[2]["params"]),
         json!({
             "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(),
             "model": "gpt-6-luna",
+            "serviceTier": "priority",
             "config": {
                 "model_reasoning_effort": "low",
                 "tools.update_plan": { "enabled": true },
@@ -110,7 +90,7 @@ async fn a_codex_chat_starts_its_thread_with_its_rigs_model_effort_and_mode() {
 }
 
 #[tokio::test]
-async fn a_claude_rig_launches_with_its_speed_and_ultracode() {
+async fn a_claude_chat_starts_with_its_rig_settings() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = directory.path().join("speed.synthetic.jsonl");
     let recorded = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chats/claude-code/rig-fields.recorded.jsonl")).unwrap();
@@ -128,23 +108,19 @@ async fn a_claude_rig_launches_with_its_speed_and_ultracode() {
     assert_eq!(chat["settings"], settings);
 
     let chat_id = chat["id"].as_str().unwrap();
-    let (_, items) = chat_turn(&mut socket, chat_id, &chat["status"], "Reply with the single word: ready").await;
-    assert_eq!(items.last().unwrap()["text"], "ready");
+    let prompt = "Reply with the single word: ready";
+    let (statuses, items) = chat_turn(&mut socket, chat_id, &chat["status"], prompt).await;
+    assert_eq!(statuses, ["done", "working", "done"]);
+    assert_eq!(
+        items,
+        [
+            json!({ "kind": "user", "text": prompt, "images": 0 }),
+            json!({ "kind": "text", "text": "ready", "streaming": false, "phase": "final" }),
+        ]
+    );
     let record: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{chat_id}.json"))).unwrap()).unwrap();
     assert_eq!(record["settings"], settings);
     close_chat(&mut socket, server.root.path(), chat_id).await;
-}
-
-#[tokio::test]
-async fn a_codex_rig_starts_its_thread_with_its_speed() {
-    let config = CONFIG.replace("mode = \"read-only\"\n", "speed = \"priority\"\nmode = \"read-only\"\n");
-    let (server, mut socket, project_id) = open_with_config(&config).await;
-    let chat = create(&mut socket, &project_id, "codex").await;
-    wait_ready(&mut socket, &chat["id"]).await;
-    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
-    let log = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
-    let start = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|message| message["method"] == "thread/start").unwrap();
-    assert_eq!(start["params"]["serviceTier"], "priority");
 }
 
 #[tokio::test]
@@ -164,25 +140,37 @@ async fn a_codex_chat_stops_while_its_daemon_has_yet_to_list_skills() {
 
 #[tokio::test]
 async fn a_command_tries_a_codex_chat_that_could_not_start_again() {
-    let config = CONFIG.replace("agent = \"codex\"\ncommand = \"codex\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"rig-fields\" }", "agent = \"codex\"\ncommand = \"codex\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"missing\" }");
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = directory.path().join("startup.synthetic.jsonl");
+    let startup = include_str!("fixtures/chats/codex/rig-fields.recorded.jsonl").lines().take(4).collect::<Vec<_>>().join("\n");
+    let fail = |reason: &str| {
+        let error = json!({ "stdout": { "id": 1, "error": { "code": -32000, "message": reason } } });
+        fs::write(&fixture, format!("{startup}\n{error}\n")).unwrap();
+    };
+    fail("initial startup failed");
+    let config = CONFIG.replace("\"rig-fields\"", &format!("{:?}", fixture));
     let (server, mut socket, project_id) = open_with_config(&config).await;
     control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "codex" })).await;
     let chat = next_control(&mut socket, "chat.created").await["chat"].clone();
-    for failures in 1..=2 {
+    for (index, reason) in ["initial startup failed", "retry failed"].iter().enumerate() {
+        if index == 1 {
+            fail(reason);
+            control(&mut socket, json!({ "type": "chat.shell", "chatId": chat["id"], "command": "codex login status" })).await;
+        }
         timeout(Duration::from_secs(20), async {
             loop {
                 control(&mut socket, json!({ "type": "chat.attach", "chatId": chat["id"] })).await;
-                if next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().len() == failures { break; }
+                let snapshot = next_control(&mut socket, "chat.items").await;
+                if let Some(item) = snapshot["items"].get(index) {
+                    assert_eq!(item["notice"], "error", "{item}");
+                    assert!(item["text"].as_str().unwrap().contains(reason), "{item}");
+                    break;
+                }
                 sleep(Duration::from_millis(50)).await;
             }
-        }).await.unwrap_or_else(|_| panic!("the Chat never failed to start {failures} times"));
-        control(&mut socket, json!({ "type": "chat.shell", "chatId": chat["id"], "command": "codex login status" })).await;
+        }).await.unwrap_or_else(|_| panic!("the Chat never reported {reason}"));
     }
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
-}
-
-async fn open() -> (Server, Socket, Value) {
-    open_with_config(CONFIG).await
 }
 
 async fn open_with_config(config: &str) -> (Server, Socket, Value) {

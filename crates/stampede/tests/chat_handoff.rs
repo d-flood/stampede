@@ -38,6 +38,12 @@ async fn handoff(agent: &str, target: &str, focus: &str) {
     if midturn { start_discussion(&mut socket, &source).await; }
     else { discuss(&mut socket, &source).await; }
     let before = items(&mut socket, &source).await;
+    if agent == "codex" {
+        control(&mut socket, json!({ "type": "chat.handoff", "chatId": source["id"], "rig": "missing" })).await;
+        assert!(next_control(&mut socket, "chat.handoff.error").await["error"].as_str().unwrap().contains("no longer configured"));
+        assert_eq!(record(&server, &source)["status"], "done");
+        assert_eq!(items(&mut socket, &source).await, before);
+    }
 
     let rig = if agent == target { "source" } else { "target" };
     control(&mut socket, json!({ "type": "chat.handoff", "chatId": source["id"], "rig": rig, "focus": focus })).await;
@@ -180,16 +186,6 @@ fn midturn_fixture(cancel: bool) -> tempfile::NamedTempFile {
 fn fixture_entries() -> Vec<Value> {
     let recorded = format!("{}/tests/fixtures/chats/claude-code/handoff-side.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(recorded).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
-}
-
-#[tokio::test]
-async fn an_unknown_target_rig_leaves_the_source_chat_untouched() {
-    let (server, mut socket, source) = launch("codex", "claude-code").await;
-    discuss(&mut socket, &source).await;
-    control(&mut socket, json!({ "type": "chat.handoff", "chatId": source["id"], "rig": "missing" })).await;
-    assert!(next_control(&mut socket, "chat.handoff.error").await["error"].as_str().unwrap().contains("no longer configured"));
-    assert_eq!(record(&server, &source)["status"], "done");
-    close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 
 #[tokio::test]

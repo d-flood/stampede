@@ -36,8 +36,11 @@ test('commands that finish before the display delay never open the shell tray', 
 	vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
 	const command: Item = { kind: 'command', command: 'true', status: 'running', output: '' };
 	const view = await render(Tray, { items: [command], ...callbacks() });
+	const shells = view.getByRole('region', { name: 'Shells' });
 	await vi.advanceTimersByTimeAsync(1000);
+	await expect.element(shells).not.toBeInTheDocument();
 	await view.rerender({ items: [{ ...command, status: 'ok' }] });
+	await expect.element(shells).not.toBeInTheDocument();
 	await vi.advanceTimersByTimeAsync(2000);
-	expect(view.container.textContent).toBe('');
+	await expect.element(shells).not.toBeInTheDocument();
 });

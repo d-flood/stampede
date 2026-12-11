@@ -2,7 +2,7 @@ import { expect, test } from './fixtures.ts';
 import type { Locator, Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
-import { hostCommand, newTab, openProject, screen } from './shell.ts';
+import { hostCommand, newTab, openProject, screen, terminalCommand } from './shell.ts';
 
 // A smooth phone slide that lands just as the next one starts can snap back to the screen it left.
 test.use({ reducedMotion: 'reduce' });
@@ -13,26 +13,16 @@ async function newTerminal(page: Page, name: string) {
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
 	await openProject(page, name);
 	await newTab(page, 'Terminal');
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
-	await page.locator('.terminal:visible [contenteditable="true"]').focus();
 }
 
-async function run(page: Page, command: string) {
-	await page.keyboard.type(command);
-	await page.keyboard.press('Enter');
-}
-
-// A fresh shell can drop input typed while its prompt is still starting up.
 async function scrollback(page: Page) {
-	await expect(async () => {
-		await run(page, hostCommand('seq 1 300', '1..300'));
-		await expect.poll(() => screen(page), { timeout: 2_000 }).toMatch(/^300$/m);
-	}).toPass();
+	await terminalCommand(page, hostCommand('seq 1 300', '1..300'));
+	await expect.poll(() => screen(page)).toMatch(/^300\n[\s\S]*[>$#]\s*$/m);
 }
 
 // Asks for SGR mouse reports the way Claude Code's fullscreen TUI does, then echoes what arrives.
 async function mouseApp(page: Page) {
-	await run(page, hostCommand(String.raw`printf '\e[?1049h\e[?1000h\e[?1006h'; stty -icanon -echo; command cat -v`, `python '${fileURLToPath(new URL('./mouse-app.py', import.meta.url)).replaceAll("'", "''")}'`));
+	await terminalCommand(page, hostCommand(String.raw`printf '\e[?1049h\e[?1000h\e[?1006h'; stty -icanon -echo; command cat -v`, `python '${fileURLToPath(new URL('./mouse-app.py', import.meta.url)).replaceAll("'", "''")}'`));
 	await expect.poll(() => page.evaluate(() => window.terminal?.hasMouseTracking())).toBe(true);
 }
 

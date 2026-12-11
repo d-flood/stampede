@@ -88,6 +88,7 @@ class Deployment(unittest.TestCase):
 
     def test_first_run_installs_and_remembers_configuration(self):
         self.deploy("--port", "5678", "--config", str(self.root / "a config.toml"))
+        self.assertEqual(self.environment["STAMPEDE_COMMIT"], "")
         self.assertEqual(self.binary.read_text(), self.build)
         self.assertIn("--local-only", next(call for call in self.calls if call[0] == str(self.binary)))
         manifest = json.loads((self.install / "deployment.json").read_text())
@@ -107,6 +108,9 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.binary.read_text(), "old-build")
         self.assertEqual(self.unit.read_text(), old_unit)
         self.assertFalse(any("restart" in call for call in self.calls))
+        temporary = Path(self.environment.get("TMPDIR", "/tmp"))
+        self.assertTrue(temporary.is_relative_to(self.root / "target"), str(temporary))
+        self.assertFalse(temporary.exists())
 
     def test_worktree_rebuild_reuses_the_repository_target(self):
         def git(*args):
@@ -122,18 +126,6 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.binary.read_text(), self.build)
         head = subprocess.run(["git", "-C", str(other), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.environment["STAMPEDE_COMMIT"], head)
-
-    def test_first_run_builds_without_a_commit_outside_git(self):
-        self.deploy()
-        self.assertEqual(self.environment["STAMPEDE_COMMIT"], "")
-
-    def test_failed_build_cleans_disk_backed_temporary_files(self):
-        self.fail_build = True
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.deploy()
-        temporary = Path(self.environment.get("TMPDIR", "/tmp"))
-        self.assertTrue(temporary.is_relative_to(self.root / "target"), str(temporary))
-        self.assertFalse(temporary.exists())
 
     def test_configured_target_supplies_the_deployed_binary(self):
         target = self.root / "custom-target"
@@ -152,13 +144,6 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.live, "old-build")
         self.assertIn("--port 5678", self.unit.read_text())
         self.assertEqual((self.install / "deployment.json").read_text(), old_manifest)
-
-    def test_wrong_build_is_rolled_back(self):
-        self.seed()
-        self.fail_health = True
-        with self.assertRaisesRegex(RuntimeError, "wrong build"):
-            self.deploy()
-        self.assertEqual(self.live, "old-build")
 
     def test_first_start_failure_removes_the_failed_service(self):
         self.fail_start = True
@@ -194,12 +179,13 @@ class Deployment(unittest.TestCase):
         command = next(call for call in self.calls if call[0] == str(self.binary))
         self.assertEqual(command[command.index("--config") + 1], str(self.root / "a $config%.toml"))
 
-    def test_rollback_restores_the_previous_tailscale_target(self):
+    def test_wrong_build_restores_previous_binary_and_tailscale_target(self):
         self.seed()
         self.unit.write_text(self.unit.read_text().replace("HttpsPort=0", "HttpsPort=8443"))
         self.fail_health = True
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "wrong build"):
             self.deploy("--port", "6789")
+        self.assertEqual(self.live, "old-build")
         self.assertIn(["tailscale", "serve", "--bg", "--https=8443", "http://127.0.0.1:5678"], self.calls)
 
 

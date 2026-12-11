@@ -178,11 +178,11 @@ mod tests {
         capture.push("short\n");
         assert_eq!(capture.text(), "short\n");
         let mut capture = Capture::default();
-        for line in 0..20_000 { capture.push(&format!("line {line:05}\n")); }
+        for line in 0..20_000 { capture.push(&format!("row {line:05}\n")); }
         let text = capture.text();
-        assert!(text.starts_with("line 00000\n"));
-        assert!(text.ends_with("line 19999\n"));
+        assert!(text.starts_with("row 00000\n"));
+        assert!(text.ends_with("row 19999\n"));
         assert!(text.len() < HEAD + TAIL + 100);
-        assert!(text.contains(" lines omitted …\n"));
+        assert!(text.contains("row 00999\n\n… 17000 lines omitted …\nrow 18000\n"));
     }
 }

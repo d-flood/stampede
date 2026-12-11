@@ -40,6 +40,14 @@ test('emoji load on demand locally, support search and categories, and persist a
 	expect(requests.some((url) => /\/data[.-][^/]+\.json$/.test(url))).toBe(false);
 	await dialog.getByRole('button', { name: 'Choose emoji…' }).click();
 	const emojis = dialog.locator('emoji-picker');
+	const preview = dialog.getByRole('img', { name: 'Selected project icon' });
+	const expectPreview = async () => {
+		const error = dialog.getByRole('alert');
+		await expect(preview.or(error)).toBeVisible({ timeout: 15_000 });
+		expect(await error.allTextContents()).toEqual([]);
+		await expect(emojis).toHaveCount(0);
+		await expect(preview).toHaveJSProperty('naturalWidth', 256);
+	};
 	const catalog = await emojis.getAttribute('data-source');
 	expect(catalog).toMatch(/\.json$/);
 	await expect.poll(() => requests.includes(new URL(catalog!, baseURL).href)).toBe(true);
@@ -58,9 +66,7 @@ test('emoji load on demand locally, support search and categories, and persist a
 	}
 	await emojis.getByRole('combobox', { name: 'Search', exact: true }).fill('rocket');
 	await emojis.getByRole('option', { name: /🚀.*rocket/ }).click();
-	await expect(emojis).toHaveCount(0);
-	const preview = dialog.getByRole('img', { name: 'Selected project icon' });
-	await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(256);
+	await expectPreview();
 	const pixels = await preview.evaluate((image: HTMLImageElement) => {
 		const canvas = document.createElement('canvas');
 		canvas.width = canvas.height = 256;
@@ -101,7 +107,7 @@ test('emoji load on demand locally, support search and categories, and persist a
 	await search.press('ArrowDown');
 	await expect(dialog.getByRole('option', { name: /📚.*books/ })).toHaveAttribute('aria-selected', 'true');
 	await search.press('Enter');
-	await expect(dialog.getByRole('img', { name: 'Selected project icon' })).toBeVisible();
+	await expectPreview();
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(button.locator('img')).toHaveAttribute('src', source!);
 	dialog = await picker(page, button);
@@ -110,7 +116,7 @@ test('emoji load on demand locally, support search and categories, and persist a
 	await expect(button).toContainText('A');
 });
 
-test('a failed emoji catalog leaves image choices available', { tag: '@desktop' }, async ({ page }) => {
+test('after emoji loading fails, project images and cancellable uploads still work', { tag: '@desktop' }, async ({ page }) => {
 	await page.route(/\/data[.-][^/]+\.json$/, (route) => route.abort());
 	await openProject(page, 'alpha');
 	const button = await navigation(page);
@@ -121,7 +127,13 @@ test('a failed emoji catalog leaves image choices available', { tag: '@desktop' 
 	await dialog.getByRole('button', { name: 'Choose from project…' }).click();
 	await expect(dialog.locator('emoji-picker')).toHaveCount(0);
 	await expect(dialog.getByRole('region', { name: 'Project images' })).toBeVisible();
+	const choosing = page.waitForEvent('filechooser');
+	await dialog.getByRole('button', { name: 'Upload image…' }).click();
+	await (await choosing).setFiles({ name: 'brand.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+	await expect(dialog.getByRole('img', { name: 'Selected project icon' })).toBeVisible();
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(button.locator('img')).toHaveCount(0);
 	await expect(button).toContainText('A');
 });
 
@@ -226,18 +238,4 @@ test('website URL paths discover icons and failed requests preserve the saved ic
 		await expect(button.locator('img')).toHaveCount(0);
 		await expect(button).toContainText('A');
 	} finally { await new Promise<void>((resolve, reject) => site.close((error) => error ? reject(error) : resolve())); }
-});
-
-test('device uploads can be previewed and cancelled without changing the icon', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'alpha');
-	const button = await navigation(page);
-	const dialog = await picker(page, button);
-	const choosing = page.waitForEvent('filechooser');
-	await dialog.getByRole('button', { name: 'Upload image…' }).click();
-	await (await choosing).setFiles({ name: 'brand.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
-	await expect(dialog.getByRole('img', { name: 'Selected project icon' })).toBeVisible();
-	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await expect(dialog).toBeHidden();
-	await expect(button.locator('img')).toHaveCount(0);
-	await expect(button).toContainText('A');
 });

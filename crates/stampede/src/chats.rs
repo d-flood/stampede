@@ -3753,6 +3753,46 @@ fn epoch_ms(time: &str) -> Option<u64> {
     u64::try_from(seconds * 1000 + i64::from(clock.nanosecond.unwrap_or(0) / 1_000_000)).ok()
 }
 
+#[cfg(all(test, unix))]
+mod startup_tests {
+    use super::*;
+
+    pub(super) fn chat(cwd: &Path, agent: Agent) -> Chat {
+        Chat::new(Owner::Project("p".to_owned()), cwd, &Rig::starter(agent), String::new(), None).unwrap()
+    }
+
+    pub(super) async fn send_early(driver: &impl Driver, events: &mut UnboundedReceiver<Event>) {
+        driver.send("Hi", &[]);
+        let (mut user, mut starting) = (false, false);
+        while !user || !starting {
+            match events.recv().await.expect("Agent stopped before acknowledging the prompt") {
+                Event::Item(_, Item::User { text, .. }) if text == "Hi" => user = true,
+                Event::Activity(Some(label)) if label == "Starting…" => starting = true,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) async fn interrupt_startup<D: Driver>(opening: impl Future<Output = io::Result<(D, UnboundedReceiver<Event>)>>) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (driver, mut events) = opening.await.unwrap();
+            send_early(&driver, &mut events).await;
+            driver.interrupt();
+            let mut interrupted = false;
+            loop {
+                match events.recv().await.expect("Agent stopped before completing the interrupt") {
+                    Event::Item(_, Item::Notice { notice: Notice::Interrupted, .. }) => interrupted = true,
+                    Event::Status(Status::Done) => break,
+                    _ => {}
+                }
+            }
+            assert!(interrupted);
+            driver.close();
+            while events.recv().await.is_some() {}
+        }).await.expect("startup blocked sending, interrupting or closing");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,10 @@
 import { establish } from '#lib/device.svelte.ts';
+import { savedSection } from '#lib/shell/Sidebar.svelte';
 import { expect, test, vi } from 'vitest';
+
+test('saved Sidebar sections follow their moved controls', () => {
+	expect(['changes', 'history', 'search', 'compare'].map(savedSection)).toEqual(['git', 'git', 'files', 'compare']);
+});
 
 class FakeSocket {
 	static readonly CONNECTING = 0;
@@ -63,8 +68,16 @@ test('a reconnecting Device waits only for hello and starts afresh on wake', () 
 		expect(device.connection).toBe('reconnecting');
 		vi.advanceTimersByTime(3000);
 		expect(dials()).toBe(8);
+		latest().accept();
+		latest().say({ type: 'hello', terminals: [], chats: [] });
+		latest().readyState = FakeSocket.CLOSED;
+		latest().onclose?.();
+		expect(device.connection).toBe('reconnecting');
+		vi.advanceTimersByTime(500);
+		expect(dials()).toBe(9);
 	} finally {
 		device.close();
 		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	}
 });

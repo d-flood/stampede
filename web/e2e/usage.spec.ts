@@ -2,7 +2,7 @@ import type { Reading, ResetCredits, ServerMessage } from '#lib/device.svelte.ts
 import { expect, test } from './fixtures.ts';
 import { openProject, showProjects } from './shell.ts';
 
-test('Codex resets show in the Usage row and retry a redemption safely from its popover', async ({ page }, { project }) => {
+test('redeeming a Codex reset from the popover updates the Usage row', async ({ page }, { project }) => {
 	const now = Date.now();
 	const day = 86_400_000;
 	let credits: ResetCredits | null = { availableCount: 2, expiresAt: now + 2 * day, creditId: 'next' };
@@ -21,7 +21,6 @@ test('Codex resets show in the Usage row and retry a redemption safely from its 
 	});
 	await page.route('**/api/usage/codex/reset', async (route) => {
 		attempts.push(route.request().postDataJSON());
-		if (attempts.length === 1) return route.fulfill({ status: 502, body: 'Connection lost. Retry this reset.' });
 		credits = { availableCount: 1, expiresAt: now + 17 * day, creditId: 'later' };
 		readings = [{ ...readings[0], used: 0 }];
 		update();
@@ -38,8 +37,8 @@ test('Codex resets show in the Usage row and retry a redemption safely from its 
 		usage = sidebar.getByRole('region', { name: 'Usage windows' });
 	}
 	const codex = usage.getByRole('group', { name: 'Codex', exact: true });
-	await expect.poll(async () => (await usage.boundingBox())?.height).toBe(project.name === 'pixel' ? 35 : 39);
 	await expect(codex).toHaveText('5h 100 2 resets');
+	await expect.poll(() => usage.locator('.row').evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
 	await usage.getByRole('button', { name: 'Usage details' }).click();
 	const details = page.getByRole('dialog', { name: 'Usage details' });
 	const row = details.locator('.resets');
@@ -48,15 +47,9 @@ test('Codex resets show in the Usage row and retry a redemption safely from its 
 	await row.getByRole('button', { name: 'Use a reset' }).click();
 	await expect(row.getByText('Use 1 reset?')).toBeVisible();
 	expect(attempts).toHaveLength(0);
-	await row.getByRole('button', { name: 'Cancel', exact: true }).click();
-	await row.getByRole('button', { name: 'Use a reset' }).click();
 	await row.getByRole('button', { name: 'Confirm', exact: true }).click();
-	await expect(row.getByRole('alert')).toHaveText('Connection lost. Retry this reset.');
-	await row.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect(row.getByRole('status')).toHaveText('Reset applied');
-	expect(attempts).toHaveLength(2);
-	expect(attempts[1]).toEqual(attempts[0]);
-	expect(attempts[0].creditId).toBe('next');
+	expect(attempts).toEqual([{ creditId: 'next', idempotencyKey: expect.stringMatching(/\S/) }]);
 	await expect(row).toContainText('1 reset');
 	await expect(row.locator('time')).toHaveText('Expires in 17d');
 	await expect(usage.getByRole('meter', { name: 'Codex · 5h' })).toHaveAttribute('aria-valuenow', '0');

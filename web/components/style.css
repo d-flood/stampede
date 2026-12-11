@@ -10,6 +10,9 @@
 	--light-ansi-5: #824bb0;
 	--light-ansi-6: #007c80;
 	--light-ansi-7: #eeeeee;
+	--light-ansi-12: color-mix(in oklab, var(--light-ansi-4) 75%, var(--light-bg));
+	--light-ansi-13: color-mix(in oklab, var(--light-ansi-5) 75%, var(--light-bg));
+	--light-ansi-14: color-mix(in oklab, var(--light-ansi-6) 75%, var(--light-bg));
 }
 
 body {

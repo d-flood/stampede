@@ -16,14 +16,21 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const GRACE: Duration = Duration::from_secs(2);
 
 #[tokio::test]
-async fn a_type_error_arrives_over_the_channel() {
-    let (server, project) = start("lsp-pipe").await;
+async fn a_server_starts_only_for_its_language_and_stops_after_the_grace() {
+    let (server, project) = start("lsp-lifecycle").await;
     let (mut socket, project_id) = open(&server, &project).await;
     let channel = format!("lsp:{project_id}:typescript");
-    switch(&mut socket, &project_id, true).await;
+
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    switch(&mut socket, &project_id, true).await;
+    control(&mut socket, json!({ "type": "lsp.open", "channel": format!("lsp:{project_id}:markdown") })).await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(!running(&server, "typescript"), "a server started without an editor showing its language");
+
+    control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
+    assert!(running(&server, "typescript"));
 
     let root = format!("file://{}", project.display());
     let initialize = json!({ "processId": null, "rootUri": root, "capabilities": { "textDocument": { "diagnostic": {} } } });
@@ -37,24 +44,6 @@ async fn a_type_error_arrives_over_the_channel() {
 
     let messages: Vec<_> = report["items"].as_array().unwrap().iter().map(|item| &item["message"]).collect();
     assert_eq!(messages, ["Type 'string' is not assignable to type 'number'."]);
-}
-
-#[tokio::test]
-async fn a_server_starts_only_for_its_language_and_stops_after_the_grace() {
-    let (server, project) = start("lsp-lifecycle").await;
-    let (mut socket, project_id) = open(&server, &project).await;
-    let channel = format!("lsp:{project_id}:typescript");
-
-    control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    switch(&mut socket, &project_id, true).await;
-    control(&mut socket, json!({ "type": "lsp.open", "channel": format!("lsp:{project_id}:markdown") })).await;
-    sleep(Duration::from_millis(500)).await;
-    assert!(!running(&server, "typescript"), "a server started without an editor showing its language");
-
-    control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
-    assert!(running(&server, "typescript"));
 
     control(&mut socket, json!({ "type": "lsp.close", "channel": channel })).await;
     sleep(GRACE / 2).await;
@@ -64,31 +53,31 @@ async fn a_server_starts_only_for_its_language_and_stops_after_the_grace() {
 
     control(&mut socket, json!({ "type": "lsp.close", "channel": channel })).await;
     let closed = Instant::now();
-    assert_eq!(state(&mut socket, &channel).await, "off");
+    assert_eq!(state(&server, &mut socket, &channel).await, "off");
     assert!(closed.elapsed() >= GRACE, "the server stopped before the grace ended");
     stopped(&server).await;
 
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
     switch(&mut socket, &project_id, false).await;
-    assert_eq!(state(&mut socket, &channel).await, "off");
+    assert_eq!(state(&server, &mut socket, &channel).await, "off");
     stopped(&server).await;
 
     switch(&mut socket, &project_id, true).await;
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
     edition(&server, "work").await;
-    assert_eq!(state(&mut socket, &channel).await, "off");
+    assert_eq!(state(&server, &mut socket, &channel).await, "off");
     stopped(&server).await;
 
     edition(&server, "stampede").await;
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
     control(&mut socket, json!({ "type": "project.close", "projectId": project_id })).await;
-    assert_eq!(state(&mut socket, &channel).await, "off");
+    assert_eq!(state(&server, &mut socket, &channel).await, "off");
     stopped(&server).await;
 }
 
@@ -104,8 +93,8 @@ async fn ruff_lints_only_a_project_that_configures_it() {
 
     fs::write(project.join("pyproject.toml"), "[tool.ruff.lint]\nselect = [\"F401\"]\n").unwrap();
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
 
     let root = format!("file://{}", project.display());
     let initialize = json!({ "processId": null, "rootUri": root, "capabilities": { "textDocument": { "diagnostic": {} } } });
@@ -137,8 +126,8 @@ async fn eslint_lints_with_the_projects_own_eslint_once_configured() {
     fs::write(eslint.join("package.json"), r#"{ "name": "eslint", "main": "api.js" }"#).unwrap();
     fs::write(eslint.join("api.js"), FAKE_ESLINT).unwrap();
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
 
     let root = format!("file://{}", project.display());
     let initialize = json!({ "processId": null, "rootUri": root, "capabilities": { "textDocument": { "diagnostic": {} } } });
@@ -162,8 +151,8 @@ async fn astro_reports_a_type_error_in_frontmatter() {
     let channel = format!("lsp:{project_id}:astro");
     switch(&mut socket, &project_id, true).await;
     control(&mut socket, json!({ "type": "lsp.open", "channel": channel })).await;
-    assert_eq!(state(&mut socket, &channel).await, "starting");
-    assert_eq!(state(&mut socket, &channel).await, "on");
+    assert_eq!(state(&server, &mut socket, &channel).await, "starting");
+    assert_eq!(state(&server, &mut socket, &channel).await, "on");
 
     let root = format!("file://{}", project.display());
     let initialize = json!({ "processId": null, "rootUri": root, "capabilities": { "textDocument": { "diagnostic": {} } } });
@@ -229,10 +218,15 @@ async fn switch(socket: &mut Socket, project_id: &str, on: bool) {
     }
 }
 
-async fn state(socket: &mut Socket, channel: &str) -> String {
+async fn state(server: &Server, socket: &mut Socket, channel: &str) -> String {
     loop {
         let message = next(socket, |message| message["type"] == "lsp.state").await;
         if message["channel"] == channel {
+            if message["state"] == "error" {
+                let (project, language) = channel.strip_prefix("lsp:").unwrap().split_once(':').unwrap();
+                let url = format!("http://127.0.0.1:{}/api/lsp/log?projectId={project}&language={language}", server.port);
+                panic!("{channel}: {}", reqwest::get(url).await.unwrap().text().await.unwrap());
+            }
             return message["state"].as_str().unwrap().to_owned();
         }
     }

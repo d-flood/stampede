@@ -98,49 +98,6 @@ async fn claude_internal_notifications_never_become_user_messages() {
 }
 
 #[tokio::test]
-async fn commands_are_visible_before_their_results_arrive() {
-    for agent in ["codex", "claude-code"] {
-        let directory = tempfile::tempdir().unwrap();
-        let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/{agent}/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let mut gated = String::new();
-        let mut inserted = false;
-        for line in recording.lines() {
-            gated.push_str(line);
-            gated.push('\n');
-            let entry: Value = serde_json::from_str(line).unwrap();
-            let message = &entry["stdout"];
-            let command = if agent == "codex" {
-                message["method"] == "item/started" && message["params"]["item"]["type"] == "commandExecution"
-            } else {
-                message["type"] == "assistant" && message["message"]["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["name"] == "Bash"))
-            };
-            if command && !inserted {
-                gated.push_str("{\"gate\":\"command\"}\n");
-                inserted = true;
-            }
-        }
-        assert!(inserted, "{agent}: no command in the fixture");
-        let fixture = directory.path().join("tools.jsonl");
-        fs::write(&fixture, gated).unwrap();
-        let (_server, mut socket, chat_id) = launch_with_gates(agent, fixture.to_str().unwrap(), Some(directory.path())).await;
-        control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Run the tools" })).await;
-        timeout(Duration::from_secs(5), async {
-            while !directory.path().join("command").exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }).await.unwrap();
-        loop {
-            let message = next_control(&mut socket, "chat.item").await;
-            if message["item"]["kind"] == "command" && message["item"]["command"] == "wc -l notes.txt" { break; }
-        }
-        control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
-        let snapshot = next_control(&mut socket, "chat.items").await;
-        assert!(snapshot["items"].as_array().unwrap().iter().any(|item| item["kind"] == "command" && item["command"] == "wc -l notes.txt"), "{agent}: current command is missing before completion: {snapshot}");
-        fs::remove_file(directory.path().join("command")).unwrap();
-    }
-}
-
-#[tokio::test]
 async fn claude_shells_survive_reattachment_but_stop_when_the_holder_is_lost() {
     let directory = tempfile::tempdir().unwrap();
     let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/claude-code/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -302,81 +259,84 @@ async fn resumed_shells_are_checked_against_live_processes() {
 #[tokio::test]
 async fn current_activity_is_reported_before_a_step_completes() {
     for agent in ["codex", "claude-code"] {
-        for thinking in [true, false] {
-            let directory = tempfile::tempdir().unwrap();
-            let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/{agent}/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
-            let mut gated = String::new();
-            let mut inserted = false;
-            let mut turns = 0;
-            for line in recording.lines() {
-                gated.push_str(line);
-                gated.push('\n');
-                let entry: Value = serde_json::from_str(line).unwrap();
-                let message = &entry["stdout"];
-                if agent == "codex" && message["method"] == "turn/started" {
-                    turns += 1;
-                    if turns == 2 && !thinking { gated.push_str("{\"gate\":\"compacting\"}\n"); }
+        let directory = tempfile::tempdir().unwrap();
+        let recording = fs::read_to_string(format!("{}/tests/fixtures/chats/{agent}/tools.recorded.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let steps: &[&str] = if agent == "codex" {
+            &["Thinking", "Command", "Searching", "Compacting"]
+        } else {
+            &["Thinking", "Reading", "Command"]
+        };
+        let mut pending = steps.iter();
+        let mut gated = String::new();
+        for line in recording.lines() {
+            gated.push_str(line);
+            gated.push('\n');
+            let Some(&step) = pending.as_slice().first() else { continue };
+            let entry: Value = serde_json::from_str(line).unwrap();
+            let message = &entry["stdout"];
+            let matches = if agent == "codex" {
+                let item = message["params"]["item"]["type"].as_str().unwrap_or_default();
+                match step {
+                    "Compacting" => message["method"] == "turn/started",
+                    _ => message["method"] == "item/started" && item == match step {
+                        "Thinking" => "reasoning",
+                        "Command" => "commandExecution",
+                        _ => "webSearch",
+                    },
                 }
-                let step = if agent == "codex" {
-                    message["method"] == "item/started" && message["params"]["item"]["type"] == if thinking { "reasoning" } else { "webSearch" }
-                } else if thinking {
-                    message["type"] == "stream_event" && message["event"]["type"] == "content_block_start" && message["event"]["content_block"]["type"] == "thinking"
-                } else {
-                    message["type"] == "assistant" && message["message"]["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["name"] == "Read"))
-                };
-                if step && !inserted {
-                    gated.push_str("{\"gate\":\"activity\"}\n");
-                    inserted = true;
-                }
+            } else if step == "Thinking" {
+                message["type"] == "stream_event" && message["event"]["type"] == "content_block_start" && message["event"]["content_block"]["type"] == "thinking"
+            } else {
+                let tool = if step == "Reading" { "Read" } else { "Bash" };
+                message["type"] == "assistant" && message["message"]["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["name"] == tool))
+            };
+            if matches {
+                gated.push_str(&format!("{}\n", json!({ "gate": step })));
+                pending.next();
             }
-            assert!(inserted, "{agent}: no matching step");
-            let fixture = directory.path().join("tools.jsonl");
-            fs::write(&fixture, gated).unwrap();
-            let (_server, mut socket, chat_id) = launch_with_gates(agent, fixture.to_str().unwrap(), Some(directory.path())).await;
-            control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Run the tools" })).await;
-            timeout(Duration::from_secs(5), async {
-                while !directory.path().join("activity").exists() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }).await.unwrap();
-            let expected = if thinking { "Thinking" } else if agent == "codex" { "Searching" } else { "Reading" };
-            loop {
-                let message = next_control(&mut socket, "chat.activity").await;
-                if message["activity"].as_str().is_some_and(|activity| activity.starts_with(expected)) { break; }
-            }
-            control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
-            let snapshot = next_control(&mut socket, "hello").await;
-            let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();
-            assert!(chat["activity"].as_str().is_some_and(|activity| activity.starts_with(expected)), "{agent}: expected {expected} before completion: {chat}");
-            fs::remove_file(directory.path().join("activity")).unwrap();
-            if agent == "codex" && !thinking {
-                timeout(Duration::from_secs(5), async {
-                    while !directory.path().join("compacting").exists() {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                }).await.unwrap();
-                loop {
-                    let message = next_control(&mut socket, "chat.status").await;
-                    if message["status"] == "working" { break; }
-                }
-                control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
-                let snapshot = next_control(&mut socket, "hello").await;
-                let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();
-                assert_eq!(chat["status"], "working", "a turn started after completion must reactivate the tab");
-                fs::remove_file(directory.path().join("compacting")).unwrap();
-            }
-            let mut remaining = if agent == "codex" && thinking { 2 } else { 1 };
-            timeout(Duration::from_secs(20), async {
-                while remaining > 0 {
-                    let status = next_control(&mut socket, "chat.status").await;
-                    if status["status"] == "done" { remaining -= 1; }
-                }
-            }).await.expect("timed out waiting for turn completion");
-            control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
-            let snapshot = next_control(&mut socket, "hello").await;
-            let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();
-            assert!(chat["activity"].is_null(), "{agent}: completed activity is still current: {chat}");
         }
+        assert_eq!(pending.len(), 0, "{agent} fixture missing {:?}", pending.as_slice());
+        let fixture = directory.path().join("tools.jsonl");
+        fs::write(&fixture, gated).unwrap();
+        let (_server, mut socket, chat_id) = launch_with_gates(agent, fixture.to_str().unwrap(), Some(directory.path())).await;
+        control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Run the tools" })).await;
+        for &step in steps {
+            let gate = directory.path().join(step);
+            timeout(Duration::from_secs(15), async {
+                while !gate.exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+                if step == "Command" {
+                    let running = |item: &Value| item["kind"] == "command" && item["command"] == "wc -l notes.txt" && item["status"] == "running";
+                    while !running(&next_control(&mut socket, "chat.item").await["item"]) {}
+                    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+                    let snapshot = next_control(&mut socket, "chat.items").await;
+                    assert!(snapshot["items"].as_array().unwrap().iter().any(running), "{agent}: missing command before completion: {snapshot}");
+                } else {
+                    if step == "Compacting" {
+                        for expected in ["done", "working"] {
+                            while next_control(&mut socket, "chat.status").await["status"] != expected {}
+                        }
+                    } else {
+                        while !next_control(&mut socket, "chat.activity").await["activity"].as_str().is_some_and(|activity| activity.starts_with(step)) {}
+                    }
+                    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+                    let snapshot = next_control(&mut socket, "hello").await;
+                    let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();
+                    if step == "Compacting" {
+                        assert_eq!(chat["status"], "working", "a turn started after completion must reactivate the tab");
+                    } else {
+                        assert!(chat["activity"].as_str().is_some_and(|activity| activity.starts_with(step)), "{agent}: expected {step} before completion: {chat}");
+                    }
+                }
+            }).await.unwrap_or_else(|_| panic!("{agent} did not report {step} before completion"));
+            fs::remove_file(gate).unwrap();
+        }
+        timeout(Duration::from_secs(20), async {
+            while next_control(&mut socket, "chat.status").await["status"] != "done" {}
+        }).await.expect("timed out waiting for turn completion");
+        control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+        let snapshot = next_control(&mut socket, "hello").await;
+        let chat = snapshot["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).unwrap();
+        assert!(chat["activity"].is_null(), "{agent}: completed activity is still current: {chat}");
     }
 }
 

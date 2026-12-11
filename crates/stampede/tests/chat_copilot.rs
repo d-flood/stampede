@@ -39,20 +39,6 @@ async fn session_cost(socket: &mut Socket, chat_id: &Value, amount: Option<f64>)
 }
 
 #[tokio::test]
-async fn copilot_reports_session_cost_without_monthly_usage_and_restores_it() {
-    let (mut server, mut socket, chat) = launch("usage-missing", "default").await;
-    let mut watcher = device(server.port).await;
-    session_cost(&mut watcher, &chat["id"], Some(0.0)).await;
-    chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
-    let first = session_cost(&mut watcher, &chat["id"], Some(2.5)).await;
-    let cost = first["readings"].as_array().unwrap().iter().find(|reading| reading["chatId"] == chat["id"]).unwrap();
-    assert_eq!(cost["consumption"]["unit"], "credits");
-    assert!(cost.get("used").is_none());
-    server.restart().await;
-    session_cost(&mut device(server.port).await, &chat["id"], Some(2.5)).await;
-}
-
-#[tokio::test]
 async fn copilot_distinguishes_unavailable_and_partial_session_costs() {
     for fixture in ["cost-unavailable", "usage-partial"] {
         let (server, mut socket, chat) = launch(fixture, "default").await;
@@ -66,8 +52,8 @@ async fn copilot_distinguishes_unavailable_and_partial_session_costs() {
 }
 
 #[tokio::test]
-async fn copilot_tracks_costs_for_each_chat_and_keeps_closed_chats() {
-    let (server, mut socket, first) = launch("usage-missing", "default").await;
+async fn copilot_restores_individual_session_costs_without_monthly_usage() {
+    let (mut server, mut socket, first) = launch("usage-missing", "default").await;
     control(&mut socket, json!({ "type": "chat.create", "projectId": first["owner"]["project"], "rig": "Copilot" })).await;
     let second = next_control(&mut socket, "chat.created").await["chat"].clone();
     control(&mut socket, json!({ "type": "chat.attach", "chatId": second["id"] })).await;
@@ -76,7 +62,10 @@ async fn copilot_tracks_costs_for_each_chat_and_keeps_closed_chats() {
     session_cost(&mut watcher, &second["id"], Some(0.0)).await;
     for chat in [&first, &second] {
         chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
-        session_cost(&mut watcher, &chat["id"], Some(2.5)).await;
+        let report = session_cost(&mut watcher, &chat["id"], Some(2.5)).await;
+        let cost = report["readings"].as_array().unwrap().iter().find(|reading| reading["chatId"] == chat["id"]).unwrap();
+        assert_eq!(cost["consumption"]["unit"], "credits");
+        assert!(cost.get("used").is_none());
     }
     let mut late = device(server.port).await;
     let report = session_cost(&mut late, &second["id"], Some(2.5)).await;
@@ -92,6 +81,8 @@ async fn copilot_tracks_costs_for_each_chat_and_keeps_closed_chats() {
     }).await.unwrap();
     let report = session_cost(&mut device(server.port).await, &first["id"], Some(2.5)).await;
     assert!(report["readings"].as_array().unwrap().iter().any(|reading| reading["chatId"] == second["id"] && reading["consumption"]["amount"] == 2.5));
+    server.restart().await;
+    session_cost(&mut device(server.port).await, &second["id"], Some(2.5)).await;
 }
 
 #[tokio::test]
@@ -139,11 +130,22 @@ async fn copilot_polls_billing_period_consumption_without_a_model_call() {
 }
 
 #[tokio::test]
-async fn copilot_updates_billing_consumption_and_retains_it_for_new_devices() {
+async fn copilot_reports_tool_results_context_and_billing_to_devices() {
     let (server, mut socket, chat) = launch("tools", "default").await;
     let mut watcher = device(server.port).await;
     assert_eq!(billing_usage(&mut watcher).await["consumption"]["amount"], 1234.5);
-    chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
+    let (_, transcript) = chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
+    let mut expected = json!({ "kind": "command", "command": "git status", "status": "ok", "output": "clean" });
+    if cfg!(windows) { expected["powershell"] = json!(true); }
+    assert_eq!(transcript[1], expected);
+    assert_eq!(transcript[2]["kind"], "edit");
+    assert_eq!(transcript[2]["path"], "file.txt");
+    assert_eq!(transcript[2]["added"], 1);
+    assert_eq!(transcript[2]["removed"], 1);
+    let record: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{}.json", chat["id"].as_str().unwrap()))).unwrap()).unwrap();
+    assert_eq!(record["tokens"], json!({ "input": 120, "output": 25 }));
+    assert_eq!(record["context"], json!({ "used": 145, "window": 200000 }));
+
     let updated = timeout(Duration::from_secs(10), async {
         loop {
             let reading = billing_usage(&mut watcher).await;
@@ -157,6 +159,7 @@ async fn copilot_updates_billing_consumption_and_retains_it_for_new_devices() {
     assert!(retained["readAt"].as_u64().unwrap() >= updated["readAt"].as_u64().unwrap());
     retained["readAt"] = updated["readAt"].clone();
     assert_eq!(retained, updated);
+    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
 
 async fn launch(fixture: &str, mode: &str) -> (Server, Socket, Value) {
@@ -254,23 +257,6 @@ async fn copilot_full_access_applies_the_selected_permission_policy() {
     let (_, transcript) = chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Check git").await;
     assert_eq!(transcript[1]["status"], "ok");
     assert_eq!(transcript[2]["text"], "Approved.");
-    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
-}
-
-#[tokio::test]
-async fn copilot_maps_commands_edits_and_context_usage() {
-    let (server, mut socket, chat) = launch("tools", "default").await;
-    let (_, transcript) = chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Use tools").await;
-    let mut expected = json!({ "kind": "command", "command": "git status", "status": "ok", "output": "clean" });
-    if cfg!(windows) { expected["powershell"] = json!(true); }
-    assert_eq!(transcript[1], expected);
-    assert_eq!(transcript[2]["kind"], "edit");
-    assert_eq!(transcript[2]["path"], "file.txt");
-    assert_eq!(transcript[2]["added"], 1);
-    assert_eq!(transcript[2]["removed"], 1);
-    let record: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{}.json", chat["id"].as_str().unwrap()))).unwrap()).unwrap();
-    assert_eq!(record["tokens"], json!({ "input": 120, "output": 25 }));
-    assert_eq!(record["context"], json!({ "used": 145, "window": 200000 }));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
 
@@ -465,9 +451,16 @@ async fn copilot_settings_compaction_and_rewind_use_sdk_operations() {
     let meters = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.meters")).await.unwrap();
     assert_eq!(meters["context"], json!({ "used": 60, "window": 200000 }));
     control(&mut socket, json!({ "type": "chat.run", "chatId": id, "command": "rewind", "value": 0 })).await;
-    timeout(Duration::from_secs(10), next_control(&mut socket, "chat.items")).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next(&mut socket).await;
+            if message["chatId"] != id { continue; }
+            if message["item"]["notice"] == "rewound" || message["items"][0]["notice"] == "rewound" { break; }
+        }
+    }).await.expect("Copilot did not announce the rewind");
     let rewound = items(&mut socket, &chat).await["items"].clone();
-    assert!(rewound.as_array().unwrap().iter().all(|item| item["notice"] == "rewound"));
+    assert_eq!(rewound.as_array().unwrap().len(), 1, "{rewound}");
+    assert_eq!(rewound[0]["notice"], "rewound");
     control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Again" })).await;
     timeout(Duration::from_secs(10), async {
         let mut working = false;

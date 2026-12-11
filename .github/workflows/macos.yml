@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: check (${{ matrix.runner }})
@@ -16,10 +20,9 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       STAMPEDE_SOFTWARE_RENDERING: '1'
-      RUST_TEST_THREADS: '4'
       TOKIO_WORKER_THREADS: '2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,29 +33,54 @@ jobs:
         with:
           node-version: 24
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/zig-0.17
+          key: zig-macos-${{ runner.arch }}-0.17
+
       - name: Install toolchains
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal || rustup toolchain install stable --profile minimal
           rustup default stable
           npm install --global pnpm
-          read -r url sha < <(curl -fsSL https://ziglang.org/download/index.json | python3 -c '
-          import json, platform, sys
-          index = json.load(sys.stdin)
-          version = max((v for v in index if v.startswith("0.17.")), key=lambda v: [int(n) for n in v.split(".")])
-          entry = index[version][platform.machine().replace("arm64", "aarch64") + "-macos"]
-          print(entry["tarball"], entry["shasum"])')
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$url"
-          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
-          mkdir "$RUNNER_TEMP/zig"
-          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components 1
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          if [ ! -x "$HOME/.local/zig-0.17/zig" ]; then
+            read -r url sha < <(curl -fsSL --retry 4 --retry-all-errors https://ziglang.org/download/index.json | python3 -c '
+            import json, platform, sys
+            index = json.load(sys.stdin)
+            version = max((v for v in index if v.startswith("0.17.")), key=lambda v: [int(n) for n in v.split(".")])
+            entry = index[version][platform.machine().replace("arm64", "aarch64") + "-macos"]
+            print(entry["tarball"], entry["shasum"])')
+            curl -fsSL --retry 4 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" "$url"
+            echo "$sha  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
+            mkdir -p "$HOME/.local/zig-0.17"
+            tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/.local/zig-0.17" --strip-components 1
+          fi
+          echo "$HOME/.local/zig-0.17" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Locate pnpm store
+        id: pnpm
+        run: echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stampede-lsp
+          key: lsp-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/stampede/language-servers.toml', 'crates/stampede/language-servers/astro/package*.json') }}
+          restore-keys: lsp-cache-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Configure test environment
         run: |
           # Tests expect the paths they create, which macOS reports under /private for the default /var/folders.
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "STAMPEDE_LSP_CACHE=$HOME/.cache/stampede-lsp" >> "$GITHUB_ENV"
           git config --global user.name 'Stampede CI'
           git config --global user.email ci@stampede.invalid
 
@@ -62,7 +90,6 @@ jobs:
           pnpm -C web install --frozen-lockfile
           pnpm -C web build
           cargo build --locked --bin stampede
-          cargo test --locked --no-run
 
       - name: Run the program
         run: |
@@ -75,21 +102,31 @@ jobs:
           curl -fsS http://127.0.0.1:8797/ | grep -qi '<html' || { cat "$RUNNER_TEMP/serve.log"; exit 1; }
           kill "$server"
 
-      - name: Unit tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --lib
-
       - name: Installer script tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 -m unittest tests/install_script_test.py
 
-      - name: Integration tests of macOS-specific code
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          cargo test --locked --test integration -- watcher:: files:: terminal_ \
-            --skip terminal_reconnect::a_device_is_redrawn_when_the_holder_drops_the_server
+      - name: Prepare language servers
+        run: python3 scripts/ci_lsp.py
 
-      - name: Other integration tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stampede-nextest
+          key: nextest-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci_nextest.py') }}
+
+      - name: Rust tests
+        env:
+          npm_config_offline: 'true'
         run: |
-          cargo test --locked --test integration -- --skip watcher:: --skip files:: --skip terminal_
+          mkdir -p target/check
+          python3 scripts/ci_nextest.py \
+            --skip terminal_reconnect::a_device_is_redrawn_when_the_holder_drops_the_server \
+            --junit-out target/check/macos-junit.xml \
+            -- --workspace --locked
+
+      - name: Test stability summary
+        if: always()
+        run: |
+          python3 scripts/ci_summary.py \
+            --label "Rust (${{ matrix.runner }})" \
+            --nextest-junit target/check/macos-junit.xml

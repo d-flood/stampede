@@ -77,6 +77,13 @@ for (const agent of ['claude', 'codex']) {
 		await expect(panel.getByRole('status', { name: 'Current activity' })).toBeVisible();
 		await expect.poll(() => panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 		unlinkSync(`${gates}/continued`);
+		if (agent === 'codex') {
+			await panel.getByRole('button', { name: 'Back to Main' }).click();
+			await expect(page.getByRole('combobox', { name: /^Session in/ })).toHaveCount(0);
+			await expect(panel.getByRole('region', { name: 'Subagents' }).getByRole('button')).toHaveAccessibleName('Subagents: 1 done');
+			await expect(panel.getByText('notes.txt mentions “needle” and has 3 lines.', { exact: true })).toBeVisible();
+			await expect(panel.getByRole('textbox', { name: 'Composer' })).toBeVisible();
+		}
 	});
 }
 

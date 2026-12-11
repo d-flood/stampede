@@ -9,11 +9,17 @@ test('context readings format tokens, clamp the meter, and mark high usage', asy
 	const context: Context = { used: 512_000, window: 1_000_000 };
 	const view = await render(ContextBar, { props: { context, tokens: { input: 1200, output: 150 } } });
 	const meter = view.getByRole('meter', { name: 'Context' });
+	const arc = () => view.container.querySelector('.fill')?.getAttribute('stroke-dasharray');
 	await expect.element(meter).toHaveAttribute('aria-valuetext', '512k / 1M (51%)');
+	await expect.poll(arc).toBe('51 100');
+	await view.rerender({ context: { ...context, used: 890_000 } });
+	await expect.element(meter).not.toHaveClass('high');
+	await view.rerender({ context: { ...context, used: 900_000 } });
+	await expect.element(meter).toHaveClass('high');
 	await view.rerender({ context: { used: 1_200_000, window: 1_000_000 } });
 	await expect.element(meter).toHaveAttribute('aria-valuenow', '1000000');
 	await expect.element(meter).toHaveClass('high');
-	await expect.poll(() => view.container.querySelector('.fill')?.getAttribute('stroke-dasharray')).toBe('100 100');
+	await expect.poll(arc).toBe('100 100');
 });
 
 test('expired cache readings show their state and token details', async () => {

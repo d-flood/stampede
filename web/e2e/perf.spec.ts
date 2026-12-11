@@ -8,7 +8,7 @@ import { newTab, openProject, screen, showSidebar } from './shell.ts';
 declare global {
 	interface Window {
 		clicked?: number;
-		loaded?: { at: number; data: string };
+		loaded?: { id: string; count: number; elapsed: number; latest?: string | null };
 		received?: number;
 		shown?: Promise<number>;
 	}
@@ -132,8 +132,17 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 				super(...args);
 				this.addEventListener('message', ({ data }) => {
 					if (typeof data !== 'string') return;
-					if (data.startsWith('{"type":"chat.items"')) window.loaded = { at: performance.now(), data };
-					else if (data.startsWith('{"type":"chat.item"')) window.received = performance.now();
+					if (data.startsWith('{"type":"chat.item"')) window.received = performance.now();
+					if (!data.startsWith('{"type":"chat.items"')) return;
+					const at = performance.now();
+					new PerformanceObserver((list, observer) => {
+						const { chatId, items } = JSON.parse(data);
+						const painted = list.getEntriesByName(`painted:${chatId}`)[0];
+						if (!painted) return;
+						observer.disconnect();
+						const latest = document.querySelector('.panel:not([hidden]) .turn:last-child .user')?.textContent;
+						window.loaded = { id: chatId, count: items.length, elapsed: painted.startTime - at, latest };
+					}).observe({ type: 'mark' });
 				});
 			}
 		};
@@ -150,9 +159,10 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 	await page.getByRole('button', { name: 'New Tab' }).click();
 	await page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem').filter({ hasText: 'Turn 0:' }).click();
 	const id = (await page.getByRole('tab', { name: /^Turn 0:/ }).getAttribute('data-tab'))!;
-	const painted = await mark(page, `painted:${id}`);
+	await page.waitForFunction((id) => window.loaded?.id === id, id);
 	const loaded = (await page.evaluate(() => window.loaded))!;
-	check('Long Chat paint', [painted - loaded.at], 300);
+	expect(loaded.latest).toContain('Turn 499:');
+	check('Long Chat paint', [loaded.elapsed], 300);
 	await expect(page.locator('.panel:not([hidden]) [data-user-message]')).toHaveCount(500, { timeout: 30_000 });
 
 	const chat = page.locator(`[data-tab="${id}"]`);
@@ -163,7 +173,7 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 	}
 	check('Long Chat switch', switches, 150);
 
-	const count = JSON.parse(loaded.data).items.length;
+	const count = loaded.count;
 	const additions = [];
 	for (let run = 0; run < runs; run++) {
 		const text = `New item ${run}`;

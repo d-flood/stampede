@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 case ${1:-} in
-    ""|all|rust|e2e|components|runner|perf|prune|windows) ;;
-    *) echo "usage: ./check [all|rust|e2e|components|runner|perf|prune|windows] [args…]" >&2; exit 2 ;;
+    ""|all|rust|nextest|e2e|components|runner|perf|prune|windows) ;;
+    *) echo "usage: ./check [all|rust|nextest|e2e|components|runner|perf|prune|windows] [args…]" >&2; exit 2 ;;
 esac
 
 mkdir -p target/check
@@ -80,6 +80,7 @@ case ${1:-} in
     rust)
         cargo test --workspace --quiet "${@:2}"
         ;;
+    nextest) python3 scripts/ci_nextest.py "${@:2}" ;;
     e2e)
         prepare_e2e
         STAMPEDE_CHECK_PERF=0 run_logged "Browser tests" target/check/e2e-tests.log pnpm -C web exec playwright test "${@:2}"

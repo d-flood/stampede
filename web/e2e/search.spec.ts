@@ -32,7 +32,7 @@ test('late Search replies stay with the Project that requested them', { tag: '@d
 	await expect(sidebar.locator('.results')).toBeEmpty();
 });
 
-test('Search results replace the file tree until the search is cleared', async ({ page }, { project }) => {
+test('Search keeps the query and results across Sidebar switches until cleared', async ({ page }, { project }) => {
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
 	mkdirSync(`${root}/docs`, { recursive: true });
 	writeFileSync(`${root}/docs/${project.name}-guide.txt`, 'a needle here\n');
@@ -65,7 +65,13 @@ test('Search results replace the file tree until the search is cleared', async (
 
 	await sidebar.getByRole('radio', { name: 'Git', exact: true }).click();
 	await expect(box).toBeHidden();
-	await sidebar.getByRole('radio', { name: 'Files', exact: true }).click();
+	if (project.name === 'desktop') {
+		await page.getByRole('button', { name: 'Sidebar' }).click();
+		await expect(sidebar).toBeHidden();
+		await page.keyboard.press('Control+Shift+F');
+		await expect(box).toBeFocused();
+		await expect.poll(() => box.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, 6]);
+	} else await sidebar.getByRole('radio', { name: 'Files', exact: true }).click();
 	await expect(box).toHaveValue('needle');
 	await expect(status).toHaveText('1 result in 1 file');
 
@@ -76,18 +82,4 @@ test('Search results replace the file tree until the search is cleared', async (
 	await expect(tree.getByRole('button', { name: 'ignored', exact: true })).toBeVisible();
 	await sidebar.getByRole('button', { name: 'Hide ignored files' }).click();
 	await expect(tree.getByRole('button', { name: 'ignored', exact: true })).toHaveCount(0);
-});
-
-test('Ctrl+Shift+F opens the Sidebar on Search with its query selected', { tag: '@desktop' }, async ({ page }) => {
-	await openProject(page, 'alpha');
-	const sidebar = await showSidebar(page);
-	const box = sidebar.getByRole('textbox', { name: 'Search in files' });
-	await box.fill('needle');
-	await sidebar.getByRole('radiogroup', { name: 'Sections' }).getByRole('radio', { name: 'Git', exact: true }).click();
-	await page.getByRole('button', { name: 'Sidebar' }).click();
-	await expect(sidebar).toBeHidden();
-	await page.keyboard.press('Control+Shift+F');
-	await expect(sidebar).toBeVisible();
-	await expect(box).toBeFocused();
-	await expect.poll(() => box.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, 6]);
 });

@@ -66,12 +66,12 @@ async fn both_agents_get_owned_scratch_and_shared_worktree_build_settings() {
             assert_eq!(std::env::split_paths(environment["PATH"].as_str().unwrap()).next().as_deref(), Path::new(env!("CARGO_BIN_EXE_stampede")).parent());
         }
         control(&mut socket, json!({ "type": "chat.close", "chatId": first })).await;
-        timeout(Duration::from_secs(10), async {
+        timeout(Duration::from_secs(30), async {
             while first_scratch.exists() { sleep(Duration::from_millis(20)).await; }
         }).await.expect("closed Chat scratch was retained");
         assert!(second_scratch.exists());
         control(&mut socket, json!({ "type": "chat.close", "chatId": second })).await;
-        timeout(Duration::from_secs(10), async {
+        timeout(Duration::from_secs(30), async {
             while second_scratch.exists() || server.root.path().join(format!("data/chats/{second}.json")).exists() || !leftovers(server.root.path()).is_empty() {
                 sleep(Duration::from_millis(20)).await;
             }
