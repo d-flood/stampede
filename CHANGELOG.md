@@ -1,3 +1,8 @@
+## 0.9.2
+
+- Reliably open HTML files in plain folders in Preview, even when Git status arrives late.
+- Automatically reload once when Stampede encounters a fatal frontend error, such as a failed load during an Update.
+
 ## 0.9.1
 
 - Stampede Work packages the production Host for its macOS and Windows installers.
