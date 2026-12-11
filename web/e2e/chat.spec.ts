@@ -394,6 +394,7 @@ test('/speed takes the name Codex shows for a tier and applies on the next turn'
 	await expect(panel.getByRole('button', { name: /^Model: \S+ high$/ })).toBeVisible();
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	await composer.fill('/speed fast');
+	await expect(panel.getByRole('region', { name: 'Commands' }).getByRole('button', { name: /^fast/ })).toBeVisible();
 	await composer.press('Enter');
 	await expect(panel.getByRole('button', { name: /^Model: \S+ high fast, next turn$/ })).toBeVisible();
 	await panel.getByRole('button', { name: /^Model:/ }).click();
