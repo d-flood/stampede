@@ -1,5 +1,0 @@
----
-bump: minor
----
-
-Agents in plain folders now receive guidance on writing documents, respecting Office lock files, and asking before external actions.

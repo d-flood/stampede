@@ -1,3 +1,34 @@
+## 0.8.0
+
+- Every Agent can search the text of Project documents, including PDF, Word and Excel files, and return matching paths with snippets.
+- Artifacts can save progress across Devices in a readable JSON file beside the Artifact folder.
+- Pages an Agent builds are now Artifacts in the Project's `.stampede/artifacts` instead of Canvases; each opens beside the Chat as it is made and passes its script errors back to that Chat. A Canvas from an earlier Chat can still be kept in the Project from its card in that Chat.
+- The Artifacts section lists the quizzes, review tables and other pages your Agents build in `.stampede/artifacts` (in repositories, the section appears once they hold one); each Artifact runs on its own origin, reloads when its files change and is kept from the internet until you allow it. Artifacts lead back to the Chat that last changed them, open from Chat turn cards, and can be reordered, renamed, downloaded or copied into a folder; HTML files in plain folders open as previews and can be moved to Artifacts.
+- PDF, Word, Excel and CSV files now open as read-only previews, and on the Host's own computer any file can be opened in its usual app from Files or a preview's header.
+- Search in Files now finds text inside a Project's PDF, Word (`.docx`) and Excel (`.xlsx`) files alongside plain text files, using a disposable full-text index kept in Stampede's own storage. Choosing a document result opens its preview Tab.
+- Markdown Preview offers Plain, Report and Book document themes, remembered on each device, and a Print action that prints or saves as PDF only the document, dark on white.
+- Move a Drawer Chat and its files into an open Project. If any names already exist there, the Chat stays in the Drawer with its files.
+- The Drawer, now also opened from a button beside Settings, holds Chats that belong to no Project: start one from any Rig for a quick question, in a scratch folder Stampede keeps for it, without leaving the Project you are in.
+- An empty Drawer offers your Rigs and, where available, a Terminal, so a quick Chat starts in one click.
+- Settings has an early preview of Stampede Work, an Edition for knowledge work that leaves out the developer tools. Its official release will come later.
+- A file's menu in Files offers to go to the Chat whose turn last changed it.
+- Git appears as soon as you run `git init` in an open Project, and a Mac without the Command Line Tools no longer keeps asking to install them.
+- When no Agent is ready, a Project's Launchpad shows which Agents are installed and signed in, and runs each Agent's own installer or sign-in in a Terminal Tab that closes itself on success.
+- Agents in plain folders now receive guidance on writing documents, respecting Office lock files, and asking before external actions.
+- Markdown files now have a formatting toolbar in Source and Live preview for headings, emphasis, lists, quotes, code, links and tables. Tables keep their columns aligned as you edit them, and quotes typed in prose become curly quotes.
+- Agents can edit Snapshot-protected files in a plain-folder Project without pausing for approval.
+- Every Project Chat now tells its Agent up front where to create Artifacts such as playable quizzes. Chats also identify their available tools for inline visuals and questions.
+- The expanded Project rail now names each Project and nests its open Chats and live Runs under it, then each worktree with its own Chats, below Needs attention. Collapse any Project to tuck its rows away; each Device remembers which.
+- "Restore files…" on a user message puts the whole Project's files back as they were before that message, and a Chat now names any file a turn changed that Snapshots couldn't protect. Snapshots older than 30 days expire.
+- A Run no longer sometimes runs a failing Setup Command twice for the same Ticket.
+- Dragging Projects, Rigs and Clips into order now slides the other rows aside smoothly, and Rigs and Clips can also be reordered from the keyboard. Settings now lists Clips so they can be dragged.
+- Stampede now records a Snapshot of a Project's files, kept outside the Project, before and after every Agent turn. "Restore…" in a file's menu in Files brings the file back as it was in any Snapshot.
+- Agents can now share a Stampede-owned Chrome or Edge browser profile through OpenCode Browse, keeping everyday tabs and logins untouched while sharing sign-ins and extensions across every Agent. Open Settings → Browser to install Browse, launch the Stampede browser, add the extension, and pair.
+- A done Chat nobody has viewed now shows the same unseen or failed mark as its Attention list row on its Tab, in the Project or the Drawer, and in the Chats list, Launchpad and Command Palette.
+- Agents now ask before using a website in the Stampede browser: allow reading or acting once for a Project, or for one Drawer Chat. Review, change or revoke these grants in Settings → Browser.
+- Moving a Drawer Chat to a Project on Windows now waits for temporary locks on its folder to clear.
+- Export Markdown to Word with a professional house template. Stampede offers to install the converter on your first export.
+
 ## 0.7.0
 
 - Expanding the Project rail now opens the Attention list beside the Project icons: what needs attention on top, kept together by Project and worktree, then live Runs and every other open Chat, newest first, each on one row that names its Project.
