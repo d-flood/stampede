@@ -14,17 +14,15 @@ export function summarize(items: Item[]): string[] {
 		[count('search'), 'searched', 'time'],
 		[count('fetch'), 'fetched', 'page'],
 		[count('web'), 'searched the web', 'time'],
+		[count('swarm'), 'ran', 'swarm action'],
 		[count('mcp', 'other'), 'used', 'tool']
 	];
 	const approvals = calls.filter((call) => call.kind === 'approval');
 	const denied = approvals.filter((call) => call.name === 'denied').length;
 	const timedOut = approvals.filter((call) => call.name === 'timedOut').length;
 	const segments = counts.filter(([count]) => count).map(([count, verb, noun]) => `${verb} ${count} ${noun}${count === 1 ? '' : 's'}`);
-	const swarm = count('swarm');
-	if (swarm) {
-		const running = calls.filter((call) => call.kind === 'swarm' && call.status === 'running').length;
-		segments.unshift(`Swarm · ${swarm} action${swarm === 1 ? '' : 's'}`, ...(running ? [`${running} in progress`] : []));
-	}
+	const running = calls.filter((call) => call.kind === 'swarm' && call.status === 'running').length;
+	if (running) segments.push(`${running} running`);
 	if (failed) segments.push(`${failed} failed`);
 	if (denied) segments.push(`${denied} ${denied === 1 ? 'approval' : 'approvals'} denied`);
 	if (timedOut) segments.push(`${timedOut} ${timedOut === 1 ? 'approval' : 'approvals'} timed out`);

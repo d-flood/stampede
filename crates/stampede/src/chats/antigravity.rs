@@ -31,6 +31,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const UNSOLICITED_AFTER_USAGE: Duration = Duration::from_millis(500);
 const UNSOLICITED_IDLE: Duration = Duration::from_secs(3);
 const UNSOLICITED_QUIET: Duration = Duration::from_secs(30);
+const SWARM_OUTPUT_CHARS: usize = 4_000;
 const SIGN_IN: &str = "Google Antigravity isn't signed in. Run `agy` in a Terminal and sign in with Google.";
 const AUTH_REQUIRED: i64 = -32000;
 const ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict","permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}"#;
@@ -903,11 +904,37 @@ fn result(call: &Value) -> Value {
     json!({ "content": texts(call).iter().map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>() })
 }
 
+fn cap_chars(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() { format!("{kept}…") } else { kept }
+}
+
+fn swarm_output(call: &Value) -> Option<Value> {
+    let raw = &call["rawOutput"];
+    if !raw.is_null() {
+        return Some(match raw.as_str() {
+            Some(text) => Value::String(cap_chars(text, SWARM_OUTPUT_CHARS)),
+            None => {
+                let serialized = raw.to_string();
+                if serialized.chars().count() > SWARM_OUTPUT_CHARS {
+                    Value::String(cap_chars(&serialized, SWARM_OUTPUT_CHARS))
+                } else {
+                    raw.clone()
+                }
+            }
+        });
+    }
+    let output = texts(call).join("\n");
+    (!output.is_empty()).then(|| Value::String(cap_chars(&output, SWARM_OUTPUT_CHARS)))
+}
+
 fn swarm_call(call: &Value) -> Option<ToolCall> {
     if call["kind"] != "other" { return None; }
     let input = &call["rawInput"];
-    let worker = input["name"].as_str().map(|name| format!(" @{name}")).unwrap_or_default();
-    let name = match call["name"].as_str()? {
+    let worker = input["name"].as_str().filter(|name| !name.is_empty()).map(|name| format!(" @{name}")).unwrap_or_default();
+    let tool_name = call["name"].as_str().or_else(|| call["title"].as_str().and_then(|title| title.strip_prefix("Run ")))?;
+    let name = match tool_name {
         "swarm" => match input["action"].as_str() {
             Some("title") => "Name swarm".to_owned(),
             Some("add") => format!("Add swarm worker{worker}"),
@@ -922,25 +949,19 @@ fn swarm_call(call: &Value) -> Option<ToolCall> {
         "swarm_wait" => "Wait for swarm messages".to_owned(),
         _ => return None,
     };
-    let detail = if !call["rawOutput"].is_null() {
-        json!({ "input": input, "output": call["rawOutput"] }).to_string()
+    let detail = if let Some(output) = swarm_output(call) {
+        json!({ "input": input, "output": output }).to_string()
+    } else if tool_name == "post_message" && input.as_object().is_some_and(|args| args.len() == 1) {
+        input["text"].as_str().map(str::to_owned).unwrap_or_else(|| input.to_string())
     } else {
-        let output = texts(call).join("\n");
-        if !output.is_empty() {
-            json!({ "input": input, "output": output }).to_string()
-        } else if call["name"] == "post_message" && input.as_object().is_some_and(|args| args.len() == 1) {
-            input["text"].as_str().map(str::to_owned).unwrap_or_else(|| input.to_string())
-        } else {
-            input.to_string()
-        }
+        input.to_string()
     };
     let mut tool = ToolCall::new(ToolKind::Swarm, name, detail);
-    tool.status = match call["status"].as_str() {
-        Some("completed") => Some(CommandStatus::Ok),
-        Some("failed") => Some(CommandStatus::Failed),
-        Some("pending" | "in_progress") => Some(CommandStatus::Running),
-        _ => None,
-    };
+    tool.status = Some(match call["status"].as_str() {
+        Some("completed") => CommandStatus::Ok,
+        Some("failed") => CommandStatus::Failed,
+        _ => CommandStatus::Running,
+    });
     Some(tool)
 }
 
@@ -1077,10 +1098,19 @@ impl Transcript {
 
     fn stop_commands(&mut self) {
         for index in 0..self.items.len() {
-            if let Item::Command { status, started_at, .. } = &mut self.items[index] && *status == CommandStatus::Running {
-                *status = CommandStatus::Failed;
-                *started_at = None;
-                self.changed(index);
+            match &mut self.items[index] {
+                Item::Command { status, started_at, .. } if *status == CommandStatus::Running => {
+                    *status = CommandStatus::Failed;
+                    *started_at = None;
+                    self.changed(index);
+                }
+                Item::Tools { calls } if calls.iter().any(|call| call.status == Some(CommandStatus::Running)) => {
+                    for call in calls {
+                        if call.status == Some(CommandStatus::Running) { call.status = Some(CommandStatus::Failed); }
+                    }
+                    self.changed(index);
+                }
+                _ => {}
             }
         }
     }
@@ -1417,6 +1447,20 @@ mod tests {
             assert_eq!(calls[1].detail, "@coordinator [done] Parser review found two issues.");
             assert_eq!(serde_json::from_str::<Value>(&calls[2].detail).unwrap()["output"], "Board temporarily unavailable.");
             assert_eq!(live.transcript.capabilities.commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(), ["swarm", "boost", "teamwork", "run-workflow"]);
+
+            // An unfinished swarm call (even with omitted status) settles to Failed when the turn ends.
+            live.handle(session_update(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "call_4", "name": "swarm_wait",
+                "kind": "other", "title": "Run swarm_wait", "rawInput": { "timeout": 30 },
+            })), history).await;
+            assert!(matches!(live.transcript.items.last(), Some(Item::Tools { calls }) if calls[0].status == Some(CommandStatus::Running)));
+            if history {
+                live.transcript.stop_commands();
+                live.transcript.finish();
+            } else {
+                live.end_turn().await;
+            }
+            assert!(matches!(live.transcript.items.last(), Some(Item::Tools { calls }) if calls[0].status == Some(CommandStatus::Failed)));
         }
     }
 

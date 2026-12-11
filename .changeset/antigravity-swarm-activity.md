@@ -2,4 +2,4 @@
 bump: minor
 ---
 
-Google Antigravity swarm coordination and board messages now appear as named, live Activity entries in Chats, with clearer permission requests for swarm operations.
+Google Antigravity swarm actions and board messages now appear by name in a Chat's Activity, with clearer approval prompts.
