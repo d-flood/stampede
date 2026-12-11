@@ -1,3 +1,8 @@
+## 0.8.1
+
+- Google Antigravity swarm actions and board messages now appear by name in a Chat's Activity, with clearer approval prompts.
+- Use Check now in General settings to check for a new Release, even when automatic checks are off.
+
 ## 0.8.0
 
 - Every Agent can search the text of Project documents, including PDF, Word and Excel files, and return matching paths with snippets.
