@@ -465,12 +465,15 @@ async fn a_release_whose_signature_fails_produces_no_update() {
 }
 
 #[tokio::test]
-async fn with_the_check_off_no_request_is_made() {
+async fn with_automatic_checks_off_a_manual_check_still_reaches_devices() {
     let (root, requests) = releases(sign(GATE, &manifest())).await;
     let server = Server::with_env("stampede-update-", "update_check = false\n", vec![("STAMPEDE_RELEASES_URL", root), ("STAMPEDE_GATE_VERSION", RUNNING.into())]).await;
-    let _socket = device(server.port).await;
+    let mut socket = device(server.port).await;
     sleep(Duration::from_secs(2)).await;
     assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
+    let response = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/update-check", server.port)).send().await.unwrap();
+    assert_eq!(response.error_for_status().unwrap().text().await.unwrap(), r#""0.3.1""#);
+    assert_eq!(update(&mut socket).await["version"], "0.3.1");
 }
 
 async fn shell(port: u16) -> (View, u32) {

@@ -147,6 +147,7 @@ struct AppState {
     runs: Arc<Runs>,
     devices: device::Devices,
     origin: watch::Receiver<origin::Origin>,
+    release_checks: tokio::sync::mpsc::Sender<origin::CheckRequest>,
     toolkit: broadcast::Sender<Vec<toolkit::Entry>>,
 }
 
@@ -173,7 +174,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/edition", get(edition).put(set_edition))
         .route("/api/project-locations", get(project_locations).put(set_project_locations))
         .route("/api/auto-fetch", get(auto_fetch).put(set_auto_fetch))
-        .route("/api/update-check", get(update_check).put(set_update_check))
+        .route("/api/update-check", get(update_check).put(set_update_check).post(check_now))
         .route("/api/theme", get(theme).put(set_theme))
         .route("/api/font-choice/{role}", get(chosen_font).put(choose_font))
         .route("/api/rigs", get(rigs).put(rigs::save).delete(rigs::delete))
@@ -386,13 +387,13 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let search_index = Arc::new(search::Index::new(&args.data_dir, Arc::clone(&projects)));
     search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let origin = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     eprintln!("stampede listening on http://{}", listener.local_addr()?);
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, toolkit: broadcast::Sender::new(8) };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8) };
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then_some(addresses);
@@ -495,6 +496,16 @@ async fn set_auto_fetch(State(state): State<AppState>, Json(on): Json<bool>) -> 
 
 async fn update_check(State(state): State<AppState>) -> Json<bool> {
     Json(state.config.borrow().update_check)
+}
+
+async fn check_now(State(state): State<AppState>) -> Result<Json<Option<String>>, files::Failure> {
+    if !release::released() {
+        return Err((StatusCode::BAD_REQUEST, "This Host runs a source build.".into()));
+    }
+    let (reply, result) = tokio::sync::oneshot::channel();
+    state.release_checks.send(reply).await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "The Host is shutting down.".to_owned()))?;
+    result.await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "The update check stopped.".to_owned()))?
+        .map(Json).map_err(|error| (StatusCode::BAD_GATEWAY, error))
 }
 
 async fn set_update_check(State(state): State<AppState>, Json(on): Json<bool>) -> Result<Json<bool>, files::Failure> {

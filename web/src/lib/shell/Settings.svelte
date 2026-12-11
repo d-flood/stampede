@@ -134,6 +134,9 @@
 	let commitRefusal = $state<string | null>(null);
 	let modesRefusal = $state<string | null>(null);
 	let fetchRefusal = $state<string | null>(null);
+	let checkingNow = $state(false);
+	let checkResult = $state('');
+	let checkError = $state('');
 	let checkRefusal = $state<string | null>(null);
 	let locationRefusal = $state<string | null>(null);
 	let savingLocations = $state(false);
@@ -336,6 +339,8 @@
 
 	$effect(() => {
 		if (!open) {
+			checkResult = '';
+			checkError = '';
 			claudeToken = '';
 			replacingToken = false;
 			tokenRefusal = null;
@@ -430,6 +435,22 @@
 			fetchRefusal = null;
 		} catch (error) {
 			fetchRefusal = (error as Error).message;
+		}
+	}
+
+	async function checkNow() {
+		checkingNow = true;
+		checkResult = '';
+		checkError = '';
+		try {
+			const response = await fetch('/api/update-check', { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+			const version: string | null = await response.json();
+			checkResult = version ? `Stampede ${version} is available.` : 'Stampede is up to date.';
+		} catch (error) {
+			checkError = (error as Error).message;
+		} finally {
+			checkingNow = false;
 		}
 	}
 
@@ -589,7 +610,16 @@
 					{/if}
 					<div class="group">
 						{#if running}
-							<div class="row"><span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span></div>
+							<div class="row">
+								<div class="text">
+									<span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span>
+									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
+									{#if checkError}<p role="alert">{checkError}</p>{/if}
+								</div>
+								{#if running.released}
+									<div class="control"><Button busy={checkingNow} disabled={checkingNow} onclick={checkNow}>Check now</Button></div>
+								{/if}
+							</div>
 						{/if}
 						<section class="row" aria-labelledby="host-name-label">
 							<div class="text">

@@ -8,7 +8,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    sync::{broadcast::{self, error::RecvError}, watch},
+    sync::{broadcast::{self, error::RecvError}, mpsc, oneshot, watch},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -71,6 +71,8 @@ pub struct Source {
     head: String,
 }
 
+pub type CheckRequest = oneshot::Sender<Result<Option<String>, String>>;
+
 /// Fetches every open repository, and on a Release build checks for a newer Release, once a Device connects and every
 /// EVERY while one stays connected, when settings allow, and reads origin again as git changes each Project. An Update's
 /// progress, recorded in `data_dir`, is shown on the Release it names, with the working Chats it would interrupt and
@@ -84,8 +86,9 @@ pub fn spawn(
     git: Git,
     cloud: bool,
     data_dir: &Path,
-) -> std::io::Result<watch::Receiver<Origin>> {
+) -> std::io::Result<(watch::Receiver<Origin>, mpsc::Sender<CheckRequest>)> {
     let (sender, receiver) = watch::channel(Origin::default());
+    let (requests, mut checks) = mpsc::channel::<CheckRequest>(1);
     let updating = release::released() && !cloud;
     let mut progress = if updating { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
     tokio::spawn(async move {
@@ -99,13 +102,16 @@ pub fn spawn(
         loop {
             let connected = *devices.borrow_and_update() > 0;
             tokio::select! {
+                Some(reply) = checks.recv() => {
+                    let _ = reply.send(check(&mut newer).await);
+                }
                 () = sleep_until(due), if connected => {
                     if config.borrow().auto_fetch {
                         let list = projects.borrow().clone();
                         fetch(&list, &git).await;
                     }
-                    if updating {
-                        newer = if config.borrow().update_check { check(newer).await } else { None };
+                    if updating && config.borrow().update_check {
+                        let _ = check(&mut newer).await;
                     }
                     due = Instant::now() + EVERY;
                     all = true;
@@ -134,7 +140,7 @@ pub fn spawn(
                     let named = progress.borrow_and_update().as_ref().map(|progress| progress.version.clone());
                     // An Update refused for naming an older Release records the newer one, which this check has yet to see.
                     if named.is_some_and(|version| newer.as_ref().is_none_or(|newer| newer.version != version)) && config.borrow().update_check {
-                        newer = check(newer).await;
+                        let _ = check(&mut newer).await;
                     }
                 }
             }
@@ -168,21 +174,18 @@ pub fn spawn(
             });
         }
     });
-    Ok(receiver)
+    Ok((receiver, requests))
 }
 
-/// The newest Release when it is newer than this one, keeping `previous` when the endpoint cannot be reached.
-async fn check(previous: Option<release::Available>) -> Option<release::Available> {
-    match release::latest().await {
-        Ok(manifest) => {
-            let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
-            release::available(manifest?, &release::version(), terminal, chat)
-        }
-        Err(error) => {
-            eprintln!("cannot check for a newer Release: {error}");
-            previous
-        }
-    }
+async fn check(newer: &mut Option<release::Available>) -> Result<Option<String>, String> {
+    let manifest = release::latest().await.inspect_err(|error| eprintln!("cannot check for a newer Release: {error}"))?;
+    let Some(manifest) = manifest else {
+        *newer = None;
+        return Err("The update manifest signature could not be verified.".into());
+    };
+    let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
+    *newer = release::available(manifest, &release::version(), terminal, chat);
+    Ok(newer.as_ref().map(|release| release.version.clone()))
 }
 
 /// Fetches each repository once, however many open Projects share it, then has those Projects read again.
