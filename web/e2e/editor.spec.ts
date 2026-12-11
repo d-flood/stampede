@@ -343,6 +343,10 @@ test('Preview prints only the document, in a document theme remembered across re
 	await editor.getByRole('button', { name: 'Document theme: Plain' }).click();
 	await page.getByRole('menuitemcheckbox', { name: 'Book' }).click();
 	await expect(editor.getByRole('button', { name: 'Document theme: Book' })).toBeVisible();
+	await expect.poll(() => page.evaluate(async () => {
+		const layout = await (await fetch(`/api/devices/${sessionStorage.getItem('deviceId')}/layout`)).json();
+		return layout?.documentTheme;
+	})).toBe('book');
 	await page.reload();
 	const document = editor.getByRole('region', { name: 'Markdown preview' }).getByRole('article');
 	await expect(document).toHaveAttribute('data-document-theme', 'book');
