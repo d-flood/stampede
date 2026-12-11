@@ -74,7 +74,8 @@
 	let appliedWrap: 'none' | 'plain' | 'indented' = 'none';
 	const original = $derived(git?.isRepo ? (git.changes.find((change) => change.path === file.path)?.from ?? file.path) : undefined);
 	const head = $derived(git && headOf(git, file.path));
-	let rendered = $state(false);
+	let renderedOverride = $state<boolean>();
+	const rendered = $derived(renderedOverride ?? ((svg || (html && git?.isRepo === false)) && !file.cursor));
 	let mode = $state<MarkdownMode>('source');
 	let content = $state<string>();
 	let inTable = $state(false);
@@ -121,7 +122,6 @@
 
 	onMount(() => {
 		let disposed = false;
-		rendered = (svg || (html && git?.isRepo === false)) && !file.cursor;
 		if (markdown) show(file.cursor && markdownMode === 'preview' ? 'live' : markdownMode);
 		loaded = file.path;
 		Promise.all([file.read(), language(loaded)]).then(
@@ -185,7 +185,7 @@
 
 	function show(next: MarkdownMode) {
 		mode = next;
-		rendered = next === 'preview';
+		renderedOverride = next === 'preview';
 		if (next !== 'preview') view?.dispatch({ effects: writing.reconfigure(writingExtension()) });
 	}
 
@@ -324,7 +324,7 @@
 		const cursor = file.cursor;
 		if (!view || !cursor) return;
 		if (markdown && mode === 'preview') show('live');
-		else rendered = false;
+		else renderedOverride = false;
 		const { doc } = view.state;
 		const line = doc.line(Math.min(Math.max(cursor.line, 1), doc.lines));
 		const anchor = Math.min(line.from + cursor.column - 1, line.to);
@@ -336,11 +336,11 @@
 <div class="editor" role="tabpanel" hidden={!active}>
 	<Toolbar projectId={file.projectId} path={file.path} deleted={file.deleted} wrap={previewable}>
 		{#if svg}
-			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={rendered} />
+			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={() => rendered, (next) => (renderedOverride = next)} />
 		{:else if markdown}
 			<Segmented aria-label="View" options={[{ value: 'source', label: 'Source' }, { value: 'live', label: 'Live' }, { value: 'preview', label: 'Preview' }]} bind:value={() => mode, choose} />
 		{:else if html}
-			<Segmented aria-label="View" options={[{ value: false, label: 'Edit' }, { value: true, label: 'Preview' }]} bind:value={rendered} />
+			<Segmented aria-label="View" options={[{ value: false, label: 'Edit' }, { value: true, label: 'Preview' }]} bind:value={() => rendered, (next) => (renderedOverride = next)} />
 		{/if}
 		{#if markdown && rendered}
 			<span class="theme">

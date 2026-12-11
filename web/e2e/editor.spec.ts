@@ -96,6 +96,12 @@ test('HTML previews render edits and disk changes in a sandbox', async ({ page }
 	mkdirSync(root);
 	const mockup = (heading: string) => `<!doctype html><html><head><title>Mockup</title></head><body><h1>${heading}</h1><div style="height:3000px"></div><script>document.body.dataset.ran = 'yes'; window.parent.document.body.dataset.escaped = 'yes'</script></body></html>`;
 	writeFileSync(`${root}/mockup.html`, mockup('First'));
+	let releaseGit!: () => void;
+	const gitReady = new Promise<void>((resolve) => (releaseGit = resolve));
+	await page.route('**/api/projects/*/git', async (route) => {
+		await gitReady;
+		await route.continue();
+	});
 	await openProject(page, name);
 	const sidebar = await showSidebar(page);
 	await sidebar.getByRole('button', { name: 'mockup.html', exact: true }).click();
@@ -105,6 +111,8 @@ test('HTML previews render edits and disk changes in a sandbox', async ({ page }
 	const previewButton = editor.getByRole('radio', { name: 'Preview', exact: true });
 	const frame = editor.getByRole('region', { name: 'HTML preview' }).locator('iframe');
 	const content = frame.contentFrame();
+	await expect(source).toBeVisible();
+	releaseGit();
 	await expect(previewButton).toBeChecked();
 	await expect(source).toBeHidden();
 	await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
