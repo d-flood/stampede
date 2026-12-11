@@ -353,6 +353,7 @@
 	if (queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
+		sessionStorage.removeItem('reloadAfterError');
 		if (!queryProject && queryTab) attend(DRAWER, queryTab);
 		const unlisten = home.listen({ message: (heard) => message(heard) });
 		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));

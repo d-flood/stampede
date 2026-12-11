@@ -43,3 +43,26 @@ test('a new server build offers a reload without discarding dirty edits', async 
 	await expect(page.getByRole('status').filter({ hasText: 'Stampede updated.' })).toBeHidden();
 	await expect(editor).toContainText('with edits');
 });
+
+test('a failed frontend load reloads once before giving up', { tag: '@desktop' }, async ({ page }) => {
+	let loads = 0;
+	let persistent = false;
+	await page.route('/', async (route) => {
+		loads++;
+		await route.continue();
+	});
+	await page.route('**/api/edition', async (route) => {
+		if (loads === 1 || persistent) await route.fulfill({ status: 500 });
+		else await route.continue();
+	});
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	await expect(page.getByRole('navigation', { name: 'Projects' })).toBeVisible();
+	expect(loads).toBe(2);
+
+	persistent = true;
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => loads).toBe(4);
+	await expect(page.getByRole('heading', { name: 'Internal Error' })).toBeVisible();
+	await expect(page.waitForEvent('framenavigated', { timeout: 500 })).rejects.toThrow('Timeout');
+	expect(loads).toBe(4);
+});
