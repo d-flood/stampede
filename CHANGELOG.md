@@ -1,3 +1,7 @@
+## 0.9.0
+
+- Stampede Work ships as a desktop app for macOS and Windows, with the Host bundled and command-line installation that verifies the Release signature.
+
 ## 0.8.1
 
 - Google Antigravity swarm actions and board messages now appear by name in a Chat's Activity, with clearer approval prompts.
