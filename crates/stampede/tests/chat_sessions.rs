@@ -667,7 +667,7 @@ async fn list(socket: &mut Socket, project_id: &Value, expected: impl Fn(&[Value
 }
 
 /// Opens a listed Session as a Dormant Chat.
-async fn open(socket: &mut Socket, project_id: &Value, agent: &str, session: &str) -> Value {
+pub(super) async fn open(socket: &mut Socket, project_id: &Value, agent: &str, session: &str) -> Value {
     let listed = list(socket, project_id, |rows| rows.iter().any(|row| row["key"]["agent"] == agent && row["key"]["sessionId"] == session)).await;
     let key = &listed.as_array().unwrap().iter().find(|row| row["key"]["agent"] == agent && row["key"]["sessionId"] == session).unwrap()["key"];
     control(socket, json!({ "type": "chat.open", "projectId": project_id, "key": key })).await;

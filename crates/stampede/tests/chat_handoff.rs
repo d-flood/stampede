@@ -139,10 +139,10 @@ async fn a_dormant_antigravity_chat_hands_off_from_a_snapshot() {
     discuss(&mut socket, &live).await;
     let before = items(&mut socket, &live).await;
     let saved = record(&server, &live);
-    let key = json!({ "agent": "antigravity", "store": saved["sessionStore"], "sessionId": saved["agentSession"] });
+    let session = saved["agentSession"].as_str().unwrap();
     close_chat(&mut socket, server.root.path(), live["id"].as_str().unwrap()).await;
-    control(&mut socket, json!({ "type": "chat.open", "projectId": live["owner"]["project"], "key": key })).await;
-    let source = next_control(&mut socket, "chat.created").await["chat"].clone();
+    let source = crate::chat_sessions::open(&mut socket, &live["owner"]["project"], "antigravity", session).await;
+    assert_eq!(source["sessionStore"], saved["sessionStore"]);
     assert_eq!(source["dormant"], true);
     assert_eq!(items(&mut socket, &source).await, before);
     let log = server.root.path().join("agy/received.jsonl");
