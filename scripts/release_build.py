@@ -105,7 +105,6 @@ def build(out, work=False):
     os_name = operating_system()
     if work and os_name not in ("macos", "windows"):
         raise RuntimeError("Stampede Work bundles build on macOS or Windows")
-    verifier = ["--example", "verify_release"] if work else []
     commit = run("git", "-C", ROOT, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     directory = target_directory(ROOT)
     with build_environment(directory, "stampede-release-") as environment:
@@ -124,19 +123,21 @@ def build(out, work=False):
             environment["STAMPEDE_ZIG_TARGET"] = f"{arch}-linux-gnu.{GLIBC[0]}.{GLIBC[1]}"
             run("cargo", "zigbuild", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
                 "--target", f"{target}.{GLIBC[0]}.{GLIBC[1]}", cwd=ROOT, env=environment)
-        elif os_name == "macos":
-            target = f"{arch}-apple-darwin"
-            deployment = f"{MACOS[0]}.{MACOS[1]}"
-            environment |= {
-                "MACOSX_DEPLOYMENT_TARGET": deployment,
-                "STAMPEDE_ZIG_TARGET": f"{arch}-macos.{deployment}-none",
-            }
-            run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
-                *verifier, "--target", target, cwd=ROOT, env=environment)
         else:
-            target = "x86_64-pc-windows-msvc"
-            run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
-                *verifier, "--target", target, cwd=ROOT, env=environment)
+            if os_name == "macos":
+                target = f"{arch}-apple-darwin"
+                deployment = f"{MACOS[0]}.{MACOS[1]}"
+                environment |= {
+                    "MACOSX_DEPLOYMENT_TARGET": deployment,
+                    "STAMPEDE_ZIG_TARGET": f"{arch}-macos.{deployment}-none",
+                }
+            else:
+                target = "x86_64-pc-windows-msvc"
+            cargo = ["cargo", "build", "--release", "--locked", "-p", "stampede", "--target", target]
+            if work:
+                # Building an example enables the test keys through dev-dependencies.
+                run(*cargo, "--example", "verify_release", cwd=ROOT, env=environment)
+            run(*cargo, "--bin", "stampede", cwd=ROOT, env=environment)
     program = directory / target / "release" / ("stampede.exe" if os_name == "windows" else "stampede")
     if os_name == "windows":
         fetch(program.parent)

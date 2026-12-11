@@ -73,9 +73,11 @@ class ReleaseArchive(unittest.TestCase):
             with patch.object(release_build, "operating_system", return_value="windows"), \
                  patch.object(release_build, "architecture", return_value="x86_64"), \
                  patch.object(release_build, "target_directory", return_value=target), \
-                 patch.object(release_build, "run", return_value=subprocess.CompletedProcess([], 0, stdout="commit")), \
+                 patch.object(release_build, "run", return_value=subprocess.CompletedProcess([], 0, stdout="commit")) as run, \
                  patch.object(release_build, "fetch"), patch.object(release_build, "check"):
                 release_build.build(out, work=True)
+            host_build, = [call.args for call in run.call_args_list if "--bin" in call.args]
+            self.assertNotIn("--example", host_build)
             archive = out / "stampede-x86_64-windows.tar.gz"
             with tarfile.open(archive) as tar:
                 self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})
