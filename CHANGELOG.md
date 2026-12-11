@@ -1,3 +1,7 @@
+## 0.9.1
+
+- Stampede Work packages the production Host for its macOS and Windows installers.
+
 ## 0.9.0
 
 - Stampede Work ships as a desktop app for macOS and Windows, with the Host bundled and command-line installation that verifies the Release signature.
