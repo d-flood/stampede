@@ -100,9 +100,12 @@ def check(program):
     print(f"{program}: {requirement}no test key, version matches")
 
 
-def build(out):
+def build(out, work=False):
     arch = architecture()
     os_name = operating_system()
+    if work and os_name not in ("macos", "windows"):
+        raise RuntimeError("Stampede Work bundles build on macOS or Windows")
+    verifier = ["--example", "verify_release"] if work else []
     commit = run("git", "-C", ROOT, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     directory = target_directory(ROOT)
     with build_environment(directory, "stampede-release-") as environment:
@@ -129,17 +132,20 @@ def build(out):
                 "STAMPEDE_ZIG_TARGET": f"{arch}-macos.{deployment}-none",
             }
             run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
-                "--target", target, cwd=ROOT, env=environment)
+                *verifier, "--target", target, cwd=ROOT, env=environment)
         else:
             target = "x86_64-pc-windows-msvc"
             run("cargo", "build", "--release", "--locked", "-p", "stampede", "--bin", "stampede",
-                "--target", target, cwd=ROOT, env=environment)
+                *verifier, "--target", target, cwd=ROOT, env=environment)
     program = directory / target / "release" / ("stampede.exe" if os_name == "windows" else "stampede")
     if os_name == "windows":
         fetch(program.parent)
     check(program)
 
     out.mkdir(parents=True, exist_ok=True)
+    if work:
+        extension = ".exe" if os_name == "windows" else ""
+        shutil.copy2(program.parent / "examples" / f"verify_release{extension}", out / f"stampede-verify-{arch}-{os_name}{extension}")
     archive = out / f"stampede-{arch}-{os_name}.tar.gz"
 
     def anonymous(info):
@@ -163,11 +169,12 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("out", nargs="?", type=Path, help="directory to write the archive and its .sha256 into")
     action.add_argument("--check", type=Path, metavar="PROGRAM", help="only check an existing program")
+    parser.add_argument("--work", action="store_true", help="also build the Work installer signature verifier")
     arguments = parser.parse_args()
     if arguments.check:
         check(arguments.check.resolve())
     else:
-        build(arguments.out.resolve())
+        build(arguments.out.resolve(), arguments.work)
 
 
 if __name__ == "__main__":

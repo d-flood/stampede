@@ -108,6 +108,15 @@ pub fn released() -> bool {
     env!("STAMPEDE_RELEASE") == "1" || cfg!(feature = "gate")
 }
 
+pub fn bundled() -> bool {
+    let shell = match std::env::consts::OS {
+        "macos" => "stampede-work",
+        "windows" => "stampede-work.exe",
+        _ => return false,
+    };
+    crate::program_path().with_file_name(shell).is_file()
+}
+
 /// The running Release's version.
 pub fn version() -> String {
     // Lets a gate build stand in for a newer Release.

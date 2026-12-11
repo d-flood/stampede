@@ -66,13 +66,16 @@ class ReleaseArchive(unittest.TestCase):
             program.mkdir(parents=True)
             for name in ("stampede.exe", "conpty.dll", "OpenConsole.exe"):
                 (program / name).write_text(name)
+            verifier = program / "examples/verify_release.exe"
+            verifier.parent.mkdir()
+            verifier.write_text("verifier")
             out = Path(scratch) / "out"
             with patch.object(release_build, "operating_system", return_value="windows"), \
                  patch.object(release_build, "architecture", return_value="x86_64"), \
                  patch.object(release_build, "target_directory", return_value=target), \
                  patch.object(release_build, "run", return_value=subprocess.CompletedProcess([], 0, stdout="commit")), \
                  patch.object(release_build, "fetch"), patch.object(release_build, "check"):
-                release_build.build(out)
+                release_build.build(out, work=True)
             archive = out / "stampede-x86_64-windows.tar.gz"
             with tarfile.open(archive) as tar:
                 self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})
@@ -93,6 +96,11 @@ class ReleaseArchive(unittest.TestCase):
                 release_assemble.assemble(out)
             self.assertEqual(json.loads((out / "release.json").read_text())["artifacts"]["x86_64-windows"], {"sha256": digest})
             self.assertEqual((out / "install.ps1").read_bytes(), (SCRIPT.parent / "install.ps1").read_bytes())
+            self.assertEqual((out / "stampede-verify-x86_64-windows.exe").read_bytes(), verifier.read_bytes())
+            work = (out / "install-work.ps1").read_text()
+            self.assertIn(hashlib.sha256(verifier.read_bytes()).hexdigest(), work)
+            self.assertIn("/download/v1.2.3", work)
+            self.assertNotRegex(work, r"@[A-Z0-9_]+@")
 
 
 if __name__ == "__main__":

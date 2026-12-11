@@ -499,6 +499,9 @@ async fn update_check(State(state): State<AppState>) -> Json<bool> {
 }
 
 async fn check_now(State(state): State<AppState>) -> Result<Json<Option<String>>, files::Failure> {
+    if release::bundled() {
+        return Err((StatusCode::BAD_REQUEST, "Quit Stampede Work and rerun its installer to update it.".into()));
+    }
     if !release::released() {
         return Err((StatusCode::BAD_REQUEST, "This Host runs a source build.".into()));
     }

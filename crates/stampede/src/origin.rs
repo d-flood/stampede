@@ -89,7 +89,7 @@ pub fn spawn(
 ) -> std::io::Result<(watch::Receiver<Origin>, mpsc::Sender<CheckRequest>)> {
     let (sender, receiver) = watch::channel(Origin::default());
     let (requests, mut checks) = mpsc::channel::<CheckRequest>(1);
-    let updating = release::released() && !cloud;
+    let updating = release::released() && !cloud && !release::bundled();
     let mut progress = if updating { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
     tokio::spawn(async move {
         let mut changes = git.subscribe();

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,20 @@ def assemble(directory):
     (directory / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     for script in ("install.sh", "install.ps1"):
         shutil.copy(ROOT / script, directory / script)
+    keys = dict(re.findall(r'^const (SIGNING|RECOVERY): &str = "([^"]+)";', (ROOT / "crates/stampede/src/release.rs").read_text(), re.MULTILINE))
+    for script, verifiers in (
+        ("install-work.sh", {"VERIFY_AARCH64": "stampede-verify-aarch64-macos", "VERIFY_X86_64": "stampede-verify-x86_64-macos"}),
+        ("install-work.ps1", {"VERIFY_X86_64": "stampede-verify-x86_64-windows.exe"}),
+    ):
+        if not all((directory / name).is_file() for name in verifiers.values()):
+            continue
+        text = (ROOT / script).read_text()
+        values = keys | {"VERSION": info["version"]} | {
+            key: hashlib.sha256((directory / name).read_bytes()).hexdigest() for key, name in verifiers.items()
+        }
+        for name, value in values.items():
+            text = text.replace(f"@{name}@", value)
+        (directory / script).write_text(text)
     print(directory / "release.json")
 
 

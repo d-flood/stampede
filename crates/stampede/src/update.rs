@@ -60,6 +60,9 @@ pub fn update(args: UpdateArgs) -> i32 {
 }
 
 async fn run(args: UpdateArgs) -> Result<(), String> {
+    if release::bundled() {
+        return Err("Quit Stampede Work and rerun its installer to update it.".to_owned());
+    }
     if !release::released() {
         return Err("source build: use ./rebuild".to_owned());
     }

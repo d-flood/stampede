@@ -186,15 +186,24 @@ jobs:
           & (Join-Path $zigDir 'zig.exe') version
 
       - name: Build
-        if: "!startsWith(matrix.runner, 'windows-')"
+        if: startsWith(matrix.runner, 'ubuntu-')
         run: scripts/release_build.py out
+
+      - name: Build Stampede Work (macOS)
+        if: startsWith(matrix.runner, 'macos-')
+        run: |
+          scripts/release_build.py out --work
+          npm install --global @tauri-apps/cli@2.12.5
+          python3 scripts/release_work.py out
 
       - name: Build (Windows)
         if: startsWith(matrix.runner, 'windows-')
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python scripts/release_build.py out
+          python scripts/release_build.py out --work
           tar.exe -tzf out/stampede-x86_64-windows.tar.gz
+          npm install --global @tauri-apps/cli@2.12.5
+          python scripts/release_work.py out
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -261,7 +270,9 @@ jobs:
           [ -n "$key" ] || { echo 'no SIGNING key in release.rs' >&2; exit 1; }
           test -f release/install.sh
           test -f release/install.ps1
-          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz stampede-x86_64-windows.tar.gz release.json; do
+          test -f release/install-work.sh
+          test -f release/install-work.ps1
+          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz stampede-x86_64-windows.tar.gz stampede-work-x86_64-macos.dmg stampede-work-aarch64-macos.dmg stampede-work-x86_64-windows.exe stampede-verify-x86_64-macos stampede-verify-aarch64-macos stampede-verify-x86_64-windows.exe release.json; do
             minisign -V -P "$key" -m "release/$file"
           done
           (cd release && sha256sum -c stampede-*.tar.gz.sha256)
@@ -406,7 +417,7 @@ jobs:
             promote=false
           fi
           if [ "$PUBLISH_WINDOWS" != true ]; then
-            rm release/stampede-x86_64-windows.tar.gz{,.sha256,.minisig} release/install.ps1
+            rm release/stampede-x86_64-windows.tar.gz{,.sha256,.minisig} release/stampede-work-x86_64-windows.exe{,.minisig} release/stampede-verify-x86_64-windows.exe{,.minisig} release/install.ps1 release/install-work.ps1
           fi
           gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stampede $version" --notes-file notes.md --latest="$promote"

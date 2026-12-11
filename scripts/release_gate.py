@@ -38,6 +38,14 @@ if OS == "windows":
 else:
     INSTALLER = "install.sh"
 GATE_KEY = ROOT / "crates/stampede/keys/gate.key"
+WINDOWS_WORKSTATION = r"""
+    function Get-CimInstance($ClassName) {
+        $result = CimCmdlets\Get-CimInstance $ClassName
+        if ($ClassName -eq 'Win32_OperatingSystem') {
+            [pscustomobject]@{ ProductType = 1; BuildNumber = $result.BuildNumber }
+        } else { $result }
+    }
+"""
 
 
 class Failure(Exception):
@@ -87,9 +95,9 @@ def installed_services():
     return named
 
 
-def run(*command, env=None, check=True):
+def run(*command, env=None, check=True, timeout=None):
     print("+", " ".join(str(part) for part in command), flush=True)
-    result = subprocess.run([str(part) for part in command], env=env, stdin=subprocess.DEVNULL)
+    result = subprocess.run([str(part) for part in command], env=env, stdin=subprocess.DEVNULL, timeout=timeout)
     if check and result.returncode != 0:
         raise Failure(f"{' '.join(str(part) for part in command)} exited with {result.returncode}")
     return result
@@ -266,13 +274,7 @@ def unit():
 def install(releases, leg):
     if OS == "windows":
         # Server 2025 shares Windows 11's build, but is not a workstation.
-        script = r"""
-            function Get-CimInstance($ClassName) {
-                $result = CimCmdlets\Get-CimInstance $ClassName
-                if ($ClassName -eq 'Win32_OperatingSystem') {
-                    [pscustomobject]@{ ProductType = 1; BuildNumber = $result.BuildNumber }
-                } else { $result }
-            }
+        script = WINDOWS_WORKSTATION + r"""
             $installer = (& curl.exe -fsS "$env:STAMPEDE_RELEASES_URL/latest/download/install.ps1") -join "`n"
             if ($LASTEXITCODE -ne 0) { exit 1 }
             & ([scriptblock]::Create($installer)) --local-only
@@ -432,6 +434,60 @@ def restores(releases, scratch):
     print(f"leg 3: Stampede {version} is restored, and the failure is recorded: {recorded['failure']}", flush=True)
 
 
+def install_work(releases, version, scratch):
+    if OS not in ("macos", "windows"):
+        return
+    releases.latest(version)
+    environment = os.environ | {"STAMPEDE_RELEASES_URL": releases.url}
+    release = releases.directory / "download" / f"v{version}"
+    if OS == "windows":
+        environment = windows_environment() | {"STAMPEDE_RELEASES_URL": releases.url}
+        destination = Path(environment["LOCALAPPDATA"]) / "Stampede Work"
+        if powershell(r"Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Stampede Work'") == "True":
+            raise Failure("refusing to replace an installed Stampede Work app")
+        command = windows_shell(WINDOWS_WORKSTATION + f"\n$ErrorActionPreference = 'Stop'; Invoke-RestMethod '{releases.url}/latest/download/install-work.ps1' | Invoke-Expression")
+        program = destination / "stampede.exe"
+        required = [destination / name for name in ("stampede-work.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt")]
+        signature = release / "stampede-work-x86_64-windows.exe.minisig"
+    else:
+        home = scratch / "work-home"
+        home.mkdir()
+        environment["HOME"] = str(home)
+        destination = home / "Applications" / "Stampede Work.app"
+        command = ["sh", release / "install-work.sh"]
+        program = destination / "Contents/MacOS/stampede"
+        required = [destination / "Contents/MacOS/stampede-work"]
+        signature = release / f"stampede-work-{architecture()}-macos.dmg.minisig"
+    if destination.exists():
+        raise Failure(f"refusing to replace {destination}")
+
+    original = signature.read_bytes()
+    try:
+        signature.write_text("invalid signature\n")
+        if run(*command, env=environment, check=False, timeout=180).returncode == 0 or destination.exists():
+            raise Failure("Work installer accepted an invalid signature")
+    finally:
+        signature.write_bytes(original)
+    run(*command, env=environment, timeout=180)
+    for path in [program, *required]:
+        if not path.is_file():
+            raise Failure(f"Work installation is missing {path}")
+    info = json.loads(subprocess.run([program, "release-info"], check=True, capture_output=True, text=True).stdout)
+    if info["version"] != version:
+        raise Failure(f"Work bundles Stampede {info['version']}, not {version}")
+    if OS == "windows":
+        shortcuts = Path(environment["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+        if not any(shortcuts.rglob("Stampede Work.lnk")):
+            raise Failure("Work installer did not create a Start menu shortcut")
+        uninstaller = destination / "uninstall.exe"
+        run(*windows_shell(f"$p = Start-Process -FilePath '{uninstaller}' -ArgumentList '/S' -PassThru -Wait; exit $p.ExitCode"), env=environment, timeout=180)
+    else:
+        with (destination / "Contents/Info.plist").open("rb") as file:
+            if plistlib.load(file)["CFBundleShortVersionString"] != version:
+                raise Failure(f"Work app bundle version is not {version}")
+    print(f"Stampede Work {version}: installer rejects bad signatures and installs the matching Host", flush=True)
+
+
 def gate(previous_files, candidate_files):
     archive_name = f"stampede-{architecture()}-{OS}.tar.gz"
     for name in ("release.json", INSTALLER, archive_name):
@@ -461,6 +517,7 @@ def gate(previous_files, candidate_files):
             published = Releases(site / "published", f"{address}/published")
             previous = published.add(previous_files) if previous_files else None
             candidate = published.add(candidate_files)
+            install_work(published, candidate, scratch)
             install_and_update(published, previous, candidate, scratch)
             if OS == "windows":
                 windows_uninstall()

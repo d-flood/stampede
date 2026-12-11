@@ -11,6 +11,31 @@ A self-hosted IDE for directing AI coding agents, served from your development m
 
 A Host must be a single-user computer: Stampede does not ask for a sign-in, and everyone with an account on the Host can reach it.
 
+## Install Stampede Work
+
+Stampede Work is a desktop app with the Host included. Install it on macOS 13+
+or Windows 11 24H2+ (x64), without administrator rights:
+
+macOS:
+
+```sh
+curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install-work.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/d-flood/stampede/releases/latest/download/install-work.ps1 | iex
+```
+
+The scripts verify the Release signature and install the app in your Applications
+folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to start its Host. To update, quit the
+app from its tray menu and rerun the installer. No separate Host installation is needed.
+
+The DMG and Windows setup executable are also available on [Releases](https://github.com/d-flood/stampede/releases/latest).
+They are signed with Stampede's Release key, not Apple Developer ID or Windows
+Authenticode; OS security prompts or policies may still apply.
+
 ## Install
 
 ```sh

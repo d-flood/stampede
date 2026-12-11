@@ -1,1 +1,11 @@
-{"bundle":{"targets":["nsis"]}}
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "binaries/conpty.dll": "conpty.dll",
+      "binaries/OpenConsole.exe": "OpenConsole.exe",
+      "binaries/ConPTY-LICENSE.txt": "ConPTY-LICENSE.txt"
+    },
+    "windows": {"nsis": {"installMode": "currentUser"}}
+  }
+}
