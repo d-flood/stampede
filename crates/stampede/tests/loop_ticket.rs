@@ -265,7 +265,7 @@ async fn a_tickets_chat_works_only_its_own_ticket_through_its_epic_tool() {
     ]);
     let (initialized, replies) = replies.split_first().unwrap();
     let instructions = initialized["instructions"].as_str().unwrap().lines().next().unwrap();
-    assert!(instructions.contains("ALL_TOOLS") && instructions.contains("mcp__stampede_chat__epic"), "{instructions}");
+    assert!(instructions.contains("mcp__stampede_chat__epic") && !instructions.contains("ALL_TOOLS"), "{instructions}");
     let tool = replies[0]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "epic").unwrap();
     assert_eq!(tool["inputSchema"]["properties"]["action"]["enum"], json!(["brief", "ticket", "note", "complete", "skip"]));
     assert!(text(&replies[1]).0.starts_with("# work/1: Moot\n\nStatus: in progress\n"), "{}", replies[1]);

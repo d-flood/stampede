@@ -155,7 +155,9 @@ async fn antigravity_maps_updates_settings_and_permissions() {
     let method = |name: &'static str| received.iter().filter(move |message| message["method"] == name);
     let initialize = &method("initialize").next().unwrap()["params"];
     assert_eq!((&initialize["protocolVersion"], &initialize["clientInfo"]["name"], &initialize["clientCapabilities"]["terminal"]), (&json!(1), &json!("Stampede"), &json!(false)));
-    let servers = &method("session/new").last().unwrap()["params"]["mcpServers"];
+    let params = &method("session/new").last().unwrap()["params"];
+    assert!(params.get("_meta").is_none());
+    let servers = &params["mcpServers"];
     assert_eq!((&servers[0]["name"], &servers[0]["args"][0]), (&json!("stampede_chat"), &json!("chat-tools")));
     assert_eq!(method("session/set_config_option").map(|message| (message["params"]["configId"].clone(), message["params"]["value"].clone())).collect::<Vec<_>>(),
         [(json!("model"), json!("claude-opus-4-6-thinking")), (json!("thought_level"), json!("low"))]);
@@ -185,7 +187,14 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     assert_eq!(attached(&mut socket, &chat).await["items"].as_array().unwrap().len(), 4);
     let record: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{id}.json"))).unwrap()).unwrap();
     assert_eq!(record["tokens"], json!({ "input": 22272, "output": 320 }));
-    let session = received(&server).iter().find(|message| message["method"] == "session/load").expect("the Chat never loaded its session")["params"]["sessionId"].clone();
+    let calls = received(&server);
+    let live = |method: &str| &calls.iter().find(|call| call["method"] == method && call["params"]["mcpServers"][0]["name"] == "stampede_chat").unwrap()["params"];
+    let created = live("session/new");
+    let loaded = live("session/load");
+    let prompt = created["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
+    assert!(prompt.contains(".stampede/artifacts/<name>/index.html") && prompt.contains("Antigravity"));
+    assert_eq!(created["_meta"], loaded["_meta"]);
+    let session = loaded["sessionId"].clone();
     close_chat(&mut socket, server.root.path(), id).await;
     control(&mut socket, json!({ "type": "sessions.list", "projectId": project })).await;
     let updated_at = json!(1795066941000_u64);

@@ -1549,7 +1549,7 @@ impl Chats {
         }
         write_record(&self.data_dir, &chat)?;
         let started = match rig.agent {
-            Agent::ClaudeCode => claude::start(&self.data_dir, &chat.id, &chat.cwd, &storage.env, &chat.settings.chosen, session, self.cloud.is_some())
+            Agent::ClaudeCode => claude::start(&self.data_dir, &chat, &storage.env, self.cloud.is_some())
                 .await
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Codex if session.is_some() => codex::resume(&self.data_dir, &chat, &storage.env)

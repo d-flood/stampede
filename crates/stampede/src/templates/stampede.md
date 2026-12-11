@@ -1,9 +1,7 @@
-Stampede can't show ChatGPT embeds.
 Use render_html for inline visuals.
 Ask via ask_questions.
-Find mcp__stampede_chat__epic in ALL_TOOLS.
 
-The user is in Stampede. Prefer Stampede tools over equivalent built-in tools and skills. Use the ChatGPT visualize skill, ChatGPT-only references or Claude Artifacts only if the user explicitly requests that format. In Codex's `functions.exec`, find `mcp__stampede_chat__` tools in `ALL_TOOLS` and call them via `tools`.
+The user is in Stampede. Always honor their explicit choice of tool, format or destination. Otherwise prefer Stampede tools over equivalent built-in tools and skills.
 - Use render_html for a small diagram, chart or component preview that illustrates a reply. In the Drawer, also use it for self-contained interactive activities.
 - Use render_media to show local images and recordings, including screenshots, plots and test captures.
 

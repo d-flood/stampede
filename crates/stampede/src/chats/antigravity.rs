@@ -79,6 +79,7 @@ struct Connection {
     stdin: ChildStdin,
     incoming: UnboundedReceiver<Value>,
     next: u64,
+    append_system_prompt: bool,
 }
 
 impl Connection {
@@ -103,14 +104,17 @@ impl Connection {
                 if let Ok(message) = serde_json::from_str::<Value>(&line) && sender.send(message).is_err() { break; }
             }
         });
-        let mut connection = Self { child, stdin, incoming, next: 0 };
+        let mut connection = Self { child, stdin, incoming, next: 0, append_system_prompt: false };
         let initialize = json!({
             "protocolVersion": 1,
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
             "clientInfo": { "name": "Stampede", "version": env!("CARGO_PKG_VERSION") },
         });
         match connection.call("initialize", initialize, &mut Vec::new()).await {
-            Ok(_) => Ok(connection),
+            Ok(result) => {
+                connection.append_system_prompt = result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
+                Ok(connection)
+            }
             Err(error) => { connection.close().await; Err(error) }
         }
     }
@@ -333,7 +337,7 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     if let Some(tokens) = chat.tokens { transcript.tokens = tokens; }
     transcript.capabilities.modes = Agent::Antigravity.modes().iter().map(|mode| Choice::mode(mode)).collect();
     let mut live = Live {
-        data_dir: data_dir.to_owned(), chat_id: chat.id.clone(), env: env.clone(), connection: None, session: chat.agent_session.clone(),
+        data_dir: data_dir.to_owned(), chat_id: chat.id.clone(), routing: html::routing(chat), env: env.clone(), connection: None, session: chat.agent_session.clone(),
         loaded: false, full_access: false, prompts: HashSet::new(), unsolicited: false, settle: None, interrupting: false,
         permissions: HashMap::new(), progress, transcript,
     };
@@ -354,6 +358,7 @@ async fn establish(
     cwd: PathBuf,
     data_dir: PathBuf,
     chat_id: String,
+    routing: String,
     env: BTreeMap<String, String>,
     full_access: bool,
     session: Option<String>,
@@ -361,12 +366,18 @@ async fn establish(
     let mut connection = Connection::open(&cwd, &env, full_access, &super::readable(&data_dir, &env)).await?;
     let config = html::config(&data_dir, &chat_id);
     let servers = json!([{ "name": html::SERVER, "command": config["command"], "args": config["args"], "env": [] }]);
-    let mut held = Vec::new();
-    let opened = match &session {
-        Some(session) => connection.call("session/load", json!({ "sessionId": session, "cwd": cwd, "mcpServers": servers }), &mut held).await,
-        None => connection.call("session/new", json!({ "cwd": cwd, "mcpServers": servers }), &mut held).await,
+    let mut params = json!({ "cwd": cwd, "mcpServers": servers });
+    if connection.append_system_prompt {
+        params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": routing } } });
+    }
+    let method = if let Some(session) = session {
+        params["sessionId"] = json!(session);
+        "session/load"
+    } else {
+        "session/new"
     };
-    match opened {
+    let mut held = Vec::new();
+    match connection.call(method, params, &mut held).await {
         Ok(opened) => Ok((connection, opened, held)),
         Err(error) => { connection.close().await; Err(error) }
     }
@@ -375,6 +386,7 @@ async fn establish(
 struct Live {
     data_dir: PathBuf,
     chat_id: String,
+    routing: String,
     env: BTreeMap<String, String>,
     connection: Option<Connection>,
     session: Option<String>,
@@ -464,7 +476,7 @@ impl Live {
     async fn connect_background(&mut self, actions: &mut UnboundedReceiver<Action>, shells: &mut UnboundedReceiver<shell::Progress>) -> Option<Vec<Pending>> {
         let full_access = self.transcript.settings.chosen.mode.as_deref() == Some("full-access");
         let connecting = establish(
-            self.transcript.cwd.clone(), self.data_dir.clone(), self.chat_id.clone(),
+            self.transcript.cwd.clone(), self.data_dir.clone(), self.chat_id.clone(), self.routing.clone(),
             self.env.clone(), full_access, self.session.clone(),
         );
         tokio::pin!(connecting);
@@ -541,7 +553,7 @@ impl Live {
         if self.connection.is_some() { return Ok(()); }
         let full_access = self.transcript.settings.chosen.mode.as_deref() == Some("full-access");
         let (connection, opened, held) = establish(
-            self.transcript.cwd.clone(), self.data_dir.clone(), self.chat_id.clone(),
+            self.transcript.cwd.clone(), self.data_dir.clone(), self.chat_id.clone(), self.routing.clone(),
             self.env.clone(), full_access, self.session.clone(),
         ).await?;
         self.attach(connection, full_access, opened, held).await;
@@ -1394,7 +1406,7 @@ mod tests {
         let (events, received) = mpsc::unbounded_channel();
         let (progress, _) = mpsc::unbounded_channel();
         let live = Live {
-            data_dir: root.to_owned(), chat_id: "test".to_owned(), env: BTreeMap::new(), connection: None, session: None,
+            data_dir: root.to_owned(), chat_id: "test".to_owned(), routing: String::new(), env: BTreeMap::new(), connection: None, session: None,
             loaded: false, full_access: true, prompts: HashSet::new(), unsolicited: false, settle: None, interrupting: false,
             permissions: HashMap::new(), progress, transcript: Transcript::new(root, root, events, Settings::default()),
         };

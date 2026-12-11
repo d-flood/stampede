@@ -56,15 +56,15 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (cwd, owner, plain, cloud, disabled) in [
-        (root.path(), json!({ "project": "docs" }), true, false, vec![]),
-        (nested.as_path(), json!({ "project": "docs" }), false, false, vec!["render_html"]),
-        (nested.as_path(), json!("drawer"), false, false, vec!["ask_questions"]),
-        (nested.as_path(), json!({ "project": "docs" }), false, true, vec![]),
+    for (agent, cwd, owner, plain, cloud, disabled) in [
+        ("codex", root.path(), json!({ "project": "docs" }), true, false, vec![]),
+        ("antigravity", nested.as_path(), json!({ "project": "docs" }), false, false, vec!["render_html"]),
+        ("claude-code", nested.as_path(), json!("drawer"), false, false, vec!["ask_questions"]),
+        ("claude-code", nested.as_path(), json!({ "project": "docs" }), false, true, vec![]),
     ] {
         if cloud { fs::write(root.path().join("port"), "1").unwrap(); }
         let chat = json!({
-            "id": "0123abcd", "owner": owner, "rig": "agent", "agent": "claude-code",
+            "id": "0123abcd", "owner": owner, "rig": "agent", "agent": agent,
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd, "disabledTools": disabled
         });
         fs::write(root.path().join("chats/0123abcd.json"), chat.to_string()).unwrap();
@@ -72,7 +72,10 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
         assert_eq!(text.contains("look for a lock file beside it whose name starts with ~$"), plain, "{text}");
         let artifacts = owner != "drawer";
         let discovery = text.lines().next().unwrap();
-        assert!(discovery.len() <= 220 && discovery.contains("ChatGPT"), "{discovery}");
+        assert!(discovery.len() <= 220, "{discovery}");
+        assert_eq!(discovery.contains("ChatGPT"), agent == "codex");
+        assert_eq!(text.contains("ALL_TOOLS"), agent == "codex");
+        assert_eq!(text.contains("Claude's native Artifact tool"), agent == "claude-code");
         assert!(!text.contains("mcp__stampede_chat__epic"));
         assert_eq!(discovery.contains(".stampede/artifacts/<name>/index.html"), artifacts, "{discovery}");
         for tool in ["render_html", "ask_questions"] {

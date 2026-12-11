@@ -66,6 +66,10 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
 
 pub const STAMPEDE: &str = include_str!("templates/stampede.md").trim_ascii_end();
 
+pub const CODEX: &str = include_str!("templates/codex.md").trim_ascii_end();
+pub const CLAUDE: &str = include_str!("templates/claude.md").trim_ascii_end();
+pub const ANTIGRAVITY: &str = include_str!("templates/antigravity.md").trim_ascii_end();
+
 pub const ARTIFACTS: &str = include_str!("templates/artifacts.md").trim_ascii_end();
 
 pub const WORK: &str = include_str!("templates/work.md").trim_ascii_end();

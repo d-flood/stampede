@@ -198,14 +198,12 @@ fn model_alias(models: &[Value], model: &str) -> String {
 
 pub async fn start(
     data_dir: &Path,
-    id: &str,
-    cwd: &Path,
+    chat: &Chat,
     env: &BTreeMap<String, String>,
-    settings: &AgentSettings,
-    session: Option<&str>,
     cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
-    let (frames, writer, transcript, received) = launch(data_dir, id, cwd, env, settings, session, None, false, None, cloud).await?;
+    let location = Location::new(data_dir, chat, env, cloud);
+    let (frames, writer, transcript, received) = launch(&location, &chat.cwd, &chat.settings.chosen, chat.agent_session.as_deref(), None, false, None).await?;
     Ok((drive(frames, writer, transcript), received))
 }
 
@@ -216,9 +214,9 @@ pub async fn resume(
     cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
     let _ = ipc::remove(&holder::socket_path(data_dir, &chat.id));
-    let session = chat.agent_session.as_deref();
+    let location = Location::new(data_dir, chat, env, cloud);
     let (frames, writer, mut transcript, received) =
-        launch(data_dir, &chat.id, &chat.cwd, env, &chat.settings.chosen, session, chat.resume_at.as_deref(), chat.forking, None, cloud).await?;
+        launch(&location, &chat.cwd, &chat.settings.chosen, chat.agent_session.as_deref(), chat.resume_at.as_deref(), chat.forking, None).await?;
     transcript.window = chat.context.map(|context| context.window);
     if chat.status != Status::Done {
         if chat.status == Status::Working { let _ = transcript.events.send(Event::Recoverable); }
@@ -230,24 +228,24 @@ pub async fn resume(
 }
 
 async fn launch(
-    data_dir: &Path,
-    id: &str,
+    location: &Location,
     cwd: &Path,
-    env: &BTreeMap<String, String>,
     settings: &AgentSettings,
     session: Option<&str>,
     at: Option<&str>,
     fork: bool,
     sender: Option<UnboundedSender<Event>>,
-    cloud: bool,
 ) -> io::Result<(Frames, OwnedWriteHalf, Transcript, UnboundedReceiver<Event>)> {
+    let Location { data_dir, id, env, routing, .. } = location;
     let variables = [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CLAUDE_CODE_ARTIFACT", "1")].into_iter()
         .chain(env.iter().map(|(name, value)| (name.as_str(), value.as_str())))
         .chain(SDK_ENV)
         .chain([("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true")]);
     let mut config = html::config(data_dir, id);
     config["timeout"] = json!(86400000);
-    let tools = ["--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
+    // A saved prompt would carry the previous interface's instructions across resumes.
+    let tools = ["--append-system-prompt".to_owned(), routing.clone(), "--system-prompt-snapshot".to_owned(), "off".to_owned(),
+        "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
         "--allowedTools".to_owned(), [html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL, super::questions::CLAUDE_TOOL,
             super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
         "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
@@ -261,7 +259,7 @@ async fn launch(
     let (frames, mut writer, _) = holder::connect(data_dir, id).await?;
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(sender.unwrap_or(events), cwd);
-    transcript.location = Some(Location { data_dir: data_dir.to_owned(), id: id.to_owned(), env: env.clone(), cloud });
+    transcript.location = Some(location.clone());
     transcript.session = session.map(str::to_owned);
     transcript.forking = fork.is_some();
     if let Some(session) = session {
@@ -269,7 +267,7 @@ async fn launch(
         transcript.stop_commands();
         transcript.retitle();
     }
-    if cloud && !crate::cloud_logins::Logins::has_claude(env) {
+    if location.cloud && !crate::cloud_logins::Logins::has_claude(env) {
         transcript.push(Item::Notice { notice: Notice::Error, text: crate::cloud_logins::CLAUDE_LOGIN_HINT.to_owned() });
     }
     transcript.settings.chosen = settings.clone();
@@ -299,7 +297,7 @@ pub async fn reattach(
     });
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(events, &chat.cwd);
-    transcript.location = Some(Location { data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), cloud });
+    transcript.location = Some(Location::new(data_dir, chat, env, cloud));
     transcript.session = chat.agent_session.clone();
     transcript.forking = chat.forking;
     transcript.replaying = true;
@@ -554,8 +552,8 @@ async fn rewind(
     let _ = events.send(Event::Truncate(0));
     let _ = events.send(Event::Reset);
     let _ = events.send(Event::ShellContext(Vec::new()));
-    let (frames, writer, mut fresh, _) = launch(&location.data_dir, &location.id, &transcript.cwd,
-        &location.env, &transcript.settings.chosen, parent.as_ref().map(|_| session.as_str()), parent.as_deref(), transcript.forking, Some(events), location.cloud).await?;
+    let (frames, writer, mut fresh, _) = launch(&location, &transcript.cwd,
+        &transcript.settings.chosen, parent.as_ref().map(|_| session.as_str()), parent.as_deref(), transcript.forking, Some(events)).await?;
     let _ = fresh.events.send(Event::ResumeAt(parent));
     fresh.push(Item::Notice { notice: Notice::Rewound, text: "Selected message and everything after it removed; tracked edits restored. Changes made through Bash or subagents may remain. External actions are not undone.".to_owned() });
     fresh.report(Status::Done);
@@ -1118,6 +1116,13 @@ struct Location {
     data_dir: PathBuf,
     id: String,
     env: BTreeMap<String, String>,
+    routing: String,
+}
+
+impl Location {
+    fn new(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, cloud: bool) -> Self {
+        Self { cloud, data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), routing: html::routing(chat) }
+    }
 }
 
 struct Running {
@@ -3085,7 +3090,7 @@ mod subagent_tests {
     fn live(files: &Files) -> (Transcript, UnboundedReceiver<Event>) {
         let (events, received) = mpsc::unbounded_channel();
         let mut transcript = Transcript::new(events, Path::new("/project"));
-        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), cloud: false });
+        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), cloud: false, routing: String::new() });
         transcript.session = Some("session".to_owned());
         (transcript, received)
     }

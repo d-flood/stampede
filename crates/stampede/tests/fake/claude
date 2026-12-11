@@ -199,6 +199,10 @@ for name, value in ENV.items():
 if os.environ.get('CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING') == 'true':
     if os.environ.get('CLAUDE_CODE_ARTIFACT') != '1':
         fail('CLAUDE_CODE_ARTIFACT is not 1')
+    if '--append-system-prompt' not in args or "Claude's native Artifact tool" not in args[args.index('--append-system-prompt') + 1]:
+        fail('missing Stampede guidance for Claude Artifacts')
+    if '--system-prompt-snapshot' not in args or args[args.index('--system-prompt-snapshot') + 1] != 'off':
+        fail('a resumed session could reuse an earlier system prompt')
     if '--mcp-config' not in args or '--allowedTools' not in args:
         fail('chat HTML tool is missing')
     mcp = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['stampede_chat']

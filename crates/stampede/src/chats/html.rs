@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Item;
+use crate::{config::Agent, templates};
 
 pub const SERVER: &str = "stampede_chat";
 pub const TOOL: &str = "render_html";
@@ -85,22 +86,27 @@ fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
     let mut summary = Vec::new();
     let mut body = Vec::new();
     let mut details = Vec::new();
-    for template in project.then_some(crate::templates::ARTIFACTS).into_iter().chain([crate::templates::STAMPEDE]) {
-        let (intro, rest) = template.split_once("\n\n").unwrap();
-        let (routing, reference) = rest.split_once("\n\n").unwrap();
-        summary.extend(intro.lines().filter(enabled));
-        body.push(routing);
-        details.push(reference);
+    let provider = match chat.map(|chat| chat.agent) {
+        Some(Agent::Codex) => Some(templates::CODEX),
+        Some(Agent::ClaudeCode) => Some(templates::CLAUDE),
+        Some(Agent::Antigravity) => Some(templates::ANTIGRAVITY),
+        _ => None,
+    };
+    for template in [provider, project.then_some(templates::ARTIFACTS), Some(templates::STAMPEDE)].into_iter().flatten() {
+        let mut parts = template.splitn(3, "\n\n");
+        summary.extend(parts.next().unwrap().lines().filter(enabled));
+        body.push(parts.next().unwrap());
+        details.extend(parts.next());
     }
     if data_dir.is_some() {
         body.extend(details);
         if let Some(chat) = chat && !crate::git::in_repository(&chat.cwd) {
-            body.push(crate::templates::WORK);
+            body.push(templates::WORK);
         }
     }
     let body = body.join("\n\n").lines().filter(enabled).collect::<Vec<_>>().join("\n");
     let mut text = format!("{}\n\n{body}", summary.join(" "));
-    if let Some(sentence) = data_dir.and_then(crate::templates::data_dir_sentence) {
+    if let Some(sentence) = data_dir.and_then(templates::data_dir_sentence) {
         text.push_str(&format!("\n\n{sentence}"));
     }
     text

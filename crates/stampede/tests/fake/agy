@@ -148,9 +148,10 @@ def handle(request):
     method = request.get('method', '')
     params = request.get('params', {})
     if method == 'initialize':
+        meta = {'antigravity': {'systemPrompt': {'append': True}}} if fixture == 'simple-turn' else {}
         reply(request, {
             'protocolVersion': 1,
-            'agentCapabilities': {'loadSession': True, 'promptCapabilities': {'image': True, 'audio': False, 'embeddedContext': True}, 'sessionCapabilities': {'resume': {}, 'close': {}, 'load': {}, 'list': {}}},
+            'agentCapabilities': {'_meta': meta, 'loadSession': True, 'promptCapabilities': {'image': True, 'audio': False, 'embeddedContext': True}, 'sessionCapabilities': {'resume': {}, 'close': {}, 'load': {}, 'list': {}}},
             'agentInfo': {'name': 'Antigravity ACP Server', 'version': '1.5.12'},
             'authMethods': [{'id': 'oauth-personal', 'name': 'Log in with Google'}],
         })
