@@ -1,3 +1,3 @@
-Prefer Stampede for interactive work.
+Prefer Stampede for visuals and activities.
 
-Use Antigravity's own artifacts for interactive deliverables only when explicitly requested. Look for Stampede tools on the `stampede_chat` MCP server.
+For standalone visuals and activities, use Antigravity's own artifacts only when the user asks for them by name. Look for Stampede tools on the `stampede_chat` MCP server.
