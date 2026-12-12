@@ -32,6 +32,17 @@ The scripts verify the Release signature and install the app in your Application
 folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to start its Host. To update, quit the
 app from its tray menu and rerun the installer. No separate Host installation is needed.
 
+On first launch, choose ChatGPT (Codex), Claude (Claude Code) or Google (Antigravity).
+Work checks for existing Agents and sign-ins. If an Agent needs setup, select it to install
+or update it and finish signing in with your provider in the browser on the Host.
+You can skip setup and return to **Settings → Agents**. A desktop app alone may still
+require a separate Agent installation or sign-in.
+
+**Settings → General** lists updates for installed Agents. Choose **Update everything**
+to apply them together when Chats are idle. If the Host supports in-app Updates,
+Stampede updates last unless it needs separate confirmation. The bundled desktop
+app still uses the installer above.
+
 The DMG and Windows setup executable are also available on [Releases](https://github.com/d-flood/stampede/releases/latest).
 They are signed with Stampede's Release key, not Apple Developer ID or Windows
 Authenticode; OS security prompts or policies may still apply.
@@ -119,7 +130,7 @@ Stampede collects no telemetry.
 
 The requests Stampede makes without being asked happen only while a Device is connected (or, for Usage windows, while a Run is live):
 
-- **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
+- **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Stampede Work also checks each installed Agent's version against its provider's release service (OpenAI, Anthropic or Google). Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
 - **Auto-fetch**: runs `git fetch --quiet origin` for each open Project with an `origin` remote when a Device connects and every 30 minutes after that (it never pulls). Turn it off in **Settings → General → Check origin** or with `auto_fetch = false` in `~/.config/stampede/config.toml`.
 - **Agent Usage windows**: asks each Agent that has a configured Rig for its Usage windows through that Agent's CLI when a Device connects and every 5 minutes after that (no model call is made). Removing all Rigs for an Agent in **Settings → Rigs** (or setting `rig = []` in `~/.config/stampede/config.toml`) stops checking that Agent's Usage windows.
 

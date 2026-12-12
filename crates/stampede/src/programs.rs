@@ -11,8 +11,22 @@ pub(crate) fn resolve(program: &str, path: Option<&str>) -> PathBuf {
             return found;
         }
     }
-    #[cfg(not(windows))]
-    let _ = path;
+    if matches!(program, "claude" | "codex" | "agy") {
+        #[cfg(unix)]
+        if let Some(found) = crate::install::find_program(program, path) { return found; }
+        if path.is_some() { return PathBuf::from(program); }
+        let local = crate::dirs::home().join(".local/bin").join(program);
+        #[cfg(windows)]
+        let local = {
+            let app = crate::dirs::data_dir().parent().unwrap().to_owned();
+            match program {
+                "codex" => app.join("Programs/OpenAI/Codex/bin/codex.exe"),
+                "agy" => app.join("agy/bin/agy.exe"),
+                _ => local.with_extension("exe"),
+            }
+        };
+        if local.is_file() { return local; }
+    }
     PathBuf::from(program)
 }
 

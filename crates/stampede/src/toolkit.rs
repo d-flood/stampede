@@ -1,3 +1,5 @@
+pub(crate) mod work;
+
 use std::{
     collections::BTreeMap,
     env,
@@ -25,6 +27,8 @@ pub struct Entry {
     pub installed: bool,
     pub signed_in: Option<bool>,
     pub featured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<work::Details>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -98,7 +102,9 @@ pub fn sign_in_arguments(agent: Agent) -> &'static [&'static str] {
 }
 
 pub fn installed(agent: Agent, env: &BTreeMap<String, String>) -> bool {
-    crate::install::available_in(&program(agent, env), env.get("PATH").map(String::as_str))
+    let path = env.get("PATH").map(String::as_str);
+    let program = crate::programs::resolve(&program(agent, env), path);
+    crate::install::available_in(&program.to_string_lossy(), path)
 }
 
 /// Asks the Agent itself, reading only its exit status, never its credentials.
@@ -120,6 +126,7 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>) -> Entry {
         name: name(agent),
         installed,
         signed_in: if installed { signed_in(agent, &resolved, env) } else { None },
+        work: None,
         featured: matches!(agent, Agent::ClaudeCode | Agent::Codex),
     }
 }

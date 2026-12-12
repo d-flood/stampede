@@ -60,7 +60,7 @@
 	<div class="pad">
 		<h2 id="{id}-name">{name}</h2>
 		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{shortenHome(path, projectHost(projectId))}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
-		<LaunchpadCards {items} shown={phone ? 4 : 6} {agents} {onrigs} {onsetup} />
+		<LaunchpadCards {local} {items} shown={phone ? 4 : 6} {agents} {onrigs} {onsetup} />
 		{#if waiting.length}
 			<section class="recent" aria-labelledby="{id}-waiting">
 				<h3 id="{id}-waiting">Waiting</h3>

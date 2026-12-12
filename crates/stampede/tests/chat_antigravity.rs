@@ -261,7 +261,7 @@ async fn antigravity_stays_working_when_a_setting_before_an_early_prompt_fails()
 async fn antigravity_explains_missing_sign_in_and_install() {
     let missing = "[[rig]]\nname = 'Missing'\nagent = 'antigravity'\nenv = { AGY_CLI_PATH = '/nonexistent/agy' }\n";
     let (server, mut socket, project) = start(&format!("{}{missing}", rig("unauthenticated", ""))).await;
-    let sign_in = "Google Antigravity isn't signed in. Run `agy` in a Terminal and sign in with Google.";
+    let sign_in = "Google Antigravity isn't signed in. Open Settings → Agents and sign in with Google.";
     let chat = open(&mut socket, &project).await;
     let opened = attached(&mut socket, &chat).await;
     let notice = json!({ "kind": "notice", "notice": "error", "text": sign_in });
@@ -277,7 +277,7 @@ async fn antigravity_explains_missing_sign_in_and_install() {
     let response = options(&server, "Antigravity").await;
     assert_eq!(response.status(), 502);
     assert_eq!(response.text().await.unwrap(), sign_in);
-    assert!(options(&server, "Missing").await.text().await.unwrap().contains("`agy`, isn't installed"));
+    assert!(options(&server, "Missing").await.text().await.unwrap().contains("Google Antigravity isn't installed"));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
     assert!(!received(&server).iter().any(|message| message["method"] == "authenticate"));
 }

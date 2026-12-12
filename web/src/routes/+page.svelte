@@ -43,7 +43,8 @@
 	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
-	import { updateToolkit } from '#lib/toolkit.svelte.ts';
+	import WorkAgents from '#lib/shell/WorkAgents.svelte';
+	import { loadToolkit, ready, toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
 	import { projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
@@ -190,6 +191,9 @@
 	let unfocused = $state(false);
 	let directories = $state<string[]>();
 	let listed = $state(false);
+	let skippedSetup = $state(false);
+	const work = $derived(hostInfo().edition === 'work');
+	const connected = $derived(toolkit()?.some((entry) => entry.work && ready(entry)));
 	let preparingHome = $state(false);
 	const panel = $derived(preparingHome ? undefined : phonePanel());
 	let pull = $state(0);
@@ -200,7 +204,7 @@
 	let movingDrawerChat = $state<string>();
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
-	let runningVersion = $state<{ version: string; released: boolean }>();
+	let runningVersion = $state<{ version: string; released: boolean; bundled?: boolean }>();
 	const dirty = $derived(Object.values(files).flat().some((file) => file.dirty));
 	const servers = new LanguageServers(
 		(projectId) => devices.of(projectId),
@@ -389,7 +393,8 @@
 				}
 				view(host);
 				if (host) break;
-				runningVersion = { version: message.version, released: message.released };
+				if (work) void loadToolkit();
+				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();
 				home.send({ type: 'projects.list' });
@@ -446,6 +451,9 @@
 			}
 			case 'terminal.create.error':
 				terminalError = message.error;
+				break;
+			case 'host.changed':
+				if (!host) void loadToolkit();
 				break;
 			case 'toolkit.changed':
 				if (!host) updateToolkit(message.agents);
@@ -575,7 +583,7 @@
 				openError = message.error;
 				break;
 			case 'sessions.listed':
-				sessions[message.projectId] = message.sessions.filter(({ key }) => runsOn(host, key.agent));
+				sessions[message.projectId] = host ? message.sessions.filter(({ key }) => runsOn(host, key.agent)) : message.sessions;
 				readingSessions[message.projectId] = false;
 				coverage[message.projectId] = message.coverage;
 				searchable[host ?? ''] = message.coverage.total + message.coverage.ended > 0;
@@ -1798,16 +1806,24 @@
 			{:else if !focused && listed && !picking}
 				<div class="empty">
 					<img class="mark" src="/icons/icon.svg" alt="" />
-					{#if hostInfo().edition === 'work'}
-						<h2>Open a folder to start</h2>
-						<p class="lede">Choose a folder to work in. Its Chats and files stay together as a Project.</p>
+					{#if work && !connected && !skippedSetup}
+						<h2>Connect your AI</h2>
+						<p class="lede">Which account would you like to use with Stampede Work?</p>
+						<WorkAgents />
+						<Button variant="link" onclick={() => (skippedSetup = true)}>Skip for now</Button>
 					{:else}
-						<h2>Open a Project</h2>
-						<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
+						{#if work}
+							<h2>Open a folder to start</h2>
+							<p class="lede">Choose a folder to work in. Its Chats and files stay together as a Project.</p>
+							{#if connected}<Button variant="link" onclick={() => drawer?.toggle()}>Start a quick Chat</Button>{/if}
+						{:else}
+							<h2>Open a Project</h2>
+							<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
+						{/if}
+						{#await loadPicker() then { default: Picker }}
+							<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
+						{/await}
 					{/if}
-					{#await loadPicker() then { default: Picker }}
-						<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
-					{/await}
 				</div>
 			{/if}
 		</div>

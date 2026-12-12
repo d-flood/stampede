@@ -27,7 +27,8 @@
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { selectSpinners, spinners, type SpinnerStyle } from '#lib/spinners.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
-	import { loadToolkit, ready, toolkit } from '#lib/toolkit.svelte.ts';
+	import WorkAgents from '#lib/shell/WorkAgents.svelte';
+	import { loadToolkit, ready, setupBusy, setupError, toolkit } from '#lib/toolkit.svelte.ts';
 	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import ClipEditor from '#lib/shell/ClipEditor.svelte';
 	import RigEditor from '#lib/shell/RigEditor.svelte';
@@ -63,7 +64,7 @@
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
 
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
 	let pushPending = $state(false);
@@ -309,7 +310,11 @@
 	const current = $derived(chosen ?? (phone ? undefined : 'general'));
 	const source = $derived(update?.kind === 'source' ? update : undefined);
 	const release = $derived(update?.kind === 'release' ? update : undefined);
-	const shown = $derived(source?.head ?? release?.version);
+	const work = $derived(hostInfo().edition === 'work');
+	const installed = $derived(work ? toolkit()?.filter((entry) => entry.installed && entry.work) ?? [] : []);
+	const updates = $derived(installed.filter((entry) => entry.work?.update));
+	const shown = $derived([source?.head ?? release?.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
+	const notice = $derived(updates.length ? 'Updates available' : 'Stampede update available');
 	const unseen = $derived(shown !== undefined && shown !== seen);
 	const applicable = $derived(release && ['available', 'refused', 'restored'].includes(release.state));
 	const warned = $derived(!!release && (release.interrupts.length > 0 || release.endsTerminals));
@@ -317,7 +322,7 @@
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
-		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
@@ -489,6 +494,11 @@
 		checkResult = '';
 		checkError = '';
 		try {
+			if (work) await loadToolkit({ action: 'check' });
+			if (running?.bundled || !running?.released) {
+				if (!setupError()) checkResult = 'Checked installed Agents.';
+				return;
+			}
 			const response = await fetch('/api/update-check', { method: 'POST' });
 			if (!response.ok) throw new Error(await response.text());
 			const version: string | null = await response.json();
@@ -587,7 +597,7 @@
 	{#if !everywhere}<span class="scope" title="Saved in this browser only; other settings apply on every device"><Badge tone="soft">This browser</Badge></span>{/if}
 {/snippet}
 
-<IconButton label={unseen ? 'Settings, Stampede update available' : 'Settings'} title={unseen ? 'Stampede update available' : undefined} aria-haspopup="dialog" aria-expanded={open} onclick={() => ((open = true), phone && (chosen = undefined))}>
+<IconButton label={unseen ? `Settings, ${notice}` : 'Settings'} title={unseen ? notice : undefined} aria-haspopup="dialog" aria-expanded={open} onclick={() => ((open = true), phone && (chosen = undefined))}>
 	<span class="gear"><Gear />{#if unseen}<span class="dot"></span>{/if}</span>
 </IconButton>
 {#snippet sections()}
@@ -613,6 +623,42 @@
 					<h3>{page?.label}</h3>
 				{/if}
 				{#if current === 'general'}
+					{#if work && (installed.length || setupError())}
+						<section class="group update" aria-label="Agent updates">
+							{#each installed as entry (entry.agent)}
+								{@const info = entry.work!}
+								<div class="row">
+									<div class="text">
+										<span class="label">{entry.name} {info.version ?? ''}</span>
+										{#if info.phase}
+											<p role="status">{info.phase === 'waiting' ? 'Waiting for Chats to finish…' : info.phase === 'signingIn' ? 'Waiting for sign-in…' : 'Updating…'}</p>
+										{:else if info.error}
+											<p role="alert">{info.error}</p>
+										{:else if info.update}
+											<p>Version {info.update} available</p>
+										{:else}
+											<p>{info.unchecked ? 'Couldn’t check for updates' : updateCheck() || checkResult ? 'Up to date' : 'Automatic checks off'}</p>
+										{/if}
+									</div>
+									{#if info.update}
+										<Button disabled={setupBusy()} onclick={() => loadToolkit({ action: 'update', agents: [entry.agent] })}>{info.error ? 'Retry' : 'Update'}</Button>
+									{/if}
+								</div>
+							{/each}
+							{#if updates.length}
+								{@const include = applicable && !warned ? release?.version : undefined}
+								<div class="row">
+									<div class="text">
+										{#if include}<p>Includes Stampede {include}. Stampede restarts last.</p>
+										{:else if warned}<p>Update Stampede separately to review affected Chats and Terminals.</p>
+										{:else}<p>Updates wait for working Chats to finish.</p>{/if}
+									</div>
+									<Button variant="primary" disabled={setupBusy()} onclick={() => loadToolkit({ action: 'update', agents: updates.map((entry) => entry.agent), stampede: include })}>Update everything ({updates.length + Number(!!include)})</Button>
+								</div>
+							{/if}
+							{#if setupError()}<div class="row"><p role="alert">{setupError()}</p></div>{/if}
+						</section>
+					{/if}
 					{#if source}
 						<section class="group row update" aria-labelledby="update-label">
 							<div class="text">
@@ -638,7 +684,7 @@
 								</div>
 								<div class="control">
 									{#if applicable}
-										<Button variant="primary" busy={sent === update} disabled={sent === update} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
+										<Button variant="primary" busy={sent === update} disabled={sent === update || setupBusy()} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
 									{:else}
 										<Loading label={progress[release.state] ?? ''} />
 									{/if}
@@ -659,11 +705,12 @@
 							<div class="row">
 								<div class="text">
 									<span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span>
+									{#if running.bundled}<p>Use the Stampede Work installer to update the desktop app.</p>{/if}
 									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
 									{#if checkError}<p role="alert">{checkError}</p>{/if}
 								</div>
-								{#if running.released}
-									<div class="control"><Button busy={checkingNow} disabled={checkingNow} onclick={checkNow}>Check now</Button></div>
+								{#if running.released || work}
+									<div class="control"><Button busy={checkingNow} disabled={checkingNow || setupBusy()} onclick={checkNow}>Check now</Button></div>
 								{/if}
 							</div>
 						{/if}
@@ -718,11 +765,11 @@
 								<Toggle aria-labelledby="auto-fetch-label" aria-describedby="auto-fetch-help" bind:checked={autoFetch, chooseAutoFetch} />
 							</div>
 						</section>
-						{#if running?.released}
+						{#if running?.released || work}
 							<section class="row" aria-labelledby="update-check-label">
 								<div class="text">
 									<span class="label" id="update-check-label">Check for Updates</span>{@render scope(true)}
-									<p id="update-check-help">Looks for a newer Release every half hour while a device is connected. Never updates without your click.</p>
+									<p id="update-check-help">Looks for {work ? running?.bundled || !running?.released ? 'Agent updates' : 'Stampede and Agent updates' : 'a newer Release'} every half hour while a device is connected. Never updates without your click.</p>
 									{#if checkRefusal}<p role="alert">{checkRefusal}</p>{/if}
 								</div>
 								<div class="control">
@@ -811,10 +858,12 @@
 					</section>
 				{:else if current === 'agents'}
 					<div class="toolkit" {@attach () => void loadToolkit()}>
-						{#if toolkit()}
+						{#if work}
+							<WorkAgents settings />
+						{:else if toolkit()}
 							<AgentSetup agents={toolkit()!} onsetup={projectId && device ? (agent, step) => { device.send({ type: `setup.${step}`, agent, projectId }); open = false; } : undefined} />
 						{/if}
-						{#if !projectId}<p>Open a Project to install or sign in to an Agent.</p>{/if}
+						{#if !work && !projectId}<p>Open a Project to install or sign in to an Agent.</p>{/if}
 					</div>
 					<div class="group">
 						<section class="row" aria-labelledby="commit-rig-label">

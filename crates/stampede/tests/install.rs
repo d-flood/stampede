@@ -65,6 +65,61 @@ async fn sign_in_terminal_closes_once_the_agent_reports_signed_in() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn work_installs_and_updates_agents_before_sign_in_without_a_project() {
+    let bin = TempDir::new().unwrap();
+    let agy = bin.path().join("agy");
+    fs::write(&agy, r#"#!/bin/sh
+case "$*" in
+    --version) if test -f "$HOME/updated"; then echo 1.5.30; else echo 1.5.27; fi ;;
+    update) echo update >> "$HOME/steps"; if test -f "$HOME/retry"; then : > "$HOME/updated"; fi ;;
+    "login --status") test -f "$HOME/signed-in" ;;
+    login) test -f "$HOME/updated" || exit 1; echo login >> "$HOME/steps"; : > "$HOME/signed-in" ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::with_env("work-setup-", "edition = \"work\"\nupdate_check = false\n", vec![
+        ("PATH", bin.path().into()), ("AGY_CLI_PATH", "agy".into())
+    ]).await;
+    let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
+    let agents = toolkit(&server).await;
+    assert_eq!(agents.len(), 3);
+    assert_eq!(agents.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["required"], true);
+    let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
+    let refused = request(json!({"action": "connect", "agent": "copilot"})).await.unwrap();
+    assert_eq!(refused.status(), 400);
+    let batch = request(json!({"action": "update", "agents": ["codex", "antigravity"]})).await.unwrap();
+    let entries: Vec<Value> = serde_json::from_str(&batch.text().await.unwrap()).unwrap();
+    assert!(entries.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["error"].is_string());
+    assert!(entries.iter().find(|a| a["agent"] == "codex").unwrap()["work"]["error"].is_null());
+    fs::write(server.root.path().join("home/retry"), "").unwrap();
+    for _ in 0..2 {
+        let response = request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap();
+        let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+        assert_eq!(google["signedIn"], true, "{google}");
+        assert_eq!(google["work"]["required"], false);
+        assert_eq!(google["work"]["configured"], true);
+    }
+    assert_eq!(fs::read_to_string(server.root.path().join("home/steps")).unwrap(), "update\nupdate\nlogin\n");
+
+    let home = server.root.path().join("home");
+    fake(&home, "claude", 0);
+    std::os::unix::fs::symlink("/bin/bash", bin.path().join("bash")).unwrap();
+    let curl = bin.path().join("curl");
+    fs::write(&curl, r#"#!/bin/sh
+echo '/bin/mkdir -p "$HOME/.local/bin" && /bin/mv "$HOME/claude" "$HOME/.local/bin/"'
+"#).unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let response = request(json!({"action": "connect", "agent": "claude-code"})).await.unwrap();
+    let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    let claude = entries.iter().find(|a| a["agent"] == "claude-code").unwrap();
+    assert_eq!(claude["signedIn"], true, "{claude}");
+    assert!(!fs::read_to_string(home.join(".local/bin/calls")).unwrap().contains("auth login"));
+}
+
+#[cfg(unix)]
 fn fake(bin: &Path, name: &str, status: u8) {
     let path = bin.join(name);
     fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> \"${{0%/*}}/calls\"\nexit {status}\n")).unwrap();

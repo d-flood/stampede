@@ -1,0 +1,331 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Mutex,
+    time::Duration,
+};
+
+use axum::{Json, extract::State, http::StatusCode};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::{process::Command, time::{Instant, sleep_until, timeout}};
+
+use super::{Entry, name, program};
+use crate::{AppState, chats, config::{self, Agent, Config, Edition, Rig}, files::Failure, origin, programs};
+
+const AGENTS: [Agent; 3] = [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity];
+const PROBE: Duration = Duration::from_secs(8);
+const SETUP: Duration = Duration::from_secs(300);
+type Env = BTreeMap<String, String>;
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Details {
+    version: Option<String>,
+    update: Option<String>,
+    required: bool,
+    configured: bool,
+    phase: Option<&'static str>,
+    error: Option<String>,
+    unchecked: bool,
+    #[serde(skip)]
+    checked: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Setup {
+    entries: Mutex<Vec<Entry>>,
+    operation: tokio::sync::Mutex<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum Request {
+    Check,
+    Connect { agent: Agent },
+    Update { agents: Vec<Agent>, stampede: Option<String> },
+}
+
+fn command(program: &Path, env: &Env) -> Command {
+    let mut command = Command::new(program);
+    command.envs(env).current_dir(crate::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+}
+
+fn executable(agent: Agent, env: &Env) -> PathBuf {
+    programs::resolve(&program(agent, env), env.get("PATH").map(String::as_str))
+}
+
+async fn version(program: &Path, env: &Env) -> Option<Version> {
+    let output = timeout(PROBE, command(program, env).arg("--version").stdout(Stdio::piped()).output()).await.ok()?.ok()?;
+    if !output.status.success() { return None; }
+    String::from_utf8_lossy(&output.stdout).split_whitespace().find_map(|part| Version::parse(part.trim_start_matches('v')).ok())
+}
+
+async fn signed_in(agent: Agent, program: &Path, env: &Env) -> Option<bool> {
+    let args = match agent {
+        Agent::ClaudeCode => ["auth", "status"],
+        Agent::Codex => ["login", "status"],
+        Agent::Antigravity => ["login", "--status"],
+        _ => return None,
+    };
+    match timeout(PROBE, command(program, env).args(args).status()).await.ok()?.ok()?.code()? {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+fn channel(agent: Agent, env: &Env) -> String {
+    match agent {
+        Agent::ClaudeCode => {
+            let stable = chats::claude::config_dir(env).and_then(|dir| chats::claude::setting(&dir, |path| {
+                let settings: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+                Some(settings["autoUpdatesChannel"].as_str()? == "stable")
+            }));
+            let channel = if stable == Some(true) { "stable" } else { "latest" };
+            format!("https://downloads.claude.ai/claude-code-releases/{channel}")
+        }
+        Agent::Codex => "https://releases.openai.com/codex/channels/latest".into(),
+        Agent::Antigravity => {
+            let os = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+            let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+            let suffix = if cfg!(target_env = "musl") { "_musl" } else { "" };
+            format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}{suffix}.json")
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn latest(agent: Agent, env: &Env) -> Option<Version> {
+    let client = reqwest::Client::builder().https_only(true).timeout(PROBE).build().ok()?;
+    let text = client.get(channel(agent, env)).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+    if agent == Agent::ClaudeCode { return Version::parse(text.trim()).ok(); }
+    let info: Value = serde_json::from_str(&text).ok()?;
+    let tag = if agent == Agent::Codex { info["tag_name"].as_str()?.strip_prefix("rust-v")? } else { info["version"].as_str()? };
+    Version::parse(tag).ok()
+}
+
+fn marker(data: &Path, agent: Agent) -> PathBuf {
+    data.join("toolkit").join(agent.name())
+}
+
+async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry], force: bool) -> Entry {
+    let env = config.rig_for(agent).env;
+    let mut details = previous.iter().find(|entry| entry.agent == agent).and_then(|entry| entry.work.clone()).unwrap_or_default();
+    details.configured = config.rigs.iter().any(|rig| rig.agent == agent);
+    let installed = super::installed(agent, &env);
+    let mut signed = None;
+    if installed {
+        let program = executable(agent, &env);
+        let current = version(&program, &env).await;
+        let old = agent == Agent::Antigravity && current.as_ref().is_some_and(|v| v < &Version::new(1, 5, 28));
+        let changed = details.version != current.as_ref().map(ToString::to_string);
+        details.version = current.as_ref().map(ToString::to_string);
+        let check = force || config.update_check && (changed || details.checked.is_none_or(|last| last.elapsed() >= origin::EVERY));
+        let (status, newest) = tokio::join!(
+            async { if old { None } else { signed_in(agent, &program, &env).await } },
+            async { if check && current.is_some() { latest(agent, &env).await } else { None } }
+        );
+        signed = status;
+        if check {
+            details.checked = Some(Instant::now());
+            details.unchecked = newest.is_none();
+            if newest.is_some() || changed {
+                details.update = newest.filter(|v| Some(v) > current.as_ref()).map(|v| v.to_string());
+            }
+        }
+        if let Some(target) = details.update.as_deref().and_then(|v| Version::parse(v).ok())
+            && current.as_ref().is_some_and(|v| v >= &target) {
+            details.update = None;
+        }
+        if old && details.update.is_none() { details.update = Some("1.5.28".into()); }
+        // Require the first update, then offer later ones without blocking a Chat.
+        let connected = marker(data, agent);
+        details.required = old || details.update.is_some() && !connected.exists();
+        if !details.unchecked && details.checked.is_some() && signed == Some(true) && details.update.is_none() && !connected.exists() {
+            let _ = fs::create_dir_all(data.join("toolkit")).and_then(|_| fs::write(connected, []));
+        }
+    } else {
+        details = Details { configured: details.configured, error: details.error, ..Details::default() };
+    }
+    Entry { agent, name: name(agent), installed, signed_in: signed, featured: true, work: Some(details) }
+}
+
+fn publish(state: &AppState, entries: &[Entry]) {
+    *state.work.entries.lock().unwrap() = entries.to_vec();
+    let _ = state.toolkit.send(entries.to_vec());
+}
+
+async fn refresh(state: &AppState, force: bool) -> Vec<Entry> {
+    let config = state.config.borrow().clone();
+    let previous = state.work.entries.lock().unwrap().clone();
+    let entries = futures_util::future::join_all(AGENTS.map(|agent| inspect(agent, &config, state.chats.data_dir(), &previous, force))).await;
+    publish(state, &entries);
+    entries
+}
+
+pub async fn report(state: &AppState, force: bool) -> Vec<Entry> {
+    let Ok(_guard) = state.work.operation.try_lock() else {
+        let entries = state.work.entries.lock().unwrap().clone();
+        if !entries.is_empty() { return entries; }
+        let _guard = state.work.operation.lock().await;
+        return state.work.entries.lock().unwrap().clone();
+    };
+    refresh(state, force).await
+}
+
+pub fn schedule(state: &AppState) {
+    let state = state.clone();
+    let mut devices = state.devices.subscribe();
+    tokio::spawn(async move {
+        let mut due = Instant::now() + origin::EVERY;
+        loop {
+            let connected = *devices.borrow_and_update() > 0;
+            tokio::select! {
+                result = devices.changed() => if result.is_err() { return; },
+                () = sleep_until(due), if connected => {
+                    let config = state.config.borrow().clone();
+                    if config.edition == Edition::Work && config.update_check { report(&state, true).await; }
+                    due = Instant::now() + origin::EVERY;
+                }
+            }
+        }
+    });
+}
+
+async fn execute(cmd: &mut Command) -> bool {
+    matches!(timeout(SETUP, cmd.status()).await, Ok(Ok(status)) if status.success())
+}
+
+async fn install(agent: Agent, env: &Env) -> bool {
+    #[cfg(unix)]
+    let mut cmd = {
+        let script = match agent {
+            Agent::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            _ => super::install_command(agent),
+        };
+        let mut cmd = command(Path::new("/bin/bash"), env);
+        cmd.args(["-o", "pipefail", "-c", script]);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let script = match agent {
+            Agent::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            _ => super::install_command(agent),
+        };
+        let mut cmd = command(Path::new("powershell.exe"), env);
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        cmd
+    };
+    execute(cmd.env("CODEX_NON_INTERACTIVE", "1")).await
+}
+
+fn progress(state: &AppState, entries: &mut [Entry], index: usize, phase: &'static str) {
+    let details = entries[index].work.as_mut().unwrap();
+    details.phase = Some(phase);
+    details.error = None;
+    publish(state, entries);
+}
+
+async fn prepare(state: &AppState, entries: &mut [Entry], index: usize, connect: bool) -> Result<(), &'static str> {
+    let config = state.config.borrow().clone();
+    let agent = entries[index].agent;
+    let env = config.rig_for(agent).env;
+    let target = entries[index].work.as_ref().unwrap().update.clone();
+    if !entries[index].installed {
+        if !connect { return Err("This Agent is no longer installed."); }
+        progress(state, entries, index, "installing");
+        if !install(agent, &env).await || !super::installed(agent, &env) {
+            return Err("Installation failed. Check your internet connection and try again.");
+        }
+    } else if let Some(target) = target {
+        let mut busy = state.chats.busy();
+        if *busy.borrow() {
+            progress(state, entries, index, "waiting");
+            let _ = busy.wait_for(|active| !*active).await;
+        }
+        progress(state, entries, index, "updating");
+        let path = executable(agent, &env);
+        let location = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if location.components().any(|part| {
+            let name = part.as_os_str().to_string_lossy();
+            name.ends_with(".app") || name.eq_ignore_ascii_case("WindowsApps")
+        }) {
+            return Err("Update this Agent in its desktop app, then check again.");
+        }
+        let target = Version::parse(&target).map_err(|_| "Check for updates again.")?;
+        if !execute(command(&path, &env).env("CODEX_NON_INTERACTIVE", "1").arg("update")).await
+            || version(&executable(agent, &env), &env).await.is_none_or(|installed| installed < target) {
+            return Err("The update didn’t finish. Try again or check how this Agent was installed.");
+        }
+    }
+    if !connect { return Ok(()); }
+    let path = executable(agent, &env);
+    if signed_in(agent, &path, &env).await != Some(true) {
+        progress(state, entries, index, "signingIn");
+        if agent == Agent::Codex {
+            let _ = timeout(SETUP, chats::codex::login(&env)).await;
+        } else {
+            let args = if agent == Agent::Antigravity { &["login"][..] } else { super::sign_in_arguments(agent) };
+            execute(command(&path, &env).args(args)).await;
+        }
+        if signed_in(agent, &path, &env).await != Some(true) {
+            return Err("Sign-in didn’t finish. Try again on the computer running Stampede Work.");
+        }
+    }
+    if !state.config.borrow().rigs.iter().any(|rig| rig.agent == agent) {
+        let file = state.config_path.clone();
+        tokio::task::spawn_blocking(move || config::write_rig(&file, None, Rig::starter(agent))).await
+            .ok().and_then(Result::ok).ok_or("Signed in. Create a Rig in Settings to start a Chat.")?;
+        let mut config = state.config.clone();
+        timeout(PROBE, config.wait_for(|config| config.rigs.iter().any(|rig| rig.agent == agent))).await
+            .ok().and_then(Result::ok).ok_or("Signed in. Reopen Stampede Work to load your new Rig.")?;
+    }
+    Ok(())
+}
+
+pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) -> Result<Json<Vec<Entry>>, Failure> {
+    if state.cloud.is_some() || state.config.borrow().edition != Edition::Work {
+        return Err((StatusCode::FORBIDDEN, "Setup is available on a Stampede Work Home Host.".into()));
+    }
+    let (agents, connect, stampede) = match request {
+        Request::Check => return Ok(Json(report(&state, true).await)),
+        Request::Connect { agent } => (vec![agent], true, None),
+        Request::Update { agents, stampede } => (agents, false, stampede),
+    };
+    if agents.is_empty() || agents.iter().any(|agent| !AGENTS.contains(agent)) {
+        return Err((StatusCode::BAD_REQUEST, "Choose a supported Agent.".into()));
+    }
+    tokio::spawn(async move {
+        let _guard = state.work.operation.lock().await;
+        let mut entries = refresh(&state, false).await;
+        for index in 0..entries.len() {
+            let agent = entries[index].agent;
+            if !agents.contains(&agent) || !connect && entries[index].work.as_ref().unwrap().update.is_none() { continue; }
+            let result = prepare(&state, &mut entries, index, connect).await;
+            let config = state.config.borrow().clone();
+            let mut checked = inspect(agent, &config, state.chats.data_dir(), &entries, false).await;
+            let details = checked.work.as_mut().unwrap();
+            details.phase = None;
+            details.error = result.err().map(str::to_owned);
+            entries[index] = checked;
+            publish(&state, &entries);
+        }
+        if let Some(version) = stampede
+            && entries.iter().filter(|entry| agents.contains(&entry.agent)).all(|entry| entry.work.as_ref().is_some_and(|info| info.error.is_none())) {
+            let mut busy = state.chats.busy();
+            let _ = busy.wait_for(|active| !*active).await;
+            if state.origin.borrow().applicable(&version, false, &[]) {
+                crate::device::apply_update(&version, false);
+            }
+        }
+        Json(entries)
+    }).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Setup stopped. Try again.".into()))
+}

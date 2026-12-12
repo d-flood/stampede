@@ -1,5 +1,6 @@
 import type { ITheme } from 'ghostty-web';
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { ready, toolkit } from '#lib/toolkit.svelte.ts';
+import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import type { Edition } from '#lib/paths.ts';
 import { isDark } from '#lib/scheme.svelte.ts';
@@ -481,7 +482,9 @@ export function rigs(): Rig[] {
 }
 
 export function runsOn(host: string | undefined, agent: Agent): boolean {
-	return !host || agent === 'claude-code' || agent === 'codex';
+	if (host) return agent === 'claude-code' || agent === 'codex';
+	if (hostInfo().edition !== 'work' || agent === 'copilot' || agent === 'opencode') return true;
+	return !!toolkit()?.some((entry) => entry.agent === agent && entry.work && ready(entry));
 }
 
 export async function saveRig(settings: { original?: string; name: string; agent: Agent; model?: string; effort?: string; speed?: string; ultracode?: string; mode: string; disabled_tools: string[] }) {

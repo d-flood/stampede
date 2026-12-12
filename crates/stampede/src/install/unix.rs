@@ -29,14 +29,18 @@ pub(super) fn available(command: &str) -> bool {
 }
 
 pub(crate) fn available_in(command: &str, paths: Option<&str>) -> bool {
+    find_program(command, paths).is_some()
+}
+
+pub(crate) fn find_program(command: &str, paths: Option<&str>) -> Option<PathBuf> {
     use nix::unistd::{access, AccessFlags};
     let executable = |path: &Path| path.is_file() && access(path, AccessFlags::X_OK).is_ok();
     let path = Path::new(command);
     if command.contains('/') {
-        executable(path)
+        executable(path).then(|| path.to_owned())
     } else {
         paths.map(std::ffi::OsString::from).or_else(|| env::var_os("PATH"))
-            .is_some_and(|paths| env::split_paths(&paths).any(|dir| executable(&dir.join(path))))
+            .and_then(|paths| env::split_paths(&paths).map(|dir| dir.join(path)).find(|file| executable(file)))
     }
 }
 

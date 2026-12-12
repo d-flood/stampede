@@ -32,7 +32,7 @@ const UNSOLICITED_AFTER_USAGE: Duration = Duration::from_millis(500);
 const UNSOLICITED_IDLE: Duration = Duration::from_secs(3);
 const UNSOLICITED_QUIET: Duration = Duration::from_secs(30);
 const SWARM_OUTPUT_CHARS: usize = 4_000;
-const SIGN_IN: &str = "Google Antigravity isn't signed in. Run `agy` in a Terminal and sign in with Google.";
+const SIGN_IN: &str = "Google Antigravity isn't signed in. Open Settings → Agents and sign in with Google.";
 const AUTH_REQUIRED: i64 = -32000;
 const ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict","permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}"#;
 
@@ -93,7 +93,7 @@ impl Connection {
             .kill_on_drop(true);
         let mut child = crate::processes::spawn_agent_async(&mut command)
             .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => io::Error::new(error.kind(), "Google Antigravity's CLI, `agy`, isn't installed. Install it from antigravity.google, then run `agy` in a Terminal and sign in with Google."),
+                io::ErrorKind::NotFound => io::Error::new(error.kind(), "Google Antigravity isn't installed. Open Settings → Agents to set it up."),
                 _ => io::Error::new(error.kind(), format!("Cannot start Google Antigravity: {error}")),
             })?;
         let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());

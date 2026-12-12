@@ -571,12 +571,13 @@ impl Config {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             text => text?,
         };
-        Self::parse(&text)?;
+        let config = Self::parse(&text)?;
         let document: toml::Table = toml::from_str(&text)?;
         if document.contains_key("rig") {
             return Ok(());
         }
-        let rigs = [Agent::ClaudeCode, Agent::Codex].map(Rig::starter);
+        let mut rigs = vec![Rig::starter(Agent::ClaudeCode), Rig::starter(Agent::Codex)];
+        if config.edition == Edition::Work { rigs.push(Rig::starter(Agent::Antigravity)); }
         let addition = toml::to_string(&toml::Table::from_iter([
             ("rig".to_owned(), toml::Value::try_from(rigs)?),
         ]))?;

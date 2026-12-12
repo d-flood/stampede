@@ -1027,7 +1027,18 @@ pub(super) fn missing(env: &BTreeMap<String, String>, session: &str) -> io::Resu
     Ok(true)
 }
 
-pub(super) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+pub(crate) fn setting<T>(dir: &Path, read: impl Fn(&Path) -> Option<T>) -> Option<T> {
+    let managed = crate::dirs::claude_managed_settings();
+    let mut paths: Vec<_> = fs::read_dir(managed.join("managed-settings.d")).into_iter().flatten().flatten()
+        .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json") &&
+            path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.'))).collect();
+    paths.sort();
+    paths.iter().rev().find_map(|path| read(path))
+        .or_else(|| read(&managed.join("managed-settings.json")))
+        .or_else(|| read(&dir.join("settings.json")))
+}
+
+pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     match env.get("CLAUDE_CONFIG_DIR") {
         Some(dir) => Some(PathBuf::from(dir)),
         None => std::env::var_os("CLAUDE_CONFIG_DIR")

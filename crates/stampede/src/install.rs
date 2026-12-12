@@ -87,7 +87,7 @@ mod shared;
 #[cfg(unix)]
 use shared::{available, remove_program};
 #[cfg(unix)]
-pub(crate) use shared::available_in;
+pub(crate) use shared::{available_in, find_program};
 #[cfg(windows)]
 pub(crate) use platform::available_in;
 #[cfg(unix)]
@@ -149,18 +149,19 @@ pub async fn status(args: ServiceArgs) -> io::Result<i32> {
 
 pub fn open(args: ServiceArgs) -> io::Result<()> {
     let address = installed(&args.unit_name)?.address();
-    #[cfg(windows)]
-    return platform::open(&address);
     #[cfg(unix)]
-    {
-        let opener = platform::OPENER;
-        if available(opener) {
-            run(&[opener, &address])
-        } else {
-            println!("{address}");
-            Ok(())
-        }
+    if !available(platform::OPENER) {
+        println!("{address}");
+        return Ok(());
     }
+    open_url(&address)
+}
+
+pub(crate) fn open_url(address: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return platform::open(address);
+    #[cfg(unix)]
+    run(&[platform::OPENER, address])
 }
 
 fn print_tailnet_address(port: u16) {

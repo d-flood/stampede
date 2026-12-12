@@ -487,6 +487,22 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
     result
 }
 
+pub(crate) async fn login(env: &BTreeMap<String, String>) -> io::Result<()> {
+    let (mut connection, _proxy) = connect(&crate::home(), env).await?;
+    let login = connection.call("account/login/start", json!({ "type": "chatgpt" })).await?;
+    let url = login["authUrl"].as_str().filter(|url| url.starts_with("https://"))
+        .ok_or_else(|| io::Error::other("Codex did not return a sign-in link"))?;
+    let url = url.to_owned();
+    tokio::task::spawn_blocking(move || crate::install::open_url(&url)).await??;
+    while let Some(message) = connection.next().await {
+        if message["method"] == "account/login/completed" && message["params"]["loginId"] == login["loginId"] {
+            if message["params"]["success"] == true { return Ok(()); }
+            break;
+        }
+    }
+    Err(io::Error::other("Codex sign-in did not finish"))
+}
+
 async fn connect(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child)> {
     let (mut connection, proxy) = transport(cwd, env).await?;
     let client = json!({ "name": "stampede", "title": "Stampede", "version": env!("CARGO_PKG_VERSION") });

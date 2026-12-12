@@ -21,7 +21,7 @@ use crate::{
     release,
 };
 
-const EVERY: Duration = Duration::from_secs(30 * 60);
+pub(crate) const EVERY: Duration = Duration::from_secs(30 * 60);
 const LIMIT: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_secs(1);
 const LISTED: usize = 20;

@@ -1136,14 +1136,7 @@ fn cleanup_days(store: &str) -> i64 {
     let days = |path: &Path| -> Option<i64> {
         serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok()?["cleanupPeriodDays"].as_i64().filter(|days| *days > 0)
     };
-    let managed = crate::dirs::claude_managed_settings();
-    let mut paths: Vec<_> = fs::read_dir(managed.join("managed-settings.d")).into_iter().flatten().flatten()
-        .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json") &&
-            path.file_name().is_some_and(|name| !name.to_string_lossy().starts_with('.'))).collect();
-    paths.sort();
-    paths.iter().rev().find_map(|path| days(path))
-        .or_else(|| days(&managed.join("managed-settings.json")))
-        .or_else(|| days(&Path::new(store).join("settings.json"))).unwrap_or(30).min(i64::MAX / 86_400_000)
+    claude::setting(Path::new(store), days).unwrap_or(30).min(i64::MAX / 86_400_000)
 }
 
 fn archive_session(index: &Connection, archive: &mut Connection, key: &Store, row: &Row, ended: Ended) -> io::Result<()> {

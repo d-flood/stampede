@@ -2,6 +2,8 @@
 	import type { Agent } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { ready, type SetupStep, type ToolkitAgent } from '#lib/toolkit.svelte.ts';
+	import WorkAgents from '#lib/shell/WorkAgents.svelte';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import { openSettings } from '#lib/shell/Settings.svelte';
 	import type { DrawerItems } from '#lib/shell/new-tab.ts';
@@ -13,25 +15,29 @@
 	type Props = {
 		items: DrawerItems;
 		shown: number;
+		local?: boolean;
 		/** The Home Host's Agents; without them, Agent setup stays hidden. */
 		agents?: ToolkitAgent[];
 		onrigs(): void;
 		onsetup?(agent: Agent, step: SetupStep): void;
 	};
 
-	let { items, shown, agents, onrigs, onsetup }: Props = $props();
+	let { items, shown, local = true, agents, onrigs, onsetup }: Props = $props();
 
 	const id = $props.id();
 	const phone = $derived(form() === 'phone');
 	const rigs = $derived(items.rigs.slice(0, shown));
-	const unready = $derived(agents && !agents.some(ready));
+	const work = $derived(local && hostInfo().edition === 'work');
+	const unready = $derived(agents && !agents.some(ready) && (!work || !rigs.length));
 	const adding = $derived(agents?.some((entry) => !ready(entry)) && !unready);
 </script>
 
-{#if unready && agents}
+{#if work && !agents}
+	<WorkAgents />
+{:else if unready && agents}
 	<section aria-labelledby="{id}-setup">
 		<h3 id="{id}-setup">Set up an Agent to start a Chat</h3>
-		<AgentSetup {agents} {onsetup} />
+		{#if work}<WorkAgents />{:else}<AgentSetup {agents} {onsetup} />{/if}
 	</section>
 {:else}
 	<div class="rigs" class:phone>

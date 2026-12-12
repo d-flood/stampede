@@ -149,6 +149,7 @@ struct AppState {
     origin: watch::Receiver<origin::Origin>,
     release_checks: tokio::sync::mpsc::Sender<origin::CheckRequest>,
     toolkit: broadcast::Sender<Vec<toolkit::Entry>>,
+    work: Arc<toolkit::work::Setup>,
 }
 
 fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
@@ -201,7 +202,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/browser", post(browser::open).layer(middleware::from_fn_with_state((state.config.clone(), Tool::DevBrowser), require_tool)))
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/version", get(version))
-        .route("/api/toolkit", get(toolkit_report))
+        .route("/api/toolkit", get(toolkit_report).post(toolkit::work::run))
         .route("/api/artifacts", post(artifacts::serve::open))
         .route("/api/artifacts/internet", put(artifacts::serve::internet))
         .route("/api/converter", get(converter::status))
@@ -398,7 +399,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8) };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work: Arc::default() };
+    if state.cloud.is_none() { toolkit::work::schedule(&state); }
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());
     let addresses = args.cloud.is_none().then_some(addresses);
@@ -448,6 +450,9 @@ async fn version() -> Json<Value> {
 
 async fn toolkit_report(State(state): State<AppState>) -> Json<Vec<toolkit::Entry>> {
     let config = state.config.borrow().clone();
+    if config.edition == Edition::Work && state.cloud.is_none() {
+        return Json(toolkit::work::report(&state, false).await);
+    }
     Json(toolkit::current(config).await)
 }
 

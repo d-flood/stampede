@@ -64,7 +64,7 @@
 	}
 
 	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
-	const stranded = $derived(!onsetup && toolkit()?.some(ready) === false);
+	const stranded = $derived(canTerminal && !onsetup && toolkit()?.some(ready) === false);
 	const visibleTerminals = $derived(canTerminal ? terminals : terminals.filter((terminal) => terminal.onOffer === false));
 	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...visibleTerminals.map((terminal) => ({ id: terminal.id, terminal }))]);
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');

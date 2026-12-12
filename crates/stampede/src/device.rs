@@ -194,7 +194,7 @@ enum Control {
 }
 
 /// Starts `stampede update`, which detaches into a session of its own, so the restart it makes does not end it.
-fn apply_update(version: &str, ends_terminals: bool) {
+pub(crate) fn apply_update(version: &str, ends_terminals: bool) {
     let mut update = tokio::process::Command::new(crate::program_path());
     update.args(["update", "--to", version]).stdin(Stdio::null()).stdout(Stdio::null());
     if ends_terminals {
@@ -593,6 +593,7 @@ impl Device {
                     "version": crate::release::version(),
                     "buildId": env!("STAMPEDE_BUILD_ID"),
                     "released": crate::released(),
+                    "bundled": crate::release::bundled(),
                     "host": self.host_info(self.config.borrow().edition),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
@@ -1141,8 +1142,8 @@ impl Device {
         }
     }
 
-    /// Opens a Terminal for an Agent's own installer or sign-in, which Work Hosts allow too.
     async fn set_up(&self, agent: Agent, project_id: &str, step: toolkit::Step) {
+        if self.config.borrow().edition == Edition::Work { return; }
         let Some(project) = self.projects.list().iter().find(|project| project.id == project_id).cloned() else {
             return eprintln!("cannot set up {} in {project_id}: not open", agent.name());
         };
