@@ -1,3 +1,9 @@
+## 0.9.3
+
+- Claude Code and Antigravity now default to Stampede for quizzes and interactive visuals. Ask for a Claude Artifact to use Claude’s own tool.
+- Codex Rigs now get instructions to use Stampede Artifacts and inline previews for quizzes and visualizations, so you can open them in Stampede.
+- Windows Updates wait for temporary file locks to clear when installing a new Release.
+
 ## 0.9.2
 
 - Reliably open HTML files in plain folders in Preview, even when Git status arrives late.
