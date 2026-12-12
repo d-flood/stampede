@@ -229,7 +229,7 @@ jobs:
           $env:STAMPEDE_E2E_ROOT = Join-Path $env:RUNNER_TEMP 'stampede-e2e'
           New-Item -ItemType Directory -Path $env:STAMPEDE_E2E_ROOT -Force | Out-Null
           $env:STAMPEDE_E2E_BINARY = Join-Path $PWD 'target/debug/stampede.exe'
-          pnpm -C web exec playwright test --project=desktop --shard=${{ matrix.shard }}/2
+          pnpm -C web exec playwright test --project=desktop --workers=2 --shard=${{ matrix.shard }}/2
 
       - name: Test stability summary
         if: always()

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Playwright runs apt-get update again, so exclude the unused feed for the whole job.
+for source in /etc/apt/sources.list.d/*.{list,sources}; do
+    if grep -qsF 'packages.microsoft.com/' "$source"; then
+        sudo mv "$source" "${RUNNER_TEMP:?}/"
+    fi
+done
+
+sudo apt-get update
+sudo apt-get install -y "$@"

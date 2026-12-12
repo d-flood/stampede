@@ -295,6 +295,14 @@ impl Loop {
         }).await;
     }
 
+    async fn done_attention(&mut self, chat: &str) -> Value {
+        let matches = |item: &Value| item["chatId"] == chat && item["status"] == "done";
+        let update = self.message(|message| {
+            message["type"] == "attention.changed" && message["items"].as_array().unwrap().iter().any(matches)
+        }).await;
+        update["items"].as_array().unwrap().iter().find(|item| matches(item)).unwrap().clone()
+    }
+
     async fn finished(&self, runs: usize) {
         self.until("the Run to finish", |lp| lp.entries("run.finished").len() == runs).await;
     }
@@ -1027,7 +1035,7 @@ impl UsageFixture {
             entries.extend([usage(0.2), json!({ "gate": "change-rig" })]);
         }
         entries.extend([
-            usage(0.1),
+            if ending == "learn-reset" { json!({ "stdout_file": root.path().join("reading.json") }) } else { usage(0.1) },
             json!({ "gate": "after-reset" }),
             json!({ "stdin": { "type": "user" } }),
             json!({ "stdout": { "type": "result", "subtype": "success" } }),
@@ -1066,6 +1074,12 @@ impl UsageFixture {
         fs::remove_file(self.root.path().join(gate)).unwrap();
     }
 
+    async fn start(&self, lp: &Loop, rig: &str, gate: &str) {
+        lp.run(rig, 1).await;
+        let marker = self.root.path().join(gate);
+        lp.until(&format!("the fake Agent to reach {gate}"), |_| marker.exists()).await;
+    }
+
     async fn gated(&self, gate: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !self.root.path().join(gate).exists() {
@@ -1081,8 +1095,7 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     let mut lp = Loop::with_rigs("ur", &[(1, ""), (2, "1")], &fixture.rigs).await;
     let mut pushes = subscribe(&lp.server, &["away"]).await;
     let resets_at = fixture.reset_after(Duration::from_secs(3600));
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Usage", "reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     let paused = lp.entries("run.paused").pop().unwrap();
     assert_eq!(paused["reason"], "usage");
@@ -1118,8 +1131,7 @@ async fn usage_resets_resume_normal_done_and_waiting_chats_without_continuing_th
     for ending in ["done", "waiting"] {
         let fixture = UsageFixture::new(ending);
         let lp = Loop::with_rigs("un", &[(1, "")], &fixture.rigs).await;
-        lp.run("Usage", 1).await;
-        fixture.gated("reset").await;
+        fixture.start(&lp, "Usage", "reset").await;
         lp.until("usage pause", |lp| !lp.entries("run.paused").is_empty()).await;
         lp.chat_status(1, if ending == "waiting" { "waiting" } else { "done" }).await;
         fixture.release("reset");
@@ -1136,8 +1148,7 @@ async fn usage_from_a_ticket_rig_pauses_a_run_with_another_default_agent() {
     let fixture = UsageFixture::new("limit");
     let lp = Loop::with_rigs("trusage", &[(1, "")], &fixture.rigs).await;
     lp.record(json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Usage" })).await.unwrap();
-    lp.run("Codex Done", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Codex Done", "reset").await;
     lp.until("the assigned Rig's usage pause", |lp| !lp.entries("run.paused").is_empty()).await;
     assert_eq!(lp.claim(1)["rig"], "Usage");
     assert_eq!(lp.entries("run.paused")[0]["agent"], "claude-code");
@@ -1148,8 +1159,7 @@ async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() 
     for action in [json!({ "kind": "run.paused", "reason": "user" }), json!({ "kind": "run.stopped" })] {
         let fixture = UsageFixture::new("limit");
         let mut lp = Loop::with_rigs("uc", &[(1, "")], &fixture.rigs).await;
-        lp.run("Usage", 1).await;
-        fixture.gated("reset").await;
+        fixture.start(&lp, "Usage", "reset").await;
         lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
         lp.record(action.clone()).await.unwrap();
         fixture.release("reset");
@@ -1171,8 +1181,7 @@ async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() 
 async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
     let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("um", &[(1, "")], &fixture.rigs).await;
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Usage", "reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     let chat = lp.chat_of(1);
     control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "I handled this" })).await;
@@ -1191,8 +1200,7 @@ async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
 async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_transcript() {
     let fixture = UsageFixture::new("limit");
     let mut lp = Loop::with_rigs("ud", &[(1, "")], &fixture.rigs).await;
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Usage", "reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     lp.server.stop().await;
     let without_cut = lp.log().into_iter().filter(|entry| entry["kind"] != "turn.cut").map(|entry| format!("{entry}\n")).collect::<String>();
@@ -1214,8 +1222,7 @@ async fn usage_pauses_at_the_configured_threshold_and_rechecks_when_it_changes()
     let fixture = UsageFixture::new("limit");
     let rigs = format!("[loop]\npause_at = 0.99\n{}", fixture.rigs);
     let lp = Loop::with_rigs("uf", &[(1, "")], &rigs).await;
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Usage", "reset").await;
     sleep(SETTLE).await;
     assert!(lp.entries("run.paused").is_empty());
     fs::write(lp.root.join("config.toml"), rigs.replace("0.99", "0.9")).unwrap();
@@ -1230,8 +1237,7 @@ async fn usage_pauses_at_the_configured_threshold_and_rechecks_when_it_changes()
 async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation_finishes() {
     let fixture = UsageFixture::new("queued");
     let mut lp = Loop::with_rigs("uq", &[(1, "")], &fixture.rigs).await;
-    lp.run("Usage", 1).await;
-    fixture.gated("turn").await;
+    fixture.start(&lp, "Usage", "turn").await;
     let chat = lp.chat_of(1);
     let image = json!({ "mediaType": "image/png", "data": "aGVsbG8=" });
     control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "First queued", "queue": true, "images": [image] })).await;
@@ -1277,13 +1283,11 @@ async fn neither_a_rig_change_nor_an_early_low_reading_bypasses_the_usage_reset(
     let fixture = UsageFixture::new("change-rig");
     let mut lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
     let resets_at = fixture.reset_after(Duration::from_secs(15));
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    fixture.start(&lp, "Usage", "reset").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     lp.chat_status(1, "done").await;
     let chat = lp.chat_of(1);
-    let attention = feed(lp.server.port).await;
-    let item = attention.as_array().unwrap().iter().find(|item| item["chatId"] == chat).unwrap();
+    let item = lp.done_attention(&chat).await;
     let minutes = resets_at / 60_000;
     let expected = format!("Usage limit reached · resets {:02}:{:02} UTC", minutes / 60 % 24, minutes % 60);
     assert!(item["why"]["text"].as_str().unwrap().starts_with(&expected));
@@ -1314,13 +1318,13 @@ async fn neither_a_rig_change_nor_an_early_low_reading_bypasses_the_usage_reset(
 #[tokio::test]
 async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing_a_reset() {
     let fixture = UsageFixture::new("notice-only");
-    let lp = Loop::with_rigs("ul", &[(1, "")], &fixture.rigs).await;
-    lp.run("Usage", 1).await;
-    fixture.gated("reset").await;
+    let mut lp = Loop::with_rigs("ul", &[(1, "")], &fixture.rigs).await;
+    fixture.start(&lp, "Usage", "reset").await;
     lp.chat_status(1, "done").await;
     let chat = lp.chat_of(1);
-    let attention = feed(lp.server.port).await;
-    assert!(attention.as_array().unwrap().iter().any(|item| item["chatId"] == chat && item["status"] == "done" && item["why"]["text"] == "Usage limit reached" && item.get("failed").is_none()));
+    let item = lp.done_attention(&chat).await;
+    assert_eq!(item["why"]["text"], "Usage limit reached");
+    assert!(item.get("failed").is_none());
     fixture.release("reset");
     fixture.gated("after-reset").await;
     sleep(SETTLE).await;
@@ -1331,25 +1335,23 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
 
 #[tokio::test]
 async fn a_usage_pause_without_a_reset_adopts_the_next_readings_reset_time() {
-    for seconds_ahead in [0, if cfg!(windows) { 12 } else { 4 }] {
-        let fixture = UsageFixture::new("limit");
-        let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
-        let path = fixture.root.path().join("usage.jsonl");
-        let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let changed = entries.iter_mut().filter(|entry| entry["stdout"]["type"] == "rate_limit_event").nth(1).unwrap();
-        changed["stdout"]["rate_limit_info"]["unifiedWindows"]["five_hour"] = json!({ "utilization": 0.95, "resetsAt": reset });
-        fs::write(path, entries.into_iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+    for seconds_ahead in [0, 4] {
+        let fixture = UsageFixture::new("learn-reset");
         let lp = Loop::with_rigs("ua", &[(1, "")], &fixture.rigs).await;
-        lp.run("Usage", 1).await;
-        fixture.gated("reset").await;
+        fixture.start(&lp, "Usage", "reset").await;
         lp.until("the initial pause", |lp| !lp.entries("run.paused").is_empty()).await;
+        let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
+        let reading = json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": {
+            "five_hour": { "utilization": 0.95, "resetsAt": reset }
+        } } });
+        fs::write(fixture.root.path().join("reading.json"), reading.to_string()).unwrap();
         fixture.release("reset");
         fixture.gated("after-reset").await;
         if seconds_ahead > 0 {
             lp.until("the announced reset time", |lp| lp.entries("run.paused").iter().any(|entry| entry["resetsAt"] == reset * 1000)).await;
-            assert!(lp.entries("run.resumed").is_empty());
         }
         lp.until("resumption at the learned reset", |lp| lp.entries("run.resumed").len() == 1).await;
+        assert!(lp.entries("run.resumed")[0]["at"].as_u64().unwrap() >= reset * 1000);
         fixture.release("after-reset");
         lp.until("one continue", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
     }

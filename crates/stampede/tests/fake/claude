@@ -264,7 +264,7 @@ for entry in entries[start:]:
     elif 'sleep' in entry:
         time.sleep(entry['sleep'])
     else:
-        message = entry['stdout']
+        message = json.loads(Path(entry['stdout_file']).read_text()) if 'stdout_file' in entry else entry['stdout']
         response = message.get('response', {})
         if message.get('type') == 'control_response' and response.get('request_id') in request_ids:
             response['request_id'] = request_ids[response['request_id']]

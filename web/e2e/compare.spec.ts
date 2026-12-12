@@ -9,9 +9,9 @@ test.use({ reducedMotion: 'reduce' });
 function repository(name: string) {
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
 	mkdirSync(root);
-	const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+	const config = ['-c', 'user.name=stampede', '-c', 'user.email=e2e@stampede.invalid', '-c', 'commit.gpgsign=false'];
+	const git = (...args: string[]) => execFileSync('git', ['-C', root, ...config, ...args], { encoding: 'utf8' }).trim();
 	git('init', '-q', '-b', 'main');
-	for (const [key, value] of [['user.name', 'stampede'], ['user.email', 'e2e@stampede.invalid'], ['commit.gpgsign', 'false']]) git('config', key, value);
 	return { root, git };
 }
 

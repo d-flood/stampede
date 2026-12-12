@@ -115,9 +115,16 @@ test('An artifact is listed in Artifacts instead of Files, keeps the place it is
 	await section.click();
 	await expect.poll(names).toEqual([bottom, top]);
 
+	const saved = page.waitForResponse((response) => {
+		const request = response.request();
+		if (request.method() !== 'PUT' || !response.ok() || !request.url().endsWith('/layout')) return false;
+		const layout = request.postDataJSON();
+		return layout.projects[layout.focusedProject]?.active?.kind === 'artifact';
+	});
 	await rows.getByRole('button', { name: 'March review', exact: true }).click();
 	const review = page.getByRole('region', { name: 'March review', exact: true });
 	await expect(review.frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
+	await saved;
 	const index = join(project, '.stampede/artifacts/review/index.html');
 	rmSync(index);
 	await page.reload();
