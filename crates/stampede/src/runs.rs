@@ -20,15 +20,15 @@ use crate::{
     attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Chats, Duty, Lifecycle},
     cloud_hosts::CloudHosts,
-    config::{Config, Rig},
-    epics::{Author, Call, Continuation, Epic, Epics, Event, Keep, Pause, Review, Run, Status},
+    config::{Agent, Config, Rig},
+    epics::{Author, Call, Continuation, Epic, Epics, Event, Keep, Pause, Review, Run, Schedule, Status},
     git,
     holder::Owner,
     projects::{Kind, Project, Projects, Role, Worktree},
     snapshots::Snapshots,
     templates::{REMEDIATOR, RESOLVER, REVIEWER, TICKET},
     terminals::Terminals,
-    usage::Usage,
+    usage::{Reading, Usage},
     website_access::Grants,
 };
 
@@ -238,45 +238,30 @@ impl Runs {
 
     fn recover(&self, slug: &str) {
         let Ok(epic) = self.epics.get(slug) else { return };
-        let Some(run) = epic.run.as_ref().filter(|run| !epic.archived && run.paused.is_none()) else { return };
         for (&number, ticket) in &epic.tickets {
-            if ticket.status != Status::InProgress || ticket.releasing { continue; }
-            let Some(claim) = &ticket.claim else { continue };
-            if run.recovered.contains(&claim.chat) { continue; }
-            self.chats.retry_interrupted(&claim.chat, || {
-                self.epics.record(slug, Event::TurnRetried { ticket: number, chat: claim.chat.clone() }).is_ok()
+            let Some(chat) = epic.retryable_chat(ticket) else { continue };
+            self.chats.retry_interrupted(chat, || {
+                self.epics.record(slug, Event::TurnRetried { ticket: number, chat: chat.to_owned() }).is_ok()
             });
         }
     }
 
-    /// Starts Frontier Tickets in number order until the live Run's slots are full, then reviews once they are all done,
-    /// and says whether it has finished. Every in-progress or merging Ticket holds a slot, whatever its Chat's status.
     fn fill(self: &Arc<Self>, slug: &str) -> bool {
         // Read starts first: a start records its outcome before it ends, so the Epic read next cannot miss it.
         let starting = self.starting(slug);
         let Ok(epic) = self.epics.get(slug) else { return false };
-        let Some(run) = epic.run.as_ref().filter(|_| !epic.archived) else { return false };
-        let mut busy: HashSet<u32> = epic
-            .tickets
-            .iter()
-            .filter(|(_, ticket)| matches!(ticket.status, Status::InProgress | Status::Merging))
-            .map(|(&number, _)| number)
-            .collect();
-        busy.extend(starting.iter().filter_map(|slot| match slot {
+        let tickets = starting.iter().filter_map(|slot| match slot {
             Slot::Ticket(number) => Some(*number),
             _ => None,
-        }));
-        let takeable = epic.frontier().filter(|(number, ticket)| ticket.attention.is_none() && !busy.contains(number));
-        let takeable: Vec<u32> = takeable.map(|(number, _)| number).collect();
-        if takeable.is_empty() && busy.is_empty() {
-            return self.review(&epic, run, &starting);
-        }
-        if run.paused.is_some() {
-            return false;
-        }
-        for number in takeable.into_iter().take((run.parallel as usize).saturating_sub(busy.len())) {
+        });
+        let (rig, tickets) = match epic.schedule(tickets) {
+            Schedule::Wait => return false,
+            Schedule::Review(run) => return self.review(&epic, run, &starting),
+            Schedule::Start { rig, tickets } => (rig, tickets),
+        };
+        for number in tickets {
             let Ok(starting) = Starting::new(self, slug, Slot::Ticket(number)) else { continue };
-            let (runs, slug, rig) = (Arc::clone(self), slug.to_owned(), run.rig.clone());
+            let (runs, slug, rig) = (Arc::clone(self), slug.to_owned(), rig.to_owned());
             tokio::spawn(async move {
                 if let Err(reason) = runs.take(&slug, number, &rig).await {
                     let storage_paused = runs.epics.get(&slug).is_ok_and(|epic| epic.run.as_ref()
@@ -571,32 +556,7 @@ impl Runs {
             names.extend(reviewing_rigs(epic, run));
         }
         let agents: Vec<_> = names.into_iter().filter_map(|name| config.rigs.iter().find(|rig| rig.name == name).map(|rig| rig.agent)).collect();
-        let readings = self.usage.readings();
-        let now = now();
-        let mut paused_window = None;
-        if let Some(Pause::Usage { agent, window, resets_at }) = &run.paused {
-            paused_window = Some((*agent, *window));
-            let latest = readings.iter().find(|reading| reading.group.is_none() && (reading.agent, reading.window) == (*agent, *window));
-            let waiting = match resets_at {
-                Some(at) => *at > now,
-                None => latest.is_none_or(|reading| reading.used.is_some_and(|used| used >= config.pause_at) && reading.resets_at.is_none_or(|at| at > now)),
-            };
-            if waiting {
-                return Some(Pause::Usage {
-                    agent: *agent,
-                    window: *window,
-                    resets_at: resets_at.or_else(|| latest.and_then(|reading| reading.resets_at)),
-                });
-            }
-        }
-        readings
-            .into_iter()
-            .filter(|reading| {
-                reading.group.is_none() && (agents.contains(&reading.agent) || paused_window == Some((reading.agent, reading.window)))
-                    && reading.used.is_some_and(|used| used >= config.pause_at) && reading.resets_at.is_none_or(|at| at > now)
-            })
-            .max_by_key(|reading| reading.resets_at.unwrap_or(u64::MAX))
-            .map(|reading| Pause::Usage { agent: reading.agent, window: reading.window, resets_at: reading.resets_at })
+        usage_pause(run.paused.as_ref(), &agents, &self.usage.readings(), config.pause_at, now())
     }
 
     fn limited(&self, chat: &str) {
@@ -1335,6 +1295,33 @@ fn role(name: &str) -> Option<Role> {
     name.split('-').next()?.parse().ok().map(Role::Ticket)
 }
 
+fn usage_pause(paused: Option<&Pause>, agents: &[Agent], readings: &[Reading], threshold: f64, now: u64) -> Option<Pause> {
+    let mut paused_window = None;
+    if let Some(Pause::Usage { agent, window, resets_at }) = paused {
+        paused_window = Some((*agent, *window));
+        let latest = readings.iter().find(|reading| reading.group.is_none() && (reading.agent, reading.window) == (*agent, *window));
+        let waiting = match resets_at {
+            Some(at) => *at > now,
+            None => latest.is_none_or(|reading| reading.used.is_some_and(|used| used >= threshold) && reading.resets_at.is_none_or(|at| at > now)),
+        };
+        if waiting {
+            return Some(Pause::Usage {
+                agent: *agent,
+                window: *window,
+                resets_at: resets_at.or_else(|| latest.and_then(|reading| reading.resets_at)),
+            });
+        }
+    }
+    readings
+        .iter()
+        .filter(|reading| {
+            reading.group.is_none() && (agents.contains(&reading.agent) || paused_window == Some((reading.agent, reading.window)))
+                && reading.used.is_some_and(|used| used >= threshold) && reading.resets_at.is_none_or(|at| at > now)
+        })
+        .max_by_key(|reading| reading.resets_at.unwrap_or(u64::MAX))
+        .map(|reading| Pause::Usage { agent: reading.agent, window: reading.window, resets_at: reading.resets_at })
+}
+
 fn epic_branch(slug: &str) -> String {
     format!("stampede/{slug}/epic")
 }
@@ -1431,4 +1418,27 @@ async fn discard(repo: &str, worktree: &str, branch: &str) {
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::Window;
+
+    #[test]
+    fn a_learned_reset_holds_the_original_window_until_its_deadline() {
+        let agent = Agent::ClaudeCode;
+        let window = Window::FiveHour;
+        let unknown = Pause::Usage { agent, window, resets_at: None };
+        let announced = [Reading::new(agent, window, 0.95, Some(1000))];
+        let check = |at| usage_pause(Some(&unknown), &[agent], &announced, 0.9, at);
+        let pause = check(999).unwrap();
+        assert_eq!(pause, Pause::Usage { agent, window, resets_at: Some(1000) });
+        assert_eq!(check(1000), None);
+        assert_eq!(check(1001), None);
+
+        let low = [Reading::new(agent, window, 0.1, None)];
+        assert_eq!(usage_pause(Some(&pause), &[Agent::Codex], &low, 0.9, 999).as_ref(), Some(&pause));
+        assert_eq!(usage_pause(Some(&pause), &[Agent::Codex], &low, 0.9, 1000), None);
+    }
 }

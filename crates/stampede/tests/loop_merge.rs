@@ -94,20 +94,8 @@ impl Loop {
 
     async fn restart(&mut self) -> Value {
         let _ = self.socket.close(None).await;
-        self.socket = 'restarted: {
-            // Under parallel tests a restarted server sometimes resets its first connection, or loses its port.
-            for _ in 0..3 {
-                self.server.restart().await;
-                for _ in 0..5 {
-                    if let Ok((mut socket, _)) = connect_async(format!("ws://127.0.0.1:{}/ws", self.server.port)).await {
-                        control(&mut socket, json!({ "type": "hello", "deviceId": "loop-merge" })).await;
-                        break 'restarted socket;
-                    }
-                    sleep(Duration::from_millis(100)).await;
-                }
-            }
-            panic!("the server never came back on port {}", self.server.port);
-        };
+        self.server.restart().await;
+        self.socket = connect(self.server.port).await;
         let hello = self.follow(|message| message["type"] == "hello").await;
         self.subscribe().await;
         hello
@@ -168,9 +156,7 @@ impl Loop {
         }
     }
 
-    /// Lets the merge queue act on whatever it was last told, then shows nothing has merged past the Resolver.
-    async fn held(&mut self, third: &str) {
-        sleep(Duration::from_millis(500)).await;
+    fn held(&self, third: &str) {
         let integration = self.worktree("integration");
         assert!(merging(&integration), "the merge is still in progress");
         assert_eq!(output(&integration, &["log", "--format=%s", "-1"]), "Merge work/1: One");
@@ -185,33 +171,35 @@ impl Loop {
         log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 
-    /// The log from Ticket 2's Verdict on, each kind with its Ticket.
-    fn settled(&self) -> Vec<String> {
-        let log = self.log();
-        let from = log.iter().position(|entry| entry["kind"] == "ticket.completed" && entry["ticket"] == 2).unwrap();
-        log[from..].iter().map(|entry| format!("{} {}", entry["kind"].as_str().unwrap(), entry["ticket"])).collect()
-    }
-
     /// Ticket 3 merged after the resolved Ticket 2, and both worktrees are gone.
     async fn resolved(&mut self, resolver: &str, lost: bool) {
         let merged = self.ticket_until(3, |ticket| ticket["status"] == "merged" && ticket.get("worktree").is_none()).await;
         assert_eq!(merged.get("attention"), None);
         let two = self.ticket_until(2, |ticket| ticket.get("worktree").is_none()).await;
         assert_eq!((&two["status"], two.get("resolver"), two.get("attention")), (&json!("merged"), None, None));
-        let mut settled = vec!["ticket.completed 2", "merge.conflicted 2", "ticket.completed 3"];
+        let log = self.log();
+        let history = |number: u32| {
+            log.iter().filter(|entry| entry["ticket"] == number)
+                .map(|entry| entry["kind"].as_str().unwrap())
+                .skip_while(|kind| *kind != "ticket.completed")
+                .collect::<Vec<_>>()
+        };
+        let mut settled = vec!["ticket.completed", "merge.conflicted", "merge.resolved", "worktree.removed"];
         if lost {
-            settled.insert(2, "restore.failed 2");
+            settled.insert(2, "restore.failed");
         }
-        settled.extend(["merge.resolved 2", "ticket.merged 3", "worktree.removed 2", "worktree.removed 3"]);
-        assert_eq!(self.settled(), settled);
-        let conflicted = self.log().into_iter().find(|entry| entry["kind"] == "merge.conflicted").unwrap();
-        assert_eq!(conflicted, json!({ "at": conflicted["at"], "kind": "merge.conflicted", "ticket": 2, "resolver": resolver }));
+        assert_eq!(history(2), settled);
+        assert_eq!(history(3), ["ticket.completed", "ticket.merged", "worktree.removed"]);
+        let resolved = log.iter().position(|entry| entry["kind"] == "merge.resolved" && entry["ticket"] == 2).unwrap();
+        let merged = log.iter().position(|entry| entry["kind"] == "ticket.merged" && entry["ticket"] == 3).unwrap();
+        assert!(resolved < merged, "{log:#?}");
+        let conflicted = log.iter().find(|entry| entry["kind"] == "merge.conflicted").unwrap();
+        assert_eq!(conflicted["resolver"], resolver);
 
         let integration = self.worktree("integration");
         let subjects = output(&integration, &["log", "--first-parent", "--format=%s"]);
         assert_eq!(subjects, "Merge work/3: Three\nMerge work/2: Two\nMerge work/1: One\nInitial commit");
         let completed = |number: u32| {
-            let log = self.log();
             let entry = log.iter().find(|entry| entry["kind"] == "ticket.completed" && entry["ticket"] == number).unwrap();
             entry["commit"].as_str().unwrap().to_owned()
         };
@@ -300,11 +288,11 @@ async fn a_conflicted_merge_is_resolved_by_a_resolver_chat_while_later_merges_wa
     let attention = received(&mut device, "attention.changed").await;
     let item = json!({ "projectId": lp.project_id, "chatId": resolver, "label": "Resolver", "status": "done", "since": listed["statusSince"], "why": {"text": "Both Tickets rewrote README's only line, one to one and one to two. Should the merge keep both lines?"} });
     assert!(attention["items"].as_array().unwrap().contains(&item), "a stuck Resolver Needs attention: {attention}");
-    lp.held("in-progress").await;
+    lp.held("in-progress");
 
     lp.cli.ok(&lp.worktree("3"), &["complete", "work/3", "-m", "Three"], "");
     lp.ticket_until(3, |ticket| ticket["status"] == "merging").await;
-    lp.held("merging").await;
+    lp.held("merging");
 
     lp.send(&resolver, "Keep both.").await;
     lp.resolved(&resolver, false).await;
@@ -373,7 +361,7 @@ async fn a_restart_recovers_the_resolver_before_the_queue_moves() {
     assert_eq!(chat(&hello["chats"], &resolver)["status"], "done", "the recorded Resolver is restored, not replaced");
     assert_eq!(hello["chats"].as_array().unwrap().len(), 3, "two unmerged Ticket Chats and one Resolver");
     assert_eq!(lp.epic["tickets"][1]["resolver"], resolver);
-    lp.held("merging").await;
+    lp.held("merging");
     assert_eq!(lp.log().iter().filter(|entry| entry["kind"] == "merge.conflicted").count(), 1);
 
     lp.send(&resolver, "Keep both.").await;
@@ -394,7 +382,6 @@ async fn a_resolver_lost_in_a_restart_flags_its_ticket_and_the_queue_waits_for_t
     assert_eq!((&flagged["status"], &flagged["resolver"]), (&json!("merging"), &json!(resolver)));
     let attention = flagged["attention"].as_str().unwrap();
     assert!(attention.starts_with(&format!("Its Resolver Chat {resolver} did not come back")), "{attention}");
-    sleep(Duration::from_millis(500)).await;
     let integration = lp.worktree("integration");
     assert!(merging(&integration), "the merge is still in progress");
     assert_eq!(lp.log().iter().filter(|entry| entry["kind"] == "merge.conflicted").count(), 1, "no second Resolver");

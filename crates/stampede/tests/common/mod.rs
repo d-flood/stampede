@@ -142,11 +142,19 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    // The Host binds its port before it restores Chats and starts serving requests.
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap();
+    let version = format!("http://127.0.0.1:{port}/api/version");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        assert!(child.try_wait().unwrap().is_none(), "the server exited before listening on {port}");
-        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() { break; }
-        assert!(Instant::now() < deadline, "the server never listened on {port}");
+        assert!(child.try_wait().unwrap().is_none(), "the server exited before serving on {port}");
+        match client.get(&version).send().await {
+            Ok(response) => {
+                assert_eq!(response.status(), StatusCode::OK, "{version}");
+                break;
+            }
+            Err(error) => assert!(Instant::now() < deadline, "the server never served {version}: {error}"),
+        }
         sleep(Duration::from_millis(50)).await;
     }
     child

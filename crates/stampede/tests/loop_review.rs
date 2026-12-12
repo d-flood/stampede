@@ -43,9 +43,6 @@ agent = "claude-code"
 env = { STAMPEDE_FAKE_FIXTURE = "FIXTURES/claude-code/remediator.synthetic.jsonl" }
 "#;
 
-/// Long enough for a Run that was going to start another Chat to have cut its worktree.
-const SETTLE: Duration = Duration::from_millis(800);
-
 /// A test server with an Epic `work` of one Ticket in a fresh repository, its fake Agents held at gates.
 struct Loop {
     _server: Server,
@@ -180,7 +177,6 @@ async fn reviewers_take_the_runs_slots_in_turn_then_one_remediator_judges_and_fi
     let lp = Loop::new("review").await;
     lp.review(1, &["Reviewer A", "Reviewer B"]).await;
     lp.until("Reviewer 1 at its gate", |lp| lp.gate().exists()).await;
-    sleep(SETTLE).await;
     let first = lp.entries("reviewer.started");
     assert_eq!(first.len(), 1, "a Run with one slot starts one Reviewer at a time");
     assert_eq!((&first[0]["reviewer"], &first[0]["rig"]), (&json!(1), &json!("Reviewer A")));
@@ -219,10 +215,9 @@ async fn reviewers_take_the_runs_slots_in_turn_then_one_remediator_judges_and_fi
     lp.until("the Run to finish", |lp| !lp.entries("run.finished").is_empty()).await;
     let remediated = lp.gates.path().join("remediated");
     lp.until("the Remediator past its Verdict", |_| remediated.exists()).await;
-    sleep(SETTLE).await;
+    lp.until("Reviewer 2's worktree to go", |lp| !lp.worktree("review-2").exists()).await;
     let remediator = lp.entries("remediation.started")[0]["chat"].clone();
     assert!(lp.chat_exists(&remediator), "a Remediator's Chat finishes its turn after its Verdict");
-    fs::remove_file(remediated).unwrap();
     assert_eq!(
         lp.kinds(),
         [
@@ -236,8 +231,11 @@ async fn reviewers_take_the_runs_slots_in_turn_then_one_remediator_judges_and_fi
     assert_eq!(lp.entries("review.remediated")[0]["commit"], json!(output(&integration, &["rev-parse", "HEAD"])));
     assert_eq!(fs::read_to_string(integration.join("work.txt")).unwrap(), "Remediated.\n");
     assert_eq!(output(&integration, &["status", "--porcelain"]), "");
+    fs::remove_file(remediated).unwrap();
+    let finishing = lp.gates.path().join("finishing");
+    lp.until("the Remediator to continue after the Run finished", |_| finishing.exists()).await;
+    fs::remove_file(finishing).unwrap();
     lp.until("the Remediator's Chat to end", |lp| !lp.chat_exists(&remediator)).await;
-    assert!(!lp.worktree("review-2").exists());
     let findings = lp.cli.ok(&lp.repo, &["finding", "list", "work"], "");
     assert!(findings.starts_with("# Finding 1: The greeting shouts\n\nFound by: Reviewer A\nAccepted: It does shout\n"), "{findings}");
 }

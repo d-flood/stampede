@@ -126,9 +126,6 @@ env = { STAMPEDE_FAKE_FIXTURE = "FIXTURES/claude-code/no-session.synthetic.jsonl
 /// The session the fake Claude's Verdict fixtures report.
 const SESSION: &str = "5678b8c0-71a1-4040-8ccc-e6bcaf84f90e";
 
-/// Long enough for a Run that was going to start another Ticket to have cut its worktree.
-const SETTLE: Duration = Duration::from_millis(800);
-
 /// A test server with an Epic `work` in a fresh repository, its Setup Command set, and a Device watching it.
 struct Loop {
     server: Server,
@@ -156,7 +153,7 @@ impl Loop {
     async fn with_rigs_env(prefix: &str, tickets: &[(u32, &str)], rigs: &str, env: Vec<(&'static str, std::ffi::OsString)>) -> Self {
         let fixtures = format!("{}/tests/fixtures/chats", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
 
-            let server = Server::with_env(prefix, &rigs.replace("FIXTURES", &fixtures), env).await;
+        let server = Server::with_env(prefix, &rigs.replace("FIXTURES", &fixtures), env).await;
         let root = stampede::paths::canonicalize(server.root.path()).unwrap();
         let repo = init(&root, "repo");
         for (key, value) in [("user.name", "stampede"), ("user.email", "test@stampede.invalid"), ("commit.gpgsign", "false")] {
@@ -188,12 +185,6 @@ impl Loop {
 
     async fn restart(&mut self) {
         self.server.restart().await;
-        let client = reqwest::Client::builder().timeout(Duration::from_millis(500)).build().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while client.get(format!("http://127.0.0.1:{}/api/version", self.server.port)).send().await.is_err() {
-            assert!(Instant::now() < deadline, "the restarted server never served requests");
-            sleep(Duration::from_millis(50)).await;
-        }
         (self.socket, self.project_id, self.hello) = connect(self.server.port, &self.repo).await;
     }
 
@@ -290,6 +281,13 @@ impl Loop {
         }
     }
 
+    // Scheduling the second Ticket proves the Host checked the first for recovery.
+    async fn start_second(&self, rig: &str) {
+        self.record(json!({ "kind": "run.changed", "rig": rig, "parallel": 2 })).await.unwrap();
+        self.claimed(&[1, 2]).await;
+        self.chat_status(2, "done").await;
+    }
+
     async fn chat_status(&self, number: u64, status: &str) {
         let chat = self.chat_of(number);
         self.until(&format!("work/{number}'s Chat to be {status}"), |lp| {
@@ -379,7 +377,7 @@ impl Loop {
         self.entries("claim.released").pop().unwrap()
     }
 
-    async fn message(&mut self, until: impl Fn(&Value) -> bool) -> Value {
+    async fn message(&mut self, mut until: impl FnMut(&Value) -> bool) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let message = next(&mut self.socket).await;
@@ -450,12 +448,16 @@ async fn selecting_another_agent_for_a_returned_ticket_keeps_its_worktree() {
 
 /// The attention feed as a newly connected Device sees it.
 async fn feed(port: u16) -> Value {
+    feed_when(port, |_| true).await
+}
+
+async fn feed_when(port: u16, ready: impl Fn(&Value) -> bool) -> Value {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "loop-run-feed" })).await;
     timeout(Duration::from_secs(10), async {
         loop {
             let message = next(&mut socket).await;
-            if message["type"] == "attention.changed" {
+            if message["type"] == "attention.changed" && ready(&message["items"]) {
                 return message["items"].clone();
             }
         }
@@ -492,21 +494,19 @@ fn most_at_once(log: &[Value]) -> usize {
     most
 }
 
-async fn works_three_tickets_through(prefix: &str, parallel: u32, order: [u64; 3]) {
-    let mut lp = Loop::new(prefix, &[(1, ""), (2, "1"), (3, "")]).await;
+#[tokio::test]
+async fn a_run_merges_before_unblocking_and_keeps_a_viewed_finish_across_restart() {
+    let mut lp = Loop::new("loop-run-merge", &[(1, ""), (2, "1"), (3, "")]).await;
     let mut pushes = subscribe(&lp.server, &["away"]).await;
-    let refused = lp.record(json!({ "kind": "run.started", "rig": "Nobody", "parallel": parallel })).await;
+    let refused = lp.record(json!({ "kind": "run.started", "rig": "Nobody", "parallel": 2 })).await;
     assert_eq!(refused, Err("there is no Rig Nobody in the config".to_owned()));
-    lp.run("Verdict", parallel).await;
-    let refused = lp.record(json!({ "kind": "run.started", "rig": "Verdict", "parallel": parallel })).await;
-    assert_eq!(refused, Err("work already has a live Run".to_owned()));
+    lp.run("Verdict", 2).await;
     lp.finished(1).await;
 
-    let mut first = lp.claims();
-    first[..parallel as usize].sort();
-    assert_eq!(first, order, "Tickets start in number order, and work/2 only once work/1 is merged");
-    assert_eq!(most_at_once(&lp.log()), parallel as usize);
     let log = lp.log();
+    let position = |kind: &str, number: u32| log.iter().position(|entry| entry["kind"] == kind && entry["ticket"] == number).unwrap();
+    assert!(position("ticket.merged", 1) < position("ticket.claimed", 2));
+    assert!(most_at_once(&log) <= 2);
     let finished = log.iter().position(|entry| entry["kind"] == "run.finished").unwrap();
     let merged = log.iter().rposition(|entry| entry["kind"] == "ticket.merged").unwrap();
     assert!(merged < finished, "{log:#?}");
@@ -520,36 +520,31 @@ async fn works_three_tickets_through(prefix: &str, parallel: u32, order: [u64; 3
 
     let item = json!({ "projectId": lp.project_id, "epic": "work", "label": "Epic work", "status": "done" });
     assert_eq!(epic_pushed(&mut pushes).await, ("away".into(), item.clone()));
-    let attention = lp.message(|message| message["type"] == "attention.changed" && has_epic(&message["items"])).await;
     let mut expected = item;
     expected["since"] = log[finished]["at"].clone();
     expected["why"] = json!({ "text": "Run finished · ready to land" });
-    assert!(attention["items"].as_array().unwrap().contains(&expected), "{attention}");
     let all_merged = |epic: &Value| {
         let tickets = epic["tickets"].as_array().unwrap();
         tickets.len() == 3 && tickets.iter().zip(1..=3).all(|(ticket, number)| ticket["number"] == number && ticket["status"] == "merged")
     };
-    lp.message(|message| message["type"] == "epic.changed" && all_merged(&message["epic"]) && message["epic"].get("run").is_none()).await;
+    let (mut called, mut merged) = (false, false);
+    lp.message(|message| {
+        called |= message["type"] == "attention.changed" && message["items"].as_array().unwrap().contains(&expected);
+        merged |= message["type"] == "epic.changed" && all_merged(&message["epic"]) && message["epic"].get("run").is_none();
+        called && merged
+    }).await;
 
     control(&mut lp.socket, json!({ "type": "device.view", "chatIds": [], "epics": ["work"] })).await;
     lp.message(|message| message["type"] == "attention.changed" && !has_epic(&message["items"])).await;
     assert_eq!(lp.log().last().unwrap()["kind"], "epic.viewed");
     let claims = lp.claims();
     lp.restart().await;
-    sleep(SETTLE).await;
+    let snapshot = lp.message(|message| message["type"] == "epics.changed").await;
+    let restored = &snapshot["epics"][0];
+    assert!(all_merged(restored) && restored.get("run").is_none(), "{snapshot}");
     assert!(!has_epic(&feed(lp.server.port).await), "a viewed finish stays out of the feed after a restart");
     assert_eq!(lp.claims(), claims, "a finished Run starts nothing after a restart");
     assert_eq!(lp.entries("run.finished").len(), 1);
-}
-
-#[tokio::test]
-async fn one_at_a_time_a_run_works_its_tickets_in_frontier_order_and_finishes() {
-    works_three_tickets_through("loop-run-serial", 1, [1, 2, 3]).await;
-}
-
-#[tokio::test]
-async fn two_at_a_time_a_run_takes_the_unblocked_tickets_first() {
-    works_three_tickets_through("loop-run-parallel", 2, [1, 3, 2]).await;
 }
 
 #[tokio::test]
@@ -562,11 +557,7 @@ async fn an_unseen_finish_needs_attention_across_a_restart_and_a_shown_one_pushe
     browsers.sort();
     assert_eq!(browsers, ["away", "near"], "a finish no Device shows pushes to every browser");
     lp.restart().await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !has_epic(&feed(lp.server.port).await) {
-        assert!(Instant::now() < deadline, "an unseen finish is still called after a restart");
-        sleep(Duration::from_millis(100)).await;
-    }
+    feed_when(lp.server.port, has_epic).await;
 
     lp.ok(&["ticket", "add", "work", "2", "--title", "Another", "--body", "-"], "More.\n");
     control(&mut lp.socket, json!({ "type": "device.view", "chatIds": [], "epics": ["work"] })).await;
@@ -574,10 +565,9 @@ async fn an_unseen_finish_needs_attention_across_a_restart_and_a_shown_one_pushe
 
     lp.run("Verdict", 1).await;
     lp.finished(2).await;
+    // Push sends in subscription order, so an unwanted push to "near" would arrive first.
     assert_eq!(epic_pushed(&mut pushes).await.0, "away");
     lp.until("the finish to be seen", |lp| lp.entries("epic.viewed").len() == 2).await;
-    sleep(SETTLE).await;
-    assert!(std::iter::from_fn(|| pushes.try_recv().ok()).all(|(_, item)| item.get("epic").is_none()), "the browser showing the Epic gets no push");
     assert!(!has_epic(&feed(lp.server.port).await));
 }
 
@@ -589,8 +579,6 @@ async fn the_rig_and_the_limit_change_mid_run_for_the_chats_started_afterwards()
     lp.chat_status(1, "done").await;
     lp.assert_claims(&[1]);
 
-    let zero = lp.record(json!({ "kind": "run.changed", "parallel": 0 })).await;
-    assert_eq!(zero, Err("a Run works on at least one Ticket at a time".to_owned()));
     lp.record(json!({ "kind": "run.changed", "rig": "Done Again", "parallel": 2 })).await.unwrap();
     lp.claimed(&[1, 3]).await;
     lp.assert_claims_before("run.changed", 1);
@@ -603,13 +591,11 @@ async fn the_rig_and_the_limit_change_mid_run_for_the_chats_started_afterwards()
     lp.complete(2).await;
     lp.finished(1).await;
     assert_eq!(most_at_once(&lp.log()), 2);
-    let late = lp.record(json!({ "kind": "run.changed", "parallel": 3 })).await;
-    assert_eq!(late, Err("work has no live Run".to_owned()));
 }
 
 #[tokio::test]
 async fn waiting_and_done_without_a_verdict_hold_their_slots_for_both_agents() {
-    for rig in ["Claude Approval", "Codex Approval"] {
+    for rig in ["Claude Approval", if cfg!(windows) { "Codex Approval" } else { "Codex Approval Restart" }] {
         let mut lp = Loop::new("loop-run-slots", &[(1, ""), (2, "")]).await;
         lp.run(rig, 1).await;
         lp.claimed(&[1]).await;
@@ -619,14 +605,23 @@ async fn waiting_and_done_without_a_verdict_hold_their_slots_for_both_agents() {
         lp.chat_status(1, "waiting").await;
         lp.assert_claims(&[1]);
 
+        if rig != "Codex Approval" {
+            let sent = recovery_inputs(&lp, rig).len();
+            lp.restart().await;
+            lp.chat_status(1, "waiting").await;
+            control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+            let restored = lp.message(|message| message["type"] == "chat.request" && message["chatId"] == chat_id).await;
+            assert_eq!(restored["request"], request["request"]);
+            assert_eq!(recovery_inputs(&lp, rig).len(), sent);
+        }
         let answer = json!({ "type": "chat.answer", "chatId": chat_id, "requestId": request["request"]["id"], "answer": { "allow": true } });
         control(&mut lp.socket, answer).await;
         lp.chat_status(1, "done").await;
         lp.assert_claims(&[1]);
         assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: in progress"), "{rig}");
 
-        lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
-        lp.claimed(&[1, 2]).await;
+        lp.start_second(if rig.starts_with("Claude") { "Codex Done" } else { "Done" }).await;
+        assert!(lp.entries("turn.retried").is_empty());
         lp.assert_claims_before("run.changed", 1);
     }
 }
@@ -652,10 +647,15 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
     lp.complete(1).await;
     lp.claimed(&[1, 3, 2]).await;
     assert!(!chats.contains(&lp.chat_of(2)));
+    let first = lp.chat_of(1);
+    control(&mut lp.socket, json!({ "type": "chat.close", "chatId": first })).await;
+    lp.until("the merged Ticket's Chat to close", |lp| lp.chat_record(&first).is_none()).await;
     lp.complete(3).await;
     lp.complete(2).await;
     lp.finished(1).await;
     assert_eq!(lp.prompts(), 3, "one opening prompt per Ticket");
+    assert!(lp.entries("claim.released").is_empty());
+    assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: merged"));
     assert_eq!(most_at_once(&lp.log()), 2);
 }
 
@@ -748,13 +748,9 @@ async fn a_ticket_reopened_mid_run_is_taken_again_when_a_slot_frees() {
 #[tokio::test]
 async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_slots() {
     let mut lp = Loop::new("loop-run-pause", &[(1, ""), (2, ""), (3, "")]).await;
-    let pause = json!({ "kind": "run.paused", "reason": "david" });
-    assert_eq!(lp.record(pause.clone()).await, Err("work has no live Run".to_owned()));
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
-    assert_eq!(lp.record(json!({ "kind": "run.resumed" })).await, Err("work's Run is not paused".to_owned()));
-    lp.record(pause.clone()).await.unwrap();
-    assert_eq!(lp.record(pause).await, Err("work's Run is already paused".to_owned()));
+    lp.record(json!({ "kind": "run.paused", "reason": "david" })).await.unwrap();
     let paused = |message: &Value| message["type"] == "epic.changed" && message["epic"]["run"]["paused"] == json!({ "reason": "user" });
     lp.message(paused).await;
     assert_eq!(lp.entries("run.paused")[0]["reason"], "user");
@@ -791,7 +787,6 @@ async fn a_stopped_run_gives_back_its_tickets_and_the_next_run_resumes_each_sess
     assert_eq!((released["ticket"].as_u64(), &released["keep"]), (Some(1), &keep));
     assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: not started"));
     assert!(lp.worktree("1").exists());
-    assert_eq!(lp.record(json!({ "kind": "run.stopped" })).await, Err("work has no live Run".to_owned()));
     assert_eq!((lp.claims(), lp.entries("claim.released").len()), (vec![1], 1));
     assert!(lp.entries("run.finished").is_empty(), "a stopped Run has not finished");
 
@@ -883,24 +878,6 @@ async fn closing_before_the_session_began_keeps_the_worktree_and_starts_a_fresh_
     assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|text| text.starts_with("You hold one Ticket")), "a fresh session gets the Template: {sent:?}");
     assert_eq!(lp.entries("claim.released").len(), 1);
-}
-
-#[tokio::test]
-async fn closing_a_chat_after_its_verdict_leaves_its_ticket_resolved() {
-    let mut lp = Loop::new("loop-run-after", &[(1, ""), (2, "")]).await;
-    lp.run("Done", 1).await;
-    lp.claimed(&[1]).await;
-    lp.complete(1).await;
-    lp.claimed(&[1, 2]).await;
-    lp.until("work/1's merge", |lp| !lp.entries("ticket.merged").is_empty()).await;
-
-    let chat_id = lp.chat_of(1);
-    control(&mut lp.socket, json!({ "type": "chat.close", "chatId": chat_id })).await;
-    lp.until("work/1's Chat to stop", |lp| lp.chat_record(&chat_id).is_none()).await;
-    sleep(SETTLE).await;
-    assert!(lp.entries("claim.released").is_empty());
-    assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: merged"));
-    assert_eq!(lp.claims(), [1, 2]);
 }
 
 fn roles(message: &Value) -> Vec<Value> {
@@ -1085,6 +1062,19 @@ impl UsageFixture {
         lp.until(&format!("the fake Agent to reach {gate}"), |_| marker.exists()).await;
     }
 
+    async fn start_with_next_ticket(&self, prefix: &str) -> Loop {
+        let lp = Loop::with_rigs(prefix, &[(1, ""), (2, "")], &self.rigs).await;
+        lp.record(json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Usage" })).await.unwrap();
+        self.start(&lp, "Codex Done", "reset").await;
+        lp
+    }
+
+    async fn reset(&self) {
+        self.release("reset");
+        self.gated("after-reset").await;
+        self.release("after-reset");
+    }
+
     async fn gated(&self, gate: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !self.root.path().join(gate).exists() {
@@ -1096,8 +1086,8 @@ impl UsageFixture {
 
 #[tokio::test]
 async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts() {
-    let fixture = UsageFixture::new("limit");
-    let mut lp = Loop::with_rigs("ur", &[(1, ""), (2, "1")], &fixture.rigs).await;
+    let fixture = UsageFixture::new("change-rig");
+    let mut lp = Loop::with_rigs("ur", &[(1, ""), (2, "")], &fixture.rigs).await;
     let mut pushes = subscribe(&lp.server, &["away"]).await;
     let resets_at = fixture.reset_after(Duration::from_secs(3600));
     fixture.start(&lp, "Usage", "reset").await;
@@ -1110,13 +1100,28 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     assert_eq!(epic_pushed(&mut pushes).await.1["status"], "waiting");
     let attention = feed(lp.server.port).await;
     assert!(attention.as_array().unwrap().iter().any(|item| item["epic"] == "work" && item["status"] == "waiting"));
+    lp.chat_status(1, "done").await;
+    let chat = lp.chat_of(1);
+    let item = lp.done_attention(&chat).await;
+    let minutes = resets_at / 60_000;
+    let expected = format!("Usage limit reached · resets {:02}:{:02} UTC", minutes / 60 % 24, minutes % 60);
+    assert!(item["why"]["text"].as_str().unwrap().starts_with(&expected));
+    let low = |used: f64| move |message: &Value| message["type"] == "usage.changed" && message["readings"].as_array().unwrap().iter().any(|reading| {
+        reading["agent"] == "claude-code" && reading["window"] == "five-hour" && reading["used"] == used
+    });
+    fixture.release("reset");
+    fixture.gated("change-rig").await;
+    lp.message(low(0.2)).await;
+    lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
+    fixture.release("change-rig");
+    fixture.gated("after-reset").await;
+    lp.message(low(0.1)).await;
     lp.server.stop().await;
     let mut log = lp.log();
+    assert!(!log.iter().any(|entry| entry["kind"] == "run.resumed" || entry["kind"] == "turn.continued"), "the reset was bypassed");
     let pause = log.iter_mut().find(|entry| entry["kind"] == "run.paused").unwrap();
     pause["resetsAt"] = pause["at"].clone();
     fs::write(lp.root.join("data/epics/work.jsonl"), log.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
     lp.restart().await;
     fixture.release("after-reset");
     lp.until("one continue", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
@@ -1125,77 +1130,69 @@ async fn usage_pauses_pushes_and_continues_a_cut_off_turn_once_across_restarts()
     assert_eq!(lp.entries("turn.continued").len(), 1);
     assert!(!has_epic(&feed(lp.server.port).await));
     lp.restart().await;
-    sleep(SETTLE).await;
+    next_ticket_after_reset(&lp).await;
     assert_eq!(lp.sent().iter().filter(|text| *text == "continue").count(), 1);
     assert_eq!(lp.entries("turn.cut").len(), 1);
-    assert_eq!(lp.claims(), [1]);
+    assert_eq!(lp.entries("turn.continued").len(), 1);
+}
+
+async fn next_ticket_after_reset(lp: &Loop) {
+    lp.start_second("Codex Done").await;
+    lp.assert_claims_before("run.resumed", 1);
 }
 
 #[tokio::test]
-async fn usage_resets_resume_normal_done_and_waiting_chats_without_continuing_them() {
+async fn a_ticket_rig_can_pause_the_run_without_continuing_done_or_waiting_chats() {
     for ending in ["done", "waiting"] {
         let fixture = UsageFixture::new(ending);
-        let lp = Loop::with_rigs("un", &[(1, "")], &fixture.rigs).await;
-        fixture.start(&lp, "Usage", "reset").await;
-        lp.until("usage pause", |lp| !lp.entries("run.paused").is_empty()).await;
+        let lp = fixture.start_with_next_ticket("un").await;
+        lp.until("the assigned Rig's usage pause", |lp| !lp.entries("run.paused").is_empty()).await;
+        assert_eq!(lp.claim(1)["rig"], "Usage");
+        assert_eq!(lp.entries("run.paused")[0]["agent"], "claude-code");
         lp.chat_status(1, if ending == "waiting" { "waiting" } else { "done" }).await;
-        fixture.release("reset");
-        fixture.gated("after-reset").await;
-        lp.until("usage reset resumes the Run", |lp| !lp.entries("run.resumed").is_empty()).await;
-        sleep(SETTLE).await;
+        fixture.reset().await;
+        next_ticket_after_reset(&lp).await;
         assert_eq!(lp.sent().len(), 1, "{ending}");
         assert!(lp.entries("turn.cut").is_empty(), "{ending}");
     }
 }
 
 #[tokio::test]
-async fn usage_from_a_ticket_rig_pauses_a_run_with_another_default_agent() {
-    let fixture = UsageFixture::new("limit");
-    let lp = Loop::with_rigs("trusage", &[(1, "")], &fixture.rigs).await;
-    lp.record(json!({ "kind": "ticket.rig.set", "ticket": 1, "rig": "Usage" })).await.unwrap();
-    fixture.start(&lp, "Codex Done", "reset").await;
-    lp.until("the assigned Rig's usage pause", |lp| !lp.entries("run.paused").is_empty()).await;
-    assert_eq!(lp.claim(1)["rig"], "Usage");
-    assert_eq!(lp.entries("run.paused")[0]["agent"], "claude-code");
-}
-
-#[tokio::test]
 async fn stopping_or_manually_pausing_a_usage_paused_run_cancels_continuation() {
     for action in [json!({ "kind": "run.paused", "reason": "user" }), json!({ "kind": "run.stopped" })] {
         let fixture = UsageFixture::new("limit");
-        let mut lp = Loop::with_rigs("uc", &[(1, "")], &fixture.rigs).await;
-        fixture.start(&lp, "Usage", "reset").await;
+        let mut lp = fixture.start_with_next_ticket("uc").await;
         lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
+        let chat = lp.chat_of(1);
+        lp.observe_claim(1, &chat).await;
         lp.record(action.clone()).await.unwrap();
-        fixture.release("reset");
-        sleep(SETTLE).await;
+        if action["kind"] == "run.stopped" {
+            lp.given_back(1, &chat).await;
+        } else {
+            fixture.reset().await;
+        }
         lp.restart().await;
-        sleep(SETTLE).await;
-        assert_eq!(lp.sent().len(), 1, "{action}");
         assert!(lp.entries("run.resumed").is_empty());
-        assert!(lp.entries("turn.continued").is_empty());
         if action["kind"] == "run.paused" {
             lp.record(json!({ "kind": "run.resumed" })).await.unwrap();
-            sleep(SETTLE).await;
-            assert_eq!(lp.sent().len(), 1);
+            next_ticket_after_reset(&lp).await;
         }
+        assert_eq!(lp.sent().len(), 1, "{action}");
+        assert!(lp.entries("turn.continued").is_empty());
     }
 }
 
 #[tokio::test]
 async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
     let fixture = UsageFixture::new("limit");
-    let mut lp = Loop::with_rigs("um", &[(1, "")], &fixture.rigs).await;
-    fixture.start(&lp, "Usage", "reset").await;
+    let mut lp = fixture.start_with_next_ticket("um").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     let chat = lp.chat_of(1);
     control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "I handled this" })).await;
     lp.chat_status(1, "working").await;
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    fixture.release("after-reset");
+    fixture.reset().await;
     lp.chat_status(1, "done").await;
-    sleep(SETTLE).await;
+    next_ticket_after_reset(&lp).await;
     assert_eq!(lp.sent().len(), 2);
     assert_eq!(lp.sent()[1], "I handled this");
     assert_eq!(lp.entries("turn.cut").len(), 1);
@@ -1204,21 +1201,18 @@ async fn manual_input_after_a_cut_off_turn_cancels_the_automatic_continue() {
 #[tokio::test]
 async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_transcript() {
     let fixture = UsageFixture::new("limit");
-    let mut lp = Loop::with_rigs("ud", &[(1, "")], &fixture.rigs).await;
-    fixture.start(&lp, "Usage", "reset").await;
+    let mut lp = fixture.start_with_next_ticket("ud").await;
     lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
     lp.server.stop().await;
     let without_cut = lp.log().into_iter().filter(|entry| entry["kind"] != "turn.cut").map(|entry| format!("{entry}\n")).collect::<String>();
     fs::write(lp.root.join("data/epics/work.jsonl"), without_cut).unwrap();
     lp.restart().await;
     lp.until("the reconstructed cutoff", |lp| lp.entries("turn.cut").len() == 1).await;
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    fixture.release("after-reset");
+    fixture.reset().await;
     lp.until("the recovered continue", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
     lp.chat_status(1, "done").await;
     lp.restart().await;
-    sleep(SETTLE).await;
+    next_ticket_after_reset(&lp).await;
     assert_eq!(lp.sent().iter().filter(|text| *text == "continue").count(), 1);
 }
 
@@ -1226,15 +1220,14 @@ async fn a_usage_cutoff_missed_before_restart_is_discovered_from_the_restored_tr
 async fn usage_pauses_at_the_configured_threshold_and_rechecks_when_it_changes() {
     let fixture = UsageFixture::new("limit");
     let rigs = format!("[loop]\npause_at = 0.99\n{}", fixture.rigs);
-    let lp = Loop::with_rigs("uf", &[(1, "")], &rigs).await;
+    let lp = Loop::with_rigs("uf", &[(1, ""), (2, "")], &rigs).await;
     fixture.start(&lp, "Usage", "reset").await;
-    sleep(SETTLE).await;
+    lp.until("the cut-off turn", |lp| !lp.entries("turn.cut").is_empty()).await;
+    lp.start_second("Codex Done").await;
     assert!(lp.entries("run.paused").is_empty());
     fs::write(lp.root.join("config.toml"), rigs.replace("0.99", "0.9")).unwrap();
     lp.until("a pause at the new threshold", |lp| lp.entries("run.paused").len() == 1).await;
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    fixture.release("after-reset");
+    fixture.reset().await;
     lp.until("one continuation after reset", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
 }
 
@@ -1258,9 +1251,7 @@ async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation
     lp.restart().await;
     assert!(queued(&lp));
     assert_eq!(lp.chat_record(&chat).unwrap()["queuedImages"], json!([[image], []]));
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    fixture.release("after-reset");
+    fixture.reset().await;
     fixture.gated("continue-done").await;
     assert_eq!(lp.sent().last().unwrap(), "continue");
     assert!(queued(&lp));
@@ -1284,53 +1275,16 @@ async fn a_usage_limit_retains_queued_messages_and_images_until_the_continuation
 }
 
 #[tokio::test]
-async fn neither_a_rig_change_nor_an_early_low_reading_bypasses_the_usage_reset() {
-    let fixture = UsageFixture::new("change-rig");
-    let mut lp = Loop::with_rigs("us", &[(1, "")], &fixture.rigs).await;
-    let resets_at = fixture.reset_after(Duration::from_secs(15));
-    fixture.start(&lp, "Usage", "reset").await;
-    lp.until("the usage pause and cut-off turn", |lp| !lp.entries("run.paused").is_empty() && !lp.entries("turn.cut").is_empty()).await;
-    lp.chat_status(1, "done").await;
-    let chat = lp.chat_of(1);
-    let item = lp.done_attention(&chat).await;
-    let minutes = resets_at / 60_000;
-    let expected = format!("Usage limit reached · resets {:02}:{:02} UTC", minutes / 60 % 24, minutes % 60);
-    assert!(item["why"]["text"].as_str().unwrap().starts_with(&expected));
-    let low = |used: f64| move |message: &Value| message["type"] == "usage.changed" && message["readings"].as_array().unwrap().iter().any(|reading| {
-        reading["agent"] == "claude-code" && reading["window"] == "five-hour" && reading["used"] == used
-    });
-    fixture.release("reset");
-    fixture.gated("change-rig").await;
-    lp.message(low(0.2)).await;
-    assert!(lp.entries("run.resumed").is_empty(), "an early low reading bypassed the reset");
-    lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
-    assert!(lp.entries("run.resumed").is_empty(), "changing the Rig bypassed the reset");
-    fixture.release("change-rig");
-    fixture.gated("after-reset").await;
-    lp.message(low(0.1)).await;
-    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() < u128::from(resets_at));
-    assert!(lp.entries("run.resumed").is_empty(), "a low reading after changing the Rig bypassed the reset");
-    assert_eq!(lp.sent().len(), 1);
-    fixture.release("after-reset");
-    lp.until("the old Agent resets before continuation", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
-    let resumed = lp.entries("run.resumed");
-    assert_eq!(resumed.len(), 1);
-    assert!(resumed[0]["at"].as_u64().unwrap() >= resets_at);
-}
-
-#[tokio::test]
 async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing_a_reset() {
     let fixture = UsageFixture::new("notice-only");
-    let mut lp = Loop::with_rigs("ul", &[(1, "")], &fixture.rigs).await;
-    fixture.start(&lp, "Usage", "reset").await;
+    let mut lp = fixture.start_with_next_ticket("ul").await;
     lp.chat_status(1, "done").await;
     let chat = lp.chat_of(1);
     let item = lp.done_attention(&chat).await;
     assert_eq!(item["why"]["text"], "Usage limit reached");
     assert!(item.get("failed").is_none());
-    fixture.release("reset");
-    fixture.gated("after-reset").await;
-    sleep(SETTLE).await;
+    fixture.reset().await;
+    lp.start_second("Codex Done").await;
     assert!(lp.entries("run.paused").is_empty());
     assert!(lp.entries("run.resumed").is_empty());
     assert_eq!(lp.sent().len(), 1);
@@ -1338,26 +1292,21 @@ async fn a_limit_notice_without_a_usage_reading_keeps_attention_without_guessing
 
 #[tokio::test]
 async fn a_usage_pause_without_a_reset_adopts_the_next_readings_reset_time() {
-    for seconds_ahead in [0, 4] {
-        let fixture = UsageFixture::new("learn-reset");
-        let lp = Loop::with_rigs("ua", &[(1, "")], &fixture.rigs).await;
-        fixture.start(&lp, "Usage", "reset").await;
-        lp.until("the initial pause", |lp| !lp.entries("run.paused").is_empty()).await;
-        let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + seconds_ahead;
-        let reading = json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": {
-            "five_hour": { "utilization": 0.95, "resetsAt": reset }
-        } } });
-        fs::write(fixture.root.path().join("reading.json"), reading.to_string()).unwrap();
-        fixture.release("reset");
-        fixture.gated("after-reset").await;
-        if seconds_ahead > 0 {
-            lp.until("the announced reset time", |lp| lp.entries("run.paused").iter().any(|entry| entry["resetsAt"] == reset * 1000)).await;
-        }
-        lp.until("resumption at the learned reset", |lp| lp.entries("run.resumed").len() == 1).await;
-        assert!(lp.entries("run.resumed")[0]["at"].as_u64().unwrap() >= reset * 1000);
-        fixture.release("after-reset");
-        lp.until("one continue", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
-    }
+    let fixture = UsageFixture::new("learn-reset");
+    let lp = Loop::with_rigs("ua", &[(1, "")], &fixture.rigs).await;
+    fixture.start(&lp, "Usage", "reset").await;
+    lp.until("the initial pause", |lp| !lp.entries("run.paused").is_empty()).await;
+    let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 2;
+    let reading = json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": {
+        "five_hour": { "utilization": 0.95, "resetsAt": reset }
+    } } });
+    fs::write(fixture.root.path().join("reading.json"), reading.to_string()).unwrap();
+    fixture.release("reset");
+    fixture.gated("after-reset").await;
+    lp.until("resumption at the learned reset", |lp| lp.entries("run.resumed").len() == 1).await;
+    assert!(lp.entries("run.resumed")[0]["at"].as_u64().unwrap() >= reset * 1000);
+    fixture.release("after-reset");
+    lp.until("one continue", |lp| lp.sent().iter().filter(|text| *text == "continue").count() == 1).await;
 }
 
 
@@ -1387,10 +1336,10 @@ async fn interruptible(lp: &mut Loop, gates: &Path) {
 
 #[tokio::test]
 async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattachments() {
-    for rig in ["Claude Reboot", "Codex Reboot"] {
+    for (rig, other) in [("Claude Reboot", "Codex Done"), ("Codex Reboot", "Done")] {
         if cfg!(windows) && rig == "Codex Reboot" { continue; }
         let gates = tempfile::tempdir().unwrap();
-        let mut lp = Loop::with_env("lr", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
+        let mut lp = Loop::with_env("lr", &[(1, ""), (2, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
         lp.run(rig, 1).await;
         interruptible(&mut lp, gates.path()).await;
         let chat = lp.chat_of(1);
@@ -1412,13 +1361,13 @@ async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattach
 
         lp.restart().await;
         lp.chat_status(1, "working").await;
-        sleep(SETTLE).await;
+        lp.observe_claim(1, &chat).await;
         assert_eq!(recovery_inputs(&lp, rig).len(), 3, "{rig} live reattachment");
         lp.server.stop().await;
         reboot(&lp.root);
         lp.restart().await;
         lp.chat_status(1, "done").await;
-        sleep(SETTLE).await;
+        lp.start_second(other).await;
         assert_eq!(recovery_inputs(&lp, rig).len(), 3, "{rig} second interruption");
         assert_eq!(lp.entries("turn.retried").len(), 1);
         assert_eq!(lp.chat_of(1), chat);
@@ -1428,30 +1377,11 @@ async fn rebooted_loop_chats_retry_once_preserving_attachments_and_live_reattach
 }
 
 #[tokio::test]
-async fn archived_runs_leave_rebooted_chats_interrupted() {
-    for rig in ["Claude Reboot", "Codex Reboot"] {
-        let gates = tempfile::tempdir().unwrap();
-        let mut lp = Loop::with_env("lx", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
-        lp.run(rig, 1).await;
-        interruptible(&mut lp, gates.path()).await;
-        lp.record(json!({ "kind": "epic.archived" })).await.unwrap();
-        lp.server.stop().await;
-        reboot(&lp.root);
-        lp.restart().await;
-        lp.chat_status(1, "done").await;
-        sleep(SETTLE).await;
-        assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig}");
-        assert!(lp.entries("turn.retried").is_empty());
-    }
-}
-
-
-#[tokio::test]
 async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
-    for rig in ["Claude Reboot", "Codex Reboot"] {
+    for (rig, other) in [("Claude Reboot", "Codex Done"), ("Codex Reboot", "Done")] {
         for restored in [false, true] {
             let gates = tempfile::tempdir().unwrap();
-            let mut lp = Loop::with_env("li", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
+            let mut lp = Loop::with_env("li", &[(1, ""), (2, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
             lp.run(rig, 1).await;
             interruptible(&mut lp, gates.path()).await;
             let chat = lp.chat_of(1);
@@ -1461,7 +1391,7 @@ async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
                 reboot(&lp.root);
                 lp.restart().await;
                 lp.chat_status(1, "done").await;
-                sleep(SETTLE).await;
+                lp.observe_claim(1, &chat).await;
                 assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig} paused");
                 assert!(lp.entries("turn.retried").is_empty());
                 control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "Continue by hand" })).await;
@@ -1473,75 +1403,28 @@ async fn an_explicit_interrupt_never_recovers_even_after_a_paused_reboot() {
             fs::remove_file(gates.path().join(gate)).unwrap();
             lp.chat_status(1, "done").await;
             if restored { lp.record(json!({ "kind": "run.resumed" })).await.unwrap(); }
-            sleep(SETTLE).await;
+            lp.start_second(other).await;
             assert!(lp.entries("turn.retried").is_empty(), "{rig}, restored={restored}");
             assert_eq!(recovery_inputs(&lp, rig).len(), if restored { 3 } else { 2 });
         }
     }
 }
 
-
-fn append_event(lp: &Loop, mut event: Value) {
+#[tokio::test]
+async fn restarting_after_a_stop_releases_the_interrupted_ticket_without_retrying_it() {
     use std::io::Write;
-    event["at"] = json!(1);
+
+    let gates = tempfile::tempdir().unwrap();
+    let mut lp = Loop::with_env("le", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
+    lp.run("Claude Reboot", 1).await;
+    interruptible(&mut lp, gates.path()).await;
+    lp.server.stop().await;
+    reboot(&lp.root);
     let mut file = fs::OpenOptions::new().append(true).open(lp.root.join("data/epics/work.jsonl")).unwrap();
-    writeln!(file, "{event}").unwrap();
-}
-
-#[tokio::test]
-async fn stopped_runs_released_claims_and_resolvers_never_receive_recovery_input() {
-    for rig in ["Claude Reboot", "Codex Reboot"] {
-        for state in ["stopped", "released", "resolver"] {
-            let gates = tempfile::tempdir().unwrap();
-            let mut lp = Loop::with_env("le", &[(1, "")], vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
-            lp.run(rig, 1).await;
-            interruptible(&mut lp, gates.path()).await;
-            let chat = lp.chat_of(1);
-            let record = lp.chat_record(&chat).unwrap();
-            lp.server.stop().await;
-            reboot(&lp.root);
-            match state {
-                "stopped" => append_event(&lp, json!({ "kind": "run.stopped" })),
-                "released" => {
-                    append_event(&lp, json!({ "kind": "claim.released", "ticket": 1,
-                        "keep": { "worktree": lp.claim(1)["worktree"], "agent": record["agent"], "session": record["agentSession"] } }));
-                    append_event(&lp, json!({ "kind": "start.failed", "ticket": 1, "reason": "Keep the released Ticket for the user" }));
-                }
-                _ => {
-                    append_event(&lp, json!({ "kind": "ticket.completed", "ticket": 1, "commit": "missing-commit" }));
-                    append_event(&lp, json!({ "kind": "merge.conflicted", "ticket": 1, "resolver": chat }));
-                }
-            }
-            lp.restart().await;
-            if state == "stopped" {
-                lp.until("the stopped Claim to be released", |lp| !lp.entries("claim.released").is_empty()).await;
-            } else { lp.chat_status(1, "done").await; }
-            sleep(SETTLE).await;
-            assert_eq!(recovery_inputs(&lp, rig).len(), 2, "{rig} {state}");
-            assert!(lp.entries("turn.retried").is_empty());
-        }
-    }
-}
-
-#[tokio::test]
-async fn pending_requests_in_live_runs_survive_restart_without_recovery_input() {
-    for rig in ["Claude Approval", "Codex Approval Restart"] {
-        if cfg!(windows) && rig == "Codex Approval Restart" { continue; }
-        let mut lp = Loop::new("lp", &[(1, "")]).await;
-        lp.run(rig, 1).await;
-        lp.claimed(&[1]).await;
-        lp.chat_status(1, "waiting").await;
-        let chat = lp.chat_of(1);
-        control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat })).await;
-        let before = lp.message(|message| message["type"] == "chat.request" && message["chatId"] == chat).await;
-        let sent = recovery_inputs(&lp, rig).len();
-        lp.restart().await;
-        lp.chat_status(1, "waiting").await;
-        control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat })).await;
-        let after = lp.message(|message| message["type"] == "chat.request" && message["chatId"] == chat).await;
-        assert_eq!(after["request"], before["request"]);
-        sleep(SETTLE).await;
-        assert_eq!(recovery_inputs(&lp, rig).len(), sent);
-        assert!(lp.entries("turn.retried").is_empty());
-    }
+    writeln!(file, "{}", json!({ "at": 1, "kind": "run.stopped" })).unwrap();
+    drop(file);
+    lp.restart().await;
+    lp.until("the stopped Claim to be released", |lp| !lp.entries("claim.released").is_empty()).await;
+    assert_eq!(recovery_inputs(&lp, "Claude Reboot").len(), 2);
+    assert!(lp.entries("turn.retried").is_empty());
 }

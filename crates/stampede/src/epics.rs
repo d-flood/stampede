@@ -943,11 +943,11 @@ impl Epic {
                 if status == expected { Ok(()) } else { Err(format!("{slug}/{ticket} is {status}")) }
             }
             Event::TurnRetried { ticket, chat } => {
-                let held = self.ticket(*ticket)?;
-                if !self.archived && self.run.as_ref().is_some_and(|run| run.paused.is_none() && !run.recovered.contains(chat))
-                    && held.status == Status::InProgress && !held.releasing
-                    && held.claim.as_ref().is_some_and(|claim| &claim.chat == chat)
-                { Ok(()) } else { Err(format!("{slug}/{ticket} cannot retry its interrupted turn")) }
+                if self.retryable_chat(self.ticket(*ticket)?) == Some(chat.as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!("{slug}/{ticket} cannot retry its interrupted turn"))
+                }
             }
             Event::RunStarted { .. } if self.run.is_some() => Err(format!("{slug} already has a live Run")),
             Event::RunStarted { .. } if self.setup.is_none() => Err(format!(
@@ -1119,6 +1119,34 @@ impl Epic {
         self.tickets.get(&number).ok_or_else(|| format!("{} has no Ticket {number}", self.slug))
     }
 
+    pub(crate) fn retryable_chat<'a>(&self, ticket: &'a Ticket) -> Option<&'a str> {
+        let run = self.run.as_ref()?;
+        if self.archived || run.paused.is_some() || ticket.status != Status::InProgress || ticket.releasing {
+            return None;
+        }
+        let chat = &ticket.claim.as_ref()?.chat;
+        (!run.recovered.contains(chat)).then_some(chat)
+    }
+
+    pub(crate) fn schedule(&self, starting: impl IntoIterator<Item = u32>) -> Schedule<'_> {
+        let Some(run) = self.run.as_ref().filter(|_| !self.archived) else { return Schedule::Wait };
+        // A start can publish its Claim before it leaves the set of starts.
+        let busy: BTreeSet<_> = self.tickets.iter()
+            .filter(|(_, ticket)| matches!(ticket.status, Status::InProgress | Status::Merging))
+            .map(|(&number, _)| number)
+            .chain(starting)
+            .collect();
+        let mut ready = self.frontier().filter(|(number, ticket)| ticket.attention.is_none() && !busy.contains(number)).peekable();
+        if ready.peek().is_none() {
+            return if busy.is_empty() { Schedule::Review(run) } else { Schedule::Wait };
+        }
+        if run.paused.is_some() || busy.len() >= run.parallel as usize {
+            return Schedule::Wait;
+        }
+        let tickets = ready.take(run.parallel as usize - busy.len()).map(|(number, _)| number).collect();
+        Schedule::Start { rig: &run.rig, tickets }
+    }
+
     pub fn frontier(&self) -> impl Iterator<Item = (u32, &Ticket)> {
         let resolved = |blocker: &u32| self.tickets.get(blocker).is_some_and(|ticket| ticket.status.resolved());
         self.tickets
@@ -1128,6 +1156,13 @@ impl Epic {
             })
             .map(|(number, ticket)| (*number, ticket))
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Schedule<'a> {
+    Wait,
+    Start { rig: &'a str, tickets: Vec<u32> },
+    Review(&'a Run),
 }
 
 impl Reviewer {
@@ -2101,6 +2136,53 @@ mod tests {
     fn released(number: u32, session: Option<&str>) -> String {
         let session = session.map(|session| format!(r#","session":"{session}""#)).unwrap_or_default();
         format!(r#"{{"at":9,"kind":"claim.released","ticket":{number},"keep":{{"worktree":"/w/{number}","agent":"claude-code"{session}}}}}"#)
+    }
+
+    #[test]
+    fn only_the_current_claim_of_a_live_run_can_retry_once() {
+        let base = [ADDED.to_owned(), SETUP.to_owned(), ticket(1, &[]), started("Claude", 1), claimed(1)];
+        let retry = |chat: &str| Event::TurnRetried { ticket: 1, chat: chat.to_owned() };
+        let cases = [
+            ("live", vec![], true),
+            ("archived", vec![run_event("epic.archived")], false),
+            ("paused", vec![paused()], false),
+            ("resumed", vec![paused(), run_event("run.resumed")], true),
+            ("stopped", vec![run_event("run.stopped")], false),
+            ("releasing", vec![reopened(1)], false),
+            ("released", vec![released(1, Some("s1"))], false),
+            ("resolver", vec![completed(1), r#"{"at":8,"kind":"merge.conflicted","ticket":1,"resolver":"chat1"}"#.to_owned()], false),
+            ("already retried", vec![r#"{"at":8,"kind":"turn.retried","ticket":1,"chat":"chat1"}"#.to_owned()], false),
+        ];
+        for (name, changes, allowed) in cases {
+            let epic = folded(&[base.to_vec(), changes].concat()).unwrap();
+            assert_eq!(epic.check(&retry("chat1")).is_ok(), allowed, "{name}");
+            assert!(epic.check(&retry("other")).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn scheduling_counts_each_slot_once_until_the_ticket_merges() {
+        let mut log = vec![ADDED.to_owned(), SETUP.to_owned(), ticket(1, &[]), ticket(2, &[1]), ticket(3, &[]), started("Claude", 1)];
+        let start = |tickets| Schedule::Start { rig: "Claude", tickets };
+        let epic = folded(&log).unwrap();
+        assert_eq!(epic.schedule([]), start(vec![1]));
+        assert_eq!(epic.schedule([1]), Schedule::Wait);
+        log.push(claimed(1));
+        log.push(completed(1));
+        assert_eq!(folded(&log).unwrap().schedule([]), Schedule::Wait);
+        log.push(r#"{"at":9,"kind":"run.changed","parallel":2}"#.to_owned());
+        assert_eq!(folded(&log).unwrap().schedule([1]), start(vec![3]));
+        log.push(event("ticket.merged", 1));
+        let epic = folded(&log).unwrap();
+        assert_eq!(epic.schedule([]), start(vec![2, 3]));
+        assert_eq!(epic.schedule([2]), start(vec![3]));
+        log.push(paused());
+        assert_eq!(folded(&log).unwrap().schedule([]), Schedule::Wait);
+        log.extend([event("ticket.skipped", 2), event("ticket.skipped", 3)]);
+        let epic = folded(&log).unwrap();
+        assert_eq!(epic.schedule([]), Schedule::Review(epic.run.as_ref().unwrap()));
+        log.push(run_event("epic.archived"));
+        assert_eq!(folded(&log).unwrap().schedule([]), Schedule::Wait);
     }
 
     #[test]
