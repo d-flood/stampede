@@ -1,3 +1,7 @@
+## 0.10.1
+
+- Stampede now cleans up Snapshot history older than 30 days even for closed Projects. Older history can expire sooner to fit the shared 8 GiB budget, adjustable with `storage.snapshot_history_max_mib`.
+
 ## 0.10.0
 
 - Settings → Browser now installs OpenCode Browse and pairs it automatically once you approve the extension. If pairing stalls, you can copy a one-time code from Settings.
