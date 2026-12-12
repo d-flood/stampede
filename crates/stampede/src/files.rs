@@ -803,6 +803,7 @@ pub(crate) fn failure(error: io::Error) -> Failure {
         io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
         io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+        io::ErrorKind::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
         io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

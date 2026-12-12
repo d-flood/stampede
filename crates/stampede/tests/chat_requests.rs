@@ -53,12 +53,14 @@ async fn a_plain_project_allows_only_its_own_file_edit() {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join("plain-project.jsonl");
     fs::write(&fixture, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    let home = Launched::in_directory("claude-code", fixture.to_str().unwrap(), "home").await;
-    let mut device = Device::open(home.server.port, "device", &home.chat_id).await;
-    device.send(COMPOUND).await;
-    device.follow(|device| !device.requests.is_empty()).await;
-    assert_eq!(device.requests[0]["path"], "hello.txt");
-    close_chat(&mut device.socket, home.server.root.path(), &home.chat_id).await;
+    for (directory, settings) in [("home", ""), ("home/project", "[storage]\nmin_free_gib = 1000000")] {
+        let unprotected = Launched::in_directory("claude-code", fixture.to_str().unwrap(), directory, settings).await;
+        let mut device = Device::open(unprotected.server.port, "device", &unprotected.chat_id).await;
+        device.send(COMPOUND).await;
+        device.follow(|device| !device.requests.is_empty()).await;
+        assert_eq!(device.requests[0]["path"], "hello.txt");
+        close_chat(&mut device.socket, unprotected.server.root.path(), &unprotected.chat_id).await;
+    }
 
     let launched = Launched::new("claude-code", fixture.to_str().unwrap()).await;
     fs::write(launched.server.root.path().join("home/project/hello.txt"), "old\n").unwrap();
@@ -399,9 +401,12 @@ async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     device.send(edit).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    let path = stampede::paths::canonicalize(launched.server.root.path()).unwrap().join("home/project/hello.txt");
-    let expected = json!({ "kind": "edit", "id": request["id"], "path": path, "diff": "+hi\n" });
-    assert_eq!(request, expected);
+    let mut fields = request.as_object().unwrap().clone();
+    let path = fields.remove("path").unwrap();
+    let project = stampede::paths::canonicalize(launched.server.root.path().join("home/project")).unwrap();
+    assert_eq!(std::path::Path::new(path.as_str().unwrap()), project.join("hello.txt"));
+    assert!(fields.remove("id").unwrap().as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(Value::Object(fields), json!({ "kind": "edit", "diff": "+hi\n" }));
     device.answer(&request, json!({ "allow": false })).await;
     device.follow(|device| device.status == "done").await;
     assert_eq!(device.statuses, ["working", "waiting", "working", "done"]);
@@ -455,10 +460,10 @@ struct Launched {
 
 impl Launched {
     async fn new(agent: &str, fixture: &str) -> Self {
-        Self::in_directory(agent, fixture, "home/project").await
+        Self::in_directory(agent, fixture, "home/project", "").await
     }
 
-    async fn in_directory(agent: &str, fixture: &str, directory: &str) -> Self {
+    async fn in_directory(agent: &str, fixture: &str, directory: &str, settings: &str) -> Self {
         let config = format!(
         r#"
 [[rig]]
@@ -466,6 +471,7 @@ name = "rig"
 agent = "{agent}"
 command = "{agent}"
 env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
+{settings}
 "#
     );
         let scratch = tempfile::tempdir().unwrap();

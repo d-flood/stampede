@@ -323,8 +323,10 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
-    if args.port == 0 && args.cloud.is_none() && let Some(root) = std::env::var_os("STAMPEDE_TEST_ROOT") {
-        std::fs::write(PathBuf::from(root).join("test-port"), format!("{port}\n"))?;
+    let test_root = std::env::var_os("STAMPEDE_TEST_ROOT").filter(|_| args.cloud.is_none()).map(PathBuf::from);
+    // The Tailscale fixture needs the bound port during initialization.
+    if let Some(root) = &test_root {
+        std::fs::write(root.join("test-port"), format!("{port}\n"))?;
     }
     let epics = Arc::new(Epics::load(&args.data_dir, args.cloud)?);
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
@@ -346,7 +348,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         push::spawn(Arc::clone(&push), &attention);
     }
     let usage = Arc::new(Usage::default());
-    let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects)));
+    let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects), config.clone()));
     let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
     stampede_browser.grants.follow(&chats);
@@ -392,7 +394,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
     let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
-    eprintln!("stampede listening on http://{}", listener.local_addr()?);
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
@@ -406,7 +407,12 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     });
     chats::opencode::mcp::listening(port);
     chats::opencode::resume(&args.data_dir);
-    axum::serve(listener, router(state, addresses)).with_graceful_shutdown(async {
+    let app = router(state, addresses);
+    eprintln!("stampede listening on http://127.0.0.1:{port}");
+    if let Some(root) = test_root {
+        std::fs::write(root.join("test-ready"), format!("{port}\n"))?;
+    }
+    axum::serve(listener, app).with_graceful_shutdown(async {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
     }).await

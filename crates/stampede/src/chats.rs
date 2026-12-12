@@ -2269,13 +2269,13 @@ impl Chats {
                 }
                 Event::Request(request) => {
                     auto_allowed_edit = false;
-                    if let RequestKind::Edit { id, targets, .. } = &request.kind {
+                    if let RequestKind::Edit { id: request_id, targets, .. } = &request.kind {
                         let owner = entry.chat.lock().unwrap().owner.clone();
                         if let Owner::Project(project) = owner
-                            && self.snapshots.protects_edit(&project, &cwd, targets).await
+                            && self.snapshots.protects_edit(&id, &project, &cwd, targets).await
                         {
                             auto_allowed_edit = true;
-                            entry.driver().answer(id, Answer::Allow);
+                            entry.driver().answer(request_id, Answer::Allow);
                             continue;
                         }
                     }

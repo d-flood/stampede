@@ -130,9 +130,9 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> (Child, u16)
     spawn_host(root, port, host).await
 }
 
-pub async fn spawn_host(root: &Path, mut port: u16, mut host: Command) -> (Child, u16) {
-    let reported = root.join("test-port");
-    if port == 0 && reported.exists() { fs::remove_file(&reported).unwrap(); }
+pub async fn spawn_host(root: &Path, port: u16, mut host: Command) -> (Child, u16) {
+    let ready = root.join("test-ready");
+    if ready.exists() { fs::remove_file(&ready).unwrap(); }
     let mut child = host
         .args(["serve", "--port", &port.to_string(), "--data-dir"])
         .arg(root.join("data"))
@@ -142,30 +142,19 @@ pub async fn spawn_host(root: &Path, mut port: u16, mut host: Command) -> (Child
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while port == 0 {
-        assert!(child.try_wait().unwrap().is_none(), "the server exited before binding");
-        if let Ok(value) = fs::read_to_string(&reported) && let Some(number) = value.strip_suffix('\n') {
-            port = number.parse().unwrap();
-            break;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let port = loop {
+        if let Some(status) = child.try_wait().unwrap() { panic!("the server exited during startup: {status}"); }
+        if let Ok(value) = fs::read_to_string(&ready) && let Some(number) = value.strip_suffix('\n') {
+            break number.parse::<u16>().unwrap();
         }
-        assert!(Instant::now() < deadline, "the server never reported its port");
+        assert!(Instant::now() < deadline, "the server never finished initialization");
         sleep(Duration::from_millis(10)).await;
-    }
-    // The Host binds its port before it restores Chats and starts serving requests.
+    };
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap();
     let version = format!("http://127.0.0.1:{port}/api/version");
-    loop {
-        assert!(child.try_wait().unwrap().is_none(), "the server exited before serving on {port}");
-        match client.get(&version).send().await {
-            Ok(response) => {
-                assert_eq!(response.status(), StatusCode::OK, "{version}");
-                break;
-            }
-            Err(error) => assert!(Instant::now() < deadline, "the server never served {version}: {error}"),
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
+    let response = client.get(&version).send().await.expect("the initialized Host did not serve its version");
+    assert_eq!(response.status(), StatusCode::OK, "{version}");
     (child, port)
 }
 

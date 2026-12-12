@@ -248,6 +248,13 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     }).collect()
 }
 
+pub(crate) fn ensure_space(path: &Path, bytes: u64, min_free_gib: u64) -> io::Result<()> {
+    if free_space(path)? < min_free_gib.saturating_mul(GIB).saturating_add(bytes) {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, format!("Low disk space. Stampede needs to keep {min_free_gib} GiB free.")));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn free_space(path: &Path) -> io::Result<u64> {
     let filesystem = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;

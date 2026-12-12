@@ -79,16 +79,16 @@ export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'w
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);
-			let url = '';
-			await expect.poll(async () => {
+			let port = '';
+			await expect.poll(() => {
 				if (running.exitCode !== null || running.signalCode !== null) throw new Error(`Test server exited: ${running.exitCode ?? running.signalCode}; see ${log}`);
-				try {
-					const port = readFileSync(join(root, 'test-port'), 'utf8');
-					if (!port.endsWith('\n')) return false;
-					url = `http://127.0.0.1:${port.trim()}`;
-					return (await fetch(`${url}/api/version`)).ok;
-				} catch { return false; }
-			}, { timeout: 10_000, intervals: [25, 50, 100] }).toBe(true);
+				try { port = readFileSync(join(root, 'test-ready'), 'utf8'); }
+				catch { return false; }
+				return port.endsWith('\n');
+			}, { timeout: windowsHost ? 60_000 : 15_000, intervals: [25, 50, 100] }).toBe(true);
+			const url = `http://127.0.0.1:${port.trim()}`;
+			const version = await fetch(`${url}/api/version`, { signal: AbortSignal.timeout(10_000) });
+			expect(version.status).toBe(200);
 			await use(url);
 		} finally {
 			process.env.STAMPEDE_E2E_ROOT = parent;

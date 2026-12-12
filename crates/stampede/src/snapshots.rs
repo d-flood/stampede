@@ -10,13 +10,24 @@ use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{broadcast::{self, error::RecvError}, watch};
 
-use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, files::{self, Failure}, holder::Owner, paths, projects::Projects};
+use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
 
 const LIMIT: u64 = 50 * 1024 * 1024;
+const MAX_FILES: usize = 100_000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const AGE: u64 = 30 * DAY;
+
+fn check_limits(files: usize, bytes: u64, max_mib: u64) -> io::Result<()> {
+    if files > MAX_FILES {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, format!("The Project exceeds the Snapshot limit of {MAX_FILES} files.")));
+    }
+    if bytes > max_mib.saturating_mul(1024 * 1024) {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, format!("The Project exceeds the Snapshot limit of {max_mib} MiB.")));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -113,8 +124,7 @@ type Skipped = HashMap<String, (Reason, u64, u64)>;
 /// A turn whose "after" Snapshot is still to come.
 struct Pending {
     turn: Option<usize>,
-    /// `None` when the "before" Snapshot failed.
-    skipped: Option<Skipped>,
+    skipped: Skipped,
 }
 
 pub struct Snapshots {
@@ -122,6 +132,8 @@ pub struct Snapshots {
     data_dir: PathBuf,
     home: PathBuf,
     projects: Arc<Projects>,
+    config: watch::Receiver<Arc<Config>>,
+    reserved: Mutex<u64>,
     histories: Mutex<HashMap<String, Arc<Mutex<History>>>>,
     pending: Mutex<HashMap<String, Pending>>,
     /// The Project of each "after" Snapshot recorded.
@@ -163,11 +175,14 @@ struct Kept {
 }
 
 impl Snapshots {
-    pub fn new(data_dir: &Path, projects: Arc<Projects>) -> Self {
+    pub fn new(data_dir: &Path, projects: Arc<Projects>, config: watch::Receiver<Arc<Config>>) -> Self {
         let data_dir = paths::canonicalize(data_dir).unwrap_or_else(|_| std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_owned()));
         let home = crate::home();
         let home = paths::canonicalize(&home).unwrap_or(home);
-        Self { root: data_dir.join("snapshots"), data_dir, home, projects, histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0 }
+        Self {
+            root: data_dir.join("snapshots"), data_dir, home, projects, config, reserved: Mutex::default(),
+            histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0,
+        }
     }
 
     fn covers(&self, root: &Path) -> bool {
@@ -178,7 +193,8 @@ impl Snapshots {
         self.recorded.subscribe()
     }
 
-    pub(crate) async fn protects_edit(&self, project: &str, cwd: &Path, targets: &[String]) -> bool {
+    pub(crate) async fn protects_edit(&self, chat: &str, project: &str, cwd: &Path, targets: &[String]) -> bool {
+        if !self.pending.lock().unwrap().contains_key(chat) { return false; }
         let projects = self.projects.list();
         let Some(project) = projects.iter().find(|open| open.id == project) else { return false };
         let root = Path::new(&project.path);
@@ -240,8 +256,12 @@ impl Snapshots {
         let notice = pending.and_then(|pending| self.finish(project, cwd, Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn, session: turn.session.clone() }, pending.skipped));
         if notice.is_some() { turn.turn = turn.turn.map(|item| item + 1); }
         let (chat, number) = (turn.chat.clone(), turn.turn);
-        if let Some(recorded) = self.around(project, cwd, Some(turn), Phase::Before) {
-            self.pending.lock().unwrap().insert(chat, Pending { turn: number, skipped: recorded.ok().map(|(skipped, _)| skipped) });
+        match self.around(project, cwd, Some(turn), Phase::Before) {
+            Some(Ok((skipped, _))) => {
+                self.pending.lock().unwrap().insert(chat, Pending { turn: number, skipped });
+            }
+            Some(Err(error)) => return Some(format!("Stampede couldn't take a Snapshot before this turn. {error}")),
+            None => {}
         }
         notice
     }
@@ -255,10 +275,13 @@ impl Snapshots {
     }
 
     /// Records a turn's "after" Snapshot, returning its unprotected-file Notice, if any.
-    fn finish(&self, project: &str, cwd: &Path, turn: Turn, before: Option<Skipped>) -> Option<String> {
-        let Some(Ok((skipped, deleted))) = self.around(project, cwd, Some(turn), Phase::After) else { return None };
+    fn finish(&self, project: &str, cwd: &Path, turn: Turn, before: Skipped) -> Option<String> {
+        let (skipped, deleted) = match self.around(project, cwd, Some(turn), Phase::After)? {
+            Ok(recorded) => recorded,
+            Err(error) => return Some(format!("Stampede couldn't take a Snapshot after this turn. {error}")),
+        };
         let _ = self.recorded.send(project.to_owned());
-        unprotected(&before?, skipped, &deleted)
+        unprotected(&before, skipped, &deleted)
     }
 
     /// Records the Project when the Chat works inside it, returning the files it skipped and those deleted since the last Snapshot.
@@ -290,60 +313,80 @@ impl Snapshots {
     }
 
     /// Records a Snapshot, listing `restoring` even when unchanged so that its restore can be undone, and returns the files it skipped and those deleted since the last.
-    fn record(&self, history: &mut History, project: &str, root: &Path, turn: Option<Turn>, phase: Phase, restoring: &[String]) -> io::Result<(Skipped, Vec<String>)> {
+    fn record(&self, history: &mut History, project: &str, root: &Path, turn: Option<Turn>, phase: Phase, restoring: &[(&str, &FileState)]) -> io::Result<(Skipped, Vec<String>)> {
         let dir = self.root.join(project);
         let contents = dir.join("contents");
-        let walk = self.walk(root, |_| true);
-        let mut seen = HashSet::new();
-        let mut files = Vec::new();
-        let mut skipped = Skipped::new();
-        for entry in walk.flatten() {
+        let limits = self.config.borrow().storage.clone();
+        let mut bytes = 0;
+        let mut needed = 0u64;
+        let mut head = HashMap::new();
+        let mut changed = Vec::new();
+        for entry in self.walk(root, |_| true).flatten() {
             if !entry.file_type().is_some_and(|kind| kind.is_file()) { continue; }
             let Some(path) = entry.path().strip_prefix(root).ok().and_then(paths::wire) else { continue };
             let Ok(metadata) = entry.metadata() else { continue };
-            let previous = history.head.get(&path);
             let (size, modified) = (metadata.len(), modified(&metadata));
-            let state = if let Some(reason) = skipped_reason(&metadata) {
-                FileState::Skipped { reason, size, modified }
-            } else {
-                if let Some(FileState::Content { size: known, modified: when, .. }) = previous && (*known, *when) == (size, modified) {
-                    seen.insert(path);
+            let reason = skipped_reason(&metadata);
+            if reason.is_none() { bytes += size; }
+            check_limits(head.len() + changed.len() + 1, bytes, limits.snapshot_max_mib)?;
+            if reason.is_none() {
+                if let Some(state @ FileState::Content { size: known, modified: when, .. }) = history.head.get(&path)
+                    && (*known, *when) == (size, modified)
+                {
+                    head.insert(path, state.clone());
                     continue;
                 }
-                match keep(&contents, entry.path()) {
+                needed += size.next_multiple_of(4096);
+            }
+            changed.push((path, size, modified, reason));
+        }
+        fs::create_dir_all(&self.root)?;
+        let mut copies = NewCopies::reserve(self, needed, limits.min_free_gib)?;
+        let mut files = Vec::new();
+        let mut skipped = Skipped::new();
+        for (path, size, modified, reason) in changed {
+            let state = if let Some(reason) = reason {
+                skipped.insert(path.clone(), (reason, size, modified));
+                FileState::Skipped { reason, size, modified }
+            } else {
+                match copies.keep(&contents, &root.join(paths::from_wire(&path)), size) {
                     Ok(hash) => FileState::Content { hash, size, modified },
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(_) => {
-                        if previous.is_some() { seen.insert(path); }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        bytes -= size;
                         continue;
                     }
+                    Err(error) => return Err(error),
                 }
             };
-            if let FileState::Skipped { reason, .. } = state { skipped.insert(path.clone(), (reason, size, modified)); }
-            if !previous.is_some_and(|previous| previous.same(&state)) {
+            if !history.head.get(&path).is_some_and(|previous| previous.same(&state)) {
                 files.push(File { path: path.clone(), state: state.clone() });
             }
-            seen.insert(path.clone());
-            history.head.insert(path, state);
+            head.insert(path, state);
         }
-        let gone: Vec<_> = history.head.keys().filter(|path| !seen.contains(*path)).cloned().collect();
+        let gone: Vec<_> = history.head.keys().filter(|path| !head.contains_key(*path)).cloned().collect();
         for path in &gone {
-            history.head.remove(path);
             files.push(File { path: path.clone(), state: FileState::Deleted });
         }
-        let listed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
-        for path in restoring.iter().filter(|path| !listed.contains(*path)) {
-            files.push(File { path: path.clone(), state: history.head.get(path).cloned().unwrap_or(FileState::Deleted) });
+        if !restoring.is_empty() {
+            let listed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
+            let mut count = head.len();
+            for &(path, then) in restoring {
+                let now = head.get(path).unwrap_or(&FileState::Deleted);
+                if !listed.contains(path) { files.push(File { path: path.to_owned(), state: now.clone() }); }
+                if matches!(now, FileState::Skipped { .. }) { continue; }
+                if let FileState::Content { size, .. } = now { bytes -= size; count -= 1; }
+                if let FileState::Content { size, .. } = then { bytes += size; count += 1; }
+            }
+            check_limits(count, bytes, limits.snapshot_max_mib)?;
         }
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let id = history.snapshots.last().map_or(1, |snapshot| snapshot.id + 1);
         let at = now();
         let (chat, title, turn, session) = turn.map_or((None, None, None, None), |turn| (Some(turn.chat), Some(turn.title), turn.turn, turn.session));
         let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files };
-        if let Err(error) = write(&dir, &format!("{id:08}.json"), &serde_json::to_vec_pretty(&snapshot)?) {
-            *history = History::default();
-            return Err(error);
-        }
+        let manifest = serde_json::to_vec_pretty(&snapshot)?;
+        copies.commit(&dir, id, &manifest, limits.min_free_gib)?;
+        history.head = head;
         history.snapshots.push(snapshot);
         Ok((skipped, gone))
     }
@@ -476,7 +519,7 @@ impl Snapshots {
         if !whole && let Some(reason) = writes.iter().find_map(|(_, _, target, _)| fs::metadata(target).ok().and_then(|metadata| skipped_reason(&metadata))) {
             return Err((StatusCode::CONFLICT, format!("This file is {} now, so restoring it could not be undone", reason.describe())));
         }
-        let restoring: Vec<String> = writes.iter().map(|(path, ..)| path.clone()).collect();
+        let restoring: Vec<_> = writes.iter().map(|(path, then, ..)| (path.as_str(), then)).collect();
         self.record(&mut history, project, root, None, Phase::Before, &restoring).map_err(files::failure)?;
         let written = writes.iter().try_for_each(|(path, then, target, copy)| {
             let now = history.head.get(path).unwrap_or(&FileState::Deleted);
@@ -586,26 +629,63 @@ fn load(dir: &Path) -> History {
     History { loaded: true, snapshots, head, expired: None }
 }
 
-/// Copies a file into `contents` under its hash, reading it once.
-fn keep(contents: &Path, path: &Path) -> io::Result<String> {
-    let mut source = fs::File::open(path)?;
-    fs::create_dir_all(contents)?;
-    let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(contents)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let read = source.read(&mut buffer)?;
-        if read == 0 { break; }
-        hasher.update(&buffer[..read]);
-        copy.write_all(&buffer[..read])?;
+struct NewCopies<'a> {
+    snapshots: &'a Snapshots,
+    remaining: u64,
+    created: Vec<PathBuf>,
+}
+
+impl Drop for NewCopies<'_> {
+    fn drop(&mut self) {
+        for path in &self.created { let _ = fs::remove_file(path); }
+        *self.snapshots.reserved.lock().unwrap() -= self.remaining;
     }
-    let hash: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    let kept = contents.join(&hash[..2]).join(&hash);
-    if !kept.exists() {
-        fs::create_dir_all(kept.parent().unwrap())?;
-        copy.persist(kept).map_err(|error| error.error)?;
+}
+
+impl<'a> NewCopies<'a> {
+    fn reserve(snapshots: &'a Snapshots, bytes: u64, minimum: u64) -> io::Result<Self> {
+        let mut reserved = snapshots.reserved.lock().unwrap();
+        storage::ensure_space(&snapshots.root, *reserved + bytes, minimum)?;
+        *reserved += bytes;
+        Ok(Self { snapshots, remaining: bytes, created: Vec::new() })
     }
-    Ok(hash)
+
+    fn commit(mut self, dir: &Path, id: u64, manifest: &[u8], minimum: u64) -> io::Result<()> {
+        let reserved = self.snapshots.reserved.lock().unwrap();
+        storage::ensure_space(&self.snapshots.root, *reserved - self.remaining + manifest.len() as u64, minimum)?;
+        write(dir, &format!("{id:08}.json"), manifest)?;
+        self.created.clear();
+        Ok(())
+    }
+
+    fn keep(&mut self, contents: &Path, path: &Path, size: u64) -> io::Result<String> {
+        let mut source = fs::File::open(path)?.take(size + 1);
+        fs::create_dir_all(contents)?;
+        let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(contents)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 { break; }
+            hasher.update(&buffer[..read]);
+            copy.write_all(&buffer[..read])?;
+        }
+        if source.limit() != 1 {
+            return Err(io::Error::other(format!("{} changed size during the Snapshot.", path.display())));
+        }
+        let hash: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        let kept = contents.join(&hash[..2]).join(&hash);
+        if !kept.try_exists()? {
+            fs::create_dir_all(kept.parent().unwrap())?;
+            copy.persist_noclobber(&kept).map_err(|error| error.error)?;
+            self.created.push(kept);
+        }
+        // Other Projects can now see the allocated blocks in the filesystem's free space.
+        let allocated = size.next_multiple_of(4096);
+        self.remaining -= allocated;
+        *self.snapshots.reserved.lock().unwrap() -= allocated;
+        Ok(hash)
+    }
 }
 
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
