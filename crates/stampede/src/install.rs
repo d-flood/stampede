@@ -193,7 +193,7 @@ fn toolkit_report() {
         println!("Log in to GitHub CLI: gh auth login");
     }
     if !crate::stampede_browser::installed() {
-        println!("Optional, for the Stampede browser: install OpenCode Browse with: {}", crate::stampede_browser::INSTALL_COMMAND);
+        println!("Optional: set up the Stampede browser in Settings → Browser.");
     }
     if !available("tailscale") {
         let url = platform::TAILSCALE_URL;

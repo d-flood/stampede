@@ -207,6 +207,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/converter", get(converter::status))
         .route("/api/converter/install", post(converter::install))
         .route("/api/stampede-browser", get(stampede_browser::status))
+        .route("/api/stampede-browser/setup", post(stampede_browser::setup))
         .route("/api/stampede-browser/install", post(stampede_browser::install))
         .route("/api/stampede-browser/open", post(stampede_browser::open))
         .route("/api/stampede-browser/extension", post(stampede_browser::extension))

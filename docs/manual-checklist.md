@@ -176,8 +176,9 @@ The override points the installer at the downloaded folder through loopback HTTP
 
 ## 9. Stampede browser
 
-- [ ] Open Settings → Browser and install OpenCode Browse from the staged Terminal command without modifying any Agent's own MCP settings.
-- [ ] Open the Stampede browser from Settings → Browser, confirm it uses its own profile separate from your everyday browser, add the Browse extension from the Chrome Web Store, and pair it with the code shown in Settings.
+- [ ] In Settings → Browser, choose Install and set up. Confirm OpenCode Browse installs without a Terminal or changes to any Agent’s MCP settings.
+- [ ] Approve the extension in the Chrome Web Store window Stampede opens. Confirm it uses Stampede’s own profile, pairs automatically and shows Ready in Settings.
+- [ ] If the extension doesn’t connect automatically, use Show pairing code, copy the code into the extension’s options and confirm Settings shows Ready.
 - [ ] Install another extension (such as a password manager) from the Chrome Web Store in the Stampede browser and confirm it persists after closing and reopening the Stampede browser.
 - [ ] Sign in to a website in the Stampede browser.
 - [ ] Have two different Agents (for example, Claude Code and Codex) act on that signed-in website and confirm both share the session while your everyday browser stays untouched.

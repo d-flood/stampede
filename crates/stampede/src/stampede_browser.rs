@@ -76,6 +76,7 @@ pub struct Status {
 pub struct PairingCode {
     pub code: String,
     pub instruction: String,
+    pub opened: bool,
 }
 
 pub fn store_id() -> String {
@@ -150,8 +151,10 @@ fn is_mailcap_browse(path: &Path) -> bool {
         }) {
             return true;
         }
-        if let Ok(bytes) = fs::read(path) {
-            let head = &bytes[..bytes.len().min(512)];
+        use std::io::Read;
+        let mut bytes = [0; 512];
+        if let Ok(n) = fs::File::open(path).and_then(|mut file| file.read(&mut bytes)) {
+            let head = &bytes[..n];
             if head.starts_with(b"#!/bin/sh") || head.starts_with(b"#!/usr/bin/env sh") {
                 let text = String::from_utf8_lossy(head);
                 if text.contains("xdg-open") || text.contains("run-mailcap") {
@@ -199,6 +202,10 @@ pub fn find_browse() -> Option<PathBuf> {
     }
     let bin_name = if cfg!(windows) { "browse.exe" } else { "browse" };
     let mut fallbacks = Vec::new();
+    #[cfg(unix)]
+    if let Some(home) = env::var_os("OPENCODE_BROWSER_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute()) {
+        fallbacks.push(home.join("bin").join(bin_name));
+    }
     if let Some(xdg_bin) = env::var_os("XDG_BIN_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute()) {
         fallbacks.push(xdg_bin.join(bin_name));
     }
@@ -325,6 +332,7 @@ pub fn extension_added(data_dir: &Path) -> bool {
             if enabled {
                 return true;
             }
+            continue;
         }
         if dir.join("Local Extension Settings").join(&id).is_dir() {
             return true;
@@ -561,6 +569,7 @@ impl McpClient {
 
 pub struct StampedeBrowser {
     data_dir: PathBuf,
+    installing: AsyncMutex<()>,
     launched: AtomicBool,
     mcp: AsyncMutex<Option<Arc<McpClient>>>,
     cached_tools: AsyncMutex<Option<Vec<Value>>>,
@@ -574,6 +583,7 @@ impl StampedeBrowser {
         Self {
             grants: Arc::new(Grants::load(&data_dir)),
             data_dir,
+            installing: AsyncMutex::new(()),
             launched: AtomicBool::new(false),
             mcp: AsyncMutex::new(None),
             cached_tools: AsyncMutex::new(None),
@@ -812,11 +822,30 @@ impl StampedeBrowser {
         let Some(code) = code else {
             return Err("`browse pair` did not output a pairing code.".to_owned());
         };
-        Ok(PairingCode {
-            code,
-            instruction: instruction.unwrap_or_else(|| PAIR_FALLBACK_INSTRUCTION.to_owned()),
-        })
+        let instruction = instruction.unwrap_or_else(|| PAIR_FALLBACK_INSTRUCTION.to_owned());
+        let opened = extension_added(&self.data_dir)
+            && pairing_url(&code, &instruction).is_some_and(|url| self.open(Some(&url)).is_ok());
+        Ok(PairingCode { code, instruction, opened })
     }
+}
+
+fn pairing_url(code: &str, instruction: &str) -> Option<String> {
+    let code = code.replace('-', "");
+    if code.len() != 8 || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let port = if let Some((_, address)) = instruction.split_once("localhost:") {
+        address.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u16>().ok()?
+    } else {
+        env::var("OPENCODE_BROWSER_PORT").as_deref().unwrap_or("19988").parse().ok()?
+    };
+    // Browse accepts only its own relay ports in a pairing link.
+    let suffix = match port {
+        19988 => String::new(),
+        19990..=19997 => format!("&port={port}"),
+        _ => return None,
+    };
+    Some(format!("chrome-extension://{}/welcome.html#code={code}{suffix}", store_id()))
 }
 
 /// Whether Chrome or Edge is running on `profile`: on Unix it links `SingletonLock` to `<hostname>-<pid>`, and on
@@ -902,6 +931,23 @@ pub async fn pair(State(state): State<AppState>) -> Result<Json<PairingCode>, Fa
         .await
         .map(Json)
         .map_err(|message| (StatusCode::BAD_REQUEST, message))
+}
+
+pub async fn setup(State(state): State<AppState>) -> Result<Json<Status>, Failure> {
+    let guard = state.stampede_browser.installing.lock().await;
+    if !installed() {
+        let mut command = crate::terminals::shell_command(None, INSTALL_COMMAND, false)
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        command.current_dir(crate::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        let result = timeout(Duration::from_secs(180), command.status()).await
+            .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "Installing OpenCode Browse timed out.".to_owned()))?
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not start the Browse installer: {error}")))?;
+        if !result.success() || !installed() {
+            return Err((StatusCode::BAD_REQUEST, "OpenCode Browse could not be installed. Run the installer in a Terminal to see the details.".to_owned()));
+        }
+    }
+    drop(guard);
+    status(State(state)).await
 }
 
 pub async fn install(State(state): State<AppState>) -> Result<Json<Value>, Failure> {

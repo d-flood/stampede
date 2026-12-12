@@ -154,77 +154,97 @@
 	type BrowserStatus = {
 		browseInstalled: boolean;
 		browserName: string | null;
-		browserOpened: boolean;
 		extensionAdded: boolean;
 		paired: boolean;
-		browserId: string | null;
-		storeUrl: string;
-		installCommand: string;
 	};
+	type BrowserResponses = {
+		setup: BrowserStatus;
+		open: BrowserStatus;
+		extension: BrowserStatus;
+		pair: { code: string; instruction: string; opened: boolean };
+		install: { terminalId: string };
+	};
+	type BrowserAction = keyof BrowserResponses;
 	let browser = $state<BrowserStatus>();
 	let browserError = $state(false);
-	let browserBusy = $state<'install' | 'open' | 'extension' | 'pair'>();
+	let browserBusy = $state<BrowserAction>();
 	let browserRefusal = $state<string | null>(null);
-	let pairing = $state<{ code: string; instruction: string }>();
+	let waitingForExtension = $state(false);
+	let pairing = $state<BrowserResponses['pair']>();
+	let showCode = $state(false);
 	let copiedCode = $state(false);
+	let browserRequest: AbortController | undefined;
+	const setupLabel = $derived.by(() => {
+		if (browserBusy === 'setup') return 'Installing…';
+		if (browserBusy === 'extension') return 'Opening store…';
+		if (browserBusy === 'pair') return 'Connecting…';
+		if (!browser?.browseInstalled) return 'Install and set up';
+		return browser.extensionAdded ? 'Connect browser' : 'Add extension';
+	});
 
 	async function loadBrowser(signal?: AbortSignal) {
 		try {
 			const response = await fetch('/api/stampede-browser', { signal });
 			if (!response.ok) throw new Error();
 			const status: BrowserStatus = await response.json();
-			if (!signal?.aborted) {
-				browser = status;
-				browserError = false;
-				if (status.paired) pairing = undefined;
+			if (signal?.aborted || browserBusy) return;
+			browser = status;
+			browserError = false;
+			if (status.paired) {
+				waitingForExtension = false;
+				pairing = undefined;
+				browserRefusal = null;
+			} else if (waitingForExtension && status.extensionAdded) {
+				void browserAction('pair');
 			}
 		} catch {
 			if (!signal?.aborted) browserError = true;
 		}
 	}
 
-	async function installBrowse() {
-		browserBusy = 'install';
+	async function browserAction(action: BrowserAction) {
+		if (browserBusy) return;
+		browserRequest = new AbortController();
+		const { signal } = browserRequest;
 		browserRefusal = null;
-		try {
-			const response = await fetch('/api/stampede-browser/install', { method: 'POST' });
-			if (!response.ok) throw new Error(await response.text());
-			const { terminalId }: { terminalId: string } = await response.json();
-			open = false;
-			onstageterminal?.(terminalId);
-		} catch (error) {
-			browserRefusal = (error as Error).message;
-		} finally {
-			browserBusy = undefined;
-		}
-	}
-
-	async function browserAction(action: 'open' | 'extension') {
-		browserBusy = action;
-		browserRefusal = null;
-		try {
-			const response = await fetch(`/api/stampede-browser/${action}`, { method: 'POST' });
-			if (!response.ok) throw new Error(await response.text());
-			browser = await response.json();
-		} catch (error) {
-			browserRefusal = (error as Error).message;
-		} finally {
-			browserBusy = undefined;
-		}
-	}
-
-	async function pairBrowser() {
-		browserBusy = 'pair';
-		browserRefusal = null;
+		waitingForExtension = false;
+		pairing = undefined;
 		copiedCode = false;
-		try {
-			const response = await fetch('/api/stampede-browser/pair', { method: 'POST' });
+		async function run<T extends BrowserAction>(step: T): Promise<BrowserResponses[T]> {
+			browserBusy = step;
+			const response = await fetch(`/api/stampede-browser/${step}`, { method: 'POST', signal });
 			if (!response.ok) throw new Error(await response.text());
-			pairing = await response.json();
+			const result = await response.json();
+			signal.throwIfAborted();
+			return result;
+		}
+		try {
+			if (action === 'install') {
+				const { terminalId } = await run('install');
+				open = false;
+				onstageterminal?.(terminalId);
+				return;
+			}
+			if (action === 'open') {
+				browser = await run('open');
+				return;
+			}
+			if (action === 'setup' && !browser?.browseInstalled) browser = await run('setup');
+			if (browser?.paired) return;
+			if (action !== 'pair' && !browser?.extensionAdded) {
+				browser = await run('extension');
+				if (!browser?.extensionAdded) {
+					waitingForExtension = true;
+					return;
+				}
+				if (browser.paired) return;
+			}
+			pairing = await run('pair');
+			showCode = !pairing.opened;
 		} catch (error) {
-			browserRefusal = (error as Error).message;
+			if (!signal.aborted) browserRefusal = (error as Error).message;
 		} finally {
-			browserBusy = undefined;
+			if (!signal.aborted) browserBusy = undefined;
 		}
 	}
 
@@ -277,7 +297,10 @@
 		try {
 			await navigator.clipboard.writeText(pairing.code);
 			copiedCode = true;
-		} catch {}
+			browserRefusal = null;
+		} catch {
+			browserRefusal = 'Clipboard unavailable. Select the code to copy it.';
+		}
 	}
 
 	let docking: ThemeChoice | undefined;
@@ -344,9 +367,6 @@
 			claudeToken = '';
 			replacingToken = false;
 			tokenRefusal = null;
-			browserRefusal = null;
-			pairing = undefined;
-			copiedCode = false;
 			return;
 		}
 		const controller = new AbortController();
@@ -372,11 +392,37 @@
 		const refresh = () => void loadBrowser(controller.signal);
 		refresh();
 		window.addEventListener('focus', refresh);
-		const timer = pairing && !browser?.paired ? setInterval(refresh, 2000) : undefined;
 		return () => {
 			controller.abort();
 			window.removeEventListener('focus', refresh);
-			if (timer) clearInterval(timer);
+			browserRequest?.abort();
+			browserBusy = undefined;
+			waitingForExtension = false;
+			pairing = undefined;
+			browserRefusal = null;
+		};
+	});
+
+	$effect(() => {
+		if (!waitingForExtension && !pairing) return;
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout>;
+		const poll = async () => {
+			await loadBrowser(controller.signal);
+			if (!controller.signal.aborted) timer = setTimeout(poll, 2000);
+		};
+		timer = setTimeout(poll, 1500);
+		const fallback = pairing && setTimeout(() => (showCode = true), 8000);
+		const expiry = setTimeout(() => {
+			browserRefusal = pairing ? 'Pairing code expired. Try pairing again.' : 'Setup paused. Continue when you’ve added the extension.';
+			pairing = undefined;
+			waitingForExtension = false;
+		}, 600_000);
+		return () => {
+			controller.abort();
+			clearTimeout(timer);
+			if (fallback) clearTimeout(fallback);
+			clearTimeout(expiry);
 		};
 	});
 
@@ -816,88 +862,55 @@
 						</section>
 					</div>
 				{:else if current === 'browser'}
-					<p class="lede">Agents share a Stampede-owned browser profile, leaving your everyday tabs and logins untouched. {@render scope(true)}</p>
-					{#if browserRefusal}<p role="alert" class="browser-alert">{browserRefusal}</p>{/if}
-					{#if browserError && !browser}<p role="alert" class="browser-alert">Could not check the Stampede browser.</p>{/if}
+					<p class="lede">Agents share a separate browser profile on this Host. Your everyday tabs and sign-ins stay private.</p>
 					<div class="group">
-						<section class="row browser-step" aria-labelledby="browser-step-browse">
-							<div class="text">
+						<section class="row browser-step" aria-label="Stampede browser">
+							<div class="text" aria-live="polite">
 								<div class="step-head">
-									<span class="label" id="browser-step-browse">1. Install Browse</span>
-									{#if browser}
-										{#if browser.browseInstalled}
-											<span class="cloud-status"><span class="ready-dot"></span>Installed</span>
-										{:else}
-											<Badge tone="outline">Not installed</Badge>
-										{/if}
-									{/if}
+									<span class="label">{browser?.browserName ?? 'Stampede browser'}</span>
+									{#if browser?.paired}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
 								</div>
-								<p>{browser?.browseInstalled ? 'OpenCode Browse is installed on this Host.' : 'Stages the OpenCode Browse installer in a Terminal without editing any Agent settings.'}</p>
+								{#if !browser}
+									<p>{browserError ? 'Could not check the Stampede browser.' : 'Checking browser…'}</p>
+								{:else if !browser.browserName}
+									<p>Install Google Chrome or Microsoft Edge on this Host, then check again.</p>
+								{:else if browser.paired}
+									<p>Open the Stampede browser to sign in to the websites you want Agents to use.</p>
+								{:else if browserBusy === 'setup'}
+									<p>Installing OpenCode Browse on this Host…</p>
+								{:else if waitingForExtension || browserBusy === 'extension'}
+									<p>Add OpenCode Browse from the Chrome Web Store in the window Stampede opens on this Host. Stampede will pair it automatically.</p>
+								{:else if pairing || browserBusy === 'pair'}
+									<p>{showCode && pairing ? 'Use this one-time code if the extension hasn’t connected.' : 'Connecting the Browse extension…'}</p>
+								{:else if !browser.browseInstalled}
+									<p>Stampede will install OpenCode Browse on this Host and open {browser.browserName}. {browser.extensionAdded ? 'It will connect the existing extension.' : 'Approve the extension there to finish setup.'}</p>
+								{:else if browser.extensionAdded}
+									<p>OpenCode Browse is installed. Connect the extension to let Agents use this browser.</p>
+								{:else}
+									<p>OpenCode Browse is installed. Approve its extension in the window Stampede opens to finish setup.</p>
+								{/if}
+								{#if browserRefusal}<p role="alert">{browserRefusal}</p>{/if}
 							</div>
 							<div class="control">
-								<Button variant={browser && !browser.browseInstalled ? 'primary' : 'default'} busy={browserBusy === 'install'} disabled={!!browserBusy} onclick={installBrowse}>Install Browse</Button>
-							</div>
-						</section>
-						<section class="row browser-step" aria-labelledby="browser-step-open">
-							<div class="text">
-								<div class="step-head">
-									<span class="label" id="browser-step-open">2. Open Stampede browser</span>
-									{#if browser}
-										{#if !browser.browserName}
-											<Badge tone="outline">Not found</Badge>
-										{:else if browser.browserOpened}
-											<span class="cloud-status"><span class="ready-dot"></span>Opened</span>
-										{:else}
-											<Badge tone="outline">Not opened</Badge>
-										{/if}
+								{#if !browser?.browserName}
+									<Button disabled={!browser && !browserError} onclick={() => loadBrowser()}>Check again</Button>
+								{:else if browser.paired}
+									<Button busy={browserBusy === 'open'} disabled={!!browserBusy} onclick={() => browserAction('open')}>Open Stampede browser</Button>
+								{:else if waitingForExtension}
+									<Button onclick={() => browserAction('extension')}>Reopen store</Button>
+								{:else if pairing}
+									{#if showCode}
+										<Button onclick={() => browserAction('pair')}>Retry pairing</Button>
+									{:else}
+										<Button onclick={() => (showCode = true)}>Show pairing code</Button>
 									{/if}
-								</div>
-								{#if browser && !browser.browserName}
-									<p role="alert">No Chrome or Edge browser was found. Install Google Chrome or Microsoft Edge, then try again.</p>
 								{:else}
-									<p>Launches {browser?.browserName ?? 'Chrome or Edge'} with Stampede's own profile. Sign in to websites and add extensions there.</p>
+									<Button variant="primary" disabled={!!browserBusy} busy={!!browserBusy} onclick={() => browserAction('setup')}>
+										{setupLabel}
+									</Button>
 								{/if}
 							</div>
-							<div class="control">
-								<Button variant={browser?.browseInstalled && browser.browserName && !browser.browserOpened ? 'primary' : 'default'} busy={browserBusy === 'open'} disabled={!!browserBusy || (!!browser && !browser.browserName)} onclick={() => browserAction('open')}>Open Stampede browser</Button>
-							</div>
-						</section>
-						<section class="row browser-step" aria-labelledby="browser-step-extension">
-							<div class="text">
-								<div class="step-head">
-									<span class="label" id="browser-step-extension">3. Add the extension</span>
-									{#if browser}
-										{#if browser.extensionAdded}
-											<span class="cloud-status"><span class="ready-dot"></span>Added</span>
-										{:else}
-											<Badge tone="outline">Not added</Badge>
-										{/if}
-									{/if}
-								</div>
-								<p>{browser?.extensionAdded ? 'The OpenCode Browse extension is installed in the Stampede browser.' : 'Opens the OpenCode Browse extension page in the Stampede browser so you can add it from the Chrome Web Store.'}</p>
-							</div>
-							<div class="control">
-								<Button variant={browser?.browseInstalled && browser.browserOpened && !browser.extensionAdded ? 'primary' : 'default'} busy={browserBusy === 'extension'} disabled={!!browserBusy || (!!browser && !browser.browserName)} onclick={() => browserAction('extension')}>Add the extension</Button>
-							</div>
-						</section>
-						<section class="row browser-step" aria-labelledby="browser-step-pair">
-							<div class="text">
-								<div class="step-head">
-									<span class="label" id="browser-step-pair">4. Pair</span>
-									{#if browser}
-										{#if browser.paired}
-											<span class="cloud-status"><span class="ready-dot"></span>Paired</span>
-										{:else}
-											<Badge tone="outline">Not paired</Badge>
-										{/if}
-									{/if}
-								</div>
-								<p>{browser?.paired ? 'Paired with the Stampede browser. Agents can now use browser tools.' : 'Creates a one-time pairing code to connect the extension in the Stampede browser.'}</p>
-							</div>
-							<div class="control">
-								<Button variant={browser?.browseInstalled && browser.extensionAdded && !browser.paired ? 'primary' : 'default'} busy={browserBusy === 'pair'} disabled={!!browserBusy || !browser?.browseInstalled} onclick={pairBrowser}>Pair</Button>
-							</div>
-							{#if pairing}
+							{#if pairing && showCode}
 								<div class="field pairing">
 									<div class="pairing-code">
 										<code>{pairing.code}</code>
@@ -905,6 +918,10 @@
 									</div>
 									<p>{pairing.instruction}</p>
 								</div>
+							{:else if waitingForExtension}
+								<Button variant="link" onclick={() => browserAction('pair')}>Pair with a code</Button>
+							{:else if browserRefusal && !browser?.browseInstalled}
+								<Button variant="link" onclick={() => browserAction('install')}>Run installer in Terminal</Button>
 							{/if}
 						</section>
 					</div>
@@ -1287,6 +1304,7 @@
 		font-size: var(--font-size-lg);
 		font-weight: 600;
 		letter-spacing: 0.08em;
+		user-select: all;
 	}
 
 	.control {

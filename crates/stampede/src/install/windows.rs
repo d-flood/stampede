@@ -286,7 +286,7 @@ pub(super) fn toolkit_report() {
     }
     agents_report();
     if !crate::stampede_browser::installed() {
-        println!("Optional, for the Stampede browser: install OpenCode Browse with: {}", crate::stampede_browser::INSTALL_COMMAND);
+        println!("Optional: set up the Stampede browser in Settings → Browser.");
     }
     if !available("tailscale") {
         println!("Optional, for phones and other computers: install Tailscale ({TAILSCALE_URL}), then rerun stampede install");

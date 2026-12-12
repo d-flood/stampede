@@ -362,7 +362,8 @@ async fn opening_stampede_browser_uses_profile_under_host_data_dir() {
     let browser_log = scratch.path().join("browser-args.json");
     write_fake_browser(&bin, &browser_log);
 
-    let server = Server::with_env("chat-browser-open-", "", vec![("PATH", test_path(&bin))]).await;
+    write_fake_browse(&bin, &scratch.path().join("browse.log"));
+    let server = Server::with_env("chat-browser-open-", "", vec![("PATH", test_path(&bin)), ("OPENCODE_BROWSER_PORT", "19991".into())]).await;
     let client = reqwest::Client::new();
     let response = client
         .post(format!("http://127.0.0.1:{}/api/stampede-browser/open", server.port))
@@ -373,18 +374,35 @@ async fn opening_stampede_browser_uses_profile_under_host_data_dir() {
     let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(body["browserOpened"], true);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !browser_log.exists() {
-        assert!(Instant::now() < deadline, "fake browser was never launched");
-        sleep(Duration::from_millis(25)).await;
+    async fn launch_args(path: &Path) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(bytes) = fs::read(path)
+                && let Ok(args) = serde_json::from_slice(&bytes)
+            {
+                return args;
+            }
+            assert!(Instant::now() < deadline, "fake browser was never launched");
+            sleep(Duration::from_millis(25)).await;
+        }
     }
-    let launched: Vec<String> = serde_json::from_str(&fs::read_to_string(&browser_log).unwrap()).unwrap();
+    let launched = launch_args(&browser_log).await;
     let expected = std::path::absolute(server.root.path().join("data/browser/profile")).unwrap();
     let user_data_flag = format!("--user-data-dir={}", expected.display());
     assert!(
         launched.iter().any(|arg| arg == &user_data_flag),
         "expected {user_data_flag} in {launched:?}"
     );
+
+    fs::remove_file(&browser_log).unwrap();
+    fs::create_dir_all(expected.join("Default/Local Extension Settings").join(STORE_ID)).unwrap();
+    let pair = client.post(format!("http://127.0.0.1:{}/api/stampede-browser/pair", server.port)).send().await.unwrap();
+    let body: Value = serde_json::from_slice(&pair.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["code"], "ABCD-EFGH");
+    assert_eq!(body["opened"], true);
+    let args = launch_args(&browser_log).await;
+    assert!(args.contains(&user_data_flag));
+    assert!(args.contains(&format!("chrome-extension://{STORE_ID}/welcome.html#code=ABCDEFGH&port=19991")));
 }
 
 #[tokio::test]
@@ -447,4 +465,33 @@ async fn a_drawer_chats_grant_is_its_own() {
     assert_eq!((&message["chatId"], &message["request"]["website"]), (&json!(other), &json!("example.com")));
     drop(navigate);
     assert_eq!(forwarded(&log), ["navigate"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_installs_only_browse_once() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let scratch = tempfile::tempdir().unwrap();
+    let bin = scratch.path();
+    symlink("/bin/sh", bin.join("sh")).unwrap();
+    symlink("/bin/bash", bin.join("bash")).unwrap();
+    let curl = bin.join("curl");
+    fs::write(&curl, r#"#!/bin/sh
+/bin/cat <<'SCRIPT'
+echo "$@" >> "$HOME/installs"
+/bin/ln -s /bin/sh "$XDG_BIN_HOME/browse"
+SCRIPT
+"#).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::with_env("chat-browser-install-", "", vec![
+        ("PATH", bin.into()), ("XDG_BIN_HOME", bin.into()), ("OPENCODE_BROWSER_HOME", "".into())
+    ]).await;
+    let client = reqwest::Client::new();
+    for _ in 0..2 {
+        let setup = client.post(format!("http://127.0.0.1:{}/api/stampede-browser/setup", server.port)).send().await.unwrap();
+        assert_eq!(setup.status(), 200, "{}", setup.text().await.unwrap());
+        let body: Value = serde_json::from_slice(&setup.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["browseInstalled"], true);
+    }
+    assert_eq!(fs::read_to_string(server.root.path().join("home/installs")).unwrap(), "--no-setup\n");
 }
