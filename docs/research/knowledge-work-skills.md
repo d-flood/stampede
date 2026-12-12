@@ -21,6 +21,14 @@ The clearest design example is Notion’s [research skill](https://github.com/op
 | Review | [K-Dense peer review](https://github.com/K-Dense-AI/scientific-agent-skills/blob/06ce43d059369d7e1d7c3dad9f9df57c120f9368/skills/peer-review/SKILL.md), [brand review](https://github.com/anthropics/knowledge-work-plugins/blob/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/marketing/skills/brand-review/SKILL.md) and Pocock’s [code review](https://github.com/mattpocock/skills/blob/26fa27ad68141638ee4bc87a99b37dbca79a13da/skills/engineering/code-review/SKILL.md) | Check central claims against their evidence. Review voice and style separately. Locate each issue, explain its impact and propose a concrete revision. Keep a supplied style guide in Files so the user can change it. |
 | Teach | Pocock’s [teach](https://github.com/mattpocock/skills/blob/26fa27ad68141638ee4bc87a99b37dbca79a13da/skills/productivity/teach/SKILL.md) | Keep the learner’s goal, progress and preferences in editable files. Use a focused HTML lesson as an Artifact. Reserve a whole course folder for sustained learning. |
 
+## Academic research and institutional access
+
+Let the researcher name a library or supply a library search link. Use [Stampede’s shared browser](../../crates/stampede/src/templates/stampede.md) with [Project Website access](../adr/0028-stampede-work-guards-boundaries-not-actions.md). Keep credentials and multifactor authentication in the user’s hands. Test the full path through a library, its sign-in service and a publisher before promising it works across domains.
+
+- **Discovery.** Use [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) for automated metadata queries. Prepare Google Scholar searches for the researcher to run. [Scholar’s guidance](https://scholar.google.com/intl/en-us/scholar/help.html) directs automated clients to its [robots.txt](https://scholar.google.com/robots.txt), which disallows the search path.
+- **Access.** [Harvard’s Scholar integration](https://library.harvard.edu/services-tools/google-scholar) is one example of linking discovery to subscriptions. Try the [library catalog and access links](https://library.harvard.edu/how-to/get-scholarly-articles-free) before classifying a work as unavailable. Check applicable terms before automated retrieval, retention or sending licensed text to an Agent provider. [Harvard’s general terms](https://library.harvard.edu/about/policies/privacy-terms-use-copyright-information) restrict systematic reproduction and redistribution.
+- **Evidence.** Record the edition or version, stable identifier, and what the Agent actually inspected for each item. Distinguish full text, excerpts, abstracts and metadata. Let the user revisit unresolved items from the Artifact and resume the synthesis after access is granted.
+
 ## Additional workflows and building blocks
 
 | Workflow | Source instructions | Adaptation for Stampede |
