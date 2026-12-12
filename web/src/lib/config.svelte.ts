@@ -460,11 +460,16 @@ export function defaultMode(agent: Agent) {
 	return { 'claude-code': 'auto', codex: 'approve-for-me', copilot: 'default', antigravity: 'default', opencode: 'default' }[agent];
 }
 
+export function effortChoice(agent: Agent, value: string) {
+	if (agent === 'codex' && value === 'persistent') return { value, label: '∞ persistent', detail: 'Long tasks · higher token use' };
+	return { value, label: value };
+}
+
 /** What a Rig starts Chats with, e.g. "opus · high · Default mode". */
 export function rigSummary(rig: Rig) {
 	const value = rig.mode ?? defaultMode(rig.agent);
 	const label = modes(rig.agent).find((choice) => choice.value === value)?.label ?? value;
-	return [rig.model ?? 'Default model', rig.effort, label && `${label[0].toUpperCase()}${label.slice(1)} mode`, rig.speed !== 'standard' && rig.speed !== 'default' && rig.speed, rig.ultracode === 'on' && 'Ultracode on'].filter(Boolean).join(' · ');
+	return [rig.model ?? 'Default model', rig.effort && effortChoice(rig.agent, rig.effort).label, label && `${label[0].toUpperCase()}${label.slice(1)} mode`, rig.speed !== 'standard' && rig.speed !== 'default' && rig.speed, rig.ultracode === 'on' && 'Ultracode on'].filter(Boolean).join(' · ');
 }
 
 export async function saveModes(agent: Agent, values: string[]) {

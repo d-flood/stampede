@@ -1222,7 +1222,12 @@ fn enabled(skills: &Value) -> Vec<Value> {
 pub fn model_choice(model: &Value) -> Option<Choice> {
     let value = model["model"].as_str()?;
     let label = model["displayName"].as_str().unwrap_or(value);
-    Some(Choice { value: value.to_owned(), label: label.to_owned(), detail: None })
+    let detail = efforts(model).any(|effort| effort == "persistent").then(|| "∞ persistent available".to_owned());
+    Some(Choice { value: value.to_owned(), label: label.to_owned(), detail })
+}
+
+pub fn efforts(model: &Value) -> impl Iterator<Item = &str> {
+    model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str())
 }
 
 pub fn speeds(model: &Value) -> Vec<Choice> {
@@ -1339,9 +1344,7 @@ impl Transcript {
     }
 
     fn efforts(&self) -> Vec<String> {
-        let efforts = self.listed().and_then(|listed| listed["supportedReasoningEfforts"].as_array());
-        let efforts = efforts.into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str());
-        efforts.map(str::to_owned).collect()
+        self.listed().into_iter().flat_map(efforts).map(str::to_owned).collect()
     }
 
     fn declare(&self) {

@@ -333,8 +333,21 @@ for (const { agent, rig, command, before, after } of slashed) {
 			await panel.getByRole('button', { name: /^Model:/ }).click();
 			await expect(page.getByRole('menu').getByText('Speed · next turn', { exact: true })).toBeVisible();
 			await expect(page.getByRole('menu').getByText('Ultracode', { exact: true })).toHaveCount(0);
-			await page.keyboard.press('Escape');
+			await expect(page.getByRole('menuitemcheckbox', { name: /persistent/ })).toHaveCount(0);
+			const astra = page.getByRole('menuitemcheckbox', { name: 'GPT-6.3-Astra' });
+			await expect(astra).toContainText('∞ persistent available');
+			await astra.click();
+			await composer.fill('/effort persistent');
+			await menu.getByRole('button', { name: /∞ persistent/ }).click();
+			await expect(panel.getByRole('button', { name: /^Model: GPT-6.3-Astra ∞ persistent fast, next turn$/ })).toBeVisible();
 			await expect(composer).toHaveValue('');
+			await composer.fill('Greet the reader');
+			await composer.press('Enter');
+			const log = join(process.env.STAMPEDE_E2E_ROOT!, 'codex/fake-daemon/received.jsonl');
+			await expect.poll(() => {
+				const received = readFileSync(log, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line));
+				return received.find((message) => message.method === 'turn/start')?.params;
+			}).toMatchObject({ effort: 'persistent', collaborationMode: { settings: { reasoning_effort: 'persistent' } } });
 		}
 	});
 }

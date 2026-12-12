@@ -1,5 +1,5 @@
 import { ago, logos } from '#lib/chat/sessions.ts';
-import { runsOn, type Rig } from '#lib/config.svelte.ts';
+import { effortChoice, runsOn, type Rig } from '#lib/config.svelte.ts';
 import type { Session } from '#lib/device.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -31,7 +31,7 @@ function rigItems(rigs: Rig[], launch: (rig: Rig) => void, host?: string) {
 		label: rig.name,
 		icon: logos[rig.agent],
 		shortcut: index < 9 ? `Ctrl+Shift+${index + 1}` : undefined,
-		model: [rig.model, rig.effort].filter(Boolean).join(', '),
+		model: [rig.model, rig.effort && effortChoice(rig.agent, rig.effort).label].filter(Boolean).join(', '),
 		onselect: () => launch(rig)
 	})).filter(({ rig }) => runsOn(host, rig.agent));
 }

@@ -49,7 +49,7 @@ pub async fn options(State(state): State<AppState>, Query(selection): Query<Sele
             ),
             Agent::Codex => (
                 codex::model_choice(model)?,
-                model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str()).collect(),
+                codex::efforts(model).collect(),
                 codex::speeds(model),
             ),
             Agent::Copilot => (

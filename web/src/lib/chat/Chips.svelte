@@ -30,7 +30,9 @@
 	const label = (setting: Setting) => choices[setting].find((choice) => choice.value === value(setting))?.label ?? value(setting);
 	const pending = (setting: Setting) => !!settings.pending?.includes(setting);
 	const shown = (setting: Setting) => (optional(setting) ? choices[setting].length > 0 && value(setting) !== choices[setting][0].value : !!settings[setting]);
-	const parts = $derived(tuning.filter(shown).map((setting) => (setting === 'ultracode' ? `ultracode ${label(setting)}` : label(setting))));
+	const persistent = $derived(agent === 'codex' && settings.effort === 'persistent');
+	const parts = $derived(tuning.filter(shown));
+	const part = (setting: Setting) => setting === 'ultracode' ? `ultracode ${label(setting)}` : label(setting);
 	const later = $derived(tuning.some(pending));
 	const menu = (setting: Setting) =>
 		choices[setting].map((choice) => ({
@@ -46,7 +48,7 @@
 	);
 </script>
 
-<div class="chips" class:marked={mark} class:phone>
+<div class="chips" class:marked={mark} class:phone class:persistent>
 	{#if mark && !phone}
 		<Tooltip text={agentNames[agent]} delayDuration={0}>
 			{#snippet children(props)}
@@ -61,10 +63,20 @@
 					{...props}
 					variant="ghost"
 					pending={later}
-					aria-label="Model: {parts.join(' ')}{later ? ', next turn' : ''}"
+					aria-label="Model: {parts.map(part).join(' ')}{later ? ', next turn' : ''}"
 					title={later ? 'Takes effect on the next turn' : undefined}
 				>
-					<span class="label">{parts[0]}{#if parts.length > 1}<span class="detail">{parts.slice(1).map((part) => ` ${part}`).join('')}</span>{/if}</span>
+					<span class="label">
+						{part(parts[0])}<span class="detail">
+							{#each parts.slice(1) as setting}
+								{#if setting === 'effort' && persistent}
+									{' ∞'}<span class="suffix">{' '}{settings.effort}</span>
+								{:else}
+									{' '}{part(setting)}
+								{/if}
+							{/each}
+						</span>
+					</span>
 					<span class="caret"><CaretDown aria-hidden="true" /></span>
 				</Chip>
 			{/snippet}
@@ -101,6 +113,10 @@
 
 	.chips.marked:not(.phone) {
 		padding-left: var(--space-2);
+	}
+
+	.chips.persistent {
+		container-type: inline-size;
 	}
 
 	.chips :global(.chip) {

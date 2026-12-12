@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { logos } from '#lib/chat/sessions.ts';
-	import { agentNames, defaultMode, deleteRig, modes, reorderRigs, rigSummary, rigs, saveRig, type Agent, type Rig } from '#lib/config.svelte.ts';
+	import { agentNames, defaultMode, deleteRig, effortChoice, modes, reorderRigs, rigSummary, rigs, saveRig, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
@@ -65,7 +65,7 @@
 		if (!choice) return;
 		return choice.value === 'default' ? choice.label.match(/^Default \((.+)\)$/)?.[1] : choice.label;
 	});
-	const efforts = $derived(listed?.efforts ?? []);
+	const efforts = $derived(listed?.efforts.map((value) => effortChoice(agent, value)) ?? []);
 	const speeds = $derived(listed?.speeds ?? []);
 
 	$effect(() => {
@@ -212,8 +212,8 @@
 			<label for="rig-effort">Effort level</label>
 			<Select id="rig-effort" bind:value={effort} disabled={loading || !efforts.length} onchange={() => (saved = '')}>
 				<option value="">Provider default</option>
-				{#if effort && !efforts.includes(effort)}<option value={effort}>{effort} (configured)</option>{/if}
-				{#each efforts as value}<option {value}>{value}</option>{/each}
+				{#if effort && !efforts.some((choice) => choice.value === effort)}<option value={effort}>{effort} (configured)</option>{/if}
+				{#each efforts as choice (choice.value)}<option value={choice.value}>{choice.label}{choice.detail ? ` (${choice.detail})` : ''}</option>{/each}
 			</Select>
 			{#if speeds.length || speed}
 				<label for="rig-speed">Speed</label>

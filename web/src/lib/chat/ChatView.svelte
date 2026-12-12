@@ -27,7 +27,7 @@
 	import Text from '#lib/chat/Text.svelte';
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import { logos } from '#lib/chat/sessions.ts';
-	import { agentNames, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
+	import { agentNames, effortChoice, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
 	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
@@ -190,14 +190,14 @@
 		resumable
 			? {
 					model: options?.models.map(({ value, label, detail }) => ({ value, label, detail })) ?? [{ value: 'default', label: 'Default model' }],
-					effort: (options?.models.find(({ value }) => value === settings.model)?.efforts ?? []).map((value) => ({ value, label: value })),
+					effort: (options?.models.find(({ value }) => value === settings.model)?.efforts ?? []).map((value) => effortChoice(chat.agent, value)),
 					speed: [],
 					ultracode: [],
 					mode: modes(chat.agent).filter(({ available }) => available).map(({ value, label }) => ({ value, label }))
 				}
 			: {
 					model: capabilities.models.map((choice) => (typeof choice === 'string' ? { value: choice, label: choice } : choice)),
-					effort: capabilities.efforts.map((value) => ({ value, label: value })),
+					effort: capabilities.efforts.map((value) => effortChoice(chat.agent, value)),
 					speed: capabilities.speeds,
 					ultracode: capabilities.ultracode ? ['off', 'on'].map((value) => ({ value, label: value })) : [],
 					mode: capabilities.modes.filter((choice) => !modes(chat.agent).some((mode) => mode.value === choice.value && !mode.available))
