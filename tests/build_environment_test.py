@@ -36,13 +36,16 @@ class TemporaryStorage(unittest.TestCase):
             scratch = target / 'tmp/stampede-e2e-live-child'
             scratch.mkdir(parents=True)
             os.utime(scratch, (1, 1))
-            child = subprocess.Popen(['sleep', '30'], env=os.environ | {'STAMPEDE_BUILD_SCRATCH': str(scratch)})
-            try:
+            # Linux can expose an empty /proc/<pid>/environ until the child finishes exec.
+            with subprocess.Popen(
+                ['sh', '-c', 'printf "%s\\n" "$STAMPEDE_BUILD_SCRATCH"; read -r done'],
+                env=os.environ | {'STAMPEDE_BUILD_SCRATCH': str(scratch)},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            ) as child:
+                self.assertEqual(child.stdout.readline(), f'{scratch}\n')
                 prune_temporary(target)
+                self.assertIsNone(child.poll())
                 self.assertTrue(scratch.exists())
-            finally:
-                child.terminate()
-                child.wait(timeout=3)
             os.utime(scratch, (1, 1))
             prune_temporary(target)
             self.assertFalse(scratch.exists())
