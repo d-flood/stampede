@@ -27,6 +27,7 @@
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { selectSpinners, spinners, type SpinnerStyle } from '#lib/spinners.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
+	import { checkDesktop, desktop } from '#lib/work-update.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { loadToolkit, ready, setupBusy, setupError, toolkit } from '#lib/toolkit.svelte.ts';
 	import AgentSetup from '#lib/shell/AgentSetup.svelte';
@@ -64,7 +65,7 @@
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, restartBlocked, installDesktop, device, projectId, ondeletehost, onstageterminal }: { update?: Update; restartBlocked?: () => string; installDesktop?: (agents: Agent[]) => void; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
 
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
 	let pushPending = $state(false);
@@ -313,16 +314,21 @@
 	const work = $derived(hostInfo().edition === 'work');
 	const installed = $derived(work ? toolkit()?.filter((entry) => entry.installed && entry.work) ?? [] : []);
 	const updates = $derived(installed.filter((entry) => entry.work?.update));
-	const shown = $derived([source?.head ?? release?.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
-	const notice = $derived(updates.length ? 'Updates available' : 'Stampede update available');
+	const app = window.stampedeWork;
+	const offer = $derived(desktop.offer);
+	const blocked = $derived(offer && restartBlocked?.());
+	const busy = $derived(setupBusy() || !!desktop.progress || desktop.checking || checkingNow);
+	const shown = $derived([source?.head ?? release?.version, offer && 'work-' + offer.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
+	const notice = $derived(updates.length ? 'Updates available' : offer ? 'Stampede Work update available' : 'Stampede update available');
 	const unseen = $derived(shown !== undefined && shown !== seen);
 	const applicable = $derived(release && ['available', 'refused', 'restored'].includes(release.state));
 	const warned = $derived(!!release && (release.interrupts.length > 0 || release.endsTerminals));
+	const includeHost = $derived(!offer && applicable && !warned ? release?.version : undefined);
 	const progress: Partial<Record<ReleaseState, string>> = { downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
-		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update || offer || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
@@ -494,9 +500,10 @@
 		checkResult = '';
 		checkError = '';
 		try {
-			if (work) await loadToolkit({ action: 'check' });
+			await Promise.all([checkDesktop(), work && loadToolkit({ action: 'check' })]);
 			if (running?.bundled || !running?.released) {
-				if (!setupError()) checkResult = 'Checked installed Agents.';
+				if (app && !desktop.error && !offer) checkResult = 'Stampede Work is up to date.';
+				else if (!app && !setupError()) checkResult = 'Checked installed Agents.';
 				return;
 			}
 			const response = await fetch('/api/update-check', { method: 'POST' });
@@ -517,6 +524,12 @@
 		} catch (error) {
 			checkRefusal = (error as Error).message;
 		}
+	}
+
+	function updateEverything() {
+		const agents = updates.map((entry) => entry.agent);
+		if (offer) installDesktop?.(agents);
+		else void loadToolkit({ action: 'update', agents, stampede: includeHost });
 	}
 
 	function apply() {
@@ -597,6 +610,17 @@
 	{#if !everywhere}<span class="scope" title="Saved in this browser only; other settings apply on every device"><Badge tone="soft">This browser</Badge></span>{/if}
 {/snippet}
 
+{#snippet notes(entries: { version: string; notes: string[] }[], target: string)}
+	<div class="entries" role="region" aria-label="What's new" tabindex="-1">
+		{#each entries as entry (entry.version)}
+			<section aria-labelledby="{target}-entry-{entry.version}">
+				<span class="version" id="{target}-entry-{entry.version}">{entry.version}</span>
+				<ul>{#each entry.notes as note, index (index)}<li>{note}</li>{/each}</ul>
+			</section>
+		{/each}
+	</div>
+{/snippet}
+
 <IconButton label={unseen ? `Settings, ${notice}` : 'Settings'} title={unseen ? notice : undefined} aria-haspopup="dialog" aria-expanded={open} onclick={() => ((open = true), phone && (chosen = undefined))}>
 	<span class="gear"><Gear />{#if unseen}<span class="dot"></span>{/if}</span>
 </IconButton>
@@ -623,6 +647,25 @@
 					<h3>{page?.label}</h3>
 				{/if}
 				{#if current === 'general'}
+					{#if offer}
+						<section class="group update" aria-label="Stampede Work update">
+							<div class="row">
+								<div class="text">
+									<span class="label">Stampede Work {offer.version} is available</span>
+									<p>{blocked || (app?.bundled ? 'Updates the app and its Host, then restarts Stampede Work.' : 'Restarts the app. Your separate Host stays running.')}</p>
+									{#if desktop.error}<p role="alert">{desktop.error}</p>{/if}
+								</div>
+								<div class="control">
+									{#if desktop.progress}
+										<Loading label={desktop.progress} />
+									{:else}
+										<Button variant="primary" disabled={busy || !!blocked} onclick={() => installDesktop?.([])}>Update and restart</Button>
+									{/if}
+								</div>
+							</div>
+							{#if offer.entries.length}{@render notes(offer.entries, 'work')}{/if}
+						</section>
+					{/if}
 					{#if work && (installed.length || setupError())}
 						<section class="group update" aria-label="Agent updates">
 							{#each installed as entry (entry.agent)}
@@ -641,19 +684,19 @@
 										{/if}
 									</div>
 									{#if info.update}
-										<Button disabled={setupBusy()} onclick={() => loadToolkit({ action: 'update', agents: [entry.agent] })}>{info.error ? 'Retry' : 'Update'}</Button>
+										<Button disabled={busy} onclick={() => loadToolkit({ action: 'update', agents: [entry.agent] })}>{info.error ? 'Retry' : 'Update'}</Button>
 									{/if}
 								</div>
 							{/each}
 							{#if updates.length}
-								{@const include = applicable && !warned ? release?.version : undefined}
 								<div class="row">
 									<div class="text">
-										{#if include}<p>Includes Stampede {include}. Stampede restarts last.</p>
+										{#if offer}<p>Updates Agents first, then restarts Stampede Work.{release ? ' Update the separate Host on its own.' : ''}</p>
+										{:else if includeHost}<p>Includes Stampede {includeHost}. Stampede restarts last.</p>
 										{:else if warned}<p>Update Stampede separately to review affected Chats and Terminals.</p>
 										{:else}<p>Updates wait for working Chats to finish.</p>{/if}
 									</div>
-									<Button variant="primary" disabled={setupBusy()} onclick={() => loadToolkit({ action: 'update', agents: updates.map((entry) => entry.agent), stampede: include })}>Update everything ({updates.length + Number(!!include)})</Button>
+									<Button variant="primary" disabled={busy || !!blocked} onclick={updateEverything}>Update everything ({updates.length + Number(!!(offer || includeHost))})</Button>
 								</div>
 							{/if}
 							{#if setupError()}<div class="row"><p role="alert">{setupError()}</p></div>{/if}
@@ -684,33 +727,32 @@
 								</div>
 								<div class="control">
 									{#if applicable}
-										<Button variant="primary" busy={sent === update} disabled={sent === update || setupBusy()} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
+										<Button variant="primary" busy={sent === update} disabled={sent === update || busy} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
 									{:else}
 										<Loading label={progress[release.state] ?? ''} />
 									{/if}
 								</div>
 							</div>
-							<div class="entries" role="region" aria-label="What's new" tabindex="-1">
-								{#each release.entries as entry (entry.version)}
-									<section aria-labelledby="entry-{entry.version}">
-										<span class="version" id="entry-{entry.version}">{entry.version}</span>
-										<ul>{#each entry.notes as note, index (index)}<li>{note}</li>{/each}</ul>
-									</section>
-								{/each}
-							</div>
+							{@render notes(release.entries, 'host')}
 						</section>
 					{/if}
 					<div class="group">
 						{#if running}
 							<div class="row">
 								<div class="text">
-									<span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span>
-									{#if running.bundled}<p>Use the Stampede Work installer to update the desktop app.</p>{/if}
+									{#if app}
+										<span class="label">Stampede Work {app.version}</span>
+										{#if !app.bundled}<p>Separate Host · Stampede {running.version}</p>{/if}
+										{#if !offer && desktop.error}<p role="alert">{desktop.error}</p>{/if}
+									{:else}
+										<span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span>
+										{#if running.bundled}<p>Open Stampede Work on the Host to update the desktop app.</p>{/if}
+									{/if}
 									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
 									{#if checkError}<p role="alert">{checkError}</p>{/if}
 								</div>
-								{#if running.released || work}
-									<div class="control"><Button busy={checkingNow} disabled={checkingNow || setupBusy()} onclick={checkNow}>Check now</Button></div>
+								{#if running.released || work || app}
+									<div class="control"><Button busy={checkingNow || desktop.checking} disabled={busy} onclick={checkNow}>Check now</Button></div>
 								{/if}
 							</div>
 						{/if}
@@ -765,11 +807,11 @@
 								<Toggle aria-labelledby="auto-fetch-label" aria-describedby="auto-fetch-help" bind:checked={autoFetch, chooseAutoFetch} />
 							</div>
 						</section>
-						{#if running?.released || work}
+						{#if running?.released || work || app}
 							<section class="row" aria-labelledby="update-check-label">
 								<div class="text">
 									<span class="label" id="update-check-label">Check for Updates</span>{@render scope(true)}
-									<p id="update-check-help">Looks for {work ? running?.bundled || !running?.released ? 'Agent updates' : 'Stampede and Agent updates' : 'a newer Release'} every half hour while a device is connected. Never updates without your click.</p>
+									<p id="update-check-help">Looks for {work ? !app && (running?.bundled || !running?.released) ? 'Agent updates' : 'Stampede and Agent updates' : 'a newer Release'} every half hour while a device is connected. Never updates without your click.</p>
 									{#if checkRefusal}<p role="alert">{checkRefusal}</p>{/if}
 								</div>
 								<div class="control">

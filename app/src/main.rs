@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod update;
+
 use std::{
     collections::HashSet,
     env,
@@ -289,18 +291,41 @@ async fn notifications(app: AppHandle, client: reqwest::Client, base: Url, brows
     }
 }
 
+fn stop_host(app: &AppHandle) {
+    if let Some(host) = app.try_state::<Mutex<OwnedHost>>() {
+        drop(std::mem::take(&mut *host.lock().unwrap()));
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Error> {
     let client = client().build()?;
     let (port, host) = start_host(&client)?;
     let base = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
     let browser = uuid::Uuid::new_v4().to_string();
+    let origin = base.origin().ascii_serialization();
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new("work-update")
+            .window("main")
+            .local(false)
+            .remote(origin.clone())
+            .permission("allow-work-update"),
+    )?;
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(base.clone()))
         .title("Stampede Work")
         .inner_size(1200.0, 800.0)
         .visible(false)
         .initialization_script(format!(
-            "if (location.origin === {:?}) Object.defineProperty(window, 'stampedeDesktop', {{value: {:?}}});",
-            base.origin().ascii_serialization(), browser
+            r#"if (window === window.top && location.origin === {origin:?}) {{
+                Object.defineProperty(window, 'stampedeDesktop', {{value: {browser:?}}});
+                Object.defineProperty(window, 'stampedeWork', {{value: {{
+                    version: "{}",
+                    bundled: {},
+                    check: () => window.__TAURI_INTERNALS__.invoke('check_work_update'),
+                    download: version => window.__TAURI_INTERNALS__.invoke('download_work_update', {{version}}),
+                    finish: install => window.__TAURI_INTERNALS__.invoke('finish_work_update', {{install}})
+                }}}});
+            }}"#,
+            app.package_info().version, host.child.is_some()
         ))
         .build()?;
     window.on_window_event({
@@ -355,14 +380,19 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open(app)))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Pending::default())
+        .invoke_handler(tauri::generate_handler![
+            update::check_work_update,
+            update::download_work_update,
+            update::finish_work_update,
+        ])
         .setup(setup)
         .build(tauri::generate_context!())
         .expect("cannot start Stampede Work")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                if let Some(host) = app.try_state::<Mutex<OwnedHost>>() {
-                    let _ = std::mem::take(&mut *host.lock().unwrap());
-                }
+                stop_host(app);
             }
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen { .. } = event {

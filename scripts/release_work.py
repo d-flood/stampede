@@ -39,6 +39,12 @@ def build(out):
     destination = out / f"stampede-work-{arch}-{platform}.{extension}"
     shutil.copy2(candidates[0], destination)
     print(destination)
+    if not windows:
+        application = bundle.parent / "macos" / "Stampede Work.app"
+        destination = out / f"stampede-work-{arch}-macos.tgz"
+        with tarfile.open(destination, "w:gz") as archive:
+            archive.add(application, arcname=application.name)
+        print(destination)
 
 
 if __name__ == "__main__":

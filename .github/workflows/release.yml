@@ -342,7 +342,7 @@ jobs:
           test -f signed/install.ps1
           test -f signed/install-work.sh
           test -f signed/install-work.ps1
-          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz stampede-x86_64-windows.tar.gz stampede-work-x86_64-macos.dmg stampede-work-aarch64-macos.dmg stampede-work-x86_64-windows.exe stampede-verify-x86_64-macos stampede-verify-aarch64-macos stampede-verify-x86_64-windows.exe release.json; do
+          for file in stampede-x86_64-linux.tar.gz stampede-aarch64-linux.tar.gz stampede-x86_64-macos.tar.gz stampede-aarch64-macos.tar.gz stampede-x86_64-windows.tar.gz stampede-work-x86_64-macos.dmg stampede-work-aarch64-macos.dmg stampede-work-aarch64-macos.tgz stampede-work-x86_64-macos.tgz stampede-work-x86_64-windows.exe stampede-verify-x86_64-macos stampede-verify-aarch64-macos stampede-verify-x86_64-windows.exe release.json; do
             minisign -V -P "$key" -m "signed/$file"
           done
           (cd signed && sha256sum -c stampede-*.tar.gz.sha256)

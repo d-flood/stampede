@@ -1,6 +1,6 @@
 #!/bin/sh
 # Signs Release artifacts with the minisign secret key in $STAMPEDE_SIGNING_KEY.
-# Needs only the files and minisign ($MINISIGN overrides the command).
+# Needs jq and minisign ($MINISIGN overrides the command).
 set -eu
 
 [ $# -eq 1 ] || { echo 'usage: STAMPEDE_SIGNING_KEY=<secret key> release_sign DIR' >&2; exit 2; }
@@ -20,8 +20,14 @@ for file in "$dir"/stampede-*-linux.tar.gz "$dir"/stampede-*-macos.tar.gz "$dir"
     archives=$((archives + 1))
 done
 [ "$archives" -gt 0 ] || { echo "release_sign: no archives in $dir" >&2; exit 1; }
-for file in "$dir"/stampede-work-*-macos.dmg "$dir"/stampede-work-x86_64-windows.exe "$dir"/stampede-verify-*-macos "$dir"/stampede-verify-x86_64-windows.exe; do
+for file in "$dir"/stampede-work-*-macos.dmg "$dir"/stampede-verify-*-macos "$dir"/stampede-verify-x86_64-windows.exe; do
     [ -f "$file" ] || continue
     "${MINISIGN:-minisign}" -S -s "$key" -m "$file" </dev/null
+done
+for file in "$dir"/stampede-work-*-macos.tgz "$dir"/stampede-work-x86_64-windows.exe; do
+    [ -f "$file" ] || continue
+    version=$(jq -er '.version' "$dir/release.json")
+    comment=$(printf 'file:%s\tversion:%s' "${file##*/}" "$version")
+    "${MINISIGN:-minisign}" -S -s "$key" -m "$file" -t "$comment" </dev/null
 done
 "${MINISIGN:-minisign}" -S -s "$key" -m "$dir/release.json" </dev/null

@@ -9,6 +9,13 @@
       "capabilities": ["print"]
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/d-flood/stampede/releases/latest/download/release.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "externalBin": [

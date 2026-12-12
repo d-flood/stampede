@@ -460,6 +460,16 @@ def install_work(releases, version, scratch):
     if destination.exists():
         raise Failure(f"refusing to replace {destination}")
 
+    extension = "exe" if OS == "windows" else "tgz"
+    package = release / f"stampede-work-{architecture()}-{OS}.{extension}"
+    artifacts = json.loads((release / "release.json").read_text())["artifacts"]
+    if OS != "windows" or os.environ.get("PUBLISH_WINDOWS") != "false":
+        if artifacts[package.name]["sha256"] != hashlib.sha256(package.read_bytes()).hexdigest():
+            raise Failure(f"{package.name} does not match the Work update in release.json")
+    comment = (release / f"{package.name}.minisig").read_text().splitlines()[2]
+    if f"version:{version}" not in comment.split("\t"):
+        raise Failure(f"{package.name} signature does not include version {version}")
+
     original = signature.read_bytes()
     try:
         signature.write_text("invalid signature\n")
@@ -484,6 +494,11 @@ def install_work(releases, version, scratch):
         with (destination / "Contents/Info.plist").open("rb") as file:
             if plistlib.load(file)["CFBundleShortVersionString"] != version:
                 raise Failure(f"Work app bundle version is not {version}")
+        with tarfile.open(package) as update:
+            for binary in [program, *required]:
+                member = binary.relative_to(destination.parent).as_posix()
+                if update.extractfile(member).read() != binary.read_bytes():
+                    raise Failure(f"{member} differs between the Work updater and installer")
     print(f"Stampede Work {version}: installer rejects bad signatures and installs the matching Host", flush=True)
 
 

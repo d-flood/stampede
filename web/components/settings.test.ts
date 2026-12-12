@@ -1,9 +1,32 @@
 import Settings, { openSettings } from '#lib/shell/Settings.svelte';
 import type { Device } from '#lib/device.svelte.ts';
 import type { Update } from '#lib/git.ts';
+import { checkDesktop, desktop, updateDesktop } from '#lib/work-update.svelte.ts';
 import { expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page } from 'vitest/browser';
+
+test('Work discards a verified update if restarting becomes unsafe during download', async () => {
+	const finish = vi.fn();
+	let reason = '';
+	window.stampedeWork = {
+		version: '1.0.0',
+		bundled: true,
+		check: async () => ({ version: '1.1.0', entries: [] }),
+		download: async () => { reason = 'Save your edits before restarting.'; },
+		finish
+	};
+	try {
+		await checkDesktop();
+		await updateDesktop([], () => reason, async () => {});
+		expect(finish).toHaveBeenCalledExactlyOnceWith(false);
+		expect(desktop.error).toContain(reason);
+	} finally {
+		delete window.stampedeWork;
+		desktop.error = '';
+		desktop.offer = null;
+	}
+});
 
 test('a Release lists what changed and names the Chats it interrupts before applying', async () => {
 	const send = vi.fn();

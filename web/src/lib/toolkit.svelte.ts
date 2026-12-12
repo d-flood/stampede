@@ -42,8 +42,9 @@ export async function loadToolkit(request?: Request) {
 			body: JSON.stringify(request)
 		});
 		if (!response.ok) throw new Error(await response.text());
-		const entries = await response.json();
+		const entries: ToolkitAgent[] = await response.json();
 		if (current === generation) agents = entries;
+		return entries;
 	} catch {
 		if (current === generation || request) failure = 'Couldn’t reach Agent setup. Check your connection and try again.';
 	} finally {

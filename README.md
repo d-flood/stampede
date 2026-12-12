@@ -29,8 +29,10 @@ irm https://github.com/d-flood/stampede/releases/latest/download/install-work.ps
 ```
 
 The scripts verify the Release signature and install the app in your Applications
-folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to start its Host. To update, quit the
-app from its tray menu and rerun the installer. No separate Host installation is needed.
+folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to start
+its bundled Host. If a separate Stampede Host is already running on this computer
+on port 4580, Work connects to it instead. To use a Host on another computer,
+open its [HTTPS address](#other-devices) in a browser.
 
 On first launch, choose ChatGPT (Codex), Claude (Claude Code) or Google (Antigravity).
 Work checks for existing Agents and sign-ins. If an Agent needs setup, select it to install
@@ -38,10 +40,14 @@ or update it and finish signing in with your provider in the browser on the Host
 You can skip setup and return to **Settings → Agents**. A desktop app alone may still
 require a separate Agent installation or sign-in.
 
-**Settings → General** lists updates for installed Agents. Choose **Update everything**
-to apply them together when Chats are idle. If the Host supports in-app Updates,
-Stampede updates last unless it needs separate confirmation. The bundled desktop
-app still uses the installer above.
+In **Settings → General**, choose **Update and restart** to update the desktop app
+and its bundled Host together. Save edits and finish active Chats first. **Update
+everything** applies available Agent updates before restarting Work. A separately
+installed Host has its own Update button. Select **Check now** to check manually.
+
+If you have an older desktop app without in-app updates, quit from the tray menu
+and reinstall the latest version once. If you use a separate Host, update it too
+so it can display the new controls.
 
 The DMG and Windows setup executable are also available on [Releases](https://github.com/d-flood/stampede/releases/latest).
 They are signed with Stampede's Release key, not Apple Developer ID or Windows

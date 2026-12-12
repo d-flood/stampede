@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -27,6 +28,10 @@ def assemble(directory):
         if recorded != digest:
             raise RuntimeError(f"{archive.name}.sha256 does not match {archive.name}")
         artifacts[target] = dict(sha256=digest)
+        extension = "exe" if target.endswith("-windows") else "tgz"
+        work = directory / f"stampede-work-{target}.{extension}"
+        if work.is_file() and (extension != "exe" or os.environ.get("PUBLISH_WINDOWS") != "false"):
+            artifacts[work.name] = dict(sha256=hashlib.sha256(work.read_bytes()).hexdigest())
     native = directory / f"stampede-{architecture()}-{operating_system()}.tar.gz"
     if not native.exists():
         raise RuntimeError(f"{native.name} is required to read the Release's version")

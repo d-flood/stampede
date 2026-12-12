@@ -3,6 +3,11 @@
 GitHub Releases include the macOS DMG and Windows NSIS installers, and
 `install-work.sh` and `install-work.ps1` for command-line installation.
 
+Settings → General checks the signed Release manifest. The desktop updater verifies the
+package signature, version and SHA-256 before installing the macOS app archive or Windows
+NSIS installer. Work restarts its bundled Host and leaves an independently running Host
+alone. The window connects to loopback only. Open a remote Host's HTTPS address in a browser.
+
 Build locally on macOS or Windows with the Tauri 2 CLI and its platform prerequisites
 (see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)).
 The desktop shell is independent of Stampede's Cargo workspace.

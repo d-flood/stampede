@@ -14,6 +14,7 @@ declare global {
 	interface Window {
 		terminal?: Terminal;
 		stampedeDesktop?: string;
+		stampedeWork?: import('#lib/work-update.svelte.ts').WorkApp;
 	}
 }
 

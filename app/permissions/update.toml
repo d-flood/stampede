@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-work-update"
+description = "Check for, download and install signed Stampede Work updates."
+commands.allow = ["check_work_update", "download_work_update", "finish_work_update"]
