@@ -230,7 +230,8 @@ impl Loop {
     }
 
     /// Records the Verdict from the worktree of the Ticket's latest Claim.
-    fn complete(&self, number: u64) {
+    async fn complete(&self, number: u64) {
+        self.chat_status(number, "done").await;
         let worktree = PathBuf::from(self.claim(number)["worktree"].as_str().unwrap());
         self.cli.ok(&worktree, &["complete", &format!("work/{number}"), "-m", "Done by hand"], "");
     }
@@ -585,13 +586,13 @@ async fn the_rig_and_the_limit_change_mid_run_for_the_chats_started_afterwards()
     assert_eq!(zero, Err("a Run works on at least one Ticket at a time".to_owned()));
     lp.record(json!({ "kind": "run.changed", "rig": "Done Again", "parallel": 2 })).await.unwrap();
     lp.claimed(&[1, 3]).await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.claimed(&[1, 3, 2]).await;
     let rigs: Vec<Value> = lp.entries("ticket.claimed").iter().map(|entry| entry["rig"].clone()).collect();
     assert_eq!(rigs, ["Done", "Done Again", "Done Again"]);
     lp.record(json!({ "kind": "run.changed", "parallel": 1 })).await.unwrap();
-    lp.complete(3);
-    lp.complete(2);
+    lp.complete(3).await;
+    lp.complete(2).await;
     lp.finished(1).await;
     assert_eq!(most_at_once(&lp.log()), 2);
     let late = lp.record(json!({ "kind": "run.changed", "parallel": 3 })).await;
@@ -639,12 +640,11 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
     assert_eq!(lp.prompts(), 2);
     assert!(lp.entries("restore.failed").is_empty());
 
-    lp.complete(1);
+    lp.complete(1).await;
     lp.claimed(&[1, 3, 2]).await;
     assert!(!chats.contains(&lp.chat_of(2)));
-    lp.complete(3);
-    lp.chat_status(2, "done").await;
-    lp.complete(2);
+    lp.complete(3).await;
+    lp.complete(2).await;
     lp.finished(1).await;
     assert_eq!(lp.prompts(), 3, "one opening prompt per Ticket");
     assert_eq!(most_at_once(&lp.log()), 2);
@@ -722,15 +722,15 @@ async fn a_ticket_reopened_mid_run_is_taken_again_when_a_slot_frees() {
     let lp = Loop::new("loop-run-reopen", &[(1, ""), (2, "1")]).await;
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.claimed(&[1, 2]).await;
     lp.until("work/1's cleanup", |lp| !lp.entries("worktree.removed").is_empty()).await;
     lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await.unwrap();
     lp.still_claimed(&[1, 2]).await;
 
-    lp.complete(2);
+    lp.complete(2).await;
     lp.claimed(&[1, 2, 1]).await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.finished(1).await;
 }
 
@@ -748,8 +748,7 @@ async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_sl
     lp.message(paused).await;
     assert_eq!(lp.entries("run.paused")[0]["reason"], "user");
 
-    lp.chat_status(1, "done").await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.until("work/1's merge", |lp| !lp.entries("ticket.merged").is_empty()).await;
     lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
     lp.still_claimed(&[1]).await;
@@ -759,8 +758,8 @@ async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_sl
 
     lp.record(json!({ "kind": "run.resumed" })).await.unwrap();
     lp.claimed(&[1, 2, 3]).await;
-    lp.complete(2);
-    lp.complete(3);
+    lp.complete(2).await;
+    lp.complete(3).await;
     lp.finished(1).await;
 }
 
@@ -883,8 +882,7 @@ async fn closing_a_chat_after_its_verdict_leaves_its_ticket_resolved() {
     let mut lp = Loop::new("loop-run-after", &[(1, ""), (2, "")]).await;
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
-    lp.chat_status(1, "done").await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.claimed(&[1, 2]).await;
     lp.until("work/1's merge", |lp| !lp.entries("ticket.merged").is_empty()).await;
 
@@ -929,11 +927,11 @@ async fn an_epics_worktrees_open_as_projects_beside_its_own_and_close_once_resol
     }
 
     let first = lp.chat_of(1);
-    lp.complete(1);
+    lp.complete(1).await;
     let changed = lp.message(|message| message["type"] == "projects.changed" && roles(message).len() == 2).await;
     assert!(!roles(&changed).contains(&json!({ "ticket": 1 })), "{changed}");
     lp.until("work/1's Chat to close", |lp| lp.chat_record(&first).is_none()).await;
-    lp.complete(2);
+    lp.complete(2).await;
     lp.finished(1).await;
     lp.message(|message| message["type"] == "projects.changed" && roles(message) == [json!("integration")]).await;
     let second = lp.chat_of(2);
@@ -988,8 +986,7 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
     lp.run("Done", 1).await;
     lp.claimed(&[1, 1]).await;
     assert_eq!(lp.worktrees(), vec![json!(lp.worktree("1")); 2]);
-    lp.chat_status(1, "done").await;
-    lp.complete(1);
+    lp.complete(1).await;
     lp.finished(1).await;
     let sent = lp.sent();
     assert_eq!(sent.len(), 2);
