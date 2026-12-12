@@ -1,11 +1,11 @@
 use crate::common;
 
-use std::{fs, net::TcpListener, process::Stdio, time::Duration};
+use std::{fs, time::Duration};
 
 use common::{View, control, next_control, close_chat, shell_command, shell_prompt};
 use serde_json::{Value, json};
 use tokio_tungstenite::connect_async;
-use tokio::{net::TcpStream, time::{Instant, sleep, timeout}};
+use tokio::time::{Instant, sleep, timeout};
 
 #[tokio::test]
 async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
@@ -24,22 +24,9 @@ async fn replacing_the_running_executable_does_not_prevent_new_terminals() {
     let config = root.path().join("config.toml");
     fs::write(&config, "[[rig]]\nname = 'Antigravity'\nagent = 'antigravity'\nenv = { STAMPEDE_FAKE_FIXTURE = 'simple-turn' }\n").unwrap();
     let log = root.path().join("server.log");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut server = common::command(&executable, root.path())
-        .args(["serve", "--port", &port.to_string(), "--data-dir"])
-        .arg(root.path().join("data"))
-        .arg("--config")
-        .arg(config)
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(&log).unwrap())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-        assert!(Instant::now() < deadline, "the server never listened");
-        sleep(Duration::from_millis(50)).await;
-    }
+    let mut host = common::command(&executable, root.path());
+    host.stderr(fs::File::create(&log).unwrap());
+    let (mut server, port) = common::spawn_host(root.path(), 0, host).await;
 
     let mut before = View::open(port, "before", None).await;
     before.settle(shell_prompt).await;

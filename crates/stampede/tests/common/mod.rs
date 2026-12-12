@@ -5,7 +5,6 @@ use std::{
     ffi::OsString,
     fs,
     io::Write,
-    net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -29,7 +28,7 @@ use tempfile::TempDir;
 use tokio::{
     net::TcpStream,
     process::{Child, Command},
-    sync::{Mutex, mpsc},
+    sync::mpsc,
     time::{Instant, sleep, timeout},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -84,8 +83,6 @@ pub struct Server {
     child: Child,
 }
 
-static STARTING_SERVER: Mutex<()> = Mutex::const_new(());
-
 impl Server {
     pub async fn start(prefix: &str) -> Self {
         Self::with_config(prefix, "").await
@@ -104,9 +101,7 @@ impl Server {
         let root = tempfile::Builder::new().prefix(prefix).tempdir_in(parent).unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
         prepare(root.path());
-        let _starting = STARTING_SERVER.lock().await;
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let child = spawn(root.path(), port, &env).await;
+        let (child, port) = spawn(root.path(), 0, &env).await;
         Self { port, root, env, child }
     }
 
@@ -125,27 +120,41 @@ impl Server {
 
     pub async fn restart(&mut self) {
         if self.child.try_wait().unwrap().is_none() { self.stop().await; }
-        let _starting = STARTING_SERVER.lock().await;
-        self.child = spawn(self.root.path(), self.port, &self.env).await;
+        (self.child, self.port) = spawn(self.root.path(), self.port, &self.env).await;
     }
 }
 
-async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
-    let mut child = command(env!("CARGO_BIN_EXE_stampede"), root)
+async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> (Child, u16) {
+    let mut host = command(env!("CARGO_BIN_EXE_stampede"), root);
+    host.envs(env.iter().map(|(name, value)| (name, value)));
+    spawn_host(root, port, host).await
+}
+
+pub async fn spawn_host(root: &Path, mut port: u16, mut host: Command) -> (Child, u16) {
+    let reported = root.join("test-port");
+    if port == 0 && reported.exists() { fs::remove_file(&reported).unwrap(); }
+    let mut child = host
         .args(["serve", "--port", &port.to_string(), "--data-dir"])
         .arg(root.join("data"))
         .arg("--config")
         .arg(root.join("config.toml"))
-        .env("STAMPEDE_TEST_PORT", port.to_string())
-        .envs(env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while port == 0 {
+        assert!(child.try_wait().unwrap().is_none(), "the server exited before binding");
+        if let Ok(value) = fs::read_to_string(&reported) && let Some(number) = value.strip_suffix('\n') {
+            port = number.parse().unwrap();
+            break;
+        }
+        assert!(Instant::now() < deadline, "the server never reported its port");
+        sleep(Duration::from_millis(10)).await;
+    }
     // The Host binds its port before it restores Chats and starts serving requests.
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap();
     let version = format!("http://127.0.0.1:{port}/api/version");
-    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(child.try_wait().unwrap().is_none(), "the server exited before serving on {port}");
         match client.get(&version).send().await {
@@ -157,7 +166,7 @@ async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> Child {
         }
         sleep(Duration::from_millis(50)).await;
     }
-    child
+    (child, port)
 }
 
 /// Runs `program` in the environment of a test server under `root`.

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
-import { hostCommand, expectShown, newTab, openProject, screen, showTab } from './shell.ts';
+import { hostCommand, expectShown, newTab, openProject, screen, shellPrompt, showTab } from './shell.ts';
 
 function call(chatId: string, name: string, args: object) {
 	const output = execFileSync(process.env.STAMPEDE_E2E_BINARY!, [
@@ -32,13 +32,13 @@ test('agents stage editable commands, users run them, and hidden output remains 
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('button', { name: 'Run', exact: true }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	await expect(composer).toHaveValue(command);
-	await expect.poll(() => screen(page)).toMatch(/\S/);
+	await shellPrompt(page);
 	const output = join(process.env.STAMPEDE_E2E_ROOT!, 'projects/alpha/staged-output');
 	expect(existsSync(output)).toBe(false);
 	expect(call(chatId, 'read_terminal', { terminal_id: id }).pending).toBe(true);
 	await page.reload();
 	await expect(composer).toHaveValue(command);
-	await expect.poll(() => screen(page)).toMatch(/\S/);
+	await shellPrompt(page);
 	expect(existsSync(output)).toBe(false);
 	await expect.poll(() => panel.evaluate((element) => {
 		const bounds = element.getBoundingClientRect();

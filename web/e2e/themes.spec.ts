@@ -1,25 +1,10 @@
 import { expect, test } from './fixtures.ts';
 import { readFileSync } from 'node:fs';
-import { hostCommand, newTab, openProject, openSettings, screen, showSidebar } from './shell.ts';
+import { newTab, openProject, openSettings, runningTerminal, showSidebar } from './shell.ts';
 
 test('theme selection updates the UI, editor, and running Terminal and survives reload', { tag: '@desktop' }, async ({ page }) => {
-	let terminalId: string | undefined;
-	page.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
-		if (typeof payload !== 'string') return;
-		const message = JSON.parse(payload);
-		if (message.type === 'terminal.created') terminalId = message.terminal.id;
-	}));
 	await openProject(page, 'alpha');
-	await newTab(page, 'Terminal');
-	await expect.poll(() => terminalId).toBeDefined();
-	await expect(page.locator(`[data-tab="${terminalId}"]`)).toHaveAttribute('aria-selected', 'true');
-	const input = page.getByRole('tabpanel').locator('.terminal textarea');
-	await expect.poll(() => input.evaluate((element) => window.terminal?.textarea === element)).toBe(true);
-	await input.focus();
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
-	await page.keyboard.type(hostCommand('echo theme-before'));
-	await page.keyboard.press('Enter');
-	await expect.poll(() => screen(page)).toMatch(/^theme-before$/m);
+	const reply = await runningTerminal(page);
 	await openSettings(page, 'Appearance');
 	await page.getByRole('button', { name: 'More Ghostty themes' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Choose a theme' });
@@ -63,17 +48,13 @@ test('theme selection updates the UI, editor, and running Terminal and survives 
 	await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Close', exact: true }).click();
 	await expect.poll(() => page.locator('body').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(40, 42, 54)');
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.theme?.background)).toBe('#282a36');
-	await expect.poll(() => screen(page)).toMatch(/^theme-before$/m);
-	await input.focus();
-	await page.keyboard.type(hostCommand('echo theme-after'));
-	await page.keyboard.press('Enter');
-	await expect.poll(() => screen(page)).toMatch(/^theme-after$/m);
+	await reply('changed');
 	expect(readFileSync(`${process.env.STAMPEDE_E2E_ROOT}/config.toml`, 'utf8')).toContain('theme = "light:Dracula,dark:Shale"');
 
 	await page.reload();
+	await reply('reloaded');
 	await openSettings(page, 'Appearance');
 	await expect(page.getByRole('button', { name: 'More Ghostty themes' })).toHaveAttribute('title', 'Theme: Light: Dracula · Dark: Shale');
-	await expect.poll(() => screen(page)).toMatch(/^theme-after$/m);
 	await page.getByRole('button', { name: 'More Ghostty themes' }).click();
 	await all.check();
 	await dialog.getByRole('combobox', { name: 'Search themes' }).fill('Dracula');

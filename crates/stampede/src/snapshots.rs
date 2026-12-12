@@ -120,6 +120,7 @@ struct Pending {
 pub struct Snapshots {
     root: PathBuf,
     data_dir: PathBuf,
+    home: PathBuf,
     projects: Arc<Projects>,
     histories: Mutex<HashMap<String, Arc<Mutex<History>>>>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -164,7 +165,13 @@ struct Kept {
 impl Snapshots {
     pub fn new(data_dir: &Path, projects: Arc<Projects>) -> Self {
         let data_dir = paths::canonicalize(data_dir).unwrap_or_else(|_| std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_owned()));
-        Self { root: data_dir.join("snapshots"), data_dir, projects, histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0 }
+        let home = crate::home();
+        let home = paths::canonicalize(&home).unwrap_or(home);
+        Self { root: data_dir.join("snapshots"), data_dir, home, projects, histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0 }
+    }
+
+    fn covers(&self, root: &Path) -> bool {
+        root.parent().is_some() && !self.home.starts_with(root)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
@@ -175,7 +182,7 @@ impl Snapshots {
         let projects = self.projects.list();
         let Some(project) = projects.iter().find(|open| open.id == project) else { return false };
         let root = Path::new(&project.path);
-        if targets.is_empty() || !cwd.starts_with(root) || crate::git::common_dir(root).await.is_some() { return false; }
+        if targets.is_empty() || !cwd.starts_with(root) || !self.covers(root) || crate::git::common_dir(root).await.is_some() { return false; }
         targets.iter().all(|path| {
             if path.is_empty() { return false; }
             let Some(resolved) = edit_target(&cwd.join(paths::from_wire(path))) else { return false };
@@ -259,7 +266,7 @@ impl Snapshots {
         let projects = self.projects.list();
         let project = projects.iter().find(|open| open.id == project)?;
         let root = Path::new(&project.path);
-        if !cwd.starts_with(root) { return None; }
+        if !cwd.starts_with(root) || !self.covers(root) { return None; }
         let history = self.history(&project.id);
         let mut history = history.lock().unwrap();
         let recorded = self.record(&mut history, &project.id, root, turn, phase, &[])
@@ -408,6 +415,7 @@ impl Snapshots {
 
     /// The newest "before" Snapshot of each of a Chat's turns.
     fn turns(&self, project: &str, chat: &str, root: &Path) -> Vec<Turned> {
+        if !self.covers(root) { return Vec::new(); }
         let history = self.history(project);
         let history = history.lock().unwrap();
         let mut described = HashMap::new();
@@ -674,8 +682,16 @@ pub struct FileQuery {
     path: String,
 }
 
+fn restore_root(state: &AppState, id: &str) -> Result<PathBuf, Failure> {
+    let root = files::root(state, id)?;
+    if !state.snapshots.covers(&root) {
+        return Err((StatusCode::CONFLICT, "Stampede skips Snapshots of your whole home folder or drive. Open a smaller folder as a Project to protect its files.".to_owned()));
+    }
+    Ok(root)
+}
+
 pub async fn list(State(state): State<AppState>, Param(id): Param<String>, Query(query): Query<FileQuery>) -> Result<Json<Vec<Listed>>, Failure> {
-    files::root(&state, &id)?;
+    restore_root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
     let mut listed = tokio::task::spawn_blocking(move || snapshots.listed(&id, &query.path))
         .await
@@ -703,7 +719,7 @@ pub async fn turns(State(state): State<AppState>, Param(id): Param<String>, Quer
 }
 
 pub async fn plan(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>) -> Result<Json<Plan>, Failure> {
-    files::root(&state, &id)?;
+    restore_root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
     let plan = tokio::task::spawn_blocking(move || snapshots.plan(&id, snapshot))
         .await
@@ -717,7 +733,7 @@ pub struct Restore {
 }
 
 pub async fn restore(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>, Json(body): Json<Restore>) -> Result<StatusCode, Failure> {
-    let root = files::root(&state, &id)?;
+    let root = restore_root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
     tokio::task::spawn_blocking(move || snapshots.restore(&id, &root, snapshot, body.path.as_deref()))
         .await

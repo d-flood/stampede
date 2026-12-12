@@ -13,8 +13,8 @@ elif args == ["serve", "status", "--json"]:
         web = {"host.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4580"}}}}
         if (root / "serve.json").exists():
             web.update(json.loads((root / "serve.json").read_text()))
-    elif "STAMPEDE_TEST_PORT" in os.environ:
-        web = {"host.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:" + os.environ["STAMPEDE_TEST_PORT"]}}}}
+    elif "STAMPEDE_TEST_ROOT" in os.environ and (port_file := pathlib.Path(os.environ["STAMPEDE_TEST_ROOT"]) / "test-port").is_file():
+        web = {"host.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:" + port_file.read_text().strip()}}}}
     else:
         web = {}
     print(json.dumps({"Web": web}))

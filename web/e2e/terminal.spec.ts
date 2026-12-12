@@ -1,20 +1,20 @@
 import { expect, test } from './fixtures.ts';
-import { hostCommand, expectShown, newTab, openProject, screen, showProjects } from './shell.ts';
+import { hostCommand, expectShown, newTab, openProject, screen, shellPrompt, showProjects, terminalCommand } from './shell.ts';
 import { existsSync, writeFileSync } from 'node:fs';
 
 test('a hidden Terminal displays output received while another Tab was active', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
 	const tabs = page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab');
-	for (let index = 0; index < 2; index++) {
-		await newTab(page, 'Terminal');
-		await expect(tabs).toHaveCount(index + 1);
-		await expect.poll(() => screen(page)).toMatch(/\S/);
-		if (index === 0) {
-			await page.keyboard.type(hostCommand('while test ! -f release-output; do sleep 0.02; done; seq 1 40; touch output-done', 'while (!(Test-Path release-output)) { Start-Sleep -Milliseconds 20 }; 1..40; New-Item output-done'));
-			await page.keyboard.press('Enter');
-		}
-	}
+	await newTab(page, 'Terminal');
+	await terminalCommand(page, hostCommand(
+		'echo waiting; while test ! -f release-output; do sleep 0.02; done; seq 1 40; touch output-done',
+		'echo waiting; while (!(Test-Path release-output)) { Start-Sleep -Milliseconds 20 }; 1..40; New-Item output-done'
+	));
+	await expect.poll(() => screen(page)).toMatch(/^waiting$/m);
+	await newTab(page, 'Terminal');
+	await expect(tabs).toHaveCount(2);
 	await expect(tabs.first()).toHaveAttribute('aria-selected', 'false');
+	await shellPrompt(page);
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
 	writeFileSync(`${root}/release-output`, '');
 	await expect.poll(() => existsSync(`${root}/output-done`)).toBe(true);
@@ -32,9 +32,9 @@ test('a Terminal runs echo hi and a deep link reveals its Tab', async ({ page },
 	const fixture = project.name === 'desktop' ? 'alpha' : 'beta';
 	await openProject(page, fixture);
 	await newTab(page, 'Terminal');
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
+	await shellPrompt(page);
 	if (project.name === 'pixel') await page.getByRole('tabpanel').locator('.terminal:visible').click();
-	await page.keyboard.type(hostCommand('echo hi'));
+	await page.keyboard.type('echo hi');
 	await page.keyboard.press('Enter');
 	await expect.poll(() => screen(page)).toMatch(/^hi$/m);
 	await expect.poll(() => target).toBeDefined();

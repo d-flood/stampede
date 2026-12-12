@@ -21,7 +21,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[tokio::test]
 async fn low_storage_pauses_before_creating_worktrees_and_recovers_after_a_config_change() {
-    let config = format!("{RIGS}\n[storage]\nmin_free_gib = 1000000\n");
+    let config = RIGS.replace("min_free_gib = 0", "min_free_gib = 1000000");
     let mut lp = Loop::with_rigs("space", &[(1, "")], &config).await;
     fs::create_dir_all(lp.root.join("data/storage/cache/old")).unwrap();
     fs::write(lp.root.join("data/storage/cache/old/build"), vec![0; 8192]).unwrap();
@@ -33,7 +33,7 @@ async fn low_storage_pauses_before_creating_worktrees_and_recovers_after_a_confi
     assert!(pause["message"].as_str().unwrap().contains("Largest consumers:"));
     lp.restart().await;
     assert!(lp.claims().is_empty());
-    fs::write(lp.root.join("config.toml"), config.replace("1000000", "0")).unwrap();
+    fs::write(lp.root.join("config.toml"), RIGS).unwrap();
     lp.claimed(&[1]).await;
     assert!(!lp.entries("run.resumed").is_empty());
 }
@@ -62,6 +62,9 @@ async fn setup_commands_share_the_repository_build_target_and_clean_their_tempor
 }
 
 const RIGS: &str = r#"
+[storage]
+min_free_gib = 0
+
 [[rig]]
 name = "Verdict"
 agent = "claude-code"

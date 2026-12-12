@@ -608,8 +608,11 @@ async fn a_restarted_server_picks_opencode_turns_back_up_from_the_running_daemon
     fs::write(gates.join("stopped"), "").unwrap();
     eventually("the daemon asking permission", || gates.join("asked").exists().then_some(())).await;
     let before = server.port;
-    server.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let previous = tokio::net::TcpListener::bind(("127.0.0.1", before)).await;
+    server.port = 0;
     server.restart().await;
+    drop(previous);
+    assert_ne!(before, server.port);
 
     let mut socket = device(server.port).await;
     control(&mut socket, json!({ "type": "chat.attach", "chatId": id })).await;

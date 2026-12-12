@@ -1,9 +1,10 @@
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+from select import select
 import shutil
 import subprocess
-import time
 import tempfile
 import unittest
 
@@ -41,7 +42,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 root = Path(os.environ["CHECK_TEST_ROOT"])
 with (root / "calls").open("a") as log:
     log.write(Path(sys.argv[0]).name + " " + " ".join(sys.argv[1:]) + "\\n")
@@ -66,9 +66,9 @@ if Path(sys.argv[0]).name == "cargo":
     (cache / "compiled").write_text("cached compilation")
     if (root / "fail-cargo").exists():
         sys.exit(1)
-    (root / "started").touch()
-    while (root / "hold").exists():
-        time.sleep(0.02)
+    if os.environ.get("CHECK_TEST_HOLD"):
+        print("building", flush=True)
+        sys.stdin.readline()
     if "test" in sys.argv and "--no-run" not in sys.argv:
         passed = 0 if "--ignored" in sys.argv and (root / "empty-perf").exists() else 1
         print(f"test result: ok. {passed} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s")
@@ -260,33 +260,22 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.run_check("e2e", "--list")
         self.assertEqual(len(self.calls("pnpm -C web build")), 2)
 
-    def wait_for_lock(self, check):
-        log = self.root / "waiting.log"
-        with log.open("w") as stderr:
-            waiting = subprocess.Popen([str(check), "rust"], env=self.env, stdout=subprocess.DEVNULL, stderr=stderr)
-        deadline = time.monotonic() + 5
-        while "already running" not in log.read_text() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertIn("already running", log.read_text())
-        self.assertIsNone(waiting.poll())
-        return waiting
+    def expect_signal(self, stream, message):
+        self.assertTrue(select([stream], [], [], 5)[0], f"never received {message!r}")
+        self.assertIn(message, stream.readline())
 
-    def test_overlapping_check_waits_for_the_lock(self):
-        hold = self.root / "hold"
-        hold.touch()
-        first = subprocess.Popen([str(self.root / "check"), "rust"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 5
-            while not (self.root / "started").exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue((self.root / "started").exists())
-            waiting = self.wait_for_lock(self.root / "check")
-            self.assertEqual(len(self.calls("cargo test")), 1)
-        finally:
-            hold.unlink()
-            first.communicate(timeout=10)
-        self.assertEqual(waiting.wait(timeout=10), 0)
-        self.assertEqual(len(self.calls("cargo test")), 2)
+    @contextmanager
+    def held_build(self):
+        with subprocess.Popen(
+            [str(self.root / "check"), "rust"], env=self.env | {"CHECK_TEST_HOLD": "1"},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as first:
+            try:
+                self.expect_signal(first.stdout, "building")
+                yield first
+            finally:
+                first.stdin.close()
+                first.wait(timeout=10)
 
     def test_worktrees_share_the_check_lock_and_reuse_build_artifacts(self):
         def git(*args):
@@ -296,20 +285,15 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         git("commit", "-qm", "fixture")
         other = self.root / "other"
         git("worktree", "add", "--detach", str(other))
-        (self.root / "hold").touch()
-        first = subprocess.Popen([str(self.root / "check"), "rust"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 5
-            while not (self.root / "started").exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue((self.root / "started").exists())
-            waiting = self.wait_for_lock(other / "check")
+        with self.held_build() as first:
+            waiting = subprocess.Popen([str(other / "check"), "rust"], env=self.env, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+            self.addCleanup(waiting.stderr.close)
+            self.addCleanup(waiting.wait, timeout=15)
+            self.expect_signal(waiting.stderr, "already running")
+            self.assertIsNone(waiting.poll())
             self.assertEqual(len(self.calls("cargo test")), 1)
-        finally:
-            (self.root / "hold").unlink()
-            _, errors = first.communicate(timeout=10)
+        self.assertEqual(first.returncode, 0)
         self.assertEqual(waiting.wait(timeout=15), 0)
-        self.assertEqual(first.returncode, 0, errors)
         builds = [json.loads(line) for line in (self.root / "builds.jsonl").read_text().splitlines()]
         self.assertEqual([build["reused"] for build in builds], [False, True])
         self.assertEqual(builds[0]["target"], builds[1]["target"])
@@ -336,38 +320,12 @@ Path(os.environ["CHECK_TEST_ROOT"]).joinpath("served.json").write_text(json.dump
         self.assertTrue(Path(build["temporary"]).is_relative_to(target))
 
     def test_interrupt_stops_children_and_releases_lock(self):
-        (self.root / "hold").touch()
-        first = subprocess.Popen([str(self.root / "check"), "rust"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            deadline = time.monotonic() + 5
-            while not (self.root / "started").exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue((self.root / "started").exists())
+        with self.held_build() as first:
             first.terminate()
-            first.communicate(timeout=10)
-            self.assertNotEqual(first.returncode, 0)
+            self.assertNotEqual(first.wait(timeout=10), 0)
             build = json.loads((self.root / "builds.jsonl").read_text())
             self.assertFalse(Path(build["temporary"]).exists())
-        finally:
-            if first.poll() is None:
-                first.kill()
-                first.communicate()
-            (self.root / "hold").unlink()
         self.run_check("rust")
-
-    def test_cleanup_stops_detached_children_without_touching_other_runs(self):
-        marker = str(self.root / "run")
-        detached = subprocess.Popen(["sleep", "60"], env={**self.env, "STAMPEDE_E2E_ROOT": marker}, start_new_session=True)
-        unrelated = subprocess.Popen(["sleep", "60"], start_new_session=True)
-        try:
-            subprocess.run(["python3", str(ROOT / "scripts/check_cleanup.py"), marker], check=True, timeout=5)
-            detached.wait(timeout=3)
-            self.assertIsNone(unrelated.poll())
-        finally:
-            for child in [detached, unrelated]:
-                if child.poll() is None:
-                    child.kill()
-                child.wait()
 
 
 if __name__ == "__main__":

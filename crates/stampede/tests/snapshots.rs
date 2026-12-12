@@ -86,9 +86,21 @@ async fn restore_script_edit(server: &Server, project: &Path, project_id: &str, 
 }
 
 #[tokio::test]
+async fn a_project_containing_the_home_directory_does_not_snapshot_the_entire_account() {
+    let server = Server::with_config("snapshots-home", CONFIG).await;
+    for project in [server.root.path().join("home"), server.root.path().to_owned()] {
+        fs::write(project.join("budget.csv"), "original\n").unwrap();
+        let (_, project_id, _, _) = turn(&server, &project).await;
+        assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
+        assert!(!server.root.path().join("data/snapshots").join(&project_id).exists());
+        restore(&server, &project_id, &json!({ "id": 1 }), Some("budget.csv"), 409).await;
+    }
+}
+
+#[tokio::test]
 async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itself_be_undone() {
     let server = Server::with_config("snapshots-project", CONFIG).await;
-    let project = server.root.path().join("project");
+    let project = server.root.path().join("home/project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("budget.csv"), "original\n").unwrap();
     let (mut socket, project_id, chat_id, _) = turn(&server, &project).await;

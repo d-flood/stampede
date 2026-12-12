@@ -1,12 +1,27 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import fcntl
 
 from scripts.build_environment import build_environment, prune_build, prune_temporary
+
+
+@contextmanager
+def active_child(**markers):
+    # Linux can expose an empty /proc/<pid>/environ until the child finishes exec.
+    with subprocess.Popen(
+        [sys.executable, '-c', 'import sys; print("ready", flush=True); sys.stdin.read()'],
+        env=os.environ | markers, start_new_session=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as child:
+        if child.stdout.readline() != 'ready\n':
+            raise RuntimeError('child exited before startup')
+        yield child
 
 
 class TemporaryStorage(unittest.TestCase):
@@ -36,19 +51,20 @@ class TemporaryStorage(unittest.TestCase):
             scratch = target / 'tmp/stampede-e2e-live-child'
             scratch.mkdir(parents=True)
             os.utime(scratch, (1, 1))
-            # Linux can expose an empty /proc/<pid>/environ until the child finishes exec.
-            with subprocess.Popen(
-                ['sh', '-c', 'printf "%s\\n" "$STAMPEDE_BUILD_SCRATCH"; read -r done'],
-                env=os.environ | {'STAMPEDE_BUILD_SCRATCH': str(scratch)},
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-            ) as child:
-                self.assertEqual(child.stdout.readline(), f'{scratch}\n')
+            with active_child(STAMPEDE_BUILD_SCRATCH=str(scratch)) as child:
                 prune_temporary(target)
                 self.assertIsNone(child.poll())
                 self.assertTrue(scratch.exists())
             os.utime(scratch, (1, 1))
             prune_temporary(target)
             self.assertFalse(scratch.exists())
+
+    def test_cleanup_stops_detached_children_without_touching_other_runs(self):
+        cleanup = Path(__file__).resolve().parents[1] / 'scripts/check_cleanup.py'
+        with tempfile.TemporaryDirectory() as marker, active_child(STAMPEDE_E2E_ROOT=marker) as detached, active_child() as unrelated:
+            subprocess.run([sys.executable, cleanup, marker], check=True, timeout=5)
+            self.assertLess(detached.wait(timeout=3), 0)
+            self.assertIsNone(unrelated.poll())
 
     def test_symlinks_never_make_external_directories_disposable(self):
         with tempfile.TemporaryDirectory() as directory:

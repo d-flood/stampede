@@ -312,10 +312,22 @@ async fn copilot_interrupts_streaming_and_pending_permissions() {
             }).await.unwrap();
         }
         control(&mut socket, json!({ "type": "chat.interrupt", "chatId": chat["id"] })).await;
-        done(&mut socket).await;
+        timeout(Duration::from_secs(10), async {
+            let mut interrupted = false;
+            loop {
+                let message = next(&mut socket).await;
+                if message["chatId"] != chat["id"] { continue; }
+                interrupted |= message["type"] == "chat.item" && message["item"]["notice"] == "interrupted";
+                if message["type"] == "chat.status" && message["status"] == "done" {
+                    assert!(interrupted, "{fixture}: done arrived before the interruption notice");
+                    break;
+                }
+            }
+        }).await.unwrap();
         let transcript = items(&mut socket, &chat).await;
         assert_eq!(transcript["requests"], json!([]));
-        assert!(transcript["items"].as_array().unwrap().iter().any(|item| item["notice"] == "interrupted"));
+        let notices = transcript["items"].as_array().unwrap().iter().filter(|item| item["notice"] == "interrupted");
+        assert_eq!(notices.count(), 1, "{fixture}: {}", transcript["items"]);
         close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
     }
 }
@@ -333,7 +345,7 @@ async fn copilot_shows_a_message_after_the_ones_a_stop_dropped() {
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Third" })).await;
     timeout(Duration::from_secs(10), async { while next_control(&mut socket, "chat.item").await["item"]["text"] != "Third" {} }).await.unwrap();
     let transcript = items(&mut socket, &chat).await;
-    let at = |matches: &dyn Fn(&Value) -> bool| transcript["items"].as_array().unwrap().iter().position(matches);
+    let at = |matches: &dyn Fn(&Value) -> bool| transcript["items"].as_array().unwrap().iter().position(matches).expect("missing transcript item");
     assert!(at(&|item| item["text"] == "Third") > at(&|item| item["notice"] == "interrupted"), "{transcript}");
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }

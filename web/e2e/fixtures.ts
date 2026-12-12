@@ -2,7 +2,6 @@ import { expect, test as base } from '../tests/browser.ts';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,18 +24,6 @@ async function removeRoot(root: string) {
 		if (!windowsHost || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
 		pendingRemoval.add(root);
 	}
-}
-
-async function unusedPort() {
-	const server = createServer();
-	await new Promise<void>((resolve, reject) => {
-		server.once('error', reject);
-		server.listen(0, '127.0.0.1', resolve);
-	});
-	const address = server.address();
-	await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-	if (!address || typeof address === 'string') throw new Error('Could not allocate a test port');
-	return address.port;
 }
 
 export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'work' }, { projectTemplate: string }>({
@@ -72,7 +59,6 @@ export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'w
 			for (const file of ['config.toml', 'codex-threads.json']) {
 				writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replaceAll(JSON.stringify(projectTemplate).slice(1, -1), JSON.stringify(root).slice(1, -1)));
 			}
-			const port = String(await unusedPort());
 			if (starterRigs) writeFileSync(join(root, 'config.toml'), `roots = [${JSON.stringify(join(root, 'projects'))}]\n`);
 			if (edition !== 'stampede') writeFileSync(join(root, 'config.toml'), `edition = ${JSON.stringify(edition)}\n${readFileSync(join(root, 'config.toml'), 'utf8')}`);
 			process.env.STAMPEDE_E2E_ROOT = root;
@@ -80,7 +66,7 @@ export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'w
 			mkdirSync(dirname(log), { recursive: true });
 			const output = openSync(log, 'w');
 			const running = server = spawn(process.env.STAMPEDE_E2E_BINARY!, [
-				'serve', '--port', port, '--data-dir', join(root, 'data'), '--config', join(root, 'config.toml')
+				'serve', '--port', '0', '--data-dir', join(root, 'data'), '--config', join(root, 'config.toml')
 			], { env: {
 				...process.env,
 				CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: undefined,
@@ -89,15 +75,19 @@ export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'w
 				CODEX_HOME: join(root, 'codex'),
 				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
 				PYTHONUTF8: '1',
-				...(windowsHost ? { STAMPEDE_TEST_ROOT: root } : {}),
+				STAMPEDE_TEST_ROOT: root,
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);
-			const url = `http://127.0.0.1:${port}`;
+			let url = '';
 			await expect.poll(async () => {
-				if (running.exitCode !== null) throw new Error(`Test server exited: ${running.exitCode}; see ${log}`);
-				try { return (await fetch(`${url}/api/version`)).ok; }
-				catch { return false; }
+				if (running.exitCode !== null || running.signalCode !== null) throw new Error(`Test server exited: ${running.exitCode ?? running.signalCode}; see ${log}`);
+				try {
+					const port = readFileSync(join(root, 'test-port'), 'utf8');
+					if (!port.endsWith('\n')) return false;
+					url = `http://127.0.0.1:${port.trim()}`;
+					return (await fetch(`${url}/api/version`)).ok;
+				} catch { return false; }
 			}, { timeout: 10_000, intervals: [25, 50, 100] }).toBe(true);
 			await use(url);
 		} finally {

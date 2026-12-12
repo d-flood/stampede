@@ -2,7 +2,7 @@ import type { ServerMessage } from '#lib/device.svelte.ts';
 import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
-import { closeProject, hostCommand, newTab, openProject, openSettings, screen, showSidebar, terminalCommand } from './shell.ts';
+import { closeProject, newTab, openProject, openSettings, runningTerminal, showSidebar } from './shell.ts';
 
 async function expectBundledFonts(page: Page, settings: Locator) {
 	for (const element of [
@@ -90,27 +90,19 @@ test('code size updates a running terminal and the editor', { tag: '@desktop' },
 	const sidebar = await showSidebar(page);
 	await sidebar.getByRole('button', { name: 'greeting.ts', exact: true }).click();
 	await expect(page.locator('.cm-editor')).toBeVisible();
-	await newTab(page, 'Terminal');
-	await terminalCommand(page, `${hostCommand('python3', 'python')} -c "print('size-before'); print('size-' + input())"`);
-	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
+	const reply = await runningTerminal(page);
 	const columns = await page.evaluate(() => window.terminal!.cols);
 	const settings = await openSettings(page, 'Appearance');
 	await settings.getByRole('combobox', { name: 'Code font size', exact: true }).selectOption('20');
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.fontSize)).toBe(20);
 	await expect.poll(() => page.evaluate(() => window.terminal!.cols)).toBeLessThan(columns);
 	await expect(page.locator('.cm-editor')).toHaveCSS('font-size', '20px');
-	await expect.poll(() => screen(page)).toMatch(/^size-before$/m);
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(settings).toBeHidden();
-	const terminal = page.getByRole('tabpanel').locator('.terminal:visible');
-	await expect(terminal).not.toHaveClass(/resizing/);
-	const input = terminal.locator('textarea');
-	await input.pressSequentially('after');
-	await input.press('Enter');
-	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
+	await reply('changed');
 	await page.reload();
 	await expect.poll(() => page.evaluate(() => window.terminal?.options.fontSize)).toBe(20);
-	await expect.poll(() => screen(page)).toMatch(/^size-after$/m);
+	await reply('reloaded');
 });
 
 test('checking origin in the background is on until turned off in the config', { tag: '@desktop' }, async ({ page }) => {

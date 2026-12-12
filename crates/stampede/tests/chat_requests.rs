@@ -53,8 +53,15 @@ async fn a_plain_project_allows_only_its_own_file_edit() {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join("plain-project.jsonl");
     fs::write(&fixture, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let home = Launched::in_directory("claude-code", fixture.to_str().unwrap(), "home").await;
+    let mut device = Device::open(home.server.port, "device", &home.chat_id).await;
+    device.send(COMPOUND).await;
+    device.follow(|device| !device.requests.is_empty()).await;
+    assert_eq!(device.requests[0]["path"], "hello.txt");
+    close_chat(&mut device.socket, home.server.root.path(), &home.chat_id).await;
+
     let launched = Launched::new("claude-code", fixture.to_str().unwrap()).await;
-    fs::write(launched.server.root.path().join("home/hello.txt"), "old\n").unwrap();
+    fs::write(launched.server.root.path().join("home/project/hello.txt"), "old\n").unwrap();
     let mut device = Device::open(launched.server.port, "device", &launched.chat_id).await;
     device.send(COMPOUND).await;
     device.follow(|device| !device.requests.is_empty()).await;
@@ -386,13 +393,13 @@ async fn first_answer_wins(agent: &str, fixture: &str, prompt: &str, allowed: Va
 
 async fn denied(agent: &str, edit: &str, command: &str) -> (Launched, Device) {
     let launched = Launched::new(agent, "deny").await;
-    common::git(&launched.server.root.path().join("home"), &["init", "-q"]);
+    common::git(&launched.server.root.path().join("home/project"), &["init", "-q"]);
     let mut device = Device::open(launched.server.port, "device", &launched.chat_id).await;
 
     device.send(edit).await;
     device.follow(|device| !device.requests.is_empty()).await;
     let request = device.requests[0].clone();
-    let path = stampede::paths::canonicalize(launched.server.root.path()).unwrap().join("home/hello.txt");
+    let path = stampede::paths::canonicalize(launched.server.root.path()).unwrap().join("home/project/hello.txt");
     let expected = json!({ "kind": "edit", "id": request["id"], "path": path, "diff": "+hi\n" });
     assert_eq!(request, expected);
     device.answer(&request, json!({ "allow": false })).await;
@@ -448,6 +455,10 @@ struct Launched {
 
 impl Launched {
     async fn new(agent: &str, fixture: &str) -> Self {
+        Self::in_directory(agent, fixture, "home/project").await
+    }
+
+    async fn in_directory(agent: &str, fixture: &str, directory: &str) -> Self {
         let config = format!(
         r#"
 [[rig]]
@@ -464,7 +475,9 @@ env = {{ STAMPEDE_FAKE_FIXTURE = '{fixture}' }}
         let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": "creator" })).await;
         next_control(&mut socket, "hello").await;
-        control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+        let project = server.root.path().join(directory);
+        fs::create_dir_all(&project).unwrap();
+        control(&mut socket, json!({ "type": "project.open", "path": project })).await;
         let project_id = next_control(&mut socket, "project.opened").await["projectId"].clone();
         control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "rig" })).await;
         let created = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.created")).await;

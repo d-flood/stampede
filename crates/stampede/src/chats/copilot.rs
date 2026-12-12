@@ -602,11 +602,11 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
         for event in history { transcript.read(&event, true); }
         if let Err(error) = listed { transcript.error(error.to_string()); }
         transcript.stop_commands();
-        transcript.finish();
         if chat.status != Status::Done {
             transcript.push(Item::interrupted());
             let _ = transcript.events.send(Event::Recoverable);
         }
+        transcript.finish();
         transcript.report_settings();
         tokio::spawn(drive(connection, session, subscribed, transcript, pending, actions, chat.id.clone(), None, Vec::new()));
     } else {
@@ -782,7 +782,11 @@ async fn drive(
                         let _ = connection.client.call("session.shell.cancelUserRequested", Some(json!({ "sessionId": session.id().to_string(), "requestId": request }))).await;
                     }
                     resolve(&mut pending, &transcript.events);
-                    rpc(session.abort()).await.map(|_| { transcript.stop_commands(); transcript.finish(); transcript.push(Item::interrupted()); })
+                    rpc(session.abort()).await.map(|_| {
+                        transcript.stop_commands();
+                        transcript.push(Item::interrupted());
+                        transcript.finish();
+                    })
                 }
                 Some(Action::Answer(id, answer)) => {
                     if let Some(response) = pending.remove(&id) {

@@ -408,11 +408,11 @@ impl Live {
         if let Err(error) = self.connect().await { self.transcript.error(error.to_string()); }
         self.transcript.capabilities.ready = true;
         self.transcript.stop_commands();
-        self.transcript.finish();
         if unfinished {
             self.transcript.push(Item::interrupted());
             let _ = self.transcript.events.send(Event::Recoverable);
         }
+        self.transcript.finish();
         self.transcript.restore_shell_context(shell_context);
         self.transcript.report_settings();
     }
@@ -524,7 +524,7 @@ impl Live {
                 self.transcript.stop_shells();
                 if pending.iter().any(Pending::turn) {
                     pending.retain(|item| !item.turn());
-                    self.transcript.push(Item::interrupted());
+                    self.interrupting = true;
                     self.end_turn().await;
                 }
             }
@@ -636,10 +636,7 @@ impl Live {
                 if let (true, Some(session), Some(connection)) = (!self.prompts.is_empty() || self.unsolicited, &self.session, &mut self.connection) {
                     self.interrupting = true;
                     connection.notify("session/cancel", json!({ "sessionId": session })).await?;
-                    if self.prompts.is_empty() {
-                        self.end_turn().await;
-                        self.transcript.push(Item::interrupted());
-                    }
+                    if self.prompts.is_empty() { self.end_turn().await; }
                 }
                 Ok(())
             }
@@ -851,18 +848,17 @@ impl Live {
             _ => None,
         };
         if let Some(text) = ending { self.transcript.error(text.to_owned()); }
-        let interrupted = std::mem::take(&mut self.interrupting) || result["stopReason"] == "cancelled";
+        self.interrupting |= result["stopReason"] == "cancelled";
         self.end_turn().await;
-        if interrupted { self.transcript.push(Item::interrupted()); }
     }
 
     async fn end_turn(&mut self) {
-        self.interrupting = false;
         self.unsolicited = false;
         self.settle = None;
         self.cancel_permissions().await;
         self.transcript.tools.clear();
         self.transcript.stop_commands();
+        if std::mem::take(&mut self.interrupting) { self.transcript.push(Item::interrupted()); }
         self.transcript.finish();
     }
 }
@@ -1475,6 +1471,23 @@ mod tests {
             }
             assert!(matches!(live.transcript.items.last(), Some(Item::Tools { calls }) if calls[0].status == Some(CommandStatus::Failed)));
         }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_prompt_reports_the_interruption_before_done() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut live, mut received) = test_live(root.path());
+        live.record_send("Work", &[]);
+        live.prompted(&json!({ "result": { "stopReason": "cancelled" } })).await;
+        let mut interrupted = false;
+        loop {
+            match received.try_recv().expect("missing completion") {
+                Event::Item(_, Item::Notice { notice: Notice::Interrupted, .. }) => interrupted = true,
+                Event::Status(Status::Done) => break,
+                _ => {}
+            }
+        }
+        assert!(interrupted);
     }
 
     #[tokio::test]

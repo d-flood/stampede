@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures.ts';
 import type { Page } from '@playwright/test';
-import { hostCommand, expectShown, newTab, openProject, screen, tabCount } from './shell.ts';
+import { hostCommand, expectShown, newTab, openProject, shellPrompt, tabCount } from './shell.ts';
 
 
 async function terminal(page: Page) {
@@ -23,7 +23,7 @@ async function terminal(page: Page) {
 	await expect.poll(() => created).not.toBe('');
 	await expectShown(page, created);
 	await expect(page.locator('.terminal:visible canvas')).toBeVisible();
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
+	await shellPrompt(page);
 	const enablePaste = hostCommand('', '[Console]::Write("$([char]27)[?2004h")');
 	if (enablePaste) {
 		await page.locator('.terminal:visible [contenteditable="true"]').focus();

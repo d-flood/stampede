@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { hostCommand, expectSelected, newTab, openProject, screen } from './shell.ts';
+import { expectSelected, newTab, openProject, screen, shellPrompt } from './shell.ts';
 import { readdirSync } from 'node:fs';
 
 test('a Cloud Host worktree created from New worktree runs its Cloud Setup on its own Host, held only while focused', { tag: ['@desktop', '@unix'] }, async ({ page }) => {
@@ -34,8 +34,8 @@ test('a Cloud Host worktree created from New worktree runs its Cloud Setup on it
 	await newTab(page, 'Terminal');
 	await expect(page.getByRole('tab', { name: /^bash/, selected: true })).toBeVisible();
 	await expect(page.locator('.terminal:visible [contenteditable="true"]')).toBeFocused();
-	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/\S/);
-	await page.keyboard.type(hostCommand('echo $HOME'));
+	await shellPrompt(page);
+	await page.keyboard.type('echo $HOME');
 	await page.keyboard.press('Enter');
 	const home = `${process.env.STAMPEDE_E2E_ROOT}/sprites/${host}/home`;
 	await expect.poll(async () => (await screen(page)).replaceAll('\n', '')).toContain(home);

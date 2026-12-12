@@ -113,15 +113,39 @@ export async function openSettings(page: Page, section: 'General' | 'Projects' |
 	return settings;
 }
 
-export async function terminalCommand(page: Page, command: string) {
+export async function shellPrompt(page: Page) {
+	const input = page.locator('.terminal:visible textarea');
+	await expect.poll(() => input.evaluate((element) => window.terminal?.textarea === element)).toBe(true);
 	await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/[>$#]\s*$/);
-	await page.locator('.terminal:visible textarea').evaluate((input, command) => {
+	return input;
+}
+
+export async function terminalCommand(page: Page, command: string) {
+	const input = await shellPrompt(page);
+	await input.evaluate((input, command) => {
 		input.focus();
 		const clipboardData = new DataTransfer();
 		clipboardData.setData('text/plain', command);
 		input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
 	}, command);
-	await page.keyboard.press('Enter');
+	await input.press('Enter');
+}
+
+export async function runningTerminal(page: Page) {
+	await newTab(page, 'Terminal');
+	const terminal = page.getByRole('tabpanel').locator('.terminal:visible');
+	const input = terminal.locator('textarea');
+	const python = hostCommand('python3', 'python');
+	// Only the original process can answer both before and after reload.
+	await terminalCommand(page, `${python} -u -c "print('ready');print('first-'+input());print('second-'+input())"`);
+	await expect.poll(() => screen(page)).toMatch(/^ready$/m);
+	return async (stage: 'changed' | 'reloaded') => {
+		await expect.poll(() => screen(page)).toMatch(stage === 'changed' ? /^ready$/m : /^first-changed$/m);
+		await expect(terminal).not.toHaveClass(/resizing/);
+		await input.pressSequentially(stage);
+		await input.press('Enter');
+		await expect.poll(() => screen(page)).toMatch(stage === 'changed' ? /^first-changed$/m : /^second-reloaded$/m);
+	};
 }
 
 export function screen(page: Page) {

@@ -323,6 +323,9 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
+    if args.port == 0 && args.cloud.is_none() && let Some(root) = std::env::var_os("STAMPEDE_TEST_ROOT") {
+        std::fs::write(PathBuf::from(root).join("test-port"), format!("{port}\n"))?;
+    }
     let epics = Arc::new(Epics::load(&args.data_dir, args.cloud)?);
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
     let requests = cli::bind(&args.data_dir)?;
