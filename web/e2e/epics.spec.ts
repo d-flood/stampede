@@ -365,8 +365,7 @@ test('Start on a Frontier Ticket works it with a fake Agent until it is merged',
 	await showFiles(await showSidebar(page));
 });
 
-test('a merged Ticket moved back to not started is worked again on the Epic branch, and an edit mid-Chat is marked', async ({ page }, { project }) => {
-	const phone = project.name === 'pixel';
+test('a merged Ticket moved back to not started is worked again on the Epic branch, and an edit mid-Chat is marked', { tag: '@phone' }, async ({ page }, { project }) => {
 	const slug = `reopen-${project.name}`;
 	const data = `${process.env.STAMPEDE_E2E_ROOT}/data`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${slug}`;
@@ -422,11 +421,9 @@ test('a merged Ticket moved back to not started is worked again on the Epic bran
 	await panel.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(marker).toBeVisible();
 	await expect(status).toContainText('in progress');
-	if (phone) {
-		await panel.getByRole('button', { name: `Back to ${slug}` }).click();
-		await expect(row).toContainText('in progress');
-		await expect(row).toContainText('Fake Claude · edited');
-	}
+	await panel.getByRole('button', { name: `Back to ${slug}` }).click();
+	await expect(row).toContainText('in progress');
+	await expect(row).toContainText('Fake Claude · edited');
 	expect(log().map((entry) => entry.kind).slice(-5)).toEqual(['worktree.removed', 'ticket.reopened', 'ticket.rig.set', 'ticket.claimed', 'ticket.body.set']);
 	await showFiles(await showSidebar(page));
 });
@@ -621,8 +618,6 @@ test('a paused Run starts nothing until it is resumed, and stopping it gives its
 	await expect(settled).toBeVisible({ timeout: 15000 });
 	await settled.click();
 	await expect(row(1)).toContainText('merged');
-	await page.waitForTimeout(1000);
-	expect(kinds('ticket.claimed')).toHaveLength(1);
 	await expect(row(2)).toContainText('not started');
 
 	await run.getByRole('button', { name: 'Resume' }).click();
@@ -633,6 +628,8 @@ test('a paused Run starts nothing until it is resumed, and stopping it gives its
 	await dialog.getByRole('button', { name: 'Stop' }).click();
 	await expect(row(2)).toContainText('not started', { timeout: 15000 });
 	await expect(run.getByRole('button', { name: 'Start Run' })).toBeVisible();
+	const sequence = log().map((entry) => entry.kind).filter((kind) => ['ticket.claimed', 'run.paused', 'run.resumed'].includes(kind));
+	expect(sequence).toEqual(['ticket.claimed', 'run.paused', 'run.resumed', 'ticket.claimed']);
 	expect(kinds('claim.released')).toHaveLength(1);
 	expect(existsSync(kinds('ticket.claimed')[1].worktree)).toBe(true);
 	await showFiles(await showSidebar(page));

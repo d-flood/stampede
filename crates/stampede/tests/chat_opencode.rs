@@ -117,9 +117,9 @@ async fn info(record: &Value, authorized: bool) -> reqwest::Response {
 }
 
 #[tokio::test]
-async fn opencode_chats_share_one_daemon_per_rig_environment() {
+async fn opencode_chats_share_one_daemon_per_rig_environment_until_its_last_chat_closes() {
     let config = format!("{}{}", rig("OpenCode", ""), rig("Keyed", "env = { OPENCODE_TEST_KEY = 'secret' }\n"));
-    let (server, mut socket, project) = start(&config, Vec::new()).await;
+    let (server, mut socket, project) = start(&config, vec![("STAMPEDE_OPENCODE_IDLE_MS", "300".into())]).await;
     let mut chats = Vec::new();
     for rig in ["OpenCode", "OpenCode", "Keyed"] {
         let (chat, mut items) = open(&mut socket, &project, rig).await;
@@ -131,15 +131,15 @@ async fn opencode_chats_share_one_daemon_per_rig_environment() {
         chats.push(chat);
     }
     assert_eq!(options(&server, "OpenCode").await.status(), 200);
-    let daemons = daemons(&server);
-    assert_eq!(daemons.len(), 2, "{daemons:?}");
-    for daemon in &daemons {
+    let launched = daemons(&server);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    for daemon in &launched {
         assert_eq!(daemon["arguments"], json!(["--hostname", "127.0.0.1", "--port", "0"]));
         assert_eq!(daemon["password"], true);
         assert_eq!(daemon["environment"]["OPENCODE_DISABLE_FILEWATCHER"], "1");
         assert_eq!(daemon["environment"]["STAMPEDE_SCRATCH"], Value::Null);
     }
-    let keys: Vec<&Value> = daemons.iter().map(|daemon| &daemon["environment"]["OPENCODE_TEST_KEY"]).collect();
+    let keys: Vec<&Value> = launched.iter().map(|daemon| &daemon["environment"]["OPENCODE_TEST_KEY"]).collect();
     assert!(keys.contains(&&json!("secret")) && keys.contains(&&Value::Null), "{keys:?}");
     let prompted: Vec<u64> = chats.iter().map(|chat| calls(&server, &session(&server, chat), "/prompt")[0]["pid"].as_u64().unwrap()).collect();
     assert_eq!(prompted[0], prompted[1]);
@@ -148,9 +148,9 @@ async fn opencode_chats_share_one_daemon_per_rig_environment() {
         let variables = &calls(&server, &session(&server, chat), "/environment")[0]["body"]["variables"];
         assert!(variables["STAMPEDE_SCRATCH"].as_str().unwrap().ends_with(chat["id"].as_str().unwrap()), "{variables}");
     }
-    let records = records(&server);
-    assert_eq!(records.len(), 2);
-    for record in &records {
+    let persisted = records(&server);
+    assert_eq!(persisted.len(), 2);
+    for record in &persisted {
         assert_eq!(record["version"], "2.4.4");
         assert_eq!(record["mcpToken"].as_str().unwrap().len(), 64);
         let path = server.root.path().join(format!("data/opencode/{}.json", record["poolHash"].as_str().unwrap()));
@@ -162,7 +162,21 @@ async fn opencode_chats_share_one_daemon_per_rig_environment() {
         assert_eq!(answered["pid"], record["pid"]);
         assert!(prompted.contains(&record["pid"].as_u64().unwrap()));
     }
-    for chat in &chats { close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await; }
+
+    let daemon = |pid: u64| persisted.iter().find(|record| record["pid"] == pid).unwrap();
+    let stopped = |pid: u64| {
+        let path = server.root.path().join(format!("data/opencode/{}.json", daemon(pid)["poolHash"].as_str().unwrap()));
+        (!path.exists() && stampede::processes::started(pid as u32).is_none()).then_some(())
+    };
+    for index in [0, 2] {
+        close_chat(&mut socket, server.root.path(), chats[index]["id"].as_str().unwrap()).await;
+    }
+    eventually("the keyed daemon stopping", || stopped(prompted[2])).await;
+    assert_eq!(info(daemon(prompted[1]), true).await.status(), 200, "the daemon stopped while a Chat still used it");
+    close_chat(&mut socket, server.root.path(), chats[1]["id"].as_str().unwrap()).await;
+    eventually("the shared daemon stopping", || stopped(prompted[1])).await;
+    assert!(records(&server).is_empty());
+    assert_eq!(daemons(&server).len(), 2);
     assert!(received(&server).iter().all(|call| call["method"] != "DELETE"));
 }
 
@@ -180,25 +194,6 @@ async fn opencode_refuses_version_1() {
     assert!(last["notice"] == "error" && last["text"].as_str().unwrap().starts_with(refusal), "{items:?}");
     assert!(daemons(&server).is_empty());
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
-}
-
-#[tokio::test]
-async fn opencode_daemon_stops_once_its_chats_close_and_it_idles() {
-    let (server, mut socket, project) = start(&rig("OpenCode", ""), vec![("STAMPEDE_OPENCODE_IDLE_MS", "300".into())]).await;
-    let mut chats = Vec::new();
-    for _ in 0..2 {
-        let (chat, mut items) = open(&mut socket, &project, "OpenCode").await;
-        turn(&mut socket, chat["id"].as_str().unwrap(), &mut items, "Hello", json!([])).await;
-        chats.push(chat);
-    }
-    let record = records(&server).pop().expect("no daemon record");
-    close_chat(&mut socket, server.root.path(), chats[0]["id"].as_str().unwrap()).await;
-    sleep(Duration::from_secs(1)).await;
-    assert_eq!(info(&record, true).await.status(), 200, "the daemon stopped while a Chat still used it");
-    close_chat(&mut socket, server.root.path(), chats[1]["id"].as_str().unwrap()).await;
-    let pid = record["pid"].as_u64().unwrap() as u32;
-    eventually("the idle daemon stopping", || (records(&server).is_empty() && stampede::processes::started(pid).is_none()).then_some(())).await;
-    assert_eq!(daemons(&server).len(), 1);
 }
 
 #[tokio::test]

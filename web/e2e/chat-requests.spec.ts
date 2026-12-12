@@ -58,7 +58,7 @@ async function launch(page: Page, rig: string, name: string) {
 }
 
 for (const agent of ['Claude', 'Codex']) {
-	test(`tapping Allow on a ${agent} approval card resolves it`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`tapping Allow on a ${agent} approval card resolves it`, { tag: agent === 'Codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		const { tab, panel, composer, card } = await launch(page, `${agent} Approval`, `requests-${agent}-${project.name}`);
 		await expect(card.getByRole('heading', { name: `${agent} wants to run a command` })).toBeVisible();
 		if (agent === 'Codex' && windowsHost) {
@@ -109,7 +109,7 @@ for (const agent of ['Claude', 'Codex']) {
 		await closeProject(page, `rules-${agent}-${project.name}`);
 	});
 
-	test(`${agent} questions step through choices and dock a plan`, { tag: agent === 'Codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`${agent} questions step through choices and dock a plan`, { tag: agent === 'Codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		const { panel } = await launch(page, `${agent} Questions`, `questions-${agent}-${project.name}`);
 		const question = panel.getByRole('region', { name: 'Question', exact: true });
 		await expect(question).toContainText('2 questions');
@@ -129,7 +129,7 @@ for (const agent of ['Claude', 'Codex']) {
 		await expect(question.locator('.row').nth(1)).toHaveAttribute('aria-expanded', 'true');
 		const other = opened.getByRole('textbox', { name: 'Add a note or your own answer' });
 		const transcript = panel.locator('.transcript:visible');
-		await expect(other).toBeVisible();
+		await other.fill('Triangle');
 		const expandedHeight = await transcript.evaluate((node) => node.clientHeight);
 		await question.getByRole('button', { name: 'Hide questions', exact: true }).click();
 		await expect(other).toBeHidden();
@@ -137,10 +137,6 @@ for (const agent of ['Claude', 'Codex']) {
 		await expect.poll(() => transcript.evaluate((node) => node.clientHeight)).toBeGreaterThan(expandedHeight);
 		await question.getByRole('button', { name: 'Show questions', exact: true }).click();
 		await expect(question.locator('.row').first()).toContainText('Red');
-		await other.fill('Triangle');
-		await question.getByRole('button', { name: 'Hide questions', exact: true }).click();
-		await expect(other).toBeHidden();
-		await question.getByRole('button', { name: 'Show questions', exact: true }).click();
 		await expect(other).toHaveValue('Triangle');
 		await question.getByRole('button', { name: 'Send answers', exact: true }).click();
 		const plan = panel.getByRole('region', { name: 'Plan', exact: true });

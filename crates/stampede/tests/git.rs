@@ -82,12 +82,21 @@ async fn changes_are_staged_unstaged_discarded_committed_and_undone() {
     let repo = repository(&server, "actions");
     fs::write(repo.join("kept.txt"), "kept\n").unwrap();
     git(&repo, &["add", "."]);
+    let id = open(server.port, &repo).await;
+    let commit = format!("/api/projects/{id}/git/commit");
+    fs::write(repo.join(".git/hooks/pre-commit"), "#!/bin/sh\necho 'lint: trailing whitespace in kept.txt'\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    Command::new("chmod").arg("+x").arg(repo.join(".git/hooks/pre-commit")).status().unwrap();
+    let (code, body) = post(server.port, &commit, json!({ "message": "Add file" })).await;
+    let lines: Vec<Value> = body.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!((code, lines), (200, vec![json!({ "output": "lint: trailing whitespace in kept.txt\n" }), json!({ "ok": false })]));
+    fs::remove_file(repo.join(".git/hooks/pre-commit")).unwrap();
     git(&repo, &["commit", "-qm", "Initial commit"]);
+
     fs::write(repo.join("kept.txt"), "edited\n").unwrap();
     fs::create_dir(repo.join("dir")).unwrap();
     fs::write(repo.join("dir/new[er].txt"), "new\n").unwrap();
     fs::write(repo.join("dir/newe.txt"), "newer\n").unwrap();
-    let id = open(server.port, &repo).await;
     let url = format!("/api/projects/{id}/git");
     let status = || get(server.port, &url);
 
@@ -101,7 +110,6 @@ async fn changes_are_staged_unstaged_discarded_committed_and_undone() {
     assert!(!repo.join("dir/newe.txt").exists());
     assert!(repo.join("dir/new[er].txt").exists());
 
-    let commit = format!("/api/projects/{id}/git/commit");
     assert_eq!(post(server.port, &commit, json!({ "message": "  " })).await.0, 400);
     assert_eq!(post(server.port, &commit, json!({ "message": "Add new\n\nWith a body" })).await, (200, "{\"ok\":true}\n".to_owned()));
     assert_eq!(log_message(&repo, "HEAD"), "Add new\n\nWith a body");
@@ -152,21 +160,6 @@ async fn a_submodules_changes_show_beside_the_projects_and_change_through_it() {
 
     assert_eq!(post(server.port, &format!("{url}/discard"), json!({ "paths": ["lib"] })).await.0, 204);
     assert_eq!(rev_parse(&checkout, "HEAD"), recorded);
-}
-
-#[tokio::test]
-async fn a_failing_hook_reports_what_it_printed() {
-    let server = Server::start("git-hook").await;
-    let repo = repository(&server, "hooked");
-    fs::write(repo.join("file.txt"), "file\n").unwrap();
-    git(&repo, &["add", "."]);
-    fs::write(repo.join(".git/hooks/pre-commit"), "#!/bin/sh\necho 'lint: trailing whitespace in file.txt'\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    Command::new("chmod").arg("+x").arg(repo.join(".git/hooks/pre-commit")).status().unwrap();
-    let id = open(server.port, &repo).await;
-    let (status, body) = post(server.port, &format!("/api/projects/{id}/git/commit"), json!({ "message": "Add file" })).await;
-    let lines: Vec<Value> = body.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!((status, lines), (200, vec![json!({ "output": "lint: trailing whitespace in file.txt\n" }), json!({ "ok": false })]));
 }
 
 #[tokio::test]

@@ -17,8 +17,7 @@ command = "claude"
 env = { STAMPEDE_FAKE_FIXTURE = "snapshot" }
 "#;
 
-/// Runs one turn of a Chat in the Project at `path`, whose Agent writes files without an edit tool, and returns the Chat's socket, the Project's id and the Chat's.
-async fn turn(server: &Server, path: &Path) -> (Socket, String, String) {
+async fn turn(server: &Server, path: &Path) -> (Socket, String, String, Option<Value>) {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
@@ -31,7 +30,7 @@ async fn turn(server: &Server, path: &Path) -> (Socket, String, String) {
     next_control(&mut socket, "chat.items").await;
     let (_, items) = chat_turn(&mut socket, chat_id, &chat["status"], "Tidy the budget.").await;
     assert!(!items.iter().any(|item| item["kind"] == "edit"), "{items:?}");
-    (socket, project_id, chat_id.to_owned())
+    (socket, project_id, chat_id.to_owned(), items.into_iter().find(|item| item["kind"] == "notice"))
 }
 
 async fn snapshots(server: &Server, project_id: &str, path: &str, count: usize) -> Vec<Value> {
@@ -64,32 +63,25 @@ fn entries(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
     }
 }
 
-#[tokio::test]
-async fn a_file_a_script_overwrote_during_a_turn_restores_to_its_content_before_the_turn() {
-    let server = Server::with_config("snapshots-restore", CONFIG).await;
-    let project = server.root.path().join("project");
-    fs::create_dir(&project).unwrap();
-    fs::write(project.join("budget.csv"), "original\n").unwrap();
-    fs::write(project.join("notes.txt"), "mine\n").unwrap();
-    let (_, project_id, chat_id) = turn(&server, &project).await;
+async fn restore_script_edit(server: &Server, project: &Path, project_id: &str, chat_id: &str) {
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
 
-    let listed = snapshots(&server, &project_id, "budget.csv", 2).await;
+    let listed = snapshots(server, project_id, "budget.csv", 2).await;
     let url = format!("http://127.0.0.1:{}/api/projects/{project_id}/files", server.port);
     let files: Vec<Value> = serde_json::from_str(&reqwest::get(&url).await.unwrap().text().await.unwrap()).unwrap();
     let changer = |path: &str| files.iter().find(|file| file["path"] == path).unwrap_or_else(|| panic!("{path} is not listed: {files:?}")).get("chat").map(|chat| chat["id"].clone());
-    assert_eq!((changer("budget.csv"), changer("notes.txt")), (Some(json!(chat_id)), None));
+    assert_eq!((changer("budget.csv"), changer("receipts/march.txt")), (Some(json!(chat_id)), None));
     assert_eq!(listed.iter().map(|snapshot| (snapshot["phase"].clone(), snapshot["state"].clone())).collect::<Vec<_>>(), [(json!("after"), json!("content")), (json!("before"), json!("content"))]);
-    restore(&server, &project_id, &listed[1], Some("budget.csv"), 204).await;
+    restore(server, project_id, &listed[1], Some("budget.csv"), 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
 
-    let listed = snapshots(&server, &project_id, "budget.csv", 3).await;
+    let listed = snapshots(server, project_id, "budget.csv", 3).await;
     assert_eq!((&listed[0]["phase"], &listed[0]["chat"]), (&json!("before"), &Value::Null));
-    restore(&server, &project_id, &listed[0], Some("budget.csv"), 204).await;
+    restore(server, project_id, &listed[0], Some("budget.csv"), 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
 
     fs::OpenOptions::new().write(true).open(project.join("budget.csv")).unwrap().set_len(60 * 1024 * 1024).unwrap();
-    restore(&server, &project_id, &listed[1], Some("budget.csv"), 409).await;
+    restore(server, project_id, &listed[1], Some("budget.csv"), 409).await;
     assert_eq!(fs::metadata(project.join("budget.csv")).unwrap().len(), 60 * 1024 * 1024);
 }
 
@@ -99,7 +91,7 @@ async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itsel
     let project = server.root.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("budget.csv"), "original\n").unwrap();
-    let (mut socket, project_id, chat_id) = turn(&server, &project).await;
+    let (mut socket, project_id, chat_id, _) = turn(&server, &project).await;
     snapshots(&server, &project_id, "budget.csv", 2).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Add notes." })).await;
     let listed = snapshots(&server, &project_id, "budget.csv", 3).await;
@@ -119,7 +111,7 @@ async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itsel
 }
 
 #[tokio::test]
-async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_changed_file_over_the_cap() {
+async fn a_turn_restores_script_edits_from_outside_the_project_and_reports_only_changed_oversize_files() {
     let server = Server::with_config("snapshots-outside", CONFIG).await;
     let project = server.root.path().join("project");
     fs::create_dir_all(project.join("receipts")).unwrap();
@@ -129,8 +121,9 @@ async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_change
     fs::File::create(project.join("archive.zip")).unwrap().set_len(60 * 1024 * 1024).unwrap();
     let mut before = BTreeSet::new();
     entries(&project, &project, &mut before);
-    let (mut socket, project_id, chat_id) = turn(&server, &project).await;
+    let (mut socket, project_id, chat_id, notice) = turn(&server, &project).await;
     let notice = timeout(Duration::from_secs(10), async {
+        if let Some(notice) = notice { return notice; }
         loop {
             let message = next(&mut socket).await;
             if message["type"] == "chat.item" && message["item"]["kind"] == "notice" { break message["item"].clone(); }
@@ -144,8 +137,6 @@ async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_change
     assert_eq!(items.iter().filter(|item| item["kind"] == "notice").count(), 1, "{items:?}");
 
     let store = server.root.path().join("data/snapshots").join(&project_id);
-    let after = store.join("00000002.json");
-    timeout(Duration::from_secs(10), async { while !after.exists() { sleep(Duration::from_millis(50)).await; } }).await.expect("no after Snapshot");
     let mut found = BTreeSet::new();
     entries(&project, &project, &mut found);
     before.insert("summary.md".to_owned());
@@ -162,4 +153,6 @@ async fn a_turn_leaves_nothing_of_stampede_in_the_project_and_reports_the_change
     entries(&store, &store.join("contents"), &mut kept);
     let copied: u64 = kept.iter().map(|path| fs::metadata(store.join(path)).unwrap()).filter(fs::Metadata::is_file).map(|metadata| metadata.len()).sum();
     assert!(copied < 1024, "the store holds {copied} bytes: {kept:?}");
+
+    restore_script_edit(&server, &project, &project_id, &chat_id).await;
 }

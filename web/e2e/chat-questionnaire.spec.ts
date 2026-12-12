@@ -168,6 +168,7 @@ test('typing an instruction keeps the answers given so far', { tag: '@desktop' }
 });
 
 test('keys pick options and move on, but arrows only change the selection', { tag: '@desktop' }, async ({ page }, { project }) => {
+	await page.clock.install();
 	const name = `rich-keys-${project.name}`;
 	const { panel, card, opened } = await launch(page, 'claude-code', name);
 	const hint = opened.locator('.key').first();
@@ -197,7 +198,7 @@ test('keys pick options and move on, but arrows only change the selection', { ta
 	await expect(opened.getByRole('radio', { name: 'Local, recommended', exact: true })).toBeFocused();
 	await page.keyboard.press('ArrowDown');
 	await expect(opened.getByRole('radio', { name: 'Remote', exact: true })).toBeChecked();
-	await page.waitForTimeout(400);
+	await page.clock.fastForward(400);
 	await expect(row(card, 'Storage')).toHaveAttribute('aria-expanded', 'true');
 	await panel.getByRole('button', { name: 'Hide questions', exact: true }).click();
 	await expect(opened).toHaveCount(0);

@@ -287,7 +287,7 @@ const slashed = [
 ];
 
 for (const { agent, rig, command, before, after } of slashed) {
-	test(`the slash menu updates the model control of a ${rig} Chat`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`the slash menu updates the model control of a ${rig} Chat`, { tag: agent === 'codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		const name = `slash-${agent}-${project.name}`;
 		mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
 		await openProject(page, name);
@@ -382,7 +382,7 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh ultracode on', exact: true })).toBeVisible();
 });
 
-test('an Ultracode Workflow asks with its script, runs as a subagent, and wakes Claude when it finishes', async ({ page }, { project }) => {
+test('an Ultracode Workflow asks with its script, runs as a subagent, and wakes Claude when it finishes', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `workflow-${project.name}`;
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
 	await openProject(page, name);
@@ -612,16 +612,10 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	await expectShown(page, chatId);
 });
 
-test('four Usage window meters show their readings and warn from 80%', async ({ page }, { project }) => {
-	let usage = page.getByRole('region', { name: 'Usage windows' });
-	if (project.name === 'pixel') {
-		await page.goto('/');
-		await expect(await showProjects(page)).toBeInViewport();
-	} else {
-		await openProject(page, 'alpha');
-		await expect(page.getByRole('button', { name: 'Sidebar' })).toBeVisible();
-		usage = (await showSidebar(page)).getByRole('region', { name: 'Usage windows' });
-	}
+test('four Usage window meters show their readings and warn from 80%', { tag: '@desktop' }, async ({ page }) => {
+	await openProject(page, 'alpha');
+	await expect(page.getByRole('button', { name: 'Sidebar' })).toBeVisible();
+	const usage = (await showSidebar(page)).getByRole('region', { name: 'Usage windows' });
 	await expect(usage).toBeInViewport();
 
 	await expect(usage.getByRole('meter')).toHaveCount(4);
@@ -836,7 +830,7 @@ async function finishElsewhere({ name, rig = 'Fake Claude', status = 'done' }: {
 }
 
 
-test('a Chat pins todos and counts its completed subagent in the Tray', async ({ page }, { project }) => {
+test('a Chat pins todos and counts its completed subagent in the Tray', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `subagent-${project.name}`;
 	const root = process.env.STAMPEDE_E2E_ROOT!;
 	mkdirSync(`${root}/projects/${name}`, { recursive: true });

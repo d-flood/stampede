@@ -120,6 +120,7 @@ jobs:
         run: |
           mkdir -p target/check
           python3 scripts/ci_nextest.py \
+            ${{ github.event_name == 'push' && matrix.runner == 'macos-15-intel' && '--native-only' || '' }} \
             --skip terminal_reconnect::a_device_is_redrawn_when_the_holder_drops_the_server \
             --junit-out target/check/macos-junit.xml \
             -- --workspace --locked

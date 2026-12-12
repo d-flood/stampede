@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { expect, test } from './fixtures.ts';
 import { closeProject, newTab, openProject, pinned } from './shell.ts';
 
-test('canceling a queued message returns text and images alongside the current draft', async ({ page }, { project }) => {
+test('canceling a queued message returns text and images alongside the current draft', { tag: '@phone' }, async ({ page }, { project }) => {
 	const name = `unqueue-${project.name}`;
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
 	await openProject(page, name);

@@ -5,7 +5,7 @@ import { expect, test } from './fixtures.ts';
 import { closeProject, newTab, openProject } from './shell.ts';
 
 for (const agent of ['claude-code', 'codex'] as const) {
-	test(`${agent} previews the exact rewind boundary and steps through user messages`, { tag: agent === 'codex' ? '@desktop' : [] }, async ({ page }, { project }) => {
+	test(`${agent} previews the exact rewind boundary and steps through user messages`, { tag: agent === 'codex' ? '@desktop' : '@phone' }, async ({ page }, { project }) => {
 		let route: WebSocketRoute;
 		let chatId: string;
 		const sent: ClientMessage[] = [];

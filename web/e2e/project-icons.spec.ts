@@ -137,7 +137,7 @@ test('after emoji loading fails, project images and cancellable uploads still wo
 	await expect(button).toContainText('A');
 });
 
-test('project images are previewed, copied, restored after reopening, and removable', async ({ page }) => {
+test('project images are previewed, copied, restored after reopening, and removable', { tag: '@desktop' }, async ({ page }) => {
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
 	mkdirSync(`${root}/assets`);
 	writeFileSync(`${root}/assets/brand & mark.svg`, svg);

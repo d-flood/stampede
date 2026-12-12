@@ -208,7 +208,7 @@ function sentReviews(): { args: string[]; stdin: Record<string, unknown> }[] {
 	return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
 }
 
-test('Viewed & next advances to the file being reviewed, and retrying Send preserves Viewed marks', async ({ page }, { project }) => {
+test('Viewed & next advances to the file being reviewed, and retrying Send preserves Viewed marks', { tag: '@phone' }, async ({ page }) => {
 	const { git, push } = repository();
 	push('gadget.ts', ['list.ts', LIST.replace('line15 = 15', 'line15 = 0')]);
 	const message = 'Validation Failed: Pull request review thread line must be part of the diff';
@@ -235,8 +235,7 @@ test('Viewed & next advances to the file being reviewed, and retrying Send prese
 	await boxes.last().check();
 	await expect(compare.getByText('1/2 viewed')).toBeVisible();
 	await files.getByRole('button', { name: 'list.ts', exact: true }).click();
-	if (project.name === 'desktop') await diff.locator('.cm-draftAdd[data-side="source"][data-line="15"]').click();
-	else await diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^15$/ }).click();
+	await diff.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^15$/ }).click();
 	await page.getByRole('textbox', { name: 'Draft comment on line 15' }).click();
 	await page.keyboard.type('Why zero?');
 	await diff.getByRole('button', { name: 'Save' }).click();
@@ -274,7 +273,7 @@ test('Viewed & next advances to the file being reviewed, and retrying Send prese
 	});
 });
 
-test('accepting a Suggested draft on your own PR enables sending as a Comment only', async ({ page }) => {
+test('accepting a Suggested draft on your own PR enables sending as a Comment only', { tag: '@desktop' }, async ({ page }) => {
 	signIn('OPEN', { author: 'david' });
 	repository();
 	await openProject(page, 'widgets');

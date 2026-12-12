@@ -266,9 +266,11 @@ impl Loop {
         }
     }
 
-    async fn still_claimed(&self, expected: &[u64]) {
-        sleep(SETTLE).await;
-        self.assert_claims(expected);
+    fn assert_claims_before(&self, event: &str, expected: usize) {
+        let log = self.log();
+        let index = log.iter().position(|entry| entry["kind"] == event).unwrap();
+        let claims = log[..index].iter().filter(|entry| entry["kind"] == "ticket.claimed").count();
+        assert_eq!(claims, expected, "Claims before {event}: {log:#?}");
     }
 
     async fn claimed(&self, expected: &[u64]) {
@@ -347,17 +349,22 @@ impl Loop {
     /// Closes a Ticket's Chat as a Device does, and waits for the Ticket to be given back.
     async fn close(&mut self, number: u64) -> Value {
         let chat_id = self.chat_of(number);
-        self.drain().await;
+        self.observe_claim(number, &chat_id).await;
         control(&mut self.socket, json!({ "type": "chat.close", "chatId": chat_id })).await;
         self.given_back(number, &chat_id).await
     }
 
-    /// Reads every message the Device has been sent so far.
-    async fn drain(&mut self) {
-        while timeout(Duration::from_millis(300), next(&mut self.socket)).await.is_ok() {}
+    async fn observe_claim(&mut self, number: u64, chat_id: &str) {
+        control(&mut self.socket, json!({ "type": "epics.subscribe", "projectId": self.project_id })).await;
+        self.message(|message| {
+            message["type"] == "epics.changed" && message["epics"].as_array().unwrap().iter().any(|epic| {
+                epic["slug"] == "work" && epic["tickets"].as_array().unwrap().iter().any(|ticket| {
+                    ticket["number"] == number && ticket["claim"]["chat"] == chat_id
+                })
+            })
+        }).await;
     }
 
-    /// Waits for a Ticket to be given back, keeping its worktree, after what `drain` last read.
     async fn given_back(&mut self, number: u64, chat_id: &str) -> Value {
         self.message(|message| {
             let ticket = &message["epic"]["tickets"][number as usize - 1];
@@ -580,12 +587,13 @@ async fn the_rig_and_the_limit_change_mid_run_for_the_chats_started_afterwards()
     lp.run("Done", 1).await;
     lp.claimed(&[1]).await;
     lp.chat_status(1, "done").await;
-    lp.still_claimed(&[1]).await;
+    lp.assert_claims(&[1]);
 
     let zero = lp.record(json!({ "kind": "run.changed", "parallel": 0 })).await;
     assert_eq!(zero, Err("a Run works on at least one Ticket at a time".to_owned()));
     lp.record(json!({ "kind": "run.changed", "rig": "Done Again", "parallel": 2 })).await.unwrap();
     lp.claimed(&[1, 3]).await;
+    lp.assert_claims_before("run.changed", 1);
     lp.complete(1).await;
     lp.claimed(&[1, 3, 2]).await;
     let rigs: Vec<Value> = lp.entries("ticket.claimed").iter().map(|entry| entry["rig"].clone()).collect();
@@ -609,16 +617,17 @@ async fn waiting_and_done_without_a_verdict_hold_their_slots_for_both_agents() {
         control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
         let request = lp.message(|message| message["type"] == "chat.request" && message["chatId"] == chat_id).await;
         lp.chat_status(1, "waiting").await;
-        lp.still_claimed(&[1]).await;
+        lp.assert_claims(&[1]);
 
         let answer = json!({ "type": "chat.answer", "chatId": chat_id, "requestId": request["request"]["id"], "answer": { "allow": true } });
         control(&mut lp.socket, answer).await;
         lp.chat_status(1, "done").await;
-        lp.still_claimed(&[1]).await;
+        lp.assert_claims(&[1]);
         assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: in progress"), "{rig}");
 
         lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
         lp.claimed(&[1, 2]).await;
+        lp.assert_claims_before("run.changed", 1);
     }
 }
 
@@ -636,7 +645,7 @@ async fn a_run_carries_on_through_a_restart_with_the_same_chats_and_no_prompt_se
     let mut listed: Vec<String> = lp.hello["chats"].as_array().unwrap().iter().map(|chat| chat["id"].as_str().unwrap().to_owned()).collect();
     listed.sort();
     assert_eq!(listed, chats, "the same Chats, and no others");
-    lp.still_claimed(&[1, 3]).await;
+    lp.assert_claims(&[1, 3]);
     assert_eq!(lp.prompts(), 2);
     assert!(lp.entries("restore.failed").is_empty());
 
@@ -700,15 +709,16 @@ async fn a_chat_that_fails_to_restore_keeps_its_claim_and_worktree_and_no_other_
     assert_eq!(lp.entries("restore.failed")[0]["chat"], chat_id.as_str());
     assert_eq!(lp.chat_of(1), chat_id, "it keeps its Claim");
     assert!(lp.worktree("1").exists());
-    lp.still_claimed(&[1]).await;
+    lp.assert_claims(&[1]);
 
     lp.restart().await;
-    lp.still_claimed(&[1]).await;
+    lp.assert_claims(&[1]);
     assert_eq!(lp.entries("restore.failed").len(), 1, "flagged once");
     lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
     lp.claimed(&[1, 2]).await;
+    lp.assert_claims_before("run.changed", 1);
 
-    lp.drain().await;
+    lp.observe_claim(1, &chat_id).await;
     lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await.unwrap();
     let released = lp.given_back(1, &chat_id).await;
     assert_eq!(released["keep"], json!({ "worktree": lp.worktree("1"), "agent": "codex" }), "moved back, it keeps its worktree");
@@ -726,12 +736,13 @@ async fn a_ticket_reopened_mid_run_is_taken_again_when_a_slot_frees() {
     lp.claimed(&[1, 2]).await;
     lp.until("work/1's cleanup", |lp| !lp.entries("worktree.removed").is_empty()).await;
     lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await.unwrap();
-    lp.still_claimed(&[1, 2]).await;
+    lp.assert_claims(&[1, 2]);
 
     lp.complete(2).await;
     lp.claimed(&[1, 2, 1]).await;
     lp.complete(1).await;
     lp.finished(1).await;
+    assert_eq!(most_at_once(&lp.log()), 1);
 }
 
 #[tokio::test]
@@ -751,13 +762,12 @@ async fn a_paused_run_starts_nothing_through_a_restart_and_a_resume_fills_its_sl
     lp.complete(1).await;
     lp.until("work/1's merge", |lp| !lp.entries("ticket.merged").is_empty()).await;
     lp.record(json!({ "kind": "run.changed", "parallel": 2 })).await.unwrap();
-    lp.still_claimed(&[1]).await;
     lp.restart().await;
-    lp.still_claimed(&[1]).await;
     assert!(lp.entries("run.finished").is_empty());
 
     lp.record(json!({ "kind": "run.resumed" })).await.unwrap();
     lp.claimed(&[1, 2, 3]).await;
+    lp.assert_claims_before("run.resumed", 1);
     lp.complete(2).await;
     lp.complete(3).await;
     lp.finished(1).await;
@@ -774,7 +784,7 @@ async fn a_stopped_run_gives_back_its_tickets_and_the_next_run_resumes_each_sess
     let chat_id = lp.chat_of(1);
     assert_eq!(lp.chat_record(&chat_id).unwrap()["agentSession"], SESSION);
 
-    lp.drain().await;
+    lp.observe_claim(1, &chat_id).await;
     lp.record(json!({ "kind": "run.stopped" })).await.unwrap();
     let released = lp.given_back(1, &chat_id).await;
     let keep = json!({ "worktree": lp.worktree("1"), "agent": "claude-code", "session": SESSION });
@@ -782,7 +792,6 @@ async fn a_stopped_run_gives_back_its_tickets_and_the_next_run_resumes_each_sess
     assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: not started"));
     assert!(lp.worktree("1").exists());
     assert_eq!(lp.record(json!({ "kind": "run.stopped" })).await, Err("work has no live Run".to_owned()));
-    sleep(SETTLE).await;
     assert_eq!((lp.claims(), lp.entries("claim.released").len()), (vec![1], 1));
     assert!(lp.entries("run.finished").is_empty(), "a stopped Run has not finished");
 
@@ -817,7 +826,7 @@ async fn closing_a_loop_chat_gives_back_its_ticket_once_after_its_agent_stops_fo
 
         let released = lp.close(1).await;
         assert_eq!(released["keep"], json!({ "worktree": lp.worktree("1"), "agent": agent, "session": session }), "{rig}");
-        sleep(SETTLE).await;
+        lp.record(json!({ "kind": "run.stopped" })).await.unwrap();
         assert_eq!(lp.entries("claim.released").len(), 1, "{rig}: released once");
         assert_eq!(lp.claims(), [1], "{rig}: the paused Run does not take it back");
         assert!(lp.ok(&["ticket", "work/1"], "").contains("Status: not started"), "{rig}");
@@ -834,21 +843,20 @@ async fn an_in_progress_ticket_moved_back_resumes_its_session_and_stopping_gives
     let first = lp.chat_of(1);
     let session = lp.chat_record(&first).unwrap()["agentSession"].clone();
 
-    lp.drain().await;
+    lp.observe_claim(1, &first).await;
     lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await.unwrap();
     lp.given_back(1, &first).await;
     lp.claimed(&[1, 1]).await;
     let second = lp.chat_of(1);
     assert_ne!(second, first);
     assert_eq!(lp.worktrees(), vec![json!(lp.worktree("1")); 2]);
-    assert_eq!(lp.chat_record(&second).unwrap()["agentSession"], session);
     lp.chat_status(1, "done").await;
+    assert_eq!(lp.chat_record(&second).unwrap()["agentSession"], session);
 
-    lp.drain().await;
+    lp.observe_claim(1, &second).await;
     lp.record(json!({ "kind": "run.stopped" })).await.unwrap();
     let released = lp.given_back(1, &second).await;
     assert_eq!(released["keep"]["session"], session);
-    sleep(SETTLE).await;
     assert_eq!((lp.claims(), lp.entries("claim.released").len()), (vec![1, 1], 2));
     let refused = lp.record(json!({ "kind": "ticket.reopened", "ticket": 1 })).await;
     assert_eq!(refused, Err("work/1 is not started; only an in-progress, merged or skipped Ticket can be moved back to not started".to_owned()));
@@ -961,7 +969,7 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
     assert_eq!(lp.delete(&ticket, true).await, (400, "work/1 is in progress in it.".to_owned()));
 
     let chat_id = lp.chat_of(1);
-    lp.drain().await;
+    lp.observe_claim(1, &chat_id).await;
     lp.record(json!({ "kind": "run.stopped" })).await.unwrap();
     lp.given_back(1, &chat_id).await;
     fs::write(lp.worktree("1").join("draft.txt"), "draft\n").unwrap();
@@ -1294,10 +1302,8 @@ async fn neither_a_rig_change_nor_an_early_low_reading_bypasses_the_usage_reset(
     fixture.release("reset");
     fixture.gated("change-rig").await;
     lp.message(low(0.2)).await;
-    sleep(SETTLE).await;
     assert!(lp.entries("run.resumed").is_empty(), "an early low reading bypassed the reset");
     lp.record(json!({ "kind": "run.changed", "rig": "Codex Done" })).await.unwrap();
-    sleep(SETTLE).await;
     assert!(lp.entries("run.resumed").is_empty(), "changing the Rig bypassed the reset");
     fixture.release("change-rig");
     fixture.gated("after-reset").await;

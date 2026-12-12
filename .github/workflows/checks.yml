@@ -100,6 +100,7 @@ jobs:
         run: |
           mkdir -p target/check
           ./check nextest \
+            ${{ github.event_name == 'push' && matrix.runner == 'ubuntu-24.04-arm' && '--native-only' || '' }} \
             --junit-out target/check/rust-junit.xml \
             -- --workspace --locked
 
@@ -185,8 +186,8 @@ jobs:
         if: matrix.shard == 1
         run: ./check components
 
-      - name: Desktop browser tests
-        run: ./check e2e --project=desktop --shard=${{ matrix.shard }}/2
+      - name: Desktop and phone browser tests
+        run: ./check e2e --shard=${{ matrix.shard }}/2
 
       - name: Test stability summary
         if: always()

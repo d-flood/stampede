@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use crate::common;
+use crate::{chat_meters::meters, common};
 
 use std::{env, fs, ops::RangeInclusive, path::Path, time::Duration};
 
@@ -31,6 +31,7 @@ struct View {
     status: Value,
     statuses: Vec<Value>,
     attention: bool,
+    meters: Value,
     items: Vec<Value>,
 }
 
@@ -64,6 +65,7 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
 
     let (mut socket, mut view) = reconnect(server.port, &chat_id).await;
     assert_eq!(view.status, "working");
+    assert_eq!(view.meters, json!({ "context": null, "tokens": null }));
     assert!(!view.attention);
     let during = counted(28..=40);
     view.follow(&mut socket, &chat_id, |view| view.items.get(1).is_some_and(|item| item["text"] == during)).await;
@@ -80,6 +82,11 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
     fs::remove_file(gates.path().join("resumed")).unwrap();
     view.follow(&mut socket, &chat_id, |view| !view.statuses.is_empty()).await;
     assert_eq!(view.statuses, ["done"]);
+    let counted_meters = json!({
+        "context": { "used": 22150, "window": 475000 },
+        "tokens": { "input": 22027, "output": 123 },
+    });
+    assert_eq!(view.meters, counted_meters);
     let finished = [
         json!({ "kind": "user", "text": COUNT, "images": 0 }),
         json!({ "kind": "text", "text": counted(1..=60).trim_end(), "streaming": false, "phase": "final" }),
@@ -94,6 +101,7 @@ async fn a_codex_chat_resumes_its_thread_through_server_restarts() {
     server.restart().await;
 
     let (mut socket, mut view) = reconnect(server.port, &chat_id).await;
+    assert_eq!(view.meters, counted_meters);
     view.follow(&mut socket, &chat_id, |view| view.status == "done" && view.attention && view.items.len() == 4).await;
     assert_eq!(
         view.items,
@@ -161,13 +169,13 @@ async fn reconnect(port: u16, chat_id: &str) -> (Socket, View) {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     let hello = next_control(&mut socket, "hello").await;
-    let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).cloned();
-    let status = chat.expect("the chat was not restored")["status"].clone();
+    let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == chat_id).expect("the chat was not restored");
+    let status = chat["status"].clone();
     let attention = next_control(&mut socket, "attention.changed").await;
     let attention = attention["items"].as_array().unwrap().iter().any(|item| item["chatId"] == chat_id);
     control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
     let items = next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().clone();
-    (socket, View { status, statuses: Vec::new(), attention, items })
+    (socket, View { status, statuses: Vec::new(), attention, meters: meters(chat), items })
 }
 
 impl View {
@@ -180,6 +188,7 @@ impl View {
                         let items = message["items"].as_array().unwrap();
                         self.attention = items.iter().any(|item| item["chatId"] == chat_id);
                     }
+                    "chat.meters" if message["chatId"] == chat_id => self.meters = meters(&message),
                     "chat.status" if message["chatId"] == chat_id => {
                         self.status = message["status"].clone();
                         self.statuses.push(message["status"].clone());

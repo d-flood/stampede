@@ -113,7 +113,7 @@ async fn post(port: u16, path: &str, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test]
-async fn opening_a_pr_fetches_hidden_refs_that_every_worktree_shares() {
+async fn worktrees_share_hidden_pr_refs_until_the_merged_review_is_discarded() {
     let server = server("pr-reviews").await;
     let root = server.root.path();
     fixture(root, "OPEN");
@@ -165,6 +165,20 @@ async fn opening_a_pr_fetches_hidden_refs_that_every_worktree_shares() {
     let (code, refreshed) = post(server.port, &format!("/api/projects/{id}/pr-reviews/7/refresh"), Value::Null).await;
     assert_eq!((code, &refreshed), (200, &review));
     assert_eq!(changed(&mut second, &other).await, json!([review]));
+
+    let pushed = push_pr(&repo, "main", "gadget.txt", "two\n");
+    fixture(root, "MERGED");
+    let (code, refreshed) = post(server.port, &format!("{reviews}/7/refresh"), Value::Null).await;
+    assert_eq!(code, 200, "{refreshed}");
+    assert_eq!((&refreshed["state"], &refreshed["source"]["commit"]), (&json!("merged"), &json!(pushed)));
+    assert_eq!(rev_parse(&repo, "refs/stampede/pr/7/source"), pushed);
+
+    let (code, _) = request(reqwest::Method::DELETE, server.port, &format!("{reviews}/7"), None).await;
+    assert_eq!(code, 204);
+    assert_eq!(get(server.port, &reviews).await, (200, json!([])));
+    assert_eq!(hidden_refs(&repo), "");
+    assert_eq!(fs::read_dir(root.join("data/pr-reviews")).unwrap().flatten().flat_map(|dir| fs::read_dir(dir.path()).unwrap()).count(), 0);
+    assert_eq!(request(reqwest::Method::DELETE, server.port, &format!("{reviews}/7"), None).await.0, 404);
 }
 
 #[tokio::test]
@@ -205,32 +219,6 @@ async fn without_gh_signed_in_the_pr_button_says_why() {
     git(&repo, &["remote", "set-url", "origin", "https://github.com/acme/gadgets.git"]);
     let listed = get(server.port, &format!("/api/projects/{id}/prs")).await.1;
     assert_eq!((&listed["available"], &listed["hidden"]), (&json!(false), &json!(true)));
-}
-
-#[tokio::test]
-async fn refresh_notices_a_merged_pr_and_discarding_removes_its_record_and_refs() {
-    let server = server("pr-reviews-merged").await;
-    let root = server.root.path();
-    fixture(root, "OPEN");
-    let (repo, _) = repository(root);
-    let mut socket = device(server.port, "device").await;
-    let id = open(&mut socket, &repo).await;
-    let reviews = format!("/api/projects/{id}/pr-reviews");
-    assert_eq!(post(server.port, &reviews, json!({ "pr": 7 })).await.0, 200);
-
-    let pushed = push_pr(&repo, "main", "gadget.txt", "two\n");
-    fixture(root, "MERGED");
-    let (code, refreshed) = post(server.port, &format!("{reviews}/7/refresh"), Value::Null).await;
-    assert_eq!(code, 200, "{refreshed}");
-    assert_eq!((&refreshed["state"], &refreshed["source"]["commit"]), (&json!("merged"), &json!(pushed)));
-    assert_eq!(rev_parse(&repo, "refs/stampede/pr/7/source"), pushed);
-
-    let (code, _) = request(reqwest::Method::DELETE, server.port, &format!("{reviews}/7"), None).await;
-    assert_eq!(code, 204);
-    assert_eq!(get(server.port, &reviews).await, (200, json!([])));
-    assert_eq!(hidden_refs(&repo), "");
-    assert_eq!(fs::read_dir(root.join("data/pr-reviews")).unwrap().flatten().flat_map(|dir| fs::read_dir(dir.path()).unwrap()).count(), 0);
-    assert_eq!(request(reqwest::Method::DELETE, server.port, &format!("{reviews}/7"), None).await.0, 404);
 }
 
 async fn put(port: u16, path: &str, body: Value) -> (u16, Value) {

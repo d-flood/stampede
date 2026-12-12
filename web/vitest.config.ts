@@ -45,7 +45,7 @@ export default defineConfig({
 								viewport: { width: 448, height: 998 },
 								exclude: [
 									'src/lib/markdown-editor/{markup,smart-quotes,tables}.test.ts',
-									'components/{device,highlighting,language-servers,sync,theme}.test.ts'
+									'components/{chat-list,device,drawer,highlighting,language-servers,live-preview,new-worktree,previews,rail,settings,shells,sync,theme,themes}.test.ts'
 								],
 								provider: playwright({ launchOptions: browserLaunchOptions, contextOptions: { ...devices['Pixel 8 Pro'], reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] } })
 							}

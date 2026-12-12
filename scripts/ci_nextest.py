@@ -11,6 +11,7 @@ import tarfile
 
 
 VERSION = "0.9.152"
+NATIVE_TESTS = ("update::", "install::", "language_servers::", "cloud::", "export::", "terminal_", "watcher::", "data_compatibility::")
 TARGETS = {
     "Linux-X64": ("x86_64-unknown-linux-gnu", "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"),
     "Linux-ARM64": ("aarch64-unknown-linux-gnu", "ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07"),
@@ -59,6 +60,7 @@ def filter_expression(skips):
 def main():
     parser = argparse.ArgumentParser(description="Run cargo-nextest with skip files and optional JUnit export.")
     parser.add_argument("--profile", default="ci")
+    parser.add_argument("--native-only", action="store_true", help="Run platform integration checks on the second architecture of an OS.")
     parser.add_argument("--skip-file", action="append", default=[])
     parser.add_argument("--skip", action="append", default=[])
     parser.add_argument("--junit-out", type=Path)
@@ -76,6 +78,8 @@ def main():
     if expr:
         command.extend(["-E", expr])
     command.extend(extra)
+    if args.native_only:
+        command.extend(NATIVE_TESTS)
 
     if args.junit_out:
         # Nextest resolves its store relative to the workspace even when Cargo builds elsewhere.

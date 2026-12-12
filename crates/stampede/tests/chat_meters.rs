@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use common::{Server, chat_turn, control, leftovers, next, next_control};
+use common::{Server, control, leftovers, next, next_control};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -88,44 +88,6 @@ async fn codex_resets_refresh_all_devices_and_retries_do_not_spend_twice() {
 }
 
 #[tokio::test]
-async fn a_claude_chat_reports_its_context_tokens_and_cache() {
-    let started = now();
-    let (server, mut socket, chat) = launch("claude-code", "simple-turn", Vec::new()).await;
-    let chat_id = chat["id"].as_str().unwrap();
-    assert_eq!(meters(&chat), json!({ "context": null, "tokens": null }));
-
-    let expected = json!({
-        "context": { "used": 21640, "window": 1000000 },
-        "tokens": { "input": 22834, "output": 32 },
-    });
-    assert_eq!(turn(&mut socket, chat_id, &chat).await, expected);
-    let stored = record(&server, chat_id);
-    assert_eq!(meters(&stored), expected);
-    let cache = &stored["context"]["cache"];
-    assert_eq!(cache["then"], "cold", "{cache}");
-    assert!((started - 60_000 + HOUR..=now() + HOUR).contains(&cache["expires"].as_u64().unwrap()), "{cache}");
-    assert_eq!(reconnect(server.port, chat_id).await.1, expected);
-}
-
-#[tokio::test]
-async fn a_codex_chat_reports_its_context_tokens_and_cache() {
-    let (server, mut socket, chat) = launch("codex", "simple-turn", Vec::new()).await;
-    let chat_id = chat["id"].as_str().unwrap();
-    assert_eq!(meters(&chat), json!({ "context": null, "tokens": null }));
-
-    let expected = json!({
-        "context": { "used": 22058, "window": 475000 },
-        "tokens": { "input": 22044, "output": 14 },
-    });
-    assert_eq!(turn(&mut socket, chat_id, &chat).await, expected);
-    let stored = record(&server, chat_id);
-    assert_eq!(meters(&stored), expected);
-    let cache = json!({ "expires": 1792180267514u64 + HOUR, "then": "probably-warm" });
-    assert_eq!(stored["context"]["cache"], cache, "an hour from Codex's last usage report");
-    assert_eq!(reconnect(server.port, chat_id).await.1, expected);
-}
-
-#[tokio::test]
 async fn a_claude_chat_keeps_its_meters_through_a_restart_mid_turn() {
     let scratch = tempfile::tempdir().unwrap();
     let gates = scratch.path().join("gates");
@@ -164,38 +126,7 @@ async fn a_claude_chat_keeps_its_meters_through_a_restart_mid_turn() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
-async fn a_codex_chat_keeps_its_meters_through_restarts() {
-    let gates = tempfile::tempdir().unwrap();
-    let env = vec![("STAMPEDE_FAKE_GATES", gates.path().into())];
-    let (mut server, mut socket, chat) = launch("codex", "restart-mid-turn", env).await;
-    let chat_id = chat["id"].as_str().unwrap();
-    control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Count" })).await;
-    reached(gates.path(), "stop").await;
-    server.stop().await;
-    fs::remove_file(gates.path().join("stop")).unwrap();
-    server.restart().await;
-
-    let (mut socket, restored) = reconnect(server.port, chat_id).await;
-    assert_eq!(restored, json!({ "context": null, "tokens": null }));
-    reached(gates.path(), "resumed").await;
-    fs::remove_file(gates.path().join("resumed")).unwrap();
-    let counted = json!({
-        "context": { "used": 22150, "window": 475000 },
-        "tokens": { "input": 22027, "output": 123 },
-    });
-    assert_eq!(follow(&mut socket, chat_id, restored, |_, status| status == "done").await, counted);
-
-    control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Say Done" })).await;
-    reached(gates.path(), "stop again").await;
-    server.stop().await;
-    fs::remove_file(gates.path().join("stop again")).unwrap();
-    server.restart().await;
-    assert_eq!(reconnect(server.port, chat_id).await.1, counted);
-}
-
-#[tokio::test]
-async fn devices_receive_the_four_usage_windows_and_an_update_replaces_a_reading() {
+async fn turns_update_their_usage_windows_and_persist_chat_meters_across_devices() {
     let started = now();
 
     let server = Server::with_env("meters", USAGE, Vec::new()).await;
@@ -220,7 +151,12 @@ async fn devices_receive_the_four_usage_windows_and_an_update_replaces_a_reading
 
     control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
     let project_id = next_control(&mut socket, "project.opened").await["projectId"].clone();
-    finish_a_turn(&mut socket, &project_id, "claude").await;
+    let cache = finish_a_turn(&server, &mut socket, &project_id, "claude", json!({
+        "context": { "used": 21640, "window": 1000000 },
+        "tokens": { "input": 22834, "output": 32 },
+    })).await;
+    assert_eq!(cache["then"], "cold", "{cache}");
+    assert!((started - 60_000 + HOUR..=now() + HOUR).contains(&cache["expires"].as_u64().unwrap()), "{cache}");
     let claude = windows(&mut watcher, |windows| windows[&key("claude-code", "five-hour")].0 != 0.14).await;
     assert_eq!(
         claude,
@@ -232,7 +168,11 @@ async fn devices_receive_the_four_usage_windows_and_an_update_replaces_a_reading
         ])
     );
 
-    finish_a_turn(&mut socket, &project_id, "codex").await;
+    let cache = finish_a_turn(&server, &mut socket, &project_id, "codex", json!({
+        "context": { "used": 22058, "window": 475000 },
+        "tokens": { "input": 22044, "output": 14 },
+    })).await;
+    assert_eq!(cache, json!({ "expires": 1792180267514u64 + HOUR, "then": "probably-warm" }));
     let codex = windows(&mut watcher, |windows| windows[&key("codex", "weekly")].0 != 0.24).await;
     assert_eq!(
         codex,
@@ -331,7 +271,7 @@ async fn follow(
 }
 
 /// The Chat's meters, less the prompt-cache estimate, which counts from the wall clock.
-fn meters(chat: &Value) -> Value {
+pub(super) fn meters(chat: &Value) -> Value {
     let mut context = chat["context"].clone();
     if let Some(context) = context.as_object_mut() {
         context.remove("cache");
@@ -369,11 +309,17 @@ async fn device(port: u16) -> Socket {
     socket
 }
 
-async fn finish_a_turn(socket: &mut Socket, project_id: &Value, rig: &str) {
+async fn finish_a_turn(server: &Server, socket: &mut Socket, project_id: &Value, rig: &str, expected: Value) -> Value {
     control(socket, json!({ "type": "chat.create", "projectId": project_id, "rig": rig })).await;
     let chat = timeout(Duration::from_secs(10), next_control(socket, "chat.created")).await.unwrap()["chat"].clone();
-    let (statuses, _) = chat_turn(socket, chat["id"].as_str().unwrap(), &chat["status"], "Greet the reader").await;
-    assert_eq!(statuses, ["done", "working", "done"]);
+    let chat_id = chat["id"].as_str().unwrap();
+    assert_eq!(chat["status"], "done");
+    assert_eq!(meters(&chat), json!({ "context": null, "tokens": null }));
+    assert_eq!(turn(socket, chat_id, &chat).await, expected);
+    let stored = record(server, chat_id);
+    assert_eq!(meters(&stored), expected);
+    assert_eq!(reconnect(server.port, chat_id).await.1, expected);
+    stored["context"]["cache"].clone()
 }
 
 /// Each window's share used and reset time, from the first `usage.changed` that satisfies `until`.

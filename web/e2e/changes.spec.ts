@@ -24,7 +24,7 @@ async function changesPanel(page: Page, name: string) {
 
 const transparent = (locator: Locator) => locator.evaluate((element) => getComputedStyle(element).backgroundColor === 'rgba(0, 0, 0, 0)');
 
-test('Changes shows a folder tree of changed files to stage, draft, commit and undo', async ({ page }, { project }) => {
+test('Changes shows a folder tree of changed files to stage, draft, commit and undo', { tag: '@desktop' }, async ({ page }) => {
 	const { root, git } = repository('tree');
 	writeFileSync(`${root}/README.md`, '# tree\n');
 	git('add', '.');
@@ -41,18 +41,16 @@ test('Changes shows a folder tree of changed files to stage, draft, commit and u
 	await expect(changes.getByRole('button', { name: 'src/lib', exact: true })).toHaveAttribute('aria-expanded', 'true');
 	await expect(changes.getByRole('button', numbers)).toHaveCount(2);
 	const draft = sidebar.getByRole('button', { name: 'Draft' });
-	if (project.name === 'desktop') await expect(draft).toBeDisabled();
+	await expect(draft).toBeDisabled();
 	await sidebar.getByRole('button', { name: 'Stage src/lib/', exact: true }).click();
 	await expect(staged.getByRole('button', numbers)).toHaveCount(2);
 	await expect(changes.getByRole('button', numbers)).toHaveCount(0);
 	await expect(changes.getByRole('button', { name: 'README.md', exact: true })).toBeVisible();
 
 	const message = sidebar.getByRole('textbox', { name: 'Commit message' });
-	if (project.name === 'desktop') {
-		await expect(draft).toHaveAttribute('title', 'Draft a message with Fake Claude');
-		await draft.click();
-		await expect(message).toHaveValue('Hello and **welcome**! 👋');
-	}
+	await expect(draft).toHaveAttribute('title', 'Draft a message with Fake Claude');
+	await draft.click();
+	await expect(message).toHaveValue('Hello and **welcome**! 👋');
 	await message.fill('Add numbers');
 	await sidebar.getByRole('button', { name: 'Commit', exact: true }).click();
 	await expect(staged).toHaveCount(0);
