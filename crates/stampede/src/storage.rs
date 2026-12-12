@@ -232,7 +232,7 @@ fn active_storage() -> HashSet<PathBuf> {
 }
 
 /// The directories in `path`, canonical like the paths sessions record and hand to processes.
-fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match crate::paths::canonicalize(path).and_then(fs::read_dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
@@ -273,7 +273,7 @@ mod windows;
 #[cfg(windows)]
 use windows::{free_space, disk_usage};
 
-fn size(path: &Path) -> io::Result<u64> {
+pub(crate) fn size(path: &Path) -> io::Result<u64> {
     let metadata = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         metadata => metadata?,

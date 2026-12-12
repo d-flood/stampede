@@ -100,6 +100,7 @@ impl Default for Loop {
 pub struct Storage {
     pub min_free_gib: u64,
     pub snapshot_max_mib: u64,
+    pub snapshot_history_max_mib: u64,
     pub cache_max_gib: u64,
     pub cache_max_age_days: u64,
     pub keep_ended_days: Option<u64>,
@@ -107,7 +108,7 @@ pub struct Storage {
 
 impl Default for Storage {
     fn default() -> Self {
-        Self { min_free_gib: 2, snapshot_max_mib: 1024, cache_max_gib: 8, cache_max_age_days: 7, keep_ended_days: None }
+        Self { min_free_gib: 2, snapshot_max_mib: 1024, snapshot_history_max_mib: 8192, cache_max_gib: 8, cache_max_age_days: 7, keep_ended_days: None }
     }
 }
 
@@ -1213,8 +1214,8 @@ mod tests {
     #[test]
     fn storage_limits_have_defaults_and_can_be_configured() {
         assert_eq!(Config::parse("").unwrap().storage, Storage::default());
-        let config = Config::parse("[storage]\nmin_free_gib = 4\nsnapshot_max_mib = 256\ncache_max_gib = 12\ncache_max_age_days = 3\n").unwrap();
-        assert_eq!(config.storage, Storage { min_free_gib: 4, snapshot_max_mib: 256, cache_max_gib: 12, cache_max_age_days: 3, keep_ended_days: None });
+        let config = Config::parse("[storage]\nmin_free_gib = 4\nsnapshot_max_mib = 256\nsnapshot_history_max_mib = 512\ncache_max_gib = 12\ncache_max_age_days = 3\n").unwrap();
+        assert_eq!(config.storage, Storage { min_free_gib: 4, snapshot_max_mib: 256, snapshot_history_max_mib: 512, cache_max_gib: 12, cache_max_age_days: 3, keep_ended_days: None });
         assert!(check("[storage]\nmin_free_gib = -1\n").is_some());
     }
 

@@ -87,7 +87,7 @@ async fn restore_script_edit(server: &Server, project: &Path, project_id: &str, 
 
 #[tokio::test]
 async fn skipping_a_snapshot_leaves_no_copies_and_warns_the_chat() {
-    for (limit, reason) in [("min_free_gib = 1000000", "disk space"), ("snapshot_max_mib = 1", "1 MiB")] {
+    for (limit, reason) in [("min_free_gib = 1000000", "disk space"), ("snapshot_max_mib = 1", "1 MiB"), ("snapshot_history_max_mib = 0", "storage budget")] {
         let server = Server::with_config("snapshot-limit", &format!("{CONFIG}\n[storage]\n{limit}\n")).await;
         let project = server.root.path().join("project");
         fs::create_dir(&project).unwrap();
@@ -101,6 +101,67 @@ async fn skipping_a_snapshot_leaves_no_copies_and_warns_the_chat() {
         assert!(notice["text"].as_str().unwrap().contains(reason), "{notice}");
         assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
     }
+}
+
+#[tokio::test]
+async fn cleanup_expires_closed_projects_and_reclaims_history_across_projects() {
+    let mut server = Server::with_prepared_root("snapshot-history", vec![], |root| {
+        fs::write(root.join("config.toml"), format!("{CONFIG}\n[storage]\nsnapshot_history_max_mib = 1\n")).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        for (project, at) in [("aaaaaaaaaaaa", 1), ("bbbbbbbbbbbb", now)] {
+            let dir = root.join("data/snapshots").join(project);
+            let hash = "ab".repeat(32);
+            fs::create_dir_all(dir.join("contents/ab")).unwrap();
+            fs::write(dir.join("contents/ab").join(&hash), vec![1; 384 * 1024]).unwrap();
+            let snapshot = json!({ "id": 1, "project": project, "at": at, "phase": "before", "files": [
+                {"path": "old", "state": "content", "hash": hash, "size": 384 * 1024, "modified": 1}
+            ] });
+            fs::write(dir.join("00000001.json"), snapshot.to_string()).unwrap();
+        }
+    }).await;
+    let root = server.root.path();
+    let history = root.join("data/snapshots");
+    let old = history.join("aaaaaaaaaaaa");
+    let recent = history.join("bbbbbbbbbbbb");
+    let copy = Path::new("contents/ab").join("ab".repeat(32));
+    timeout(Duration::from_secs(10), async {
+        while old.join(&copy).exists() { sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap();
+    assert!(!old.join("00000001.json").exists());
+    assert!(recent.join(&copy).exists());
+
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let original = vec![2; 720 * 1024];
+    fs::write(project.join("budget.csv"), &original).unwrap();
+    fs::write(project.join("duplicate.csv"), &original).unwrap();
+    let (_, id, _, notice) = turn(&server, &project).await;
+    assert_eq!(notice, None);
+    let listed = snapshots(&server, &id, "budget.csv", 2).await;
+    assert!(!recent.join(&copy).exists());
+    restore(&server, &id, &listed[1], Some("budget.csv"), 204).await;
+    assert_eq!(fs::read(project.join("budget.csv")).unwrap(), original);
+
+    server.stop().await;
+    let dir = history.join(&id);
+    for name in ["00000001.json", "00000002.json"] {
+        let path = dir.join(name);
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        snapshot["at"] = json!(1);
+        fs::write(path, snapshot.to_string()).unwrap();
+    }
+    server.restart().await;
+    timeout(Duration::from_secs(10), async {
+        while dir.join("00000001.json").exists() { sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap();
+    fs::write(project.join("duplicate.csv"), "new").unwrap();
+    let extra = project.join("extra.bin");
+    fs::write(&extra, vec![3; 512 * 1024]).unwrap();
+    restore(&server, &id, &listed[0], Some("duplicate.csv"), 507).await;
+    assert_eq!(fs::read(project.join("duplicate.csv")).unwrap(), b"new");
+    fs::remove_file(extra).unwrap();
+    restore(&server, &id, &listed[0], Some("duplicate.csv"), 204).await;
+    assert_eq!(fs::read(project.join("duplicate.csv")).unwrap(), original);
 }
 
 #[tokio::test]

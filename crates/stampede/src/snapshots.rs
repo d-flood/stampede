@@ -14,6 +14,8 @@ use tokio::sync::{broadcast::{self, error::RecvError}, watch};
 
 use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
 
+mod retention;
+
 const LIMIT: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -115,7 +117,7 @@ struct History {
     snapshots: Vec<Snapshot>,
     /// Each present file's latest state, which a Snapshot lists only when it changes.
     head: HashMap<String, FileState>,
-    expired: Option<u64>,
+    incomplete: bool,
 }
 
 /// Each skipped file's reason, size and modification time when a Snapshot was recorded.
@@ -134,6 +136,7 @@ pub struct Snapshots {
     projects: Arc<Projects>,
     config: watch::Receiver<Arc<Config>>,
     reserved: Mutex<u64>,
+    used: Mutex<Option<u64>>,
     histories: Mutex<HashMap<String, Arc<Mutex<History>>>>,
     pending: Mutex<HashMap<String, Pending>>,
     /// The Project of each "after" Snapshot recorded.
@@ -180,7 +183,7 @@ impl Snapshots {
         let home = crate::home();
         let home = paths::canonicalize(&home).unwrap_or(home);
         Self {
-            root: data_dir.join("snapshots"), data_dir, home, projects, config, reserved: Mutex::default(),
+            root: data_dir.join("snapshots"), data_dir, home, projects, config, reserved: Mutex::default(), used: Mutex::default(),
             histories: Mutex::default(), pending: Mutex::default(), recorded: broadcast::channel(64).0,
         }
     }
@@ -227,6 +230,7 @@ impl Snapshots {
     }
 
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
+        self.schedule_cleanup();
         let mut lifecycle = chats.lifecycle();
         let snapshots = Arc::clone(self);
         tokio::spawn(async move {
@@ -292,20 +296,19 @@ impl Snapshots {
         if !cwd.starts_with(root) || !self.covers(root) { return None; }
         let history = self.history(&project.id);
         let mut history = history.lock().unwrap();
-        let recorded = self.record(&mut history, &project.id, root, turn, phase, &[])
-            .inspect_err(|error| eprintln!("cannot record a Snapshot of {}: {error}", project.path));
-        if recorded.is_ok() && let Err(error) = self.expire(&mut history, &project.id) {
-            eprintln!("cannot expire Snapshots of {}: {error}", project.path);
-        }
-        Some(recorded)
+        Some(self.record(&mut history, &project.id, root, turn, phase, &[])
+            .inspect_err(|error| eprintln!("cannot record a Snapshot of {}: {error}", project.path)))
+    }
+
+    fn handle(&self, project: &str) -> Arc<Mutex<History>> {
+        let open = self.projects.list();
+        let mut histories = self.histories.lock().unwrap();
+        histories.retain(|id, history| Arc::strong_count(history) > 1 || open.iter().any(|project| &project.id == id));
+        Arc::clone(histories.entry(project.to_owned()).or_default())
     }
 
     fn history(&self, project: &str) -> Arc<Mutex<History>> {
-        let open = self.projects.list();
-        let mut histories = self.histories.lock().unwrap();
-        histories.retain(|id, _| open.iter().any(|project| &project.id == id));
-        let history = Arc::clone(histories.entry(project.to_owned()).or_default());
-        drop(histories);
+        let history = self.handle(project);
         let mut loaded = history.lock().unwrap();
         if !loaded.loaded { *loaded = load(&self.root.join(project)); }
         drop(loaded);
@@ -316,7 +319,11 @@ impl Snapshots {
     fn record(&self, history: &mut History, project: &str, root: &Path, turn: Option<Turn>, phase: Phase, restoring: &[(&str, &FileState)]) -> io::Result<(Skipped, Vec<String>)> {
         let dir = self.root.join(project);
         let contents = dir.join("contents");
+        if history.incomplete { return Err(io::Error::other("Stampede could not read the existing Snapshot history.")); }
         let limits = self.config.borrow().storage.clone();
+        if limits.snapshot_history_max_mib == 0 {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "The Snapshot history storage budget is zero."));
+        }
         let mut bytes = 0;
         let mut needed = 0u64;
         let mut head = HashMap::new();
@@ -380,52 +387,22 @@ impl Snapshots {
             check_limits(count, bytes, limits.snapshot_max_mib)?;
         }
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        let id = history.snapshots.last().map_or(1, |snapshot| snapshot.id + 1);
+        let id = match history.snapshots.last() {
+            Some(snapshot) => snapshot.id + 1,
+            None => match fs::read_to_string(dir.join("last-id")) {
+                Ok(value) => value.parse::<u64>().map_err(io::Error::other)? + 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => 1,
+                Err(error) => return Err(error),
+            },
+        };
         let at = now();
         let (chat, title, turn, session) = turn.map_or((None, None, None, None), |turn| (Some(turn.chat), Some(turn.title), turn.turn, turn.session));
         let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files };
         let manifest = serde_json::to_vec_pretty(&snapshot)?;
-        copies.commit(&dir, id, &manifest, limits.min_free_gib)?;
+        copies.commit(history, &snapshot, &manifest, !restoring.is_empty())?;
         history.head = head;
         history.snapshots.push(snapshot);
         Ok((skipped, gone))
-    }
-
-    /// Removes Snapshots older than `AGE`, at most once a day, rewriting the newest of them as a Chat-less baseline holding each file's newest state they hold.
-    fn expire(&self, history: &mut History, project: &str) -> io::Result<()> {
-        let now = now();
-        if history.expired.is_some_and(|at| now.saturating_sub(at) < DAY) { return Ok(()); }
-        history.expired = Some(now);
-        let count = history.snapshots.iter().take_while(|snapshot| now.saturating_sub(snapshot.at) > AGE).count().min(history.snapshots.len().saturating_sub(1));
-        if count == 0 { return Ok(()); }
-        let dir = self.root.join(project);
-        let mut carried = BTreeMap::new();
-        for file in history.snapshots[..count].iter().flat_map(|snapshot| &snapshot.files) {
-            match file.state {
-                FileState::Deleted => carried.remove(&file.path),
-                _ => carried.insert(file.path.clone(), file.state.clone()),
-            };
-        }
-        let baseline = &mut history.snapshots[count - 1];
-        (baseline.chat, baseline.title, baseline.turn, baseline.phase) = (None, None, None, Phase::Before);
-        baseline.files = carried.into_iter().map(|(path, state)| File { path, state }).collect();
-        write(&dir, &format!("{:08}.json", baseline.id), &serde_json::to_vec_pretty(&*baseline)?)?;
-        for snapshot in history.snapshots.drain(..count - 1) {
-            match fs::remove_file(dir.join(format!("{:08}.json", snapshot.id))) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-        }
-        let referenced: HashSet<&str> = history.snapshots.iter().flat_map(|snapshot| &snapshot.files).filter_map(|file| match &file.state {
-            FileState::Content { hash, .. } => Some(hash.as_str()),
-            _ => None,
-        }).collect();
-        for kept in fs::read_dir(dir.join("contents")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
-            for content in fs::read_dir(kept.path())?.flatten() {
-                if !content.file_name().to_str().is_some_and(|hash| referenced.contains(hash)) { fs::remove_file(content.path())?; }
-            }
-        }
-        Ok(())
     }
 
     fn listed(&self, project: &str, path: &str) -> Vec<Listed> {
@@ -611,13 +588,27 @@ fn now() -> u64 {
 }
 
 fn load(dir: &Path) -> History {
-    let mut snapshots: Vec<Snapshot> = fs::read_dir(dir).into_iter().flatten().flatten()
-        .filter(|entry| entry.file_name().to_str().and_then(|name| name.strip_suffix(".json")).is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_digit())))
-        .filter_map(|entry| {
-            let parsed = fs::read(entry.path()).map_err(|error| error.to_string()).and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()));
-            parsed.inspect_err(|error| eprintln!("cannot read Snapshot {}: {error}", entry.path().display())).ok()
-        })
-        .collect();
+    let mut incomplete = false;
+    let mut snapshots = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return History { loaded: true, ..History::default() },
+        Err(error) => {
+            eprintln!("cannot read Snapshots in {}: {error}", dir.display());
+            return History { loaded: true, incomplete: true, ..History::default() };
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { incomplete = true; continue };
+        if !entry.file_name().to_str().and_then(|name| name.strip_suffix(".json")).is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_digit())) { continue; }
+        match fs::read(entry.path()).and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).map_err(io::Error::other)) {
+            Ok(snapshot) if entry.file_name() == format!("{:08}.json", snapshot.id).as_str() => snapshots.push(snapshot),
+            _ => {
+                eprintln!("cannot read Snapshot {}", entry.path().display());
+                incomplete = true;
+            }
+        }
+    }
     snapshots.sort_unstable_by_key(|snapshot| snapshot.id);
     let mut head = HashMap::new();
     for file in snapshots.iter().flat_map(|snapshot| &snapshot.files) {
@@ -626,13 +617,14 @@ fn load(dir: &Path) -> History {
             _ => head.insert(file.path.clone(), file.state.clone()),
         };
     }
-    History { loaded: true, snapshots, head, expired: None }
+    History { loaded: true, snapshots, head, incomplete }
 }
 
 struct NewCopies<'a> {
     snapshots: &'a Snapshots,
     remaining: u64,
     created: Vec<PathBuf>,
+    added: u64,
 }
 
 impl Drop for NewCopies<'_> {
@@ -644,18 +636,11 @@ impl Drop for NewCopies<'_> {
 
 impl<'a> NewCopies<'a> {
     fn reserve(snapshots: &'a Snapshots, bytes: u64, minimum: u64) -> io::Result<Self> {
+        snapshots.initialize_usage()?;
         let mut reserved = snapshots.reserved.lock().unwrap();
         storage::ensure_space(&snapshots.root, *reserved + bytes, minimum)?;
         *reserved += bytes;
-        Ok(Self { snapshots, remaining: bytes, created: Vec::new() })
-    }
-
-    fn commit(mut self, dir: &Path, id: u64, manifest: &[u8], minimum: u64) -> io::Result<()> {
-        let reserved = self.snapshots.reserved.lock().unwrap();
-        storage::ensure_space(&self.snapshots.root, *reserved - self.remaining + manifest.len() as u64, minimum)?;
-        write(dir, &format!("{id:08}.json"), manifest)?;
-        self.created.clear();
-        Ok(())
+        Ok(Self { snapshots, remaining: bytes, created: Vec::new(), added: 0 })
     }
 
     fn keep(&mut self, contents: &Path, path: &Path, size: u64) -> io::Result<String> {
@@ -679,6 +664,7 @@ impl<'a> NewCopies<'a> {
             fs::create_dir_all(kept.parent().unwrap())?;
             copy.persist_noclobber(&kept).map_err(|error| error.error)?;
             self.created.push(kept);
+            self.added += size.next_multiple_of(4096);
         }
         // Other Projects can now see the allocated blocks in the filesystem's free space.
         let allocated = size.next_multiple_of(4096);
