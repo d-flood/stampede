@@ -1,3 +1,10 @@
+## 0.10.0
+
+- Settings → Browser now installs OpenCode Browse and pairs it automatically once you approve the extension. If pairing stalls, you can copy a one-time code from Settings.
+- Stampede skips Snapshots for Projects that include your entire home folder or start at the root of a drive. Open a smaller folder as a Project to keep file restores available.
+- Copilot and Google Antigravity Chats now show the interruption notice before marking a stopped turn as done.
+- Stampede checks available disk space before copying files and warns you when a Project exceeds the Snapshot limits of 1 GiB or 100,000 files. You can adjust the size limit with `storage.snapshot_max_mib`.
+
 ## 0.9.3
 
 - Claude Code and Antigravity now default to Stampede for quizzes and interactive visuals. Ask for a Claude Artifact to use Claude’s own tool.
