@@ -255,6 +255,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/document", get(files::document))
         .route("/api/projects/{id}/open", post(files::open))
         .route("/api/projects/{id}/snapshots", get(snapshots::list))
+        .route("/api/projects/{id}/snapshots/status", get(snapshots::status))
         .route("/api/projects/{id}/snapshots/turns", get(snapshots::turns))
         .route("/api/projects/{id}/snapshots/{snapshot}/restore", get(snapshots::plan).post(snapshots::restore))
         .route("/api/projects/{id}/file/copy", post(files::copy))

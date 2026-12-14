@@ -1,9 +1,29 @@
 import { invalidate, json, RequestError } from '#lib/files.svelte.ts';
 import { projectUrl } from '#lib/host.ts';
 
-export type Reason = 'too-large' | 'online-only';
+export const reasons = {
+	'too-large': 'Larger than 50 MiB',
+	'online-only': 'Online-only',
+	budget: 'Snapshot size limit',
+	'file-count': 'Snapshot file limit',
+	unreadable: 'Could not read file',
+	'before-turn': 'Skipped before the turn'
+};
 
-export const reasons: Record<Reason, string> = { 'too-large': 'Larger than 50 MB', 'online-only': 'Online-only' };
+export type Reason = keyof typeof reasons;
+
+export type Protection = {
+	at: number | null;
+	error: string | null;
+	copied: number;
+	git: number;
+	skipped: number;
+	files: { path: string; reason: Reason }[];
+};
+
+export async function protection(projectId: string, details: boolean): Promise<Protection> {
+	return json(await fetch(projectUrl(projectId, `snapshots/status?details=${details}`)));
+}
 
 export type Snapshot = {
 	id: number;

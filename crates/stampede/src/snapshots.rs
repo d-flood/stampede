@@ -14,22 +14,13 @@ use tokio::sync::{broadcast::{self, error::RecvError}, watch};
 
 use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
 
+mod git;
 mod retention;
 
 const LIMIT: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const AGE: u64 = 30 * DAY;
-
-fn check_limits(files: usize, bytes: u64, max_mib: u64) -> io::Result<()> {
-    if files > MAX_FILES {
-        return Err(io::Error::new(io::ErrorKind::StorageFull, format!("The Project exceeds the Snapshot limit of {MAX_FILES} files.")));
-    }
-    if bytes > max_mib.saturating_mul(1024 * 1024) {
-        return Err(io::Error::new(io::ErrorKind::StorageFull, format!("The Project exceeds the Snapshot limit of {max_mib} MiB.")));
-    }
-    Ok(())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,13 +34,21 @@ pub enum Phase {
 pub enum Reason {
     TooLarge,
     OnlineOnly,
+    Budget,
+    FileCount,
+    Unreadable,
+    BeforeTurn,
 }
 
 impl Reason {
     fn describe(self) -> &'static str {
         match self {
-            Self::TooLarge => "larger than 50 MB",
+            Self::TooLarge => "larger than 50 MiB",
             Self::OnlineOnly => "online-only",
+            Self::Budget => "over the Snapshot size limit",
+            Self::FileCount => "over the Snapshot file limit",
+            Self::Unreadable => "unreadable",
+            Self::BeforeTurn => "skipped before the turn",
         }
     }
 }
@@ -58,6 +57,7 @@ impl Reason {
 #[serde(tag = "state", rename_all = "lowercase")]
 enum FileState {
     Content { hash: String, size: u64, modified: u64 },
+    Git { blob: String, size: u64, modified: u64 },
     Deleted,
     Skipped {
         reason: Reason,
@@ -69,10 +69,19 @@ enum FileState {
 }
 
 impl FileState {
+    fn unchanged(&self, size: u64, modified: u64) -> bool {
+        match self {
+            Self::Content { size: len, modified: when, .. } | Self::Git { size: len, modified: when, .. }
+            | Self::Skipped { size: len, modified: when, .. } => size == *len && modified == *when,
+            Self::Deleted => false,
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Content { hash, .. }, Self::Content { hash: other, .. }) => hash == other,
             (Self::Skipped { reason, size, modified }, Self::Skipped { reason: kept, size: known, modified: when }) => (reason, size, modified) == (kept, known, when),
+            (Self::Git { blob, .. }, Self::Git { blob: other, .. }) => blob == other,
             (Self::Deleted, Self::Deleted) => true,
             _ => false,
         }
@@ -101,6 +110,8 @@ struct Snapshot {
     at: u64,
     phase: Phase,
     files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missed: Vec<String>,
 }
 
 /// The Chat a Snapshot is taken for, and the item that begins the turn it is taken around, if any.
@@ -118,15 +129,13 @@ struct History {
     /// Each present file's latest state, which a Snapshot lists only when it changes.
     head: HashMap<String, FileState>,
     incomplete: bool,
+    error: Option<String>,
+    dirty: HashMap<String, String>,
 }
 
-/// Each skipped file's reason, size and modification time when a Snapshot was recorded.
-type Skipped = HashMap<String, (Reason, u64, u64)>;
-
-/// A turn whose "after" Snapshot is still to come.
 struct Pending {
     turn: Option<usize>,
-    skipped: Skipped,
+    snapshot: u64,
 }
 
 pub struct Snapshots {
@@ -139,7 +148,6 @@ pub struct Snapshots {
     used: Mutex<Option<u64>>,
     histories: Mutex<HashMap<String, Arc<Mutex<History>>>>,
     pending: Mutex<HashMap<String, Pending>>,
-    /// The Project of each "after" Snapshot recorded.
     recorded: broadcast::Sender<String>,
 }
 
@@ -196,32 +204,34 @@ impl Snapshots {
         self.recorded.subscribe()
     }
 
-    pub(crate) async fn protects_edit(&self, chat: &str, project: &str, cwd: &Path, targets: &[String]) -> bool {
-        if !self.pending.lock().unwrap().contains_key(chat) { return false; }
+    pub(crate) async fn protects_edit(self: &Arc<Self>, chat: &str, project: &str, cwd: &Path, targets: &[String]) -> bool {
+        let Some(id) = self.pending.lock().unwrap().get(chat).map(|pending| pending.snapshot) else { return false };
         let projects = self.projects.list();
         let Some(project) = projects.iter().find(|open| open.id == project) else { return false };
-        let root = Path::new(&project.path);
-        if targets.is_empty() || !cwd.starts_with(root) || !self.covers(root) || crate::git::common_dir(root).await.is_some() { return false; }
-        targets.iter().all(|path| {
-            if path.is_empty() { return false; }
-            let Some(resolved) = edit_target(&cwd.join(paths::from_wire(path))) else { return false };
-            let Ok(relative) = resolved.strip_prefix(root) else { return false };
-            !relative.as_os_str().is_empty() && !relative.components().any(|part| part.as_os_str() == ".git")
-                && !(self.data_dir.starts_with(root) && self.data_dir != root && resolved.starts_with(&self.data_dir))
-                && (fs::symlink_metadata(&resolved).is_err() || self.reaches(root, &resolved))
-        })
+        let root = PathBuf::from(&project.path);
+        if targets.is_empty() || !cwd.starts_with(&root) || !self.covers(&root) || crate::git::common_dir(&root).await.is_some() { return false; }
+        let paths: Vec<_> = targets.iter().map(|path| cwd.join(paths::from_wire(path))).collect();
+        let (snapshots, project) = (Arc::clone(self), project.id.clone());
+        let protected = tokio::task::spawn_blocking(move || {
+            let history = snapshots.history(&project);
+            let history = history.lock().unwrap();
+            paths.iter().all(|path| {
+                let Some(resolved) = edit_target(path) else { return false };
+                let Some(relative) = resolved.strip_prefix(&root).ok().and_then(paths::wire) else { return false };
+                let Ok(FileState::Content { hash, size, .. }) = state(&history, id, &relative) else { return false };
+                let copy = snapshots.root.join(&project).join("contents").join(&hash[..2]).join(&hash);
+                if !copy.is_file() || size > LIMIT { return false; }
+                // A different Chat or the user may have edited this file since the turn began.
+                digest::<Sha256>(&resolved, size, &[]).is_ok_and(|current| current == hash)
+                    && digest::<Sha256>(&copy, size, &[]).is_ok_and(|saved| saved == hash)
+            })
+        }).await.unwrap_or(false);
+        protected && self.pending.lock().unwrap().get(chat).is_some_and(|pending| pending.snapshot == id)
     }
 
-    /// Whether a Snapshot's walk of `root` records `file`.
-    fn reaches(&self, root: &Path, file: &Path) -> bool {
-        let target = file.to_owned();
-        self.walk(root, move |path| target.starts_with(path)).flatten().any(|entry| entry.path() == file)
-    }
-
-    /// Walks `root` as a Snapshot records it, entering only what `enter` accepts, and the Artifacts folder whatever the ignore rules say.
-    fn walk(&self, root: &Path, enter: impl Fn(&Path) -> bool + Clone + Send + Sync + 'static) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
+    fn walk(&self, root: &Path) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
         let excluded = (self.data_dir.starts_with(root) && self.data_dir != root).then(|| self.data_dir.clone());
-        let keep = move |entry: &ignore::DirEntry| entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path()) && enter(entry.path());
+        let keep = move |entry: &ignore::DirEntry| entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path());
         let skip = crate::artifacts::location(root);
         let filter = keep.clone();
         let walk = WalkBuilder::new(root).hidden(false).filter_entry(move |entry| entry.path() != skip && filter(entry)).build();
@@ -244,60 +254,43 @@ impl Snapshots {
                 let Some(chat) = chat else { continue };
                 let Owner::Project(project) = chat.owner.clone() else { continue };
                 let Some(pending) = snapshots.pending.lock().unwrap().remove(&chat.id) else { continue };
-                let (snapshots, chats) = (Arc::clone(&snapshots), Arc::clone(&chats));
+                let snapshots = Arc::clone(&snapshots);
                 tokio::task::spawn_blocking(move || {
                     let turn = Turn { session: chat.session_key(), title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
-                    if let Some(text) = snapshots.finish(&project, &chat.cwd, turn, pending.skipped) { chats.notice(&chat.id, text); }
+                    snapshots.around(&project, &chat.cwd, Some(turn), Phase::After);
                 });
             }
         });
     }
 
-    /// Records a Chat's Project before the Chat starts `turn`, first recording after its turn still pending,
-    /// and returns that turn's unprotected-file Notice, if any, to show as the Item just before `turn`.
-    pub fn before(&self, project: &str, cwd: &Path, mut turn: Turn) -> Option<String> {
+    pub fn before(&self, project: &str, cwd: &Path, turn: Turn) {
         let pending = self.pending.lock().unwrap().remove(&turn.chat);
-        let notice = pending.and_then(|pending| self.finish(project, cwd, Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn, session: turn.session.clone() }, pending.skipped));
-        if notice.is_some() { turn.turn = turn.turn.map(|item| item + 1); }
-        let (chat, number) = (turn.chat.clone(), turn.turn);
-        match self.around(project, cwd, Some(turn), Phase::Before) {
-            Some(Ok((skipped, _))) => {
-                self.pending.lock().unwrap().insert(chat, Pending { turn: number, skipped });
-            }
-            Some(Err(error)) => return Some(format!("Stampede couldn't take a Snapshot before this turn. {error}")),
-            None => {}
+        if let Some(pending) = pending {
+            let previous = Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn, session: turn.session.clone() };
+            self.around(project, cwd, Some(previous), Phase::After);
         }
-        notice
+        let (chat, number) = (turn.chat.clone(), turn.turn);
+        if let Some(snapshot) = self.around(project, cwd, Some(turn), Phase::Before) {
+            self.pending.lock().unwrap().insert(chat, Pending { turn: number, snapshot });
+        }
     }
 
-    /// Records the Project a Drawer Chat moves into: with no `chat` before its files arrive, then crediting them to `chat`.
     pub(crate) fn moved(&self, project: &str, cwd: &Path, chat: Option<Turn>) {
         let phase = if chat.is_some() { Phase::After } else { Phase::Before };
-        if let Some(Ok(_)) = self.around(project, cwd, chat, phase) && phase == Phase::After {
-            let _ = self.recorded.send(project.to_owned());
-        }
+        self.around(project, cwd, chat, phase);
     }
 
-    /// Records a turn's "after" Snapshot, returning its unprotected-file Notice, if any.
-    fn finish(&self, project: &str, cwd: &Path, turn: Turn, before: Skipped) -> Option<String> {
-        let (skipped, deleted) = match self.around(project, cwd, Some(turn), Phase::After)? {
-            Ok(recorded) => recorded,
-            Err(error) => return Some(format!("Stampede couldn't take a Snapshot after this turn. {error}")),
-        };
-        let _ = self.recorded.send(project.to_owned());
-        unprotected(&before, skipped, &deleted)
-    }
-
-    /// Records the Project when the Chat works inside it, returning the files it skipped and those deleted since the last Snapshot.
-    fn around(&self, project: &str, cwd: &Path, turn: Option<Turn>, phase: Phase) -> Option<io::Result<(Skipped, Vec<String>)>> {
+    fn around(&self, project: &str, cwd: &Path, turn: Option<Turn>, phase: Phase) -> Option<u64> {
         let projects = self.projects.list();
         let project = projects.iter().find(|open| open.id == project)?;
         let root = Path::new(&project.path);
         if !cwd.starts_with(root) || !self.covers(root) { return None; }
         let history = self.history(&project.id);
         let mut history = history.lock().unwrap();
-        Some(self.record(&mut history, &project.id, root, turn, phase, &[])
-            .inspect_err(|error| eprintln!("cannot record a Snapshot of {}: {error}", project.path)))
+        let result = self.record(&mut history, &project.id, root, turn, phase, &[]);
+        if let Err(error) = &result { history.error = Some(error.to_string()); }
+        let _ = self.recorded.send(project.id.clone());
+        result.ok()
     }
 
     fn handle(&self, project: &str) -> Arc<Mutex<History>> {
@@ -315,8 +308,7 @@ impl Snapshots {
         history
     }
 
-    /// Records a Snapshot, listing `restoring` even when unchanged so that its restore can be undone, and returns the files it skipped and those deleted since the last.
-    fn record(&self, history: &mut History, project: &str, root: &Path, turn: Option<Turn>, phase: Phase, restoring: &[(&str, &FileState)]) -> io::Result<(Skipped, Vec<String>)> {
+    fn record(&self, history: &mut History, project: &str, root: &Path, turn: Option<Turn>, phase: Phase, restoring: &[&str]) -> io::Result<u64> {
         let dir = self.root.join(project);
         let contents = dir.join("contents");
         if history.incomplete { return Err(io::Error::other("Stampede could not read the existing Snapshot history.")); }
@@ -324,67 +316,97 @@ impl Snapshots {
         if limits.snapshot_history_max_mib == 0 {
             return Err(io::Error::new(io::ErrorKind::StorageFull, "The Snapshot history storage budget is zero."));
         }
-        let mut bytes = 0;
-        let mut needed = 0u64;
+        let committed = git::committed(root);
+        let mut dirty = HashMap::new();
         let mut head = HashMap::new();
-        let mut changed = Vec::new();
-        for entry in self.walk(root, |_| true).flatten() {
+        let mut candidates = Vec::new();
+        for entry in self.walk(root) {
+            let entry = entry.map_err(io::Error::other)?;
             if !entry.file_type().is_some_and(|kind| kind.is_file()) { continue; }
             let Some(path) = entry.path().strip_prefix(root).ok().and_then(paths::wire) else { continue };
-            let Ok(metadata) = entry.metadata() else { continue };
-            let (size, modified) = (metadata.len(), modified(&metadata));
-            let reason = skipped_reason(&metadata);
-            if reason.is_none() { bytes += size; }
-            check_limits(head.len() + changed.len() + 1, bytes, limits.snapshot_max_mib)?;
-            if reason.is_none() {
-                if let Some(state @ FileState::Content { size: known, modified: when, .. }) = history.head.get(&path)
-                    && (*known, *when) == (size, modified)
-                {
-                    head.insert(path, state.clone());
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) if metadata.is_file() => metadata,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    head.insert(path, FileState::Skipped { reason: Reason::Unreadable, size: 0, modified: 0 });
                     continue;
                 }
-                needed += size.next_multiple_of(4096);
+            };
+            let (size, modified) = (metadata.len(), modified(&metadata));
+            if online_only(&metadata) {
+                head.insert(path, FileState::Skipped { reason: Reason::OnlineOnly, size, modified });
+                continue;
             }
-            changed.push((path, size, modified, reason));
+            if let Some(blob) = committed.get(&path) {
+                let previous = history.head.get(&path).filter(|state| state.unchanged(size, modified));
+                let clean = match previous {
+                    Some(FileState::Git { blob: known, .. }) => known == blob,
+                    Some(_) if history.dirty.get(&path) == Some(blob) => false,
+                    _ => git::matches(entry.path(), size, blob).unwrap_or(false),
+                };
+                if clean {
+                    head.insert(path, FileState::Git { blob: blob.clone(), size, modified });
+                    continue;
+                }
+                dirty.insert(path.clone(), blob.clone());
+            }
+            if size > LIMIT {
+                head.insert(path, FileState::Skipped { reason: Reason::TooLarge, size, modified });
+            } else {
+                candidates.push((size, path, modified));
+            }
+        }
+
+        candidates.sort_unstable();
+        let mut remaining = limits.snapshot_max_mib.saturating_mul(1024 * 1024);
+        let mut needed = 0;
+        let mut changed = Vec::new();
+        for (index, (size, path, modified)) in candidates.into_iter().enumerate() {
+            if index >= MAX_FILES || size > remaining {
+                let reason = if index >= MAX_FILES { Reason::FileCount } else { Reason::Budget };
+                head.insert(path, FileState::Skipped { reason, size, modified });
+                continue;
+            }
+            remaining -= size;
+            if let Some(state @ FileState::Content { hash, .. }) = history.head.get(&path)
+                && state.unchanged(size, modified) && contents.join(&hash[..2]).join(hash).is_file()
+            {
+                head.insert(path, state.clone());
+            } else {
+                needed += size.next_multiple_of(4096);
+                changed.push((path, size, modified));
+            }
         }
         fs::create_dir_all(&self.root)?;
         let mut copies = NewCopies::reserve(self, needed, limits.min_free_gib)?;
-        let mut files = Vec::new();
-        let mut skipped = Skipped::new();
-        for (path, size, modified, reason) in changed {
-            let state = if let Some(reason) = reason {
-                skipped.insert(path.clone(), (reason, size, modified));
-                FileState::Skipped { reason, size, modified }
-            } else {
-                match copies.keep(&contents, &root.join(paths::from_wire(&path)), size) {
-                    Ok(hash) => FileState::Content { hash, size, modified },
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        bytes -= size;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
+        for (path, size, modified) in changed {
+            let state = match copies.keep(&contents, &root.join(paths::from_wire(&path)), size) {
+                Ok(hash) => FileState::Content { hash, size, modified },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => FileState::Skipped { reason: Reason::Unreadable, size, modified },
+                Err(error) => return Err(error),
             };
-            if !history.head.get(&path).is_some_and(|previous| previous.same(&state)) {
-                files.push(File { path: path.clone(), state: state.clone() });
-            }
             head.insert(path, state);
         }
-        let gone: Vec<_> = history.head.keys().filter(|path| !head.contains_key(*path)).cloned().collect();
-        for path in &gone {
+        let mut files = Vec::new();
+        for (path, state) in &head {
+            if !history.head.get(path).is_some_and(|previous| previous.same(state)) {
+                files.push(File { path: path.clone(), state: state.clone() });
+            }
+        }
+        for path in history.head.keys().filter(|path| !head.contains_key(*path)) {
             files.push(File { path: path.clone(), state: FileState::Deleted });
         }
         if !restoring.is_empty() {
             let listed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
-            let mut count = head.len();
-            for &(path, then) in restoring {
+            for &path in restoring {
                 let now = head.get(path).unwrap_or(&FileState::Deleted);
+                if matches!(now, FileState::Skipped { .. }) || (matches!(now, FileState::Deleted) && root.join(paths::from_wire(path)).try_exists()?) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("Cannot restore {path} without a Snapshot of its current contents.")));
+                }
                 if !listed.contains(path) { files.push(File { path: path.to_owned(), state: now.clone() }); }
-                if matches!(now, FileState::Skipped { .. }) { continue; }
-                if let FileState::Content { size, .. } = now { bytes -= size; count -= 1; }
-                if let FileState::Content { size, .. } = then { bytes += size; count += 1; }
             }
-            check_limits(count, bytes, limits.snapshot_max_mib)?;
         }
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let id = match history.snapshots.last() {
@@ -397,12 +419,33 @@ impl Snapshots {
         };
         let at = now();
         let (chat, title, turn, session) = turn.map_or((None, None, None, None), |turn| (Some(turn.chat), Some(turn.title), turn.turn, turn.session));
-        let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files };
+        let mut missed = Vec::new();
+        if phase == Phase::After && chat.is_some() {
+            // Another Chat can record a Snapshot while this turn is running.
+            let before = history.snapshots.iter().rev().find(|s| s.phase == Phase::Before && s.chat == chat && s.turn == turn);
+            let mut prior = match before {
+                Some(s) if s.id + 1 < id => since(history, s.id).map_err(|(_, error)| io::Error::other(error))?,
+                _ => BTreeMap::new(),
+            };
+            for file in &files {
+                if let Some(previous @ FileState::Skipped { .. }) = history.head.get(&file.path) {
+                    prior.entry(file.path.clone()).or_insert_with(|| previous.clone());
+                }
+            }
+            for (path, previous) in prior {
+                if matches!(previous, FileState::Skipped { .. }) && !matches!(head.get(&path), Some(FileState::Skipped { .. })) {
+                    missed.push(path);
+                }
+            }
+        }
+        let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files, missed };
         let manifest = serde_json::to_vec_pretty(&snapshot)?;
         copies.commit(history, &snapshot, &manifest, !restoring.is_empty())?;
         history.head = head;
+        history.dirty = dirty;
+        history.error = None;
         history.snapshots.push(snapshot);
-        Ok((skipped, gone))
+        Ok(id)
     }
 
     fn listed(&self, project: &str, path: &str) -> Vec<Listed> {
@@ -411,7 +454,7 @@ impl Snapshots {
         history.snapshots.iter().rev().filter_map(|snapshot| {
             let file = snapshot.files.iter().find(|file| file.path == path)?;
             let (state, reason) = match &file.state {
-                FileState::Content { .. } => ("content", None),
+                FileState::Content { .. } | FileState::Git { .. } => ("content", None),
                 FileState::Deleted => ("deleted", None),
                 FileState::Skipped { reason, .. } => ("skipped", Some(*reason)),
             };
@@ -489,18 +532,16 @@ impl Snapshots {
                 targets
             }
         };
+        let mut blobs = Vec::new();
         let writes = targets.into_iter()
-            .map(|(path, then)| self.source(project, root, &path, &then).map(|(target, copy)| (path, then, target, copy)))
+            .map(|(path, then)| self.source(project, root, &path, &then, &mut blobs).map(|(target, copy)| (path, then, target, copy)))
             .collect::<Result<Vec<_>, Failure>>()?;
         let whole = path.is_none();
-        if !whole && let Some(reason) = writes.iter().find_map(|(_, _, target, _)| fs::metadata(target).ok().and_then(|metadata| skipped_reason(&metadata))) {
-            return Err((StatusCode::CONFLICT, format!("This file is {} now, so restoring it could not be undone", reason.describe())));
-        }
-        let restoring: Vec<_> = writes.iter().map(|(path, then, ..)| (path.as_str(), then)).collect();
+        let restoring: Vec<_> = writes.iter().map(|(path, ..)| path.as_str()).collect();
         self.record(&mut history, project, root, None, Phase::Before, &restoring).map_err(files::failure)?;
         let written = writes.iter().try_for_each(|(path, then, target, copy)| {
             let now = history.head.get(path).unwrap_or(&FileState::Deleted);
-            if whole && (matches!(now, FileState::Skipped { .. }) || now.same(then)) { return Ok(()); }
+            if whole && now.same(then) { return Ok(()); }
             put(target, copy.as_deref())
         });
         if whole { self.record(&mut history, project, root, None, Phase::After, &[]).map_err(files::failure)?; }
@@ -508,13 +549,21 @@ impl Snapshots {
     }
 
     /// The file a restore of `path` writes, and the copy it reads, or `None` to delete it.
-    fn source(&self, project: &str, root: &Path, path: &str, state: &FileState) -> Result<(PathBuf, Option<PathBuf>), Failure> {
+    fn source(&self, project: &str, root: &Path, path: &str, state: &FileState, blobs: &mut Vec<tempfile::TempPath>) -> Result<(PathBuf, Option<PathBuf>), Failure> {
         let relative = paths::from_wire(path);
         if path.is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err((StatusCode::FORBIDDEN, format!("{path} is outside the Project")));
         }
         let copy = match state {
             FileState::Skipped { reason, .. } => return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{path} was {}, so this Snapshot holds no copy of it", reason.describe()))),
+            FileState::Git { blob, size, .. } => {
+                let minimum = self.config.borrow().storage.min_free_gib;
+                storage::ensure_space(&self.root, self.reserved.lock().unwrap().saturating_add(*size), minimum).map_err(files::failure)?;
+                let file = git::materialize(root, &self.root, blob, *size).map_err(files::failure)?;
+                let copy = file.to_path_buf();
+                blobs.push(file);
+                Some(copy)
+            }
             FileState::Content { hash, .. } => Some(self.root.join(project).join("contents").join(&hash[..2]).join(hash)),
             FileState::Deleted => None,
         };
@@ -553,9 +602,10 @@ fn since(history: &History, snapshot: u64) -> Result<BTreeMap<String, FileState>
 fn put(target: &Path, copy: Option<&Path>) -> Result<(), Failure> {
     match copy {
         Some(copy) => {
+            let mut input = fs::File::open(copy).map_err(files::failure)?;
             fs::create_dir_all(target.parent().unwrap()).map_err(files::failure)?;
             let mut output = fs::OpenOptions::new().write(true).create(true).truncate(true).open(target).map_err(files::failure)?;
-            io::copy(&mut fs::File::open(copy).map_err(files::failure)?, &mut output).map_err(files::failure)?;
+            io::copy(&mut input, &mut output).map_err(files::failure)?;
         }
         None => match fs::remove_file(target) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -563,24 +613,6 @@ fn put(target: &Path, copy: Option<&Path>) -> Result<(), Failure> {
         },
     }
     Ok(())
-}
-
-/// A Notice naming the files skipped after a turn whose size or modification time changed since before it, and those skipped before it that it deleted, if any.
-fn unprotected(before: &Skipped, after: Skipped, deleted: &[String]) -> Option<String> {
-    let mut changed: Vec<(String, Reason)> = after.into_iter()
-        .filter(|(path, (_, size, modified))| before.get(path).is_none_or(|(_, known, when)| (known, when) != (size, modified)))
-        .map(|(path, (reason, ..))| (path, reason))
-        .chain(deleted.iter().filter_map(|path| before.get(path).map(|(reason, ..)| (format!("{path} (deleted)"), *reason))))
-        .collect();
-    if changed.is_empty() { return None; }
-    changed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let count = if changed.len() == 1 { "a file".to_owned() } else { format!("{} files", changed.len()) };
-    let groups: Vec<String> = [Reason::TooLarge, Reason::OnlineOnly].into_iter().filter_map(|reason| {
-        let paths: Vec<&str> = changed.iter().filter(|(_, kept)| *kept == reason).map(|(path, _)| path.as_str()).collect();
-        let describe = reason.describe();
-        (!paths.is_empty()).then(|| format!("{}{}: {}.", describe[..1].to_uppercase(), &describe[1..], paths.join(", ")))
-    }).collect();
-    Some(format!("Snapshots couldn't protect {count} this turn changed, so restoring files can't undo those changes. {}", groups.join(" ")))
 }
 
 fn now() -> u64 {
@@ -617,7 +649,7 @@ fn load(dir: &Path) -> History {
             _ => head.insert(file.path.clone(), file.state.clone()),
         };
     }
-    History { loaded: true, snapshots, head, incomplete }
+    History { loaded: true, snapshots, head, incomplete, ..History::default() }
 }
 
 struct NewCopies<'a> {
@@ -682,6 +714,19 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn digest<D: Digest>(path: &Path, size: u64, prefix: &[u8]) -> io::Result<String> {
+    let mut file = fs::File::open(path)?.take(size + 1);
+    let mut digest = D::new();
+    digest.update(prefix);
+    let mut buffer = [0; 65536];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        digest.update(&buffer[..n]);
+    }
+    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn modified(metadata: &fs::Metadata) -> u64 {
     metadata.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_nanos() as u64)
 }
@@ -700,22 +745,9 @@ fn inside(root: &Path, relative: &Path) -> Result<PathBuf, Failure> {
 }
 
 fn edit_target(target: &Path) -> Option<PathBuf> {
-    for existing in target.ancestors() {
-        match fs::symlink_metadata(existing) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
-            Ok(_) => {}
-        }
-        let resolved = paths::canonicalize(existing).ok()?;
-        let metadata = fs::metadata(&resolved).ok()?;
-        if existing == target {
-            return (metadata.is_file() && skipped_reason(&metadata).is_none()).then_some(resolved);
-        }
-        let suffix = target.strip_prefix(existing).ok()?;
-        return (metadata.is_dir() && suffix.components().all(|part| matches!(part, Component::Normal(_))))
-            .then(|| resolved.join(suffix));
-    }
-    None
+    let metadata = fs::symlink_metadata(target).ok()?;
+    if !metadata.is_file() || skipped_reason(&metadata).is_some() { return None; }
+    paths::canonicalize(target).ok()
 }
 
 fn skipped_reason(metadata: &fs::Metadata) -> Option<Reason> {
@@ -748,12 +780,67 @@ pub struct FileQuery {
     path: String,
 }
 
+const HOME_WARNING: &str = "Stampede skips Snapshots of your whole home folder or drive. Open a smaller folder as a Project to protect its files.";
+
 fn restore_root(state: &AppState, id: &str) -> Result<PathBuf, Failure> {
     let root = files::root(state, id)?;
     if !state.snapshots.covers(&root) {
-        return Err((StatusCode::CONFLICT, "Stampede skips Snapshots of your whole home folder or drive. Open a smaller folder as a Project to protect its files.".to_owned()));
+        return Err((StatusCode::CONFLICT, HOME_WARNING.to_owned()));
     }
     Ok(root)
+}
+
+#[derive(Default, Deserialize)]
+pub struct StatusQuery {
+    #[serde(default)]
+    details: bool,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Protection {
+    at: Option<u64>,
+    error: Option<String>,
+    copied: usize,
+    git: usize,
+    skipped: usize,
+    files: Vec<Kept>,
+}
+
+pub async fn status(State(state): State<AppState>, Param(id): Param<String>, Query(query): Query<StatusQuery>) -> Result<Json<Protection>, Failure> {
+    let root = files::root(&state, &id)?;
+    if !state.snapshots.covers(&root) {
+        return Ok(Json(Protection { error: Some(HOME_WARNING.into()), ..Protection::default() }));
+    }
+    let snapshots = Arc::clone(&state.snapshots);
+    tokio::task::spawn_blocking(move || {
+        let history = snapshots.history(&id);
+        let history = history.lock().unwrap();
+        let mut status = Protection {
+            at: history.snapshots.last().map(|snapshot| snapshot.at),
+            error: history.error.clone().or_else(|| history.incomplete.then(|| "Stampede could not read the existing Snapshot history.".into())),
+            ..Protection::default()
+        };
+        for (path, file) in &history.head {
+            match file {
+                FileState::Content { .. } => status.copied += 1,
+                FileState::Git { .. } => status.git += 1,
+                FileState::Skipped { reason, .. } => {
+                    status.skipped += 1;
+                    if query.details { status.files.push(Kept { path: path.clone(), reason: *reason }); }
+                }
+                FileState::Deleted => {}
+            }
+        }
+        if let Some(last) = history.snapshots.last() {
+            status.skipped += last.missed.len();
+            if query.details {
+                status.files.extend(last.missed.iter().map(|path| Kept { path: path.clone(), reason: Reason::BeforeTurn }));
+            }
+        }
+        status.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Json(status)
+    }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 pub async fn list(State(state): State<AppState>, Param(id): Param<String>, Query(query): Query<FileQuery>) -> Result<Json<Vec<Listed>>, Failure> {
@@ -801,7 +888,11 @@ pub struct Restore {
 pub async fn restore(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>, Json(body): Json<Restore>) -> Result<StatusCode, Failure> {
     let root = restore_root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
-    tokio::task::spawn_blocking(move || snapshots.restore(&id, &root, snapshot, body.path.as_deref()))
+    tokio::task::spawn_blocking(move || {
+        snapshots.restore(&id, &root, snapshot, body.path.as_deref())?;
+        let _ = snapshots.recorded.send(id);
+        Ok::<_, Failure>(())
+    })
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
     Ok(StatusCode::NO_CONTENT)

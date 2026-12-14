@@ -45,6 +45,7 @@
 	import Epics from '#lib/shell/Epics.svelte';
 	import Files from '#lib/shell/Files.svelte';
 	import History from '#lib/shell/History.svelte';
+	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -194,7 +195,13 @@
 			{/snippet}
 			{#if form() === 'desktop'}
 				<header>
-					{#if project}<h1 title={project.path}>{label}</h1>{@render branch()}{/if}
+					{#if project}
+						<h1 title={project.path}>{label}</h1>
+						{@render branch()}
+						{#if visible}
+							{#key project.id}<SnapshotStatus projectId={project.id} {device} />{/key}
+						{/if}
+					{/if}
 					{@render toggle?.()}
 				</header>
 			{/if}

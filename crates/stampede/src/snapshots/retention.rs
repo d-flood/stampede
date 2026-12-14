@@ -107,7 +107,7 @@ impl Snapshots {
             }
             let baseline = Snapshot {
                 id: last.id, project: last.project.clone(), at: last.at, phase: Phase::Before,
-                chat: None, title: None, turn: None, session: None,
+                chat: None, title: None, turn: None, session: None, missed: Vec::new(),
                 files: carried.into_iter().map(|(path, state)| File { path, state }).collect(),
             };
             write(dir, &format!("{:08}.json", baseline.id), &serde_json::to_vec_pretty(&baseline)?)?;
@@ -121,7 +121,7 @@ impl Snapshots {
             }
         }
         history.snapshots.drain(..remove);
-        if all { history.head.clear(); }
+        if all { history.head.clear(); history.dirty.clear(); }
         let referenced: HashSet<&str> = history.snapshots.iter().chain(incoming).flat_map(|snapshot| &snapshot.files).filter_map(|file| match &file.state {
             FileState::Content { hash, .. } => Some(hash.as_str()),
             _ => None,

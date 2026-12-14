@@ -1375,10 +1375,6 @@ impl Chats {
         self.chats.lock().unwrap().iter().filter_map(|entry| entry.chat.lock().unwrap().session_key()).collect()
     }
 
-    pub fn notice(&self, id: &str, text: String) {
-        if let Some(entry) = self.get(id) { entry.driver().delegated(Item::Notice { notice: Notice::Unprotected, text }); }
-    }
-
     pub fn session_chat(&self, id: &str) -> Option<Chat> {
         self.get(id).map(|entry| entry.chat.lock().unwrap().clone())
     }
@@ -2747,15 +2743,11 @@ impl Chats {
         let (entry, snapshots) = (Arc::downgrade(entry), Arc::clone(&self.snapshots));
         tokio::spawn(async move {
             while let Some(Prompt { before, text, images }) = prompts.recv().await {
-                let notice = match before {
-                    Some((project, cwd, turn)) => {
-                        let snapshots = Arc::clone(&snapshots);
-                        tokio::task::spawn_blocking(move || snapshots.before(&project, &cwd, turn)).await.ok().flatten()
-                    }
-                    None => None,
-                };
+                if let Some((project, cwd, turn)) = before {
+                    let snapshots = Arc::clone(&snapshots);
+                    let _ = tokio::task::spawn_blocking(move || snapshots.before(&project, &cwd, turn)).await;
+                }
                 let Some(entry) = entry.upgrade() else { break };
-                if let Some(notice) = notice { entry.driver().delegated(Item::Notice { notice: Notice::Unprotected, text: notice }); }
                 entry.driver().send(&text, &images);
             }
         });

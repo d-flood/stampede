@@ -1,9 +1,8 @@
-# Snapshots are copies Stampede keeps outside the Project, not a git history
+# Snapshots keep local changes outside the Project
 
-Stampede records a Project's files before and after each Agent turn as plain copies in its own storage.
+Stampede records eligible files before and after each Agent turn, including changes made by scripts.
 
-- Stampede records, never the Agent: an instruction to commit is advisory, uneven across Agents, and misses changes made by scripts.
-- Copies live outside the Project, so nothing is added to a folder shared through Dropbox or OneDrive, and a repository the user already has is never touched.
-- Accepted cost: protecting a file means holding a second copy, so large files are capped and the user is told.
-- Rejected: git, because Stampede Work's users don't have it installed, expiring old history is awkward, Office files gain nothing from it, and recording reads every online-only file.
-- Rejected: telling Agents to commit often.
+- When a file matches the bytes committed at HEAD, Stampede saves its Git blob ID. Restore can use that object after HEAD moves, as long as Git still has it. Stampede leaves the repository and index untouched.
+- Stampede keeps copies of local changes and untracked files in its own storage. The same approach works for Projects without Git. Unchanged files reuse existing copies.
+- Smaller files get priority within the Project's copy budget. Stampede skips online-only files and caps individual copies at 50 MiB. The history budget and free disk space can still prevent a Snapshot.
+- The Project shield shows coverage and skipped files. Restoring a Project leaves skipped files alone.

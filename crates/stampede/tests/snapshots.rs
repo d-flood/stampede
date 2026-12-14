@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
-use common::{Server, chat_turn, control, next, next_control};
+use common::{Server, chat_turn, control, git, next_control};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -85,9 +85,55 @@ async fn restore_script_edit(server: &Server, project: &Path, project_id: &str, 
     assert_eq!(fs::metadata(project.join("budget.csv")).unwrap().len(), 60 * 1024 * 1024);
 }
 
+async fn protection(server: &Server, id: &str) -> Value {
+    let url = format!("http://127.0.0.1:{}/api/projects/{id}/snapshots/status?details=true", server.port);
+    serde_json::from_str(&reqwest::get(url).await.unwrap().text().await.unwrap()).unwrap()
+}
+
 #[tokio::test]
-async fn skipping_a_snapshot_leaves_no_copies_and_warns_the_chat() {
-    for (limit, reason) in [("min_free_gib = 1000000", "disk space"), ("snapshot_max_mib = 1", "1 MiB"), ("snapshot_history_max_mib = 0", "storage budget")] {
+async fn git_supplies_committed_bytes_while_local_changes_share_the_copy_budget() {
+    let server = Server::with_config("snapshot-git", &format!("{CONFIG}\n[storage]\nsnapshot_max_mib = 1\n")).await;
+    let project = common::init(server.root.path(), "project");
+    let original = vec![42; 2 * 1024 * 1024];
+    fs::write(project.join("budget.csv"), &original).unwrap();
+    fs::write(project.join("staged.txt"), "old").unwrap();
+    fs::write(project.join("dirty.txt"), "old").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-qm", "Original"]);
+    fs::write(project.join("staged.txt"), "staged").unwrap();
+    git(&project, &["add", "staged.txt"]);
+    fs::write(project.join("dirty.txt"), "dirty").unwrap();
+    fs::write(project.join("untracked.txt"), "new").unwrap();
+    fs::write(project.join("a.bin"), vec![1; 800 * 1024]).unwrap();
+    fs::write(project.join("z.bin"), vec![2; 500 * 1024]).unwrap();
+    fs::File::create(project.join("summary.md")).unwrap().set_len(1024 * 1024).unwrap();
+    let (_, id, _, notice) = turn(&server, &project).await;
+    assert_eq!(notice, None);
+    let listed = snapshots(&server, &id, "budget.csv", 2).await;
+    let status = protection(&server, &id).await;
+    assert_eq!(status["files"], json!([
+        {"path":"a.bin","reason":"budget"}, {"path":"summary.md","reason":"before-turn"}
+    ]));
+    let dir = server.root.path().join("data/snapshots").join(&id);
+    let manifest: Value = serde_json::from_slice(&fs::read(dir.join("00000001.json")).unwrap()).unwrap();
+    let find = |path| manifest["files"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap();
+    assert_eq!(find("budget.csv")["state"], "git");
+    for path in ["staged.txt", "dirty.txt", "untracked.txt", "z.bin"] {
+        let file = find(path);
+        let hash = file["hash"].as_str().unwrap();
+        assert_eq!(fs::read(dir.join("contents").join(&hash[..2]).join(hash)).unwrap(), fs::read(project.join(path)).unwrap());
+    }
+    git(&project, &["add", "budget.csv"]);
+    git(&project, &["commit", "-qm", "Changed"]);
+    restore(&server, &id, &listed[1], None, 204).await;
+    assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), "# Summary\n");
+    restore(&server, &id, &listed[0], Some("budget.csv"), 409).await;
+    assert_eq!(fs::read(project.join("budget.csv")).unwrap(), original);
+}
+
+#[tokio::test]
+async fn skipping_a_snapshot_leaves_no_copies_and_warns_the_project() {
+    for (limit, reason) in [("min_free_gib = 1000000", "disk space"), ("snapshot_history_max_mib = 0", "storage budget")] {
         let server = Server::with_config("snapshot-limit", &format!("{CONFIG}\n[storage]\n{limit}\n")).await;
         let project = server.root.path().join("project");
         fs::create_dir(&project).unwrap();
@@ -95,10 +141,10 @@ async fn skipping_a_snapshot_leaves_no_copies_and_warns_the_chat() {
             fs::File::create(project.join(name)).unwrap().set_len(600 * 1024).unwrap();
         }
         let (_, id, _, notice) = turn(&server, &project).await;
-        assert!(!server.root.path().join("data/snapshots").join(id).exists());
-        let notice = notice.expect("the Chat must know the turn is unprotected");
-        assert_eq!(notice["notice"], "unprotected");
-        assert!(notice["text"].as_str().unwrap().contains(reason), "{notice}");
+        assert!(!server.root.path().join("data/snapshots").join(&id).exists());
+        assert_eq!(notice, None);
+        let status = protection(&server, &id).await;
+        assert!(status["error"].as_str().unwrap().contains(reason), "{status}");
         assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten by a script\n");
     }
 }
@@ -186,9 +232,10 @@ async fn a_failed_snapshot_discards_new_copies_but_keeps_shared_ones() {
     fs::create_dir(&blocked).unwrap();
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Add notes." })).await;
     timeout(Duration::from_secs(10), async {
-        while next_control(&mut socket, "chat.item").await["item"]["notice"] != "unprotected" {}
+        while next_control(&mut socket, "chat.status").await["status"] != "working" {}
         while next_control(&mut socket, "chat.status").await["status"] != "done" {}
     }).await.unwrap();
+    assert!(protection(&server, &id).await["error"].is_string());
     assert_eq!(copies(), before);
     fs::remove_dir(blocked).unwrap();
     restore(&server, &id, &listed[1], Some("budget.csv"), 204).await;
@@ -222,11 +269,6 @@ async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itsel
 
     let extra = project.join("extra.bin");
     fs::File::create(&extra).unwrap().set_len(1024 * 1024).unwrap();
-    restore(&server, &project_id, &listed[2], None, 507).await;
-    assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten again\n");
-    assert!(project.join("notes.md").exists());
-    fs::remove_file(&extra).unwrap();
-
     restore(&server, &project_id, &listed[2], None, 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
     assert!(!project.join("notes.md").exists() && !project.join("summary.md").exists());
@@ -234,18 +276,14 @@ async fn restoring_the_project_to_before_a_turn_undoes_later_turns_and_can_itsel
 
     let listed = snapshots(&server, &project_id, "budget.csv", 5).await;
     let undo = listed.iter().find(|snapshot| snapshot["phase"] == "before" && snapshot["chat"].is_null()).unwrap();
-    fs::File::create(&extra).unwrap().set_len(1024 * 1024 - 20).unwrap();
-    restore(&server, &project_id, undo, None, 507).await;
-    assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
-    assert!(!project.join("notes.md").exists());
-    fs::remove_file(extra).unwrap();
+    assert_eq!(protection(&server, &project_id).await["files"], json!([{"path":"extra.bin","reason":"budget"}]));
     restore(&server, &project_id, undo, None, 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "rewritten again\n");
     assert_eq!(fs::read_to_string(project.join("notes.md")).unwrap(), "# Notes\n");
 }
 
 #[tokio::test]
-async fn a_turn_restores_script_edits_from_outside_the_project_and_reports_only_changed_oversize_files() {
+async fn a_turn_restores_script_edits_and_lists_oversize_files_in_the_project() {
     let server = Server::with_config("snapshots-outside", CONFIG).await;
     let project = server.root.path().join("project");
     fs::create_dir_all(project.join("receipts")).unwrap();
@@ -255,20 +293,12 @@ async fn a_turn_restores_script_edits_from_outside_the_project_and_reports_only_
     fs::File::create(project.join("archive.zip")).unwrap().set_len(60 * 1024 * 1024).unwrap();
     let mut before = BTreeSet::new();
     entries(&project, &project, &mut before);
-    let (mut socket, project_id, chat_id, notice) = turn(&server, &project).await;
-    let notice = timeout(Duration::from_secs(10), async {
-        if let Some(notice) = notice { return notice; }
-        loop {
-            let message = next(&mut socket).await;
-            if message["type"] == "chat.item" && message["item"]["kind"] == "notice" { break message["item"].clone(); }
-        }
-    }).await.expect("no Notice");
-    assert_eq!(notice["notice"], "unprotected");
-    let text = notice["text"].as_str().unwrap();
-    assert!(text.contains("recording.mov") && !text.contains("archive.zip"), "{text}");
-    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
-    let items = next_control(&mut socket, "chat.items").await["items"].as_array().unwrap().clone();
-    assert_eq!(items.iter().filter(|item| item["kind"] == "notice").count(), 1, "{items:?}");
+    let (_, project_id, chat_id, notice) = turn(&server, &project).await;
+    assert_eq!(notice, None);
+    snapshots(&server, &project_id, "budget.csv", 2).await;
+    assert_eq!(protection(&server, &project_id).await["files"], json!([
+        {"path":"archive.zip","reason":"too-large"}, {"path":"recording.mov","reason":"too-large"}
+    ]));
 
     let store = server.root.path().join("data/snapshots").join(&project_id);
     let mut found = BTreeSet::new();

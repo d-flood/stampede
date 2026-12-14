@@ -53,8 +53,9 @@ async fn a_plain_project_allows_only_its_own_file_edit() {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join("plain-project.jsonl");
     fs::write(&fixture, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    for (directory, settings) in [("home", ""), ("home/project", "[storage]\nmin_free_gib = 1000000")] {
+    for (directory, settings) in [("home", ""), ("home/project", "[storage]\nmin_free_gib = 1000000"), ("home/project", "[storage]\nsnapshot_max_mib = 0")] {
         let unprotected = Launched::in_directory("claude-code", fixture.to_str().unwrap(), directory, settings).await;
+        fs::write(unprotected.server.root.path().join(directory).join("hello.txt"), "old\n").unwrap();
         let mut device = Device::open(unprotected.server.port, "device", &unprotected.chat_id).await;
         device.send(COMPOUND).await;
         device.follow(|device| !device.requests.is_empty()).await;

@@ -72,6 +72,7 @@
 	import Rail from '#lib/shell/Rail.svelte';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Sidebar, { savedSection, type Section } from '#lib/shell/Sidebar.svelte';
+	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
@@ -1861,6 +1862,7 @@
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
 			{#if focused}
+				{#key focused.id}<SnapshotStatus projectId={focused.id} device={devices.at(host)} />{/key}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />
 				</IconButton>
