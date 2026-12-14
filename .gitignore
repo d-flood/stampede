@@ -7,11 +7,6 @@
 /web/test-results
 /web/playwright-report
 __pycache__/
-/promo/public/footage
-/promo/out
-/promo/public/music
-/ui-work
 /competitors
-/promo
 todo.md
 .stampede/artifacts/
