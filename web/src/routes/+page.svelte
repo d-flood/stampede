@@ -1938,7 +1938,7 @@
 	{/if}
 {:else}
 	<div class="desktop" class:work>
-		<div class="shell" class:expanded={rail}>
+		<div class="shell" class:adjacent={rail && sidebar && focused && sidebarPosition.side === 'left'}>
 			<Rail
 				{meters}
 				bind:open={rail}
@@ -2226,7 +2226,7 @@
 		min-height: 0;
 	}
 
-	.shell.expanded {
+	.shell.adjacent {
 		background: color-mix(in lab, var(--chrome) 65%, var(--color-bg));
 	}
 

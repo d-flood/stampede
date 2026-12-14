@@ -25,7 +25,7 @@
 		height: var(--control-min);
 		padding: calc(2 * var(--border-width));
 		border-radius: var(--radius-pill);
-		background: var(--surface-2);
+		background: color-mix(in lab, var(--muted-fg) 55%, var(--border-strong));
 		transition: background var(--dur-fast);
 	}
 
@@ -33,13 +33,13 @@
 		aspect-ratio: 1;
 		height: 100%;
 		border-radius: 50%;
-		background: var(--raised);
+		background: var(--color-bg);
 		box-shadow: var(--shadow-lift);
 		transition: translate var(--dur-med) var(--ease-out);
 	}
 
 	button:hover:not(:disabled) .track {
-		background: var(--surface-3);
+		background: color-mix(in lab, var(--muted-fg) 80%, var(--border-strong));
 	}
 
 	[aria-checked='true'] .track,

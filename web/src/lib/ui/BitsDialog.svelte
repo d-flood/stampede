@@ -192,6 +192,17 @@
 		animation: rise var(--dur-med) var(--ease-out);
 	}
 
+	@media (min-width: 32rem) {
+		.dialog.footed:not(.wide, .bare, .full, .sheet) {
+			padding: var(--space-6);
+		}
+
+		.dialog.footed:not(.wide, .bare, .full, .sheet) footer {
+			gap: var(--space-3);
+			margin-top: var(--space-6);
+		}
+	}
+
 	.wide {
 		display: flex;
 		flex-direction: column;
@@ -364,8 +375,9 @@
 	}
 
 	p {
-		margin: 0 0 var(--space-3);
+		margin: 0 0 var(--space-4);
 		color: var(--muted-fg);
+		line-height: 1.5;
 	}
 
 	footer {

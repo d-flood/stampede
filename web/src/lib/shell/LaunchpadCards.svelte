@@ -62,7 +62,9 @@
 			<Button size="lg" variant="outline" onclick={onselect} tip={shortcut}>{#if Icon}<Icon />{/if}{label}</Button>
 		{/each}
 	</div>
-	{#if adding}<Button variant="link" onclick={() => openSettings('agents')}>Add another Agent</Button>{/if}
+	{#if adding}
+		<div class="add"><Button variant="link" onclick={() => openSettings('agents')}><Plus />Add another Agent</Button></div>
+	{/if}
 {:else}
 	<div class="rigs" class:phone>
 		{#each rigs as { label, icon: Icon, model, shortcut, onselect }, index (label)}
@@ -131,6 +133,19 @@
 	.actions {
 		flex-wrap: wrap;
 		gap: var(--space-3);
+	}
+
+	.actions.phone .start {
+		flex-basis: 100%;
+	}
+
+	.actions.phone > :global(button) {
+		flex: auto;
+	}
+
+	.add {
+		margin-top: var(--space-3);
+		font-size: var(--font-size-sm);
 	}
 
 	.start {

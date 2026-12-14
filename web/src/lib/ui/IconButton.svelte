@@ -13,7 +13,7 @@
 		place-items: center;
 		min-width: var(--target-min);
 		min-height: var(--target-min);
-		padding: 0 2px;
+		padding: 0 var(--space-1);
 		border: none;
 		border-radius: var(--radius-sm);
 		background: none;
@@ -45,8 +45,12 @@
 
 	button[aria-pressed='true'] {
 		background: var(--selected-bg);
-		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
-		color: var(--color-fg);
+		box-shadow: inset 0 0 0 var(--border-width) color-mix(in oklab, var(--accent) 28%, transparent);
+		color: var(--accent);
+	}
+
+	button:active:enabled {
+		background: var(--surface-3);
 	}
 
 	button:focus-visible {

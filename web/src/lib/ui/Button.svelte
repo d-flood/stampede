@@ -36,7 +36,7 @@
 		padding: 0 var(--space-3);
 		border: var(--border-width) solid var(--border);
 		border-radius: var(--radius-md);
-		background: var(--surface-2);
+		background: var(--raised);
 		color: var(--color-fg);
 		font: inherit;
 		font-weight: 500;
@@ -51,12 +51,19 @@
 			scale var(--dur-fast) var(--ease-out);
 	}
 
-	button:hover:not(:disabled) {
-		background: var(--surface-3);
+	.default:enabled,
+	.primary:enabled {
+		box-shadow: var(--shadow-control);
+	}
+
+	.default:enabled:is(:hover, [data-state='open']) {
+		border-color: var(--border-strong);
+		background: color-mix(in lab, var(--raised) 95%, var(--color-fg));
 	}
 
 	button:active:not(:disabled) {
-		scale: 0.97;
+		scale: 0.98;
+		box-shadow: none;
 	}
 
 	button:focus-visible {
@@ -73,7 +80,7 @@
 
 	.primary {
 		--fill: var(--accent);
-		border-color: transparent;
+		border-color: color-mix(in oklab, var(--fill), var(--color-fg) 10%);
 		background: var(--fill);
 		color: var(--color-bg);
 		font-weight: 600;
@@ -85,14 +92,13 @@
 	}
 
 	.primary:disabled {
-		border-color: var(--border);
+		border-color: transparent;
 		background: var(--surface-2);
-		color: color-mix(in oklab, var(--muted-fg) 65%, transparent);
+		color: var(--muted-fg);
 	}
 
 	.primary.round:disabled {
-		border-color: transparent;
-		background: var(--fill);
+		background: color-mix(in oklab, var(--fill) 65%, var(--muted-fg));
 		color: var(--color-bg);
 	}
 
@@ -102,7 +108,8 @@
 	}
 
 	.outline:hover:not(:disabled) {
-		background: var(--hover);
+		border-color: var(--selected-border);
+		background: var(--surface-1);
 	}
 
 	.outline:disabled {
@@ -144,12 +151,14 @@
 	}
 
 	.danger:not(.ghost, :disabled) {
-		border-color: color-mix(in oklab, var(--ansi-1) 45%, var(--border-strong));
+		border-color: color-mix(in oklab, var(--ansi-1) 32%, transparent);
+		background: transparent;
 		color: var(--ansi-1);
 	}
 
 	.danger:not(.ghost):hover:not(:disabled) {
-		background: color-mix(in oklab, var(--ansi-1) 14%, var(--surface-2));
+		border-color: color-mix(in oklab, var(--ansi-1) 60%, transparent);
+		background: color-mix(in oklab, var(--ansi-1) 8%, transparent);
 	}
 
 	.ghost.danger:not(:disabled) {
@@ -170,13 +179,14 @@
 	}
 
 	.lg {
+		gap: var(--space-3);
 		padding: 0 var(--space-4);
 		font-size: var(--font-size-lg);
 	}
 
 	.round {
-		width: max(var(--target-min), 32px);
-		height: max(var(--target-min), 32px);
+		width: max(var(--target-min), calc(2 * var(--space-6)));
+		height: max(var(--target-min), calc(2 * var(--space-6)));
 		padding: 0;
 		border-radius: var(--radius-pill);
 	}

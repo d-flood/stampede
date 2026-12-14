@@ -64,6 +64,7 @@
 <style>
 	label {
 		display: block;
-		margin-bottom: var(--space-1);
+		margin-bottom: var(--space-2);
+		font-weight: 500;
 	}
 </style>

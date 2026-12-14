@@ -25,7 +25,6 @@
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
-	import { selectSpinners, spinners, type SpinnerStyle } from '#lib/spinners.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import { checkDesktop, desktop } from '#lib/work-update.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
@@ -438,10 +437,6 @@
 	const themeSlots: { slot: Slot; label: string }[] = [
 		{ slot: 'light', label: 'Light theme' },
 		{ slot: 'dark', label: 'Dark theme' }
-	];
-	const spinnerStyles: { value: SpinnerStyle; label: string }[] = [
-		{ value: 'custom', label: 'Custom' },
-		{ value: 'standard', label: 'Standard' }
 	];
 	const editions: { value: Edition; label: string }[] = [
 		{ value: 'stampede', label: 'Stampede' },
@@ -961,15 +956,6 @@
 								<p>Use any Ghostty theme, one for light mode and one for dark. Saved: {themeLabel()}.</p>
 							</div>
 							<div class="control"><ThemeSwitcher onpreview={(choice) => ((docking = choice), (open = false))} /></div>
-						</section>
-						<section class="row" aria-labelledby="spinners-label">
-							<div class="text">
-								<span class="label" id="spinners-label">Spinners</span>{@render scope(false)}
-								<p>Custom uses Stampede's dinosaurs. Standard uses the classic spinner, raised hand and dots.</p>
-							</div>
-							<div class="control">
-								<Segmented aria-labelledby="spinners-label" options={spinnerStyles} bind:value={() => spinners.style, selectSpinners} />
-							</div>
 						</section>
 					</div>
 					<h4 id="fonts-label">Fonts</h4>

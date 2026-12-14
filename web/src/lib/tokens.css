@@ -139,6 +139,7 @@
 	--font-size-lg: calc(var(--font-size-base) + 2px);
 	--font-size-xl: calc(var(--font-size-base) + 6px);
 	--border-width: 1px;
+	--shadow-control: 0 var(--border-width) calc(2 * var(--border-width)) color-mix(in oklab, var(--ansi-0) 12%, transparent);
 	--shadow-lift: 0 1px 2px color-mix(in oklab, var(--ansi-0) 28%, transparent);
 	--shadow-card: 0 1px 2px color-mix(in oklab, var(--ansi-0) 5%, transparent),
 		0 3px 10px -4px color-mix(in oklab, var(--ansi-0) 10%, transparent);

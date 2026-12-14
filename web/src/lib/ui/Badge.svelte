@@ -19,11 +19,12 @@
 		min-width: 1.6em;
 		height: 1.6em;
 		padding: 0 var(--space-1);
-		border-radius: 0.8em;
-		background: var(--border);
+		border-radius: var(--radius-pill);
+		background: var(--surface-2);
 		color: var(--color-fg);
 		font-size: var(--font-size-sm);
 		font-variant-numeric: tabular-nums;
+		font-weight: 600;
 		line-height: 1;
 		white-space: nowrap;
 	}
@@ -36,9 +37,7 @@
 		min-width: 1.4em;
 		height: 1.4em;
 		padding: 0 0.3em;
-		border-radius: 0.7em;
-		font-size: calc(var(--font-size-sm) - 1px);
-		font-weight: 600;
+		font-size: max(var(--font-size-caption), calc(var(--font-size-sm) - var(--border-width)));
 	}
 
 	.working {
@@ -56,16 +55,21 @@
 		color: var(--color-bg);
 	}
 
+	.soft,
+	.outline {
+		padding-inline: var(--space-2);
+		border-radius: var(--radius-sm);
+		font-weight: 500;
+	}
+
 	.soft {
-		background: color-mix(in oklab, currentColor 18%, transparent);
+		background: color-mix(in oklab, currentColor 10%, transparent);
 		color: inherit;
 	}
 
 	.outline {
-		padding: 0 var(--space-2);
 		border: var(--border-width) solid var(--border);
 		background: none;
 		color: var(--muted-fg);
-		font-weight: normal;
 	}
 </style>

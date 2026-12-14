@@ -2,7 +2,7 @@
 	import CircleNotchBold from '~icons/ph/circle-notch-bold';
 </script>
 
-<span><CircleNotchBold /></span>
+<span aria-hidden="true"><CircleNotchBold /></span>
 
 <style>
 	span { display: inline-flex; flex: none; animation: spin 1s linear var(--pulse); }

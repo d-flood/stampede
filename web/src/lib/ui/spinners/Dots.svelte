@@ -3,12 +3,13 @@
 <style>
 	.dots {
 		display: flex;
-		gap: 3px;
+		flex: none;
+		gap: var(--space-1);
 	}
 
 	.dots span {
-		width: 3px;
-		height: 3px;
+		width: var(--space-1);
+		height: var(--space-1);
 		border-radius: 50%;
 		background: currentColor;
 		animation: pulse 1.2s ease-in-out var(--pulse);
