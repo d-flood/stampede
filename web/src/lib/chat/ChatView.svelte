@@ -9,7 +9,6 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Queued from '#lib/chat/Queued.svelte';
 	import Rewind from '#lib/chat/Rewind.svelte';
-	import RestoreFiles from '#lib/chat/RestoreFiles.svelte';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import SideQuestions from '#lib/chat/SideQuestions.svelte';
@@ -143,7 +142,6 @@
 	let rewinding = $state(false);
 	let preview = $state<{ path: string; line?: number; anchor: DOMRect }>();
 	let rewindTarget = $state<number>();
-	let restorer = $state<RestoreFiles>();
 	let restorable = $state.raw(new Map<number, number>());
 	let made = $state.raw(new Map<number, Made[]>());
 	let snapshotted = $state(0);
@@ -402,7 +400,7 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={(index) => restorer?.start(index, restorable.get(index)!)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -476,8 +474,7 @@
 	<p class="failure" role="alert">{forkError}</p>
 	{#snippet actions()}<Button onclick={() => (forkFailed = false)}>Close</Button>{/snippet}
 </Dialog>
-<Rewind bind:open={rewinding} bind:target={rewindTarget} {chat} {items} {capabilities} unavailable={rewindUnavailable} onrewind={(index) => device.send({ type: 'chat.run', chatId: chat.id, command: 'rewind', value: index })} />
-<RestoreFiles bind:this={restorer} projectId={owner} {items} />
+<Rewind bind:open={rewinding} bind:target={rewindTarget} {chat} {items} canRewind={capabilities.rewinds} {restorable} unavailable={rewindUnavailable} onrewind={(index) => device.send({ type: 'chat.run', chatId: chat.id, command: 'rewind', value: index })} />
 
 <style>
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }

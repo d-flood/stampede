@@ -671,7 +671,7 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     let mut transcript = Transcript::new(&chat.cwd, data_dir, events, chat.settings.clone());
     transcript.capabilities.modes = Agent::Opencode.modes().iter().map(|mode| Choice::mode(mode)).collect();
     transcript.capabilities.compacts = true;
-    (transcript.capabilities.forks, transcript.capabilities.rewinds, transcript.capabilities.rewinds_files) = (true, true, true);
+    (transcript.capabilities.forks, transcript.capabilities.rewinds) = (true, true);
     let mut live = Live {
         data_dir: data_dir.to_owned(), env: env.clone(), tools: Tools::new(data_dir, chat), session: chat.agent_session.clone(), connection: None, catalog: Catalog::default(),
         working: false, inbox: HashSet::new(), interrupting: false, asked: HashMap::new(), parents: HashMap::new(), owed: HashSet::new(), overdue: None,
@@ -1343,7 +1343,7 @@ impl Live {
     async fn run(&mut self, builtin: Builtin) -> io::Result<()> {
         match builtin {
             Builtin::Compact => return self.compact().await,
-            Builtin::Rewind(index) => return self.rewind(index).await,
+            Builtin::Rewind(request) => return self.rewind(request).await,
             _ => {}
         }
         let previous = self.transcript.settings.chosen.mode.clone().unwrap_or_else(|| "default".to_owned());
@@ -1380,20 +1380,21 @@ impl Live {
     }
 
     /// Removes the user message at `index` and everything after it, restoring the file edits OpenCode checkpointed since.
-    async fn rewind(&mut self, index: usize) -> io::Result<()> {
+    async fn rewind(&mut self, mut request: super::Rewind) -> io::Result<()> {
+        let index = request.index;
         let message = self.transcript.checkpoints.get(&index).cloned()
             .ok_or_else(|| io::Error::other("This message has no rewind checkpoint. Choose another user message."))?;
         self.connect().await?;
         self.transcript.status(Status::Working);
-        let reverted = match self.call(Method::POST, "/revert/stage", Some(json!({ "messageID": message, "files": true }))).await {
-            Ok(_) => self.call(Method::POST, "/revert/commit", None).await,
-            Err(error) => Err(error),
-        };
+        if !request.restore_files().await { self.transcript.status(Status::Done); return Ok(()); }
+        let reverted = async {
+            self.call(Method::POST, "/revert/stage", Some(json!({ "messageID": message, "files": false }))).await?;
+            self.call(Method::POST, "/revert/commit", None).await
+        }.await;
         if reverted.is_ok() {
             self.transcript.truncate(index);
             let _ = self.transcript.events.send(Event::QuestionsTruncated(index));
-            let text = "Selected message and everything after it removed; checkpointed file edits restored. Changes OpenCode didn't checkpoint may remain. External actions are not undone.";
-            self.transcript.push(Item::Notice { notice: Notice::Rewound, text: text.to_owned() });
+            self.transcript.push(request.completed());
         }
         self.transcript.status(Status::Done);
         reverted.map(drop)

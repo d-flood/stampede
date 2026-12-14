@@ -698,11 +698,12 @@ async fn drive(
                         let input = json!([{ "type": "text", "text": text, "text_elements": [] }]);
                         let _ = connection.send(&mut transcript, input).await;
                     }
-                    Some(Request::Run(Builtin::Rewind(index))) if transcript.idle() => {
-                        if let Some(turn) = transcript.checkpoints.get(&index).cloned() {
-                            let boundary = transcript.checkpoints.iter().filter(|(_, id)| **id == turn).map(|(index, _)| *index).min().unwrap_or(index);
+                    Some(Request::Run(Builtin::Rewind(mut rewind))) if transcript.idle() => {
+                        if let Some(turn) = transcript.checkpoints.get(&rewind.index).cloned() {
+                            let boundary = transcript.checkpoints.iter().filter(|(_, id)| **id == turn).map(|(index, _)| *index).min().unwrap_or(rewind.index);
                             let params = json!({ "threadId": transcript.thread, "beforeTurnId": turn });
                             transcript.report(Status::Working);
+                            if !rewind.restore_files().await { transcript.report(Status::Done); continue; }
                             match connection.call("thread/revert", params).await {
                                 Ok(_) => {
                                     let turns = connection.history(&transcript.thread, &mut Vec::new()).await;
@@ -713,7 +714,7 @@ async fn drive(
                                     if let Err(error) = turns {
                                         transcript.push(Item::Notice { notice: Notice::Error, text: error.to_string() });
                                     }
-                                    transcript.push(Item::Notice { notice: Notice::Rewound, text: "Selected turn and every later turn removed. Files are left unchanged.".to_owned() });
+                                    transcript.push(rewind.completed());
                                 }
                                 Err(error) => { transcript.push(Item::Notice { notice: Notice::Error, text: error.to_string() }); }
                             }
@@ -1358,7 +1359,6 @@ impl Transcript {
         });
         let capabilities = Capabilities {
             ready: self.ready,
-            rewinds_files: false,
             forks: true,
             rewinds: true,
             compacts: true,

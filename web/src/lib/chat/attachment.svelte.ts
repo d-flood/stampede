@@ -5,7 +5,7 @@ import type { Capabilities, Device, Request, ServerMessage, SideProgress, SideQu
 export class Attachment {
 	attached = $state(false);
 	requests = $state<Request[]>([]);
-	capabilities = $state<Capabilities>({ ready: false, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], rewindsFiles: false, forks: false, rewinds: false, compacts: false, sideQuestions: false });
+	capabilities = $state<Capabilities>({ ready: false, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], forks: false, rewinds: false, compacts: false, sideQuestions: false });
 	side = $state.raw<{ thread: SideQuestion[]; progress?: SideProgress }>({ thread: [] });
 	holders = 0;
 	readonly close: () => void;

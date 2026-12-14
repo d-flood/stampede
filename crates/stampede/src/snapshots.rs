@@ -10,9 +10,9 @@ use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{broadcast::{self, error::RecvError}, watch};
+use tokio::sync::{broadcast::{self, error::RecvError}, oneshot, watch};
 
-use crate::{AppState, chats::{Chats, Lifecycle, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
+use crate::{AppState, chats::{Builtin, Chats, Lifecycle, Rewind, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
 
 mod git;
 mod retention;
@@ -174,6 +174,7 @@ pub struct Turned {
 /// What restoring the whole Project to a Snapshot changes.
 #[derive(Default, Serialize)]
 pub struct Plan {
+    revision: String,
     restore: Vec<String>,
     delete: Vec<String>,
     keep: Vec<Kept>,
@@ -483,10 +484,12 @@ impl Snapshots {
         let history = history.lock().unwrap();
         let mut described = HashMap::new();
         let mut turns = BTreeMap::new();
-        let mut made: HashMap<usize, Vec<crate::artifacts::Made>> = HashMap::new();
+        let mut made: BTreeMap<usize, Vec<crate::artifacts::Made>> = BTreeMap::new();
         for snapshot in history.snapshots.iter().filter(|snapshot| snapshot.chat.as_deref() == Some(chat)) {
             let Some(turn) = snapshot.turn else { continue };
             if snapshot.phase == Phase::Before {
+                let _ = turns.split_off(&turn);
+                let _ = made.split_off(&turn);
                 turns.insert(turn, snapshot.id);
             } else {
                 let artifacts = made.entry(turn).or_default();
@@ -503,32 +506,31 @@ impl Snapshots {
         turns.into_iter().map(|(turn, snapshot)| Turned { snapshot, turn, made: made.remove(&turn).unwrap_or_default() }).collect()
     }
 
-    fn plan(&self, project: &str, snapshot: u64) -> Result<Plan, Failure> {
+    fn plan(&self, project: &str, root: &Path, snapshot: u64) -> Result<Plan, Failure> {
         let history = self.history(project);
         let history = history.lock().unwrap();
-        let mut plan = Plan::default();
-        for (path, then) in since(&history, snapshot)? {
-            match (&then, history.head.get(&path).unwrap_or(&FileState::Deleted)) {
-                (FileState::Skipped { reason, .. }, _) | (_, FileState::Skipped { reason, .. }) => plan.keep.push(Kept { path, reason: *reason }),
-                (then, now) if then.same(now) => {}
-                (FileState::Deleted, _) => plan.delete.push(path),
-                _ => plan.restore.push(path),
-            }
-        }
+        let (plan, _) = preview(&history, root, snapshot)?;
         Ok(plan)
     }
 
-    fn restore(&self, project: &str, root: &Path, snapshot: u64, path: Option<&str>) -> Result<(), Failure> {
+    fn restore(&self, project: &str, root: &Path, snapshot: u64, request: &Restore) -> Result<(), Failure> {
         let history = self.history(project);
         let mut history = history.lock().unwrap();
+        let path = request.path.as_deref();
+        if let Some(target) = &request.rewind {
+            let before = history.snapshots.iter().rev().find(|s| s.phase == Phase::Before && s.chat.as_ref() == Some(&target.chat)
+                && s.turn.is_some_and(|turn| turn <= target.index));
+            if !before.is_some_and(|s| s.id == snapshot && s.turn == Some(target.index)) {
+                return Err((StatusCode::CONFLICT, "This Snapshot no longer matches the selected message.".into()));
+            }
+        }
         let targets = match path {
             Some(path) => BTreeMap::from([(path.to_owned(), state(&history, snapshot, path)?)]),
             None => {
-                let mut targets = since(&history, snapshot)?;
-                targets.retain(|path, then| {
-                    let now = history.head.get(path).unwrap_or(&FileState::Deleted);
-                    !matches!(then, FileState::Skipped { .. }) && !matches!(now, FileState::Skipped { .. }) && !then.same(now)
-                });
+                let (plan, targets) = preview(&history, root, snapshot)?;
+                if request.revision.as_ref().is_some_and(|reviewed| *reviewed != plan.revision) {
+                    return Err((StatusCode::CONFLICT, "The Project changed. Review the files again.".into()));
+                }
                 targets
             }
         };
@@ -597,6 +599,44 @@ fn since(history: &History, snapshot: u64) -> Result<BTreeMap<String, FileState>
         if let Some(state) = since.get_mut(&file.path) { *state = file.state.clone(); }
     }
     Ok(since)
+}
+
+fn preview(history: &History, root: &Path, snapshot: u64) -> Result<(Plan, BTreeMap<String, FileState>), Failure> {
+    let mut targets = since(history, snapshot)?;
+    let mut plan = Plan::default();
+    for (path, state) in &history.head {
+        if let FileState::Skipped { reason, .. } = state && !targets.contains_key(path) {
+            plan.keep.push(Kept { path: path.clone(), reason: *reason });
+        }
+    }
+    targets.retain(|path, then| {
+        let now = history.head.get(path).unwrap_or(&FileState::Deleted);
+        if let (FileState::Skipped { reason, .. }, _) | (_, FileState::Skipped { reason, .. }) = (&*then, now) {
+            plan.keep.push(Kept { path: path.clone(), reason: *reason });
+            return false;
+        }
+        !then.same(now)
+    });
+    plan.keep.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let mut revision = Sha256::new();
+    revision.update(snapshot.to_le_bytes());
+    revision.update(history.snapshots.last().unwrap().id.to_le_bytes());
+    for (path, then) in &targets {
+        let target = inside(root, &paths::from_wire(path))?;
+        revision.update(path.as_bytes());
+        match fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                revision.update(metadata.len().to_le_bytes());
+                revision.update(modified(&metadata).to_le_bytes());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => revision.update(b"missing"),
+            Err(error) => return Err(files::failure(error)),
+        }
+        if matches!(then, FileState::Deleted) { plan.delete.push(path.clone()); }
+        else { plan.restore.push(path.clone()); }
+    }
+    plan.revision = hex(revision);
+    Ok((plan, targets))
 }
 
 fn put(target: &Path, copy: Option<&Path>) -> Result<(), Failure> {
@@ -690,7 +730,7 @@ impl<'a> NewCopies<'a> {
         if source.limit() != 1 {
             return Err(io::Error::other(format!("{} changed size during the Snapshot.", path.display())));
         }
-        let hash: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash: String = hex(hasher);
         let kept = contents.join(&hash[..2]).join(&hash);
         if !kept.try_exists()? {
             fs::create_dir_all(kept.parent().unwrap())?;
@@ -724,7 +764,11 @@ fn digest<D: Digest>(path: &Path, size: u64, prefix: &[u8]) -> io::Result<String
         if n == 0 { break; }
         digest.update(&buffer[..n]);
     }
-    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(digest))
+}
+
+fn hex(digest: impl Digest) -> String {
+    digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn modified(metadata: &fs::Metadata) -> u64 {
@@ -872,28 +916,89 @@ pub async fn turns(State(state): State<AppState>, Param(id): Param<String>, Quer
 }
 
 pub async fn plan(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>) -> Result<Json<Plan>, Failure> {
-    restore_root(&state, &id)?;
+    let root = restore_root(&state, &id)?;
     let snapshots = Arc::clone(&state.snapshots);
-    let plan = tokio::task::spawn_blocking(move || snapshots.plan(&id, snapshot))
+    let plan = tokio::task::spawn_blocking(move || snapshots.plan(&id, &root, snapshot))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
     Ok(Json(plan))
 }
 
 #[derive(Deserialize)]
-pub struct Restore {
-    path: Option<String>,
+struct Target {
+    chat: String,
+    index: usize,
 }
 
-pub async fn restore(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>, Json(body): Json<Restore>) -> Result<StatusCode, Failure> {
+#[derive(Deserialize)]
+pub struct Restore {
+    path: Option<String>,
+    revision: Option<String>,
+    rewind: Option<Target>,
+}
+
+struct RestoreJob {
+    snapshots: Arc<Snapshots>,
+    project: String,
+    root: PathBuf,
+    snapshot: u64,
+    request: Restore,
+}
+
+impl RestoreJob {
+    async fn run(self) -> Result<(), Failure> {
+        tokio::task::spawn_blocking(move || {
+            let result = self.snapshots.restore(&self.project, &self.root, self.snapshot, &self.request);
+            let _ = self.snapshots.recorded.send(self.project);
+            result
+        }).await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    }
+}
+
+pub(crate) struct RewindFiles {
+    pub project: String,
+    job: Option<RestoreJob>,
+    reply: Option<oneshot::Sender<Result<(), Failure>>>,
+}
+
+impl RewindFiles {
+    pub async fn restore(&mut self) -> bool {
+        if let Err(error) = self.job.take().unwrap().run().await {
+            let _ = self.reply.take().unwrap().send(Err(error));
+            return false;
+        }
+        true
+    }
+
+    pub fn complete(mut self) {
+        let _ = self.reply.take().unwrap().send(Ok(()));
+    }
+}
+
+impl Drop for RewindFiles {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let message = if self.job.is_some() { "The conversation cannot rewind here. Files are unchanged." }
+                else { "Stampede restored files but could not confirm the conversation rewind. Check the Chat before retrying." };
+            let _ = reply.send(Err((StatusCode::CONFLICT, message.into())));
+        }
+    }
+}
+
+pub async fn restore(State(state): State<AppState>, Param((id, snapshot)): Param<(String, u64)>, Json(request): Json<Restore>) -> Result<StatusCode, Failure> {
     let root = restore_root(&state, &id)?;
-    let snapshots = Arc::clone(&state.snapshots);
-    tokio::task::spawn_blocking(move || {
-        snapshots.restore(&id, &root, snapshot, body.path.as_deref())?;
-        let _ = snapshots.recorded.send(id);
-        Ok::<_, Failure>(())
-    })
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    let job = RestoreJob { snapshots: state.snapshots, project: id.clone(), root, snapshot, request };
+    if let Some(target) = &job.request.rewind {
+        if job.request.path.is_some() || job.request.revision.is_none() {
+            return Err((StatusCode::BAD_REQUEST, "Review the Project files before rewinding.".into()));
+        }
+        let (chat, index) = (target.chat.clone(), target.index);
+        let (reply, result) = oneshot::channel();
+        let files = RewindFiles { project: id, job: Some(job), reply: Some(reply) };
+        state.chats.run(&chat, Builtin::Rewind(Rewind { index, files: Some(Box::new(files)) }));
+        result.await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Rewind interrupted.".to_owned()))??;
+    } else {
+        job.run().await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

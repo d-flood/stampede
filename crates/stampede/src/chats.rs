@@ -693,6 +693,7 @@ impl Image {
 pub enum Event {
     Recoverable,
     Session(String),
+    SessionCleared,
     ResumeAt(Option<String>),
     PlanResolved(String),
     QuestionsTruncated(usize),
@@ -792,7 +793,6 @@ pub struct SideAsk {
 pub struct Capabilities {
     /// Whether the Agent has answered with its models, or failed to.
     pub ready: bool,
-    pub rewinds_files: bool,
     pub forks: bool,
     pub rewinds: bool,
     pub compacts: bool,
@@ -884,7 +884,7 @@ pub enum Setting {
     Mode,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "command", content = "value", rename_all = "lowercase")]
 pub enum Builtin {
     Model(String),
@@ -893,7 +893,34 @@ pub enum Builtin {
     Ultracode(String),
     Mode(String),
     Compact,
-    Rewind(usize),
+    Rewind(Rewind),
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct Rewind {
+    pub(crate) index: usize,
+    #[serde(skip)]
+    pub(crate) files: Option<Box<crate::snapshots::RewindFiles>>,
+}
+
+impl Rewind {
+    async fn restore_files(&mut self) -> bool {
+        match &mut self.files {
+            Some(files) => files.restore().await,
+            None => true,
+        }
+    }
+
+    fn completed(self) -> Item {
+        let text = if let Some(files) = self.files {
+            files.complete();
+            "Conversation rewound. Stampede restored the reviewed files."
+        } else {
+            "Conversation rewound. Files are unchanged."
+        };
+        Item::Notice { notice: Notice::Rewound, text: text.to_owned() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2195,6 +2222,15 @@ impl Chats {
                     self.save(&entry, chat);
                     let _ = self.changed.send(Change::Chats(owner));
                 }
+                Event::SessionCleared => {
+                    let mut chat = entry.chat.lock().unwrap();
+                    chat.agent_session = None;
+                    chat.resume_at = None;
+                    chat.forking = false;
+                    let owner = chat.owner.clone();
+                    self.save(&entry, chat);
+                    let _ = self.changed.send(Change::Chats(owner));
+                }
                 Event::ResumeAt(at) => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.resume_at = at;
@@ -3173,9 +3209,13 @@ impl Chats {
             }
             if matches!(builtin, Builtin::Rewind(_) | Builtin::Compact)
                 && entry.chat.lock().unwrap().status != Status::Done { return; }
-            if matches!(builtin, Builtin::Rewind(_)) {
-                if !entry.chat.lock().unwrap().queued.is_empty() { return; }
+            if let Builtin::Rewind(rewind) = &builtin {
                 let transcript = entry.transcript.lock().unwrap();
+                let chat = entry.chat.lock().unwrap();
+                if !chat.queued.is_empty() || !entry.capabilities.lock().unwrap().rewinds { return; }
+                let Some(Item::User { rewind_from, .. }) = transcript.items.get(rewind.index) else { return };
+                if let Some(files) = &rewind.files
+                    && (chat.owner != Owner::Project(files.project.clone()) || rewind_from.is_some()) { return; }
                 if transcript.reported != Status::Done || transcript.items.iter().any(|item| matches!(item, Item::Shell { status: CommandStatus::Running, .. })) { return; }
                 if transcript.items.iter().any(|item| matches!(item, Item::Subagent { status, .. } if *status != Status::Done)) { return; }
             }

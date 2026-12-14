@@ -17,9 +17,6 @@
 {"stdout":{"type":"assistant","message":{"content":[{"type":"text","text":"Discarded reply"}]}}}
 {"session":{"type":"assistant","uuid":"discarded-reply","parentUuid":"second-prompt","sessionId":"middle-session","message":{"content":[{"type":"text","text":"Discarded reply"}]}}}
 {"stdout":{"type":"result","subtype":"success"}}
-{"stdin":{"type":"control_request","request_id":"rewind","request":{"subtype":"rewind_files","user_message_id":"discarded"}}}
-{"file":{"path":"rewind.txt","text":"before"}}
-{"stdout":{"type":"control_response","response":{"request_id":"rewind","subtype":"success","response":{"canRewind":true}}}}
 {"resume":"middle-session"}
 {"args":["--resume-session-at","kept-tail"]}
 {"stdin":{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}}

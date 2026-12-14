@@ -657,6 +657,16 @@ fn methods(server: &Server) -> Vec<Value> {
     received(server).into_iter().map(|message| message["method"].clone()).collect()
 }
 
+async fn restart_chat(server: &mut Server, chat_id: &str) -> (Socket, Value) {
+    server.restart().await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+    next_control(&mut socket, "hello").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let items = next_control(&mut socket, "chat.items").await["items"].clone();
+    (socket, items)
+}
+
 #[tokio::test]
 async fn claude_rewind_removes_the_selected_prompt_and_retains_its_parent_chain_entry_after_restart() {
     let fixture = format!("{}/tests/fixtures/chats/claude-code/rewind-middle.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
@@ -669,15 +679,10 @@ async fn claude_rewind_removes_the_selected_prompt_and_retains_its_parent_chain_
     assert_eq!(view.items[0]["text"], "Keep this");
     assert_eq!(view.items[1]["text"], "Kept reply");
     assert_eq!(record(&server, &chat_id)["resumeAt"], "kept-tail");
-    assert_eq!(fs::read_to_string(server.root.path().join("home/rewind.txt")).unwrap(), "before");
+    assert_eq!(fs::read_to_string(server.root.path().join("home/rewind.txt")).unwrap(), "after");
     assert!(common::leftovers(server.root.path()).iter().any(|process| process.contains("--resume-session-at kept-tail")));
 
-    server.restart().await;
-    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
-    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
-    next_control(&mut socket, "hello").await;
-    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id })).await;
-    let items = next_control(&mut socket, "chat.items").await["items"].clone();
+    let (mut socket, items) = restart_chat(&mut server, &chat_id).await;
     assert_eq!(items.as_array().unwrap().len(), 2);
     assert_eq!(items[0]["text"], "Keep this");
     assert_eq!(items[1]["text"], "Kept reply");
@@ -743,12 +748,11 @@ agent = "codex"
 }
 
 #[tokio::test]
-async fn rewind_cuts_the_conversation_and_uses_each_agents_restore_contract() {
+async fn rewind_cuts_the_conversation_without_using_agent_file_checkpoints() {
     for agent in ["claude-code", "codex"] {
         let fixture = format!("{}/tests/fixtures/chats/{agent}/rewind.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-        let (server, mut socket, chat_id, mut view) = launch_fixture(agent, Vec::new(), &fixture).await;
-        view.follow(&mut socket, &chat_id, |view| view.capabilities["rewindsFiles"] == (agent == "claude-code")).await;
-        assert_eq!(view.capabilities["rewindsFiles"], agent == "claude-code");
+        let (mut server, mut socket, chat_id, mut view) = launch_fixture(agent, Vec::new(), &fixture).await;
+        view.follow(&mut socket, &chat_id, |view| view.capabilities["rewinds"] == true).await;
         let file = server.root.path().join("home/rewind.txt");
         fs::write(&file, "before").unwrap();
         view.turn(&mut socket, &chat_id, json!({ "type": "chat.send", "chatId": chat_id, "text": "Change the file" })).await;
@@ -758,18 +762,18 @@ async fn rewind_cuts_the_conversation_and_uses_each_agents_restore_contract() {
         view.follow(&mut socket, &chat_id, |view| view.items.last().is_some_and(|item| item["notice"] == "rewound")).await;
         assert_eq!(view.items.len(), 1);
         assert_eq!(view.items[0]["kind"], "notice");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after");
+        assert!(view.items[0]["text"].as_str().unwrap().contains("Files are unchanged"));
         if agent == "claude-code" {
-            assert_eq!(fs::read_to_string(&file).unwrap(), "before");
             let path = server.root.path().join("home/.claude/fake-received.jsonl");
             let log: Vec<Value> = fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            let user = log.iter().find(|message| message["type"] == "user").unwrap();
-            let rewind = log.iter().find(|message| message["request"]["subtype"] == "rewind_files").unwrap();
-            assert_eq!(rewind["request"]["user_message_id"], user["uuid"]);
+            assert!(!log.iter().any(|message| message["request"]["subtype"] == "rewind_files"));
             let processes = common::leftovers(server.root.path());
             assert!(!processes.iter().any(|process| process.contains("--resume")));
+            let items;
+            (socket, items) = restart_chat(&mut server, &chat_id).await;
+            assert!(items.as_array().unwrap().is_empty(), "{items}");
         } else {
-            assert_eq!(fs::read_to_string(&file).unwrap(), "after");
-            assert!(view.items[0]["text"].as_str().unwrap().contains("Files are left unchanged"));
             let reverted = received(&server).into_iter().find(|message| message["method"] == "thread/revert").unwrap();
             assert_eq!(reverted["params"]["threadId"], "01a14644-9d4c-76e3-85ad-597b2ce8db9f");
             assert!(reverted["params"]["beforeTurnId"].is_string());

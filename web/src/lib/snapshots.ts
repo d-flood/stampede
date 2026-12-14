@@ -36,7 +36,7 @@ export type Snapshot = {
 };
 
 /** What restoring the whole Project to a Snapshot changes. */
-export type Plan = { restore: string[]; delete: string[]; keep: { path: string; reason: Reason }[] };
+export type Plan = { revision: string; restore: string[]; delete: string[]; keep: { path: string; reason: Reason }[] };
 
 export async function snapshots(projectId: string, path: string): Promise<Snapshot[]> {
 	return json(await fetch(projectUrl(projectId, `snapshots?${new URLSearchParams({ path })}`)));
@@ -56,11 +56,11 @@ export async function plan(projectId: string, snapshot: number): Promise<Plan> {
 }
 
 /** Restores `path`, or every file when it is absent, as it was in `snapshot`. */
-export async function restore(projectId: string, snapshot: number, path?: string): Promise<void> {
+export async function restore(projectId: string, snapshot: number, target: string | { revision: string; rewind?: { chat: string; index: number } }): Promise<void> {
 	const response = await fetch(projectUrl(projectId, `snapshots/${snapshot}/restore`), {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ path })
+		body: JSON.stringify(typeof target === 'string' ? { path: target } : target)
 	});
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 	invalidate(projectId);

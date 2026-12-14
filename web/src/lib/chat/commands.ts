@@ -6,10 +6,10 @@ export function builtins(capabilities: Capabilities) {
 	return [...settings, ...(capabilities.compacts ? ['compact'] : []), ...(capabilities.rewinds ? ['rewind'] : []), ...(capabilities.sideQuestions ? ['btw'] : [])];
 }
 
-export function describe(command: 'compact' | 'rewind' | 'btw', capabilities: Capabilities) {
+export function describe(command: 'compact' | 'rewind' | 'btw') {
 	if (command === 'btw') return 'ask without interrupting';
 	if (command === 'compact') return 'free up context';
-	return capabilities.rewindsFiles ? 'conversation and tracked files' : 'conversation only; files unchanged';
+	return 'review conversation and file options';
 }
 
 export function offered(setting: Setting, choices: Record<Setting, Choice[]>) {
@@ -34,7 +34,7 @@ export function recognize(text: string, projectId: string, capabilities: Capabil
 	const [, name, value] = text.match(/^\/(\S+)(?: +([^\n]+))?/) ?? [];
 	if (!name) return;
 	const token = `/${name}`;
-	if ((name === 'btw' || name === 'compact' || name === 'rewind') && builtins(capabilities).includes(name)) return { token, builtin: true, detail: describe(name, capabilities) };
+	if ((name === 'btw' || name === 'compact' || name === 'rewind') && builtins(capabilities).includes(name)) return { token, builtin: true, detail: describe(name) };
 	const setting = settings.find((setting) => setting === name && offered(setting, choices));
 	if (setting) return { token, builtin: true, detail: value ? (matchChoice(choices[setting], value)?.label ?? '') : '' };
 	const template = templates(projectId).find((template) => template.name === name);

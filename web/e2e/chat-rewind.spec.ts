@@ -28,7 +28,6 @@ for (const agent of ['claude-code', 'codex'] as const) {
 				const message: ServerMessage = JSON.parse(data);
 				if (message.type === 'chat.created') { route = socket; chatId = message.chat.id; message.chat.agent = agent; }
 				if (message.type === 'chats.changed') for (const chat of message.chats) if (chat.id === chatId) chat.agent = agent;
-				if (message.type === 'chat.capabilities' && message.chatId === chatId) message.capabilities.rewindsFiles = agent === 'claude-code';
 				if (message.type === 'chat.items' && message.chatId === chatId) message.items = items;
 				socket.send(JSON.stringify(message));
 			});
@@ -97,10 +96,10 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await page.getByRole('menuitem', { name: 'Rewind…', exact: true }).click();
 		const boundary = agent === 'codex' ? 1 : 3;
 		const review = page.getByRole('dialog', { name: `Rewind before message ${boundary}?` });
-		await expect(review).toContainText('Message 3 will be removed, including its prompt and attachments.');
-		await expect(review).toContainText(`Message ${boundary} and every later message, agent reply, and tool result.`);
-		await expect(review).toContainText(agent === 'claude-code' ? 'Restore checkpointed file edits to their state before message 3.' : 'Files are left unchanged, including edits made by the removed turns.');
-		if (agent === 'codex') await expect(review).toContainText('That entire turn will be removed too.');
+		await expect(review).toContainText(`will remove message ${boundary} and everything after it`);
+		await expect(review).toContainText('Files stay unchanged.');
+		await expect(review.getByRole('radio', { name: 'Both' })).toBeDisabled();
+		if (agent === 'codex') await expect(review).toContainText('Codex rewinds whole turns.');
 		await expect.poll(() => review.evaluate((node) => {
 			const rect = node.getBoundingClientRect();
 			return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
@@ -110,7 +109,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await expect(review).toHaveCount(0);
 		await message(3).getByRole('button', { name: 'Actions for message 3', exact: true }).click();
 		await page.getByRole('menuitem', { name: 'Rewind…', exact: true }).click();
-		const confirm = review.getByRole('button', { name: `Rewind before message ${boundary}`, exact: true });
+		const confirm = review.getByRole('button', { name: 'Rewind conversation', exact: true });
 		route!.send(JSON.stringify({ type: 'chat.status', chatId: chatId!, status: 'working' }));
 		await expect(confirm).toBeDisabled();
 		await expect(review.getByRole('status')).toContainText('Wait for the current turn');
@@ -122,7 +121,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await expect(confirm).toBeEnabled();
 		await confirm.click();
 		await expect(review).toHaveCount(0);
-		await expect.poll(() => sent.filter((message) => message.type === 'chat.run')).toEqual([{ type: 'chat.run', chatId: chatId!, command: 'rewind', value: 4 }]);
+		await expect.poll(() => sent.filter((message) => message.type === 'chat.run')).toEqual([{ type: 'chat.run', chatId: chatId!, command: 'rewind', value: (boundary - 1) * 2 }]);
 		await expect.poll(() => panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 		await closeProject(page, name);
 	});

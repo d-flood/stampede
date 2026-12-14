@@ -49,7 +49,7 @@
 	}
 
 	function now(command: 'compact' | 'rewind'): Row {
-		const later = working ? 'after this turn' : describe(command, capabilities);
+		const later = working ? 'after this turn' : describe(command);
 		return { key: `/${command}`, label: `/${command}`, detail: later, disabled: working, choose: () => run(command) };
 	}
 
@@ -82,7 +82,7 @@
 			})),
 			{ key: '/mode', label: '/mode', choices: choices.mode, current: settings.mode, choose: () => replace('/mode ') },
 			...(['compact', 'rewind'] as const).filter((command) => builtins(capabilities).includes(command)).map(now),
-			...(builtins(capabilities).includes('btw') ? [{ key: '/btw', label: '/btw', detail: describe('btw', capabilities), choose: () => replace('/btw ') }] : []),
+			...(builtins(capabilities).includes('btw') ? [{ key: '/btw', label: '/btw', detail: describe('btw'), choose: () => replace('/btw ') }] : []),
 			...usable.map(({ name, description }) => ({ key: `/${name}`, label: `/${name}`, detail: description, choose: () => replace(`/${name} `) }))
 		];
 		const taken = [...builtins(capabilities), ...usable.map((template) => template.name)];

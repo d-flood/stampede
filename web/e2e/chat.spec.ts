@@ -951,6 +951,8 @@ test('Codex shows current activity live and on reattachment, then clears it when
 test('Claude rewinds from the slash menu in the same Chat tab', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `rewind-${project.name}`;
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`, { recursive: true });
+	const file = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', name, 'rewind.txt');
+	writeFileSync(file, 'original');
 	await openProject(page, name);
 	await newTab(page, 'Claude Rewind');
 	const tab = await pinned(page.getByRole('tab', { name: /^Claude Rewind/ }));
@@ -965,11 +967,21 @@ test('Claude rewinds from the slash menu in the same Chat tab', { tag: '@desktop
 	const picker = page.getByRole('dialog', { name: 'Choose where to rewind' });
 	await picker.getByRole('button', { name: /Change the file/ }).click();
 	const review = page.getByRole('dialog', { name: 'Rewind before message 1?' });
-	await expect(review).toContainText('Restore checkpointed file edits');
+	await expect(review.getByRole('radio', { name: 'Conversation' })).toBeChecked();
+	await review.getByRole('radio', { name: 'Both' }).click();
+	await expect(review.getByText('rewind.txt')).toBeVisible();
+	expect(readFileSync(file, 'utf8')).toBe('after');
+	writeFileSync(file, 'edited during review');
+	const confirm = review.getByRole('button', { name: 'Rewind both', exact: true });
+	await confirm.click();
+	await expect(review.getByRole('alert')).toContainText('The Project changed');
 	await expect(panel.locator('.user')).toHaveCount(1);
-	await review.getByRole('button', { name: 'Rewind before message 1', exact: true }).click();
+	expect(readFileSync(file, 'utf8')).toBe('edited during review');
+	await review.getByRole('button', { name: 'Review again' }).click();
+	await confirm.click();
 	await expect(review).toHaveCount(0);
-	await expect(panel.getByText(/^Selected message and everything after it removed; tracked edits restored/)).toBeVisible();
+	await expect(panel.getByText('Conversation rewound. Stampede restored the reviewed files.')).toBeVisible();
+	expect(readFileSync(file, 'utf8')).toBe('original');
 	await expect(panel.locator('.user')).toHaveCount(0);
 	await expect(tab).toHaveAttribute('aria-selected', 'true');
 	await closeProject(page, name);

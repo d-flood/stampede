@@ -239,8 +239,7 @@ async fn launch(
     let Location { data_dir, id, env, routing, .. } = location;
     let variables = [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CLAUDE_CODE_ARTIFACT", "1")].into_iter()
         .chain(env.iter().map(|(name, value)| (name.as_str(), value.as_str())))
-        .chain(SDK_ENV)
-        .chain([("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true")]);
+        .chain(SDK_ENV);
     let mut config = html::config(data_dir, id);
     config["timeout"] = json!(86400000);
     // A saved prompt would carry the previous interface's instructions across resumes.
@@ -395,8 +394,8 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                                 || writer.write_all(&input(&message)).await.is_err() { break; }
                         }
                     }
-                    Some(Command::Run(Builtin::Rewind(index))) => {
-                        match rewind(&mut frames, &mut writer, &mut transcript, index).await {
+                    Some(Command::Run(Builtin::Rewind(request))) => {
+                        match rewind(&mut frames, &mut writer, &mut transcript, request).await {
                             Ok(Some(restarted)) => (frames, writer, transcript) = restarted,
                             Ok(None) => {},
                             Err(error) => {
@@ -516,34 +515,16 @@ async fn rewind(
     frames: &mut Frames,
     writer: &mut OwnedWriteHalf,
     transcript: &mut Transcript,
-    index: usize,
+    mut request: super::Rewind,
 ) -> io::Result<Option<(Frames, OwnedWriteHalf, Transcript)>> {
+    let index = request.index;
     if transcript.status != Status::Done { return Ok(None); }
     let checkpoint = transcript.checkpoints.get(&index).cloned().ok_or_else(|| io::Error::other("This message has no rewind checkpoint. Choose another user message."))?;
     let Some(location) = transcript.location.clone() else { return Ok(None) };
     let Some(session) = transcript.session.clone() else { return Ok(None) };
     let parent = parent(&location.env, &session, &checkpoint).await?;
     transcript.report(Status::Working);
-    let id = Uuid::new_v4().to_string();
-    let request = json!({ "type": "control_request", "request_id": id,
-        "request": { "subtype": "rewind_files", "user_message_id": checkpoint } });
-    writer.write_all(&input(&request)).await?;
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let frame = frames.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
-            if let Some(Message::Line(line)) = protocol::decode(&frame)? {
-                let message: Value = serde_json::from_slice(&line)?;
-                if message["type"] == "control_response" && message["response"]["request_id"] == id {
-                    let response = &message["response"];
-                    if response["subtype"] != "success" || response["response"]["canRewind"] == false {
-                        return Err(io::Error::other(format!("{}", response.get("error").unwrap_or(&response["response"]))));
-                    }
-                    return Ok(());
-                }
-                transcript.read(&message);
-            }
-        }
-    }).await.map_err(io::Error::other)??;
+    if !request.restore_files().await { transcript.report(Status::Done); return Ok(None); }
     writer.write_all(&protocol::encode(&Message::Hangup)).await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async { while frames.next().await.is_some() {} }).await.map_err(io::Error::other)?;
     let _ = ipc::remove(&holder::socket_path(&location.data_dir, &location.id));
@@ -554,8 +535,8 @@ async fn rewind(
     let _ = events.send(Event::ShellContext(Vec::new()));
     let (frames, writer, mut fresh, _) = launch(&location, &transcript.cwd,
         &transcript.settings.chosen, parent.as_ref().map(|_| session.as_str()), parent.as_deref(), transcript.forking, Some(events)).await?;
-    let _ = fresh.events.send(Event::ResumeAt(parent));
-    fresh.push(Item::Notice { notice: Notice::Rewound, text: "Selected message and everything after it removed; tracked edits restored. Changes made through Bash or subagents may remain. External actions are not undone.".to_owned() });
+    let _ = fresh.events.send(if parent.is_none() { Event::SessionCleared } else { Event::ResumeAt(parent) });
+    fresh.push(request.completed());
     fresh.report(Status::Done);
     Ok(Some((frames, writer, fresh)))
 }
@@ -1587,7 +1568,6 @@ impl Transcript {
         let efforts = listed.and_then(|listed| listed["supportedEffortLevels"].as_array()).into_iter().flatten();
         let capabilities = Capabilities {
             ready: !self.asked.values().any(|asked| matches!(asked, Asked::Initialize)),
-            rewinds_files: true,
             forks: true,
             rewinds: true,
             compacts: true,

@@ -891,15 +891,19 @@ async fn run(session: &CopilotSession, transcript: &mut Transcript, builtin: Bui
         }
         Builtin::Mode(mode) if Agent::Copilot.modes().contains(&mode.as_str()) => transcript.settings.chosen.mode = Some(mode),
         Builtin::Compact => { rpc(session.rpc().history().compact()).await?; }
-        Builtin::Rewind(index) if transcript.status == Status::Done => {
+        Builtin::Rewind(mut rewind) if transcript.status == Status::Done => {
+            let index = rewind.index;
             let event_id = transcript.user_events.get(&index).ok_or_else(|| io::Error::other("Choose a user message to rewind to"))?.clone();
             transcript.status(Status::Working);
-            rpc(session.rpc().history().truncate(copilot_sdk::rpc::HistoryTruncateRequest { event_id })).await?;
-            let history = rpc(session.get_events()).await?;
+            if !rewind.restore_files().await { transcript.status(Status::Done); return Ok(()); }
+            let history = async {
+                rpc(session.rpc().history().truncate(copilot_sdk::rpc::HistoryTruncateRequest { event_id })).await?;
+                rpc(session.get_events()).await
+            }.await.inspect_err(|_| transcript.status(Status::Done))?;
             transcript.reset();
             for event in history { transcript.read(&event, true); }
             transcript.finish();
-            transcript.push(Item::Notice { notice: super::Notice::Rewound, text: "Selected message and everything after it removed. Files are left unchanged.".to_owned() });
+            transcript.push(rewind.completed());
         }
         _ => return Err(io::Error::other("GitHub Copilot does not support this command")),
     }

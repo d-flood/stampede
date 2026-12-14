@@ -718,7 +718,7 @@ async fn forking_an_opencode_chat_copies_its_session_before_the_message_with_the
 }
 
 #[tokio::test]
-async fn rewinding_an_opencode_chat_reverts_its_session_and_files_before_the_message() {
+async fn rewinding_an_opencode_chat_reverts_only_its_session_before_the_message() {
     let (server, mut socket, project) = start(&rig("OpenCode", ""), Vec::new()).await;
     let (chat, items) = open(&mut socket, &project, "OpenCode").await;
     let id = chat["id"].as_str().unwrap();
@@ -728,9 +728,9 @@ async fn rewinding_an_opencode_chat_reverts_its_session_and_files_before_the_mes
     view.follow(&mut socket, id, |_, _| None, |view| view.items.last().is_some_and(|item| item["notice"] == "rewound") && !view.capabilities.is_null()).await;
     let session = session(&server, &chat);
     let second = calls(&server, &session, "/prompt")[1]["body"]["id"].clone();
-    assert_eq!(calls(&server, &session, "/revert/stage")[0]["body"], json!({ "messageID": second, "files": true }));
+    assert_eq!(calls(&server, &session, "/revert/stage")[0]["body"], json!({ "messageID": second, "files": false }));
     assert_eq!(calls(&server, &session, "/revert/commit").len(), 1);
-    assert_eq!((&view.capabilities["rewinds"], &view.capabilities["rewindsFiles"]), (&json!(true), &json!(true)));
+    assert_eq!(view.capabilities["rewinds"], true);
     let reply = json!({ "kind": "text", "text": "Welcome—**glad** you’re here.", "streaming": false, "phase": "final" });
     assert_eq!(view.items[..2], [json!({ "kind": "user", "text": "One", "images": 0 }), reply.clone()]);
     assert_eq!((view.items.len(), &view.items[2]["kind"]), (3, &json!("notice")));
