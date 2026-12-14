@@ -34,7 +34,7 @@
 			{#if !entry.installed}
 				<Button disabled={!onsetup} onclick={() => onsetup?.(entry.agent, 'install')}>Install</Button>
 			{:else if entry.signedIn !== true}
-				<Button disabled={!onsetup} onclick={() => onsetup?.(entry.agent, 'signin')}>Sign in</Button>
+				<Button variant={entry.signedIn === null ? 'link' : 'default'} disabled={!onsetup} onclick={() => onsetup?.(entry.agent, 'signin')}>Sign in</Button>
 			{:else}
 				<span class="ready"><Check aria-hidden="true" />Ready</span>
 			{/if}
