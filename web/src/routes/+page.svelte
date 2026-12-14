@@ -45,6 +45,7 @@
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
+	import WelcomeMark from '#lib/shell/WelcomeMark.svelte';
 	import { loadToolkit, ready, toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
 	import { documentLabels, projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
@@ -1840,7 +1841,7 @@
 			{:else if !focused && listed && !picking}
 				<div class="empty">
 					<div class="brand">
-						<img src="/icons/mark.svg" alt="" />
+						<WelcomeMark />
 						<span>Stampede{#if work}{' '}<span class="edition">Work</span>{/if}</span>
 					</div>
 					{#if work && !connected && !skippedSetup}
@@ -2555,10 +2556,6 @@
 		gap: var(--space-3);
 		margin-bottom: var(--space-10);
 		font: 600 var(--font-size-xl) var(--font-ui);
-	}
-
-	.brand img {
-		width: calc(var(--space-10) * 2);
 	}
 
 	.edition {
