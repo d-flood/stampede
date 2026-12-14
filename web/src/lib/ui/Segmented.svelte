@@ -1,16 +1,16 @@
 <script lang="ts" generics="T">
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { mergeProps } from 'bits-ui';
-	import type { Component } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
 
 	/** A disabled option with a `tip` stays hoverable and focusable so its tip can explain why. */
 	type Option = { value: T; label: string; icon?: Component; busy?: boolean; disabled?: boolean; tip?: string };
 
-	let { options, value = $bindable(), disabled = false, ...rest }: HTMLAttributes<HTMLDivElement> & { options: Option[]; value: T; disabled?: boolean } = $props();
+	let { options, value = $bindable(), disabled = false, illustration, ...rest }: HTMLAttributes<HTMLDivElement> & { options: Option[]; value: T; disabled?: boolean; illustration?: Snippet<[value: T]> } = $props();
 </script>
 
-<div class="segmented" role="radiogroup" {...rest}>
+<div class="segmented" class:illustrated={!!illustration} role="radiogroup" {...rest}>
 	{#each options as option (option.value)}
 		{@const off = disabled || !!option.disabled}
 		{#snippet radio(trigger: Record<string, unknown>)}
@@ -23,7 +23,7 @@
 				aria-disabled={(off && !!option.tip) || undefined}
 				disabled={off && !option.tip}
 			>
-				<span>{#if option.icon}<option.icon aria-hidden="true" />{/if}<span class="label">{option.label}{#if option.busy}<i class="busy" aria-hidden="true"></i>{/if}</span></span>
+				<span>{#if illustration}{@render illustration(option.value)}{/if}{#if option.icon}<option.icon aria-hidden="true" />{/if}<span class="label">{option.label}{#if option.busy}<i class="busy" aria-hidden="true"></i>{/if}</span></span>
 			</button>
 		{/snippet}
 		{#if option.tip}
@@ -87,6 +87,24 @@
 	button[aria-disabled='true'] {
 		cursor: default;
 		opacity: 0.5;
+	}
+
+	.illustrated {
+		--control-min: calc(2 * var(--space-8));
+		--target-min: calc(var(--control-min) + var(--space-2));
+	}
+
+	.illustrated button {
+		font-size: var(--font-size-caption);
+	}
+
+	.illustrated button > span {
+		flex-direction: column;
+		padding-inline: var(--space-1);
+	}
+
+	.illustrated [aria-checked='true'] {
+		color: var(--accent);
 	}
 
 	.label {

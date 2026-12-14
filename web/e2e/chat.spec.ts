@@ -283,7 +283,7 @@ test('phone Composer keeps long chips on one line and its controls tappable', { 
 
 const slashed = [
 	{ agent: 'claude', rig: 'Fake Claude', command: '/code-review', before: /^Model: .+ Extra high$/, after: /^Model: .+ low$/ },
-	{ agent: 'codex', rig: 'Fake Codex', command: '/openai-docs', before: /^Effort: high$/, after: /^Effort: low, next turn$/ }
+	{ agent: 'codex', rig: 'Fake Codex', command: '/openai-docs', before: /^Model: .+ high$/, after: /^Model: .+ low, next turn$/ }
 ];
 
 for (const { agent, rig, command, before, after } of slashed) {
@@ -323,26 +323,26 @@ for (const { agent, rig, command, before, after } of slashed) {
 		await expect(menu).toHaveCount(0);
 
 		await panel.getByRole('button', { name: after }).click();
-		await expect(page.getByRole('menuitemcheckbox', { name: 'low' })).toHaveAttribute('aria-checked', 'true');
+		await expect(page.getByRole('radio', { name: 'Low', exact: true })).toHaveAttribute('aria-checked', 'true');
 		await page.keyboard.press('Escape');
 		if (agent === 'codex') {
 			await composer.fill('/speed fast');
 			await expect(menu.getByRole('button', { name: /^fast/ })).toBeVisible();
 			await composer.press('Enter');
-			await expect(panel.getByRole('button', { name: /^Effort: low fast, next turn$/ })).toBeVisible();
-			await panel.getByRole('button', { name: /^Effort:/ }).click();
-			await expect(page.getByRole('menu').getByText('Speed · next turn', { exact: true })).toBeVisible();
-			await expect(page.getByRole('menu').getByText('Ultracode', { exact: true })).toHaveCount(0);
-			await expect(page.getByRole('menuitemcheckbox', { name: /persistent/ })).toHaveCount(0);
-			await page.keyboard.press('Escape');
-			await panel.getByRole('button', { name: /^Model:/ }).click();
-			const astra = page.getByRole('menuitemcheckbox', { name: 'GPT-6.3-Astra' });
+			await panel.getByRole('button', { name: /^Model: .+ low fast, next turn$/ }).click();
+			const picker = page.getByRole('dialog', { name: 'Model and effort' });
+			await expect(picker.getByText('Speed · next turn', { exact: true })).toBeVisible();
+			await expect(picker.getByRole('switch', { name: 'Ultracode' })).toHaveCount(0);
+			await expect(picker.getByRole('radio', { name: /persistent/ })).toHaveCount(0);
+			const astra = picker.getByRole('button', { name: 'GPT-6.3-Astra' });
+			if (!(await astra.count())) await picker.getByRole('button', { name: 'All models' }).click();
 			await expect(astra).toContainText('∞ persistent available');
 			await astra.click();
+			await expect(picker.getByRole('radio', { name: /persistent/ })).toBeVisible();
+			await page.keyboard.press('Escape');
 			await composer.fill('/effort persistent');
 			await menu.getByRole('button', { name: /∞ persistent/ }).click();
-			await expect(panel.getByRole('button', { name: /^Model: GPT-6.3-Astra, next turn$/ })).toBeVisible();
-			await expect(panel.getByRole('button', { name: /^Effort: ∞ persistent fast, next turn$/ })).toBeVisible();
+			await expect(panel.getByRole('button', { name: 'Model: GPT-6.3-Astra ∞ persistent fast, next turn', exact: true })).toBeVisible();
 			await expect(composer).toHaveValue('');
 			await composer.fill('Greet the reader');
 			await composer.press('Enter');
@@ -363,29 +363,21 @@ test('speed and Ultracode change from the slash menu and appear only once chosen
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	const phone = project.name === 'pixel';
-	const tuning = (suffix = '') => panel.getByRole('button', { name: (phone ? 'Model: Opus 5.5 Extra high' : 'Effort: Extra high') + suffix, exact: true });
+	const tuning = (suffix = '') => panel.getByRole('button', { name: 'Model: Opus 5.5 Extra high' + suffix, exact: true });
 	const standard = tuning();
-	const model = phone ? standard : panel.getByRole('button', { name: 'Model: Opus 5.5', exact: true });
-	await expect(model).toHaveText(phone ? 'Opus 5.5 · Extra high' : 'Opus 5.5');
-	await model.click();
-	const picker = page.getByRole('menu');
-	await expect(picker.getByText('Model', { exact: true })).toBeVisible();
-	if (!phone) {
-		await expect(picker.getByText(/^(Effort|Speed|Ultracode)$/)).toHaveCount(0);
-		await page.keyboard.press('Escape');
-		await standard.click();
-		await expect(picker.getByText('Model', { exact: true })).toHaveCount(0);
-	}
-	for (const heading of ['Effort', 'Speed', 'Ultracode']) await expect(picker.getByText(heading, { exact: true })).toBeVisible();
-	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'true');
-	await page.getByRole('menuitemcheckbox', { name: 'fast' }).click();
+	await expect(standard).toHaveText('Opus 5.5 · Extra high');
+	await standard.click();
+	const picker = page.getByRole('dialog', { name: 'Model and effort' });
+	const speed = picker.getByRole('radiogroup', { name: 'Speed' });
+	await expect(picker.getByRole('radiogroup', { name: 'Effort' }).getByRole('radio', { name: 'Extra high' })).toBeChecked();
+	await expect(speed.getByRole('radio', { name: 'Standard' })).toBeChecked();
+	await speed.getByRole('radio', { name: 'Fast' }).click();
 	const fast = tuning(' fast');
-	await expect(fast).toHaveText(phone ? 'Opus 5.5 · Extra high · fast' : 'Extra high · fast');
-	await fast.click();
-	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
+	await expect(fast).toHaveText('Opus 5.5 · Extra high · fast');
+	await speed.getByRole('radio', { name: 'Standard' }).click();
 	await expect(standard).toBeVisible();
-	await expect(panel.getByRole('button', { name: /^(Speed|Ultracode):/ })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(panel.getByRole('button', { name: /^(Effort|Speed|Ultracode):/ })).toHaveCount(0);
 	if (project.name !== 'pixel') {
 		const size = page.viewportSize()!;
 		await page.setViewportSize({ width: 900, height: size.height });
@@ -403,10 +395,14 @@ test('speed and Ultracode change from the slash menu and appear only once chosen
 	await expect.poll(() => panel.locator('.chips').first().evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
 	await ultra.click();
-	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'false');
-	await expect(page.getByRole('menuitemcheckbox', { name: 'fast' })).toContainText('Costs more; plans use usage credits');
-	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
+	await expect(speed.getByRole('radio', { name: 'Fast' })).toBeChecked();
+	await expect(picker).toContainText('Costs more; plans use usage credits');
+	await speed.getByRole('radio', { name: 'Standard' }).click();
 	await expect(tuning(' ultracode on')).toBeVisible();
+	await picker.getByRole('switch', { name: 'Ultracode' }).click();
+	await expect(standard).toBeVisible();
+	await picker.getByRole('button', { name: 'Close model settings' }).click();
+	await expect(picker).toBeHidden();
 });
 
 test('an Ultracode Workflow asks with its script, runs as a subagent, and wakes Claude when it finishes', { tag: '@desktop' }, async ({ page }, { project }) => {
@@ -438,7 +434,7 @@ test('slash commands reject session resets and send /create-epic as two turns wi
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('textbox', { name: 'Composer' }) });
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
-	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Opus 5.5 Extra high', exact: true })).toBeVisible();
 	await composer.fill('/');
 	await expect(menu.getByRole('button', { name: /^\/compact/ })).toBeVisible();
 	await expect(menu.getByRole('button', { name: /^\/clear/ })).toHaveCount(0);

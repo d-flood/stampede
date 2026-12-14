@@ -25,13 +25,14 @@
 		actions?: Snippet<[text: string, clear: () => void]>;
 		border?: Snippet<[text: string]>;
 		footer?: Snippet;
+		card?: HTMLElement;
 		/** Offers Clips as the user types `;`. */
 		clips?: boolean;
 		/** Keeps a boxed Composer to one line, with its actions beside the text. */
 		line?: boolean;
 	};
 
-	let { id, disabled = false, focused = false, placeholder, draft, code = false, history = [], mark, onsend, actions, border, footer, clips = true, line = false, menu, onkeydown, onpaste }: Props = $props();
+	let { id, disabled = false, focused = false, placeholder, draft, code = false, history = [], mark, onsend, actions, border, footer, card = $bindable(), clips = true, line = false, menu, onkeydown, onpaste }: Props = $props();
 
 	const key = $derived(`composer:${id}`);
 	let text = $derived(localStorage.getItem(key) ?? draft ?? '');
@@ -146,7 +147,7 @@
 	{@render menu?.(text, replace, caret)}
 	{#if clips}<ClipMenu bind:this={clipMenu} {text} {caret} {replace} />{/if}
 	{#if actions}
-		<div class="card">
+		<div class="card" bind:this={card}>
 			<div class="field">{@render editor()}</div>
 			<div class="actions">{@render actions(text, clear)}</div>
 			{#if border}<div class="outline">{@render border(text)}</div>{/if}

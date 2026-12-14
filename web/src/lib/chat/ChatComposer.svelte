@@ -60,6 +60,7 @@
 	} = $props();
 
 	let composer: Composer;
+	let card = $state<HTMLElement>();
 	let slash = $state<SlashMenu>();
 	let files = $state<FileMenu>();
 	let picker: HTMLInputElement;
@@ -278,14 +279,14 @@
 	{:else}
 		<!-- svelte-ignore a11y_no_static_element_interactions (Hover and focus only start loading the model list.) -->
 		<span class="tuning" onpointerover={onreach} onfocusin={onreach}>
-			<Chips agent={chat.agent} {settings} {ready} {choices} mark={!rigPicker?.rigs.length} {onrun}>
+			<Chips anchor={card} agent={chat.agent} {settings} {ready} {choices} mark={!rigPicker?.rigs.length} {onrun}>
 				{#if chat.context}<ContextBar context={chat.context} tokens={chat.tokens} />{/if}
 			</Chips>
 		</span>
 	{/if}
 {/snippet}
 
-<Composer bind:this={composer} id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
+<Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}
 		<TurnRing status={chat.status} activity={chat.activity} {shell} />

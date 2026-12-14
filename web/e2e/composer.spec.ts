@@ -117,6 +117,7 @@ test('desktop Composer docks its actions and Shift+Tab moves focus without chang
 	expect(await composer.evaluate((element) => !!(document.activeElement!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
 	await expect(panel.getByRole('button', { name: 'Mode: default', exact: true })).toBeVisible();
 	expect(runs).toEqual([]);
+	const model = panel.getByRole('button', { name: /^Model:/ });
 	const mode = panel.getByRole('button', { name: 'Mode: default', exact: true });
 	const attach = panel.getByRole('button', { name: 'Attach image', exact: true });
 	const more = panel.getByRole('button', { name: 'More', exact: true });
@@ -125,12 +126,13 @@ test('desktop Composer docks its actions and Shift+Tab moves focus without chang
 	for (const width of [1900, 1280, 1000]) {
 		await page.setViewportSize({ width, height: 800 });
 		await expect.poll(async () => {
-			const [text, setting, action] = await Promise.all([composer, mode, attach].map((locator) => locator.boundingBox()));
-			return !!text && !!setting && !!action && setting.y >= text.y + text.height && setting.x < action.x
+			const [text, action, picker, setting, end] = await Promise.all([composer, attach, model, mode, more].map((locator) => locator.boundingBox()));
+			return !!text && !!setting && !!action && !!picker && !!end && setting.y >= text.y + text.height
+				&& action.x + action.width <= picker.x && picker.x + picker.width <= setting.x && setting.x + setting.width <= end.x
 				&& Math.abs(setting.y + setting.height / 2 - (action.y + action.height / 2)) < 1;
 		}).toBe(true);
 	}
-	await expect(panel.getByRole('img', { name: 'Claude Code', exact: true })).toBeVisible();
+	await expect(model).toHaveAccessibleDescription('Claude Code');
 	const tooltip = (text: string) => page.getByRole('tooltip').filter({ hasText: text });
 	for (const [button, text] of [[attach, 'Attach image'], [more, 'More'], [send, 'Send']] as const) {
 		await button.hover();
