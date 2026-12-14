@@ -51,6 +51,8 @@ let fetching = $state(true);
 let checking = $state(true);
 let committer = $state<string | null>(null);
 let instructions = $state('');
+type IconSettings = { rig: string | null; instructions: string; automatic: boolean };
+let icons = $state.raw<IconSettings>({ rig: null, instructions: '', automatic: false });
 let offeredModes = $state.raw<Partial<Record<Agent, Mode[]>>>({});
 let savedTheme: ThemeResponse | undefined;
 let previewing = false;
@@ -89,7 +91,8 @@ function fetchConfig() {
 		get<Record<Agent, Mode[]>>('/api/modes'),
 		get<Clip[]>('/api/clips'),
 		get<boolean>('/api/auto-fetch'),
-		get<boolean>('/api/update-check')
+		get<boolean>('/api/update-check'),
+		get<IconSettings>('/api/icon-settings')
 	]);
 }
 
@@ -101,7 +104,7 @@ export async function loadConfig() {
 	loadSidebarSide();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
-	const [name, savedEdition, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking] = await responses;
+	const [name, savedEdition, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking, iconSettings] = await responses;
 	named = name;
 	chosenEdition = savedEdition;
 	locations = places;
@@ -109,6 +112,7 @@ export async function loadConfig() {
 	checking = updateChecking;
 	committer = commitRigName;
 	instructions = commitText;
+	icons = iconSettings;
 	offeredModes = agentModes;
 	editor.keymap = settings.keymap;
 	chord = leaderKey;
@@ -422,6 +426,20 @@ function preview<Name, Value>(load: (name: Name) => Promise<Value>, apply: (valu
 			restore();
 		}
 	};
+}
+
+export function iconSettings() {
+	return icons;
+}
+
+export async function saveIconSetting(change: { rig: string | null } | { automatic: boolean } | { instructions: string }) {
+	const response = await fetch('/api/icon-settings', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(change)
+	});
+	if (!response.ok) throw new Error(await response.text());
+	icons = await response.json();
 }
 
 export function commitRig(): string | null {

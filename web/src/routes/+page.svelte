@@ -727,6 +727,11 @@
 				if (picking || !projects.length) home.send({ type: 'picker.list' });
 				break;
 			case 'project.opened':
+				if (message.generateIcon) {
+					const id = message.projectId;
+					void import('#lib/project-icons.ts').then(({ generateOnOpen }) => generateOnOpen(id))
+						.catch((error) => console.warn('Project icon generation failed', error));
+				}
 				focus(message.projectId);
 				picking = false;
 				settle?.({ projectId: message.projectId });

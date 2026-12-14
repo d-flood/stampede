@@ -33,6 +33,10 @@ pub const REVIEWER: Template =
 pub const REMEDIATOR: Template =
     Template { name: "remediator", description: "judge and fix an Epic's Findings", text: include_str!("templates/remediator.md") };
 
+pub const ICON_INSTRUCTIONS: &str = "Choose a concrete symbol for this Project. Draw one bold silhouette with contrasting folded-paper facets. Make it recognizable at 24 pixels. Leave the corners free for status marks. Avoid lettering and fine detail.";
+
+pub const ICON: &str = include_str!("templates/icon.md");
+
 /// The commit message instructions until Settings changes them.
 pub const COMMIT_INSTRUCTIONS: &str = "Generate a commit message for the staged changes. Match the style of the recent commits.";
 

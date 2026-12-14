@@ -34,6 +34,9 @@ struct Settings {
     rig: Vec<Rig>,
     commit_rig: Option<String>,
     commit_instructions: Option<String>,
+    icon_rig: Option<String>,
+    icon_instructions: Option<String>,
+    auto_icons: bool,
     #[serde(deserialize_with = "modes")]
     modes: BTreeMap<Agent, Vec<String>>,
     #[serde(deserialize_with = "clips")]
@@ -67,6 +70,9 @@ impl Default for Settings {
             rig: Vec::new(),
             commit_rig: None,
             commit_instructions: None,
+            icon_rig: None,
+            icon_instructions: None,
+            auto_icons: false,
             modes: BTreeMap::new(),
             clip: Vec::new(),
             editor: Editor::default(),
@@ -387,6 +393,9 @@ pub struct Config {
     pub rigs: Vec<Rig>,
     pub commit_rig: Option<String>,
     pub commit_instructions: Option<String>,
+    pub icon_rig: Option<String>,
+    pub icon_instructions: Option<String>,
+    pub auto_icons: bool,
     pub modes: BTreeMap<Agent, Vec<String>>,
     pub clips: Vec<Clip>,
     pub editor: Editor,
@@ -417,6 +426,9 @@ impl Default for Config {
             rigs: Vec::new(),
             commit_rig: None,
             commit_instructions: None,
+            icon_rig: None,
+            icon_instructions: None,
+            auto_icons: false,
             modes: BTreeMap::new(),
             clips: Vec::new(),
             editor: Editor::default(),
@@ -496,6 +508,9 @@ impl Config {
             code_font,
             rig: rigs,
             commit_rig,
+            icon_rig,
+            icon_instructions,
+            auto_icons,
             commit_instructions,
             modes,
             clip: clips,
@@ -532,6 +547,9 @@ impl Config {
             code_font: family(code_font),
             rigs,
             commit_rig,
+            icon_rig,
+            icon_instructions,
+            auto_icons,
             commit_instructions: commit_instructions.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()),
             modes,
             clips,
@@ -550,6 +568,13 @@ impl Config {
     pub fn commit_rig(&self) -> Option<&Rig> {
         let chosen = self.commit_rig.as_ref().and_then(|name| self.rigs.iter().find(|rig| rig.name == *name));
         chosen.or_else(|| self.rigs.first())
+    }
+
+    pub fn icon_rig(&self) -> Option<&Rig> {
+        match &self.icon_rig {
+            Some(name) => self.rigs.iter().find(|rig| rig.name == *name),
+            None => self.commit_rig(),
+        }
     }
 
     pub fn commit_instructions(&self) -> &str {
@@ -743,6 +768,41 @@ pub fn write_commit_instructions(path: &Path, text: &str) -> Result<String, Erro
     Ok(chosen.unwrap_or(crate::templates::COMMIT_INSTRUCTIONS).to_owned())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IconChange {
+    Rig(Option<String>),
+    Instructions(String),
+    Automatic(bool),
+}
+
+pub fn write_icon_setting(path: &Path, change: IconChange) -> Result<Config, Error> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let config = Config::parse(&text)?;
+    let text = match change {
+        IconChange::Rig(name) => {
+            if let Some(name) = &name && !config.rigs.iter().any(|rig| rig.name == *name) {
+                return Err(format!("There is no Rig {name}.").into());
+            }
+            with_top_level(text, "icon_rig", name.as_deref())?
+        }
+        IconChange::Instructions(instructions) => {
+            let custom = Some(instructions.trim()).filter(|s| !s.is_empty() && *s != crate::templates::ICON_INSTRUCTIONS);
+            with_top_level(text, "icon_instructions", custom)?
+        }
+        IconChange::Automatic(on) => {
+            if on && config.icon_rig().is_none() { return Err("Choose an available Rig first.".into()); }
+            with_value(text, "auto_icons", on.then_some(toml::Value::Boolean(true)))?
+        }
+    };
+    let updated = Config::parse(&text)?;
+    fs::write(path, text)?;
+    Ok(updated)
+}
+
 pub fn write_modes(path: &Path, agent: Agent, modes: &[String]) -> Result<Config, Error> {
     let text = match fs::read_to_string(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -796,6 +856,9 @@ pub fn write_rig(path: &Path, original: Option<&str>, mut rig: Rig) -> Result<Ve
     if original.is_some_and(|name| current.commit_rig.as_deref() == Some(name) && name != rig.name) {
         text = with_top_level(text, "commit_rig", Some(&rig.name))?;
     }
+    if original.is_some_and(|name| current.icon_rig.as_deref() == Some(name) && name != rig.name) {
+        text = with_top_level(text, "icon_rig", Some(&rig.name))?;
+    }
     let updated = Config::parse(&text)?;
     fs::write(path, text)?;
     Ok(updated.rigs)
@@ -828,6 +891,12 @@ pub fn delete_rig(path: &Path, name: &str) -> Result<Vec<Rig>, Error> {
     text.replace_range(rig_range(&text, index)?, "");
     if current.rigs.len() == 1 {
         text.insert_str(0, "rig = []\n");
+    }
+    if current.auto_icons && current.icon_rig().is_some_and(|rig| rig.name == name) {
+        text = with_value(text, "auto_icons", None)?;
+    }
+    if current.icon_rig.as_deref() == Some(name) {
+        text = with_top_level(text, "icon_rig", None)?;
     }
     if current.commit_rig.as_deref() == Some(name) {
         text = with_top_level(text, "commit_rig", None)?;

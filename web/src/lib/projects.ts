@@ -31,11 +31,11 @@ export function hue(path: string): number {
 	return ([...path].reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % 6) + 1;
 }
 
-export function monogram(path: string, host: HostPath, length = 2): string {
+export function monogram(path: string, host: HostPath): string {
 	const name = basename(path, host);
 	const words = name.split(/[-_.\s]+/).filter(Boolean);
-	const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
-	return (letters[0].toUpperCase() + letters.slice(1).toLowerCase()).slice(0, length);
+	const [first, second] = [...(words[0] ?? name)];
+	return (first ?? '').toUpperCase() + (words.length > 1 ? [...words[1]][0].toUpperCase() : second?.toLowerCase() ?? '');
 }
 
 export function worktrees(projects: Project[], epics: Record<string, Epic[]>, chats: ChatSummary[], statusOf: (chat: ChatSummary) => Status | 'background', needs: Map<string, number>): Map<string, Tile[]> {

@@ -15,7 +15,7 @@
 </script>
 
 <script lang="ts">
-	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
+	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, iconSettings, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveIconSetting, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { ago } from '#lib/chat/sessions.ts';
@@ -132,6 +132,8 @@
 	let seen = $state(storedSeen());
 	let refusal = $state<string | null>(null);
 	let editionRefusal = $state<string | null>(null);
+	let iconRefusal = $state('');
+	let savingIcon = $state(false);
 	let commitRefusal = $state<string | null>(null);
 	let modesRefusal = $state<string | null>(null);
 	let fetchRefusal = $state<string | null>(null);
@@ -632,6 +634,18 @@
 		device?.send({ type: 'update.apply', version: release.version, endsTerminals: release.endsTerminals, interrupts: release.interrupts.map((chat) => chat.chatId) });
 	}
 
+	async function changeIcon(change: Parameters<typeof saveIconSetting>[0]) {
+		savingIcon = true;
+		iconRefusal = '';
+		try {
+			await saveIconSetting(change);
+		} catch (error) {
+			iconRefusal = (error as Error).message;
+		} finally {
+			savingIcon = false;
+		}
+	}
+
 	async function chooseCommitRig(name: string) {
 		try {
 			await saveCommitRig(name);
@@ -931,6 +945,42 @@
 						</form>
 					</div>
 					{#if locationRefusal}<p role="alert">{locationRefusal}</p>{/if}
+					<h4 id="icons-label">Project icons</h4>
+					<div class="group" role="group" aria-labelledby="icons-label">
+						<section class="row">
+							<div class="text">
+								<span class="label" id="auto-icons">Generate icons for new Projects</span>
+								<p id="auto-icons-help">Send the folder name and icon instructions to the selected Rig. This uses your provider allowance. Existing icons and chosen initials stay in place.</p>
+							</div>
+							<div class="control">
+								<Toggle aria-labelledby="auto-icons" aria-describedby="auto-icons-help" disabled={savingIcon || (!rigs().length && !iconSettings().automatic)} bind:checked={() => iconSettings().automatic, (automatic) => changeIcon({ automatic })} />
+							</div>
+						</section>
+						<section class="row">
+							<div class="text">
+								<label for="icon-rig">Project icon Rig</label>
+								<p>Choose “Change project icon” in the Project rail to preview a new icon.</p>
+							</div>
+							<div class="control">
+								<Select id="icon-rig" value={iconSettings().rig ?? ''} disabled={savingIcon || !rigs().length} onchange={(event) => changeIcon({ rig: event.currentTarget.value || null })}>
+									<option value="">{commitRig() ? 'Commit Rig · ' + commitRig() : 'No Rigs'}</option>
+									{#each rigs() as rig (rig.name)}
+										<option value={rig.name}>{rig.name}</option>
+									{/each}
+								</Select>
+							</div>
+							<div class="field">
+								<label for="icon-instructions">Icon instructions</label>
+								<TextArea id="icon-instructions" rows={4} value={iconSettings().instructions} onchange={async (event) => {
+									const field = event.currentTarget;
+									await changeIcon({ instructions: field.value });
+									if (!iconRefusal) field.value = iconSettings().instructions;
+								}} aria-describedby="icon-help" />
+								<p id="icon-help">Describe the style you want. Clear to restore the default.</p>
+								{#if iconRefusal}<p role="alert">{iconRefusal}</p>{/if}
+							</div>
+						</section>
+					</div>
 				{:else if current === 'appearance'}
 					<div class="group">
 						<section class="row" aria-labelledby="scheme-label">

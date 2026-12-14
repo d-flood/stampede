@@ -10,9 +10,9 @@
 
 <span class="icon squircle" class:monogram={!image} style:--hue="var(--ansi-{hue(project.path)})" aria-hidden="true">
 	{#if image}
-		<img class="squircle" src="/api/project-icons/{project.icon}" alt="" onerror={() => (failed = project.icon)} />
+		<img class="squircle" class:tile={project.icon?.endsWith('.tile.png')} src="/api/project-icons/{project.icon}" alt="" onerror={() => (failed = project.icon)} />
 	{:else}
-		{monogram(project.path, projectHost(project.id), 1)}
+		{monogram(project.path, projectHost(project.id))}
 	{/if}
 </span>
 
@@ -28,6 +28,7 @@
 	.monogram {
 		background: var(--tile-base, var(--surface-1));
 		color: var(--tile-ink, color-mix(in oklab, var(--hue), var(--color-fg) 20%));
+		font-size: var(--font-size-sm);
 		font-weight: 700;
 	}
 
@@ -40,5 +41,9 @@
 		padding: var(--icon-pad, var(--space-1));
 		border-radius: inherit;
 		object-fit: contain;
+	}
+
+	img.tile {
+		padding: 0;
 	}
 </style>

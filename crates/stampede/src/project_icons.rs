@@ -1,17 +1,110 @@
 use std::{collections::HashSet, time::Duration};
 
-use axum::{body::Bytes, extract::{Path, State}, http::{StatusCode, header}, response::{IntoResponse, Response}, Json};
+use axum::{body::Bytes, extract::{Path, Query, State}, http::{StatusCode, header}, response::{IntoResponse, Response}, Json};
 use futures_util::StreamExt;
 use lol_html::{element, rewrite_str, RewriteStrSettings};
 use reqwest::Url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{AppState, files::Failure};
+use crate::{AppState, config, files::Failure, rigs, templates};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
+#[derive(Serialize, PartialEq)]
+pub struct Settings {
+    rig: Option<String>,
+    instructions: String,
+    automatic: bool,
+}
+
+impl Settings {
+    fn from_config(config: &config::Config) -> Self {
+        Self {
+            rig: config.icon_rig.clone(),
+            instructions: config.icon_instructions.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                .unwrap_or(templates::ICON_INSTRUCTIONS).to_owned(),
+            automatic: config.auto_icons,
+        }
+    }
+}
+
+pub async fn settings(State(state): State<AppState>) -> Json<Settings> {
+    Json(Settings::from_config(&state.config.borrow()))
+}
+
+pub async fn change_settings(State(mut state): State<AppState>, Json(change): Json<config::IconChange>) -> Result<Json<Settings>, Failure> {
+    let saved = tokio::task::spawn_blocking(move || config::write_icon_setting(&state.config_path, change))
+        .await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+    let result = Settings::from_config(&saved);
+    tokio::time::timeout(Duration::from_secs(2), state.config.wait_for(|c| Settings::from_config(c) == result))
+        .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Icon settings saved, but configuration did not reload.".to_owned()))?
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Design {
+    color: u8,
+    layers: Vec<Vec<[u8; 2]>>,
+}
+
+fn valid_polygon(points: &[[u8; 2]]) -> bool {
+    if !(3..=16).contains(&points.len()) || points.iter().flatten().any(|&v| v > 32) { return false; }
+    let area: i32 = points.iter().zip(points.iter().cycle().skip(1))
+        .map(|([x, y], [u, v])| i32::from(*x) * i32::from(*v) - i32::from(*y) * i32::from(*u)).sum();
+    area != 0
+}
+
+#[derive(Deserialize)]
+pub struct Request {
+    automatic: bool,
+    hint: Option<String>,
+}
+
+pub async fn generate(State(state): State<AppState>, Path(id): Path<String>, Json(request): Json<Request>) -> Result<Json<Design>, Failure> {
+    let projects = state.projects.list();
+    let project = projects.iter().find(|project| project.id == id && project.worktree.is_none())
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Project is not open.".to_owned()))?;
+    let config = state.config.borrow().clone();
+    if request.automatic && (!config.auto_icons || state.projects.has_icon_choice(&id)) {
+        return Err((StatusCode::CONFLICT, "Automatic icon generation skipped.".to_owned()));
+    }
+    let rig = config.icon_rig().ok_or_else(|| (StatusCode::BAD_REQUEST, "Choose a Rig in Settings → Projects first.".to_owned()))?;
+    let name = std::path::Path::new(&project.path).file_name().and_then(|name| name.to_str()).unwrap_or("Project");
+    let hint = request.hint.as_deref().unwrap_or_default().trim();
+    let prompt = format!("{}\n\nProject name: {}\n{}\n\n{}", Settings::from_config(&config).instructions, serde_json::json!(name), hint, templates::ICON);
+    // Keep provider project discovery away from the user's folder.
+    let scratch = tempfile::tempdir().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let reply = tokio::time::timeout(Duration::from_secs(90), rigs::ask(state.chats.data_dir(), scratch.path(), rig, &prompt))
+        .await.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Icon generation timed out. Try again.".to_owned()))?
+        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+    let text = reply.trim();
+    let text = text.strip_prefix("```").and_then(|s| s.strip_suffix("```")).and_then(|s| s.split_once('\n')).map_or(text, |(_, body)| body);
+    let design = (text.len() <= 8192).then(|| serde_json::from_str::<Design>(text).ok()).flatten()
+        .filter(|icon| (1..=6).contains(&icon.color) && (2..=8).contains(&icon.layers.len()) && icon.layers.iter().all(|p| valid_polygon(p)))
+        .ok_or_else(|| (StatusCode::BAD_GATEWAY, "The Rig returned an unusable icon. Try another description.".to_owned()))?;
+    Ok(Json(design))
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Image,
+    Generated,
+    Automatic,
+}
+
+#[derive(Deserialize)]
+pub struct Save {
+    #[serde(default)]
+    source: Source,
+}
+
 pub async fn read(State(state): State<AppState>, Path(asset): Path<String>) -> Response {
     let Some(hash) = asset.strip_suffix(".png") else { return StatusCode::NOT_FOUND.into_response() };
+    let hash = hash.strip_suffix(".tile").unwrap_or(hash);
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -21,19 +114,22 @@ pub async fn read(State(state): State<AppState>, Path(asset): Path<String>) -> R
     }
 }
 
-pub async fn save(State(state): State<AppState>, Path(id): Path<String>, bytes: Bytes) -> Result<StatusCode, Failure> {
+pub async fn save(State(state): State<AppState>, Path(id): Path<String>, Query(save): Query<Save>, bytes: Bytes) -> Result<StatusCode, Failure> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > LIMIT {
         return Err((StatusCode::BAD_REQUEST, "Choose a valid image up to 2 MiB.".to_owned()));
     }
-    update(state, id, Some(bytes)).await
+    if save.source == Source::Automatic && !state.config.borrow().auto_icons {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    update(state, id, Some(bytes), save.source).await
 }
 
 pub async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, Failure> {
-    update(state, id, None).await
+    update(state, id, None, Source::Image).await
 }
 
-async fn update(state: AppState, id: String, bytes: Option<Bytes>) -> Result<StatusCode, Failure> {
-    tokio::task::spawn_blocking(move || state.projects.set_icon(&id, bytes.as_deref())).await
+async fn update(state: AppState, id: String, bytes: Option<Bytes>, source: Source) -> Result<StatusCode, Failure> {
+    tokio::task::spawn_blocking(move || state.projects.set_icon(&id, bytes.as_deref(), source)).await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map_err(|error| (if error.kind() == std::io::ErrorKind::NotFound { StatusCode::NOT_FOUND } else { StatusCode::INTERNAL_SERVER_ERROR }, error.to_string()))?;
     Ok(StatusCode::NO_CONTENT)

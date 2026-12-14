@@ -2,7 +2,7 @@ import { expect, test } from './fixtures.ts';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Locator, Page } from '@playwright/test';
-import { closeProject, openProject, showProjects } from './shell.ts';
+import { closeProject, openProject, openSettings, showProjects } from './shell.ts';
 
 test.use({ reducedMotion: 'reduce' });
 
@@ -111,9 +111,9 @@ test('emoji load on demand locally, support search and categories, and persist a
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(button.locator('img')).toHaveAttribute('src', source!);
 	dialog = await picker(page, button);
-	await dialog.getByRole('button', { name: 'Use initial (A)' }).click();
+	await dialog.getByRole('button', { name: 'Use initials (Al)' }).click();
 	await expect(button.locator('img')).toHaveCount(0);
-	await expect(button).toContainText('A');
+	await expect(button).toContainText('Al');
 });
 
 test('after emoji loading fails, project images and cancellable uploads still work', { tag: '@desktop' }, async ({ page }) => {
@@ -134,7 +134,7 @@ test('after emoji loading fails, project images and cancellable uploads still wo
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(dialog).toBeHidden();
 	await expect(button.locator('img')).toHaveCount(0);
-	await expect(button).toContainText('A');
+	await expect(button).toContainText('Al');
 });
 
 test('project images are previewed, copied, restored after reopening, and removable', { tag: '@desktop' }, async ({ page }) => {
@@ -144,7 +144,7 @@ test('project images are previewed, copied, restored after reopening, and remova
 	writeFileSync(`${root}/assets/broken.png`, 'broken');
 	await openProject(page, 'alpha');
 	let button = await navigation(page);
-	await expect(button).toContainText('A');
+	await expect(button).toContainText('Al');
 	let dialog = await picker(page, button);
 	await dialog.getByRole('button', { name: 'Choose from project…' }).click();
 	await dialog.getByRole('button', { name: 'assets', exact: true }).click();
@@ -169,10 +169,10 @@ test('project images are previewed, copied, restored after reopening, and remova
 	await expect(button.locator('img')).toHaveAttribute('src', source!);
 	await expect.poll(() => button.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(256);
 	dialog = await picker(page, button);
-	await dialog.getByRole('button', { name: 'Use initial (A)' }).click();
+	await dialog.getByRole('button', { name: 'Use initials (Al)' }).click();
 	await expect(dialog).toBeHidden();
 	await expect(button.locator('img')).toHaveCount(0);
-	await expect(button).toContainText('A');
+	await expect(button).toContainText('Al');
 });
 
 test('website URL paths discover icons and failed requests preserve the saved icon', { tag: '@desktop' }, async ({ page }) => {
@@ -236,6 +236,37 @@ test('website URL paths discover icons and failed requests preserve the saved ic
 		await page.reload();
 		await navigation(page);
 		await expect(button.locator('img')).toHaveCount(0);
-		await expect(button).toContainText('A');
+		await expect(button).toContainText('Al');
 	} finally { await new Promise<void>((resolve, reject) => site.close((error) => error ? reject(error) : resolve())); }
+});
+
+test('automatic icons honor the Rig instructions and cannot overwrite chosen initials', { tag: '@desktop' }, async ({ page }) => {
+	await page.goto('/');
+	const settings = await openSettings(page, 'Projects');
+	const automatic = settings.getByRole('switch', { name: 'Generate icons for new Projects' });
+	await expect(automatic).not.toBeChecked();
+	await settings.getByLabel('Icon instructions').fill('Draw a boat');
+	await settings.getByLabel('Icon instructions').blur();
+	await expect.poll(async () => (await (await page.request.get('/api/icon-settings')).json()).instructions).toBe('Draw a boat');
+	await automatic.click();
+	await expect(automatic).toBeChecked();
+	await openProject(page, 'alpha');
+	const button = await navigation(page);
+	const img = button.locator('img');
+	await expect(img).toHaveAttribute('src', /\.tile\.png$/);
+	const original = await img.getAttribute('src');
+	const dialog = await picker(page, button);
+	const generation = page.waitForRequest('**/icon/generate');
+	await dialog.getByRole('button', { name: 'Generate', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Color 2' }).click();
+	await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(img).not.toHaveAttribute('src', original!);
+	await (await picker(page, button)).getByRole('button', { name: 'Use initials (Al)' }).click();
+	await expect(img).toHaveCount(0);
+	const late = await page.request.put((await generation).url().replace('/generate', '?source=automatic'), {
+		data: await (await page.request.get(original!)).body()
+	});
+	expect(late.ok()).toBe(true);
+	await page.reload();
+	await expect(await navigation(page)).toContainText('Al');
 });

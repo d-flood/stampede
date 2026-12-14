@@ -292,7 +292,7 @@ export type ServerMessage =
 	| { type: 'projects.changed'; projects: Project[] }
 	| ({ type: 'cloud.setup' } & CloudSetup)
 	| { type: 'cloud.chats'; hosts: Record<string, ChatSummary[]> }
-	| { type: 'project.opened'; projectId: string }
+	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true }

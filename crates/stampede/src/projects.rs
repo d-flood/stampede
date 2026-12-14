@@ -86,7 +86,7 @@ impl Projects {
         self.list.subscribe()
     }
 
-    pub fn open(&self, path: &str) -> Result<String, String> {
+    pub fn open(&self, path: &str) -> Result<(String, bool), String> {
         let path = expand(PathBuf::from(path));
         if !path.is_absolute() {
             return Err("Not an absolute path".to_owned());
@@ -104,16 +104,18 @@ impl Projects {
         };
         let path = path.into_os_string().into_string().map_err(|_| "Path is not UTF-8")?;
         let id = id(&path);
+        let mut added = false;
         self.change(|list| {
             if list.iter().any(|project| project.id == id) {
                 return false;
             }
             let project = Project { icon: icon(self.file.parent().unwrap(), &id), id: id.clone(), path, worktree: None };
+            added = true;
             self.opened(&project);
             list.push(project);
             true
         });
-        Ok(id)
+        Ok((id, added))
     }
 
     pub fn nest(&self, path: &str, worktree: Worktree) -> Project {
@@ -146,20 +148,28 @@ impl Projects {
         self.file.parent().unwrap().join("project-icons")
     }
 
-    pub fn set_icon(&self, id: &str, bytes: Option<&[u8]>) -> io::Result<()> {
+    pub fn has_icon_choice(&self, id: &str) -> bool {
+        self.icon_dir().join(format!("{id}.json")).exists()
+    }
+
+    pub fn set_icon(&self, id: &str, bytes: Option<&[u8]>, source: crate::project_icons::Source) -> io::Result<()> {
         let mut result = Ok(());
         self.change(|list| {
             let Some(project) = list.iter_mut().find(|project| project.id == id) else {
                 result = Err(io::Error::new(io::ErrorKind::NotFound, "Project is not open"));
                 return false;
             };
+            // A saved null is an explicit choice to keep initials.
+            if source == crate::project_icons::Source::Automatic && self.has_icon_choice(id) {
+                return false;
+            }
             let save = || -> io::Result<Option<String>> {
                 let directory = self.icon_dir();
                 fs::create_dir_all(&directory)?;
                 let asset = match bytes {
                     Some(bytes) => {
                         let hash: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-                        let asset = format!("{hash}.png");
+                        let asset = if source == crate::project_icons::Source::Image { format!("{hash}.png") } else { format!("{hash}.tile.png") };
                         let temporary = directory.join(format!("{id}.png.tmp"));
                         fs::write(&temporary, bytes)?;
                         fs::rename(temporary, directory.join(&asset))?;

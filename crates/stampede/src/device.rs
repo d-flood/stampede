@@ -829,8 +829,9 @@ impl Device {
                 self.projects_changed();
             }
             Control::OpenProject { path } => match self.projects.open(&path) {
-                Ok(project_id) => {
-                    send(&self.outgoing, json!({ "type": "project.opened", "projectId": project_id }))
+                Ok((project_id, added)) => {
+                    let generate = added && self.config.borrow().auto_icons && !self.projects.has_icon_choice(&project_id);
+                    send(&self.outgoing, json!({ "type": "project.opened", "projectId": project_id, "generateIcon": generate }))
                 }
                 Err(error) => {
                     send(&self.outgoing, json!({ "type": "project.error", "path": path, "error": error }))

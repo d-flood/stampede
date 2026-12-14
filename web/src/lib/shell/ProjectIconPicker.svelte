@@ -5,6 +5,14 @@
 </script>
 
 <script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { commitRig, iconSettings } from '#lib/config.svelte.ts';
+	import { drawIcon, generateIcon, png, saveIcon, tileColor, type Design } from '#lib/project-icons.ts';
+	import IconButton from '#lib/ui/IconButton.svelte';
+	import Check from '~icons/ph/check-bold';
+	import Smiley from '~icons/ph/smiley';
+	import Upload from '~icons/ph/upload-simple';
+	import Sparkle from '~icons/ph/sparkle';
 	import { basename } from '#lib/paths.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { projectUrl } from '#lib/host.ts';
@@ -22,7 +30,12 @@
 	let browsing = $state(false);
 	let emojis = $state(false);
 	let entries = $state<Entry[]>([]);
-	let selected = $state<{ blob: Blob; src: string }>();
+	let selected = $state<{ blob: Blob; src: string; design?: Design }>();
+	const rig = $derived(iconSettings().rig ?? commitRig());
+	let hint = $state('');
+	let generating = $state(false);
+	const controller = new AbortController();
+	onDestroy(() => controller.abort());
 	let error = $state<string>();
 	let busy = $state(false);
 	let upload: HTMLInputElement;
@@ -54,8 +67,7 @@
 			const context = canvas.getContext('2d');
 			if (!context) throw new Error('Unable to prepare this image.');
 			context.drawImage(img, 0, 0, canvas.width, canvas.height);
-			const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to prepare this image.')), 'image/png'));
-			selected = { blob: png, src: canvas.toDataURL('image/png') };
+			await preview(canvas);
 		} finally { URL.revokeObjectURL(src); }
 	}
 
@@ -81,8 +93,7 @@
 			context.translate(128, 128);
 			context.scale(scale, scale);
 			context.fillText(unicode, (left - right) / 2, (ascent - descent) / 2);
-			const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to prepare this emoji.')), 'image/png'));
-			await select(blob);
+			await preview(canvas);
 			emojis = false;
 		});
 	}
@@ -96,28 +107,56 @@
 		});
 	}
 
+	async function preview(canvas: HTMLCanvasElement, design?: Design) {
+		selected = { blob: await png(canvas), src: canvas.toDataURL('image/png'), design };
+	}
+
+	async function generate() {
+		generating = true;
+		await run(async () => {
+			const design = await generateIcon(project.id, false, hint.trim(), controller.signal);
+			await preview(drawIcon(design), design);
+		});
+		generating = false;
+	}
+
 	async function save(initials = false) {
 		await run(async () => {
-			await response(await fetch(projectUrl(project.id, 'icon'), initials ? { method: 'DELETE' } : {
-				method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: selected!.blob
-			}));
+			await saveIcon(project.id, initials ? undefined : selected!.blob, selected?.design ? 'generated' : 'image');
 			onclose();
 		});
 	}
 </script>
 
 <div class="picker" aria-busy={busy}>
+	{#if !emojis && !browsing}
+		{#if rig}
+			<form onsubmit={(event) => { event.preventDefault(); generate(); }}>
+				<label for="icon-hint">Folded-paper icon</label>
+				<div class="input-row">
+					<TextField id="icon-hint" bind:value={hint} placeholder="Optional subject" disabled={busy} />
+					<Button type="submit" disabled={busy} busy={generating}><Sparkle aria-hidden="true" />{selected?.design ? 'Regenerate' : 'Generate'}</Button>
+				</div>
+				<p class="help">Sends the folder name and your instructions to {rig}.</p>
+			</form>
+		{:else}
+			<p class="help">Add a Rig in Settings to generate icons.</p>
+		{/if}
+	{/if}
 	<form onsubmit={(event) => { event.preventDefault(); fetchIcon(); }}>
 		<label for="project-icon-website">Website URL</label>
-		<div class="website">
+		<div class="input-row">
 			<TextField id="project-icon-website" bind:value={website} placeholder="example.org/project/" autocomplete="url" inputmode="url" disabled={busy} />
 			<Button type="submit" disabled={busy || !website.trim()}>Fetch icon</Button>
 		</div>
 	</form>
 	<div class="sources">
-		<Button disabled={busy} onclick={() => { emojis = !emojis; browsing = false; }} aria-expanded={emojis}>Choose emoji…</Button>
-		<Button disabled={busy} onclick={() => browse('')}>Choose from project…</Button>
-		<Button disabled={busy} onclick={() => upload.click()}>Upload image…</Button>
+		<Button variant="outline" aria-label="Choose emoji…" disabled={busy} onclick={() => { emojis = !emojis; browsing = false; }} aria-expanded={emojis}><Smiley />Emoji…</Button>
+		<Button variant="outline" aria-label="Choose from project…" disabled={busy} onclick={() => {
+			if (browsing) browsing = false;
+			else browse('');
+		}} aria-expanded={browsing}><Folder />Project…</Button>
+		<Button variant="outline" aria-label="Upload image…" disabled={busy} onclick={() => upload.click()}><Upload />Upload…</Button>
 		<input bind:this={upload} type="file" accept="image/*,.ico,.svg" hidden onchange={() => {
 			const file = upload.files?.[0];
 			if (file) run(() => select(file));
@@ -160,14 +199,33 @@
 			</div>
 		</section>
 	{/if}
-	{#if busy}<p role="status">Working…</p>{/if}
+	{#if busy && !generating}<p role="status">Working…</p>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{#if selected}
-		<div class="preview"><img src={selected.src} alt="Selected project icon" /><span>Preview</span></div>
+		<div class="preview">
+			<img src={selected.src} alt="Selected project icon" />
+			{#if selected.design}
+				{@const design = selected.design}
+				<div class="colors" role="group" aria-label="Icon color">
+					{#each [1, 2, 3, 4, 5, 6] as color}
+						<IconButton label={'Color ' + color} pressed={design.color === color} disabled={busy} onclick={() => run(async () => {
+							const tinted = { ...design, color };
+							await preview(drawIcon(tinted), tinted);
+						})}>
+							<span class="swatch" style:background={tileColor(color)}>
+								{#if design.color === color}<Check aria-hidden="true" />{/if}
+							</span>
+						</IconButton>
+					{/each}
+				</div>
+			{:else}
+				<span>Preview</span>
+			{/if}
+		</div>
 	{/if}
 	<div class="actions">
-		<Button disabled={busy} onclick={() => save(true)}>Use initial ({monogram(project.path, projectHost(project.id), 1)})</Button>
-		<Button disabled={busy} onclick={onclose}>Cancel</Button>
+		<span class="initials"><Button variant="ghost" disabled={busy} onclick={() => save(true)}>Use initials ({monogram(project.path, projectHost(project.id))})</Button></span>
+		<Button variant="outline" disabled={busy && !generating} onclick={onclose}>Cancel</Button>
 		<Button variant="primary" disabled={busy || !selected} onclick={() => save()}>Save</Button>
 	</div>
 </div>
@@ -175,8 +233,37 @@
 <style>
 	.picker, form { display: flex; flex-direction: column; gap: var(--space-3); }
 	form { gap: var(--space-1); }
-	.website, .sources, .directory, .preview, .actions { display: flex; align-items: center; gap: var(--space-2); }
-	.sources, .actions { flex-wrap: wrap; }
+	.picker { container-type: inline-size; padding-top: var(--space-2); gap: var(--space-4); }
+	label { font-weight: 500; }
+	.input-row, .sources { display: grid; gap: var(--space-2); }
+	.input-row { grid-template-columns: minmax(0, 1fr) auto; }
+	.sources { grid-template-columns: repeat(3, 1fr); }
+	.directory, .preview, .actions { display: flex; align-items: center; gap: var(--space-2); }
+	.actions { flex-wrap: wrap; }
+	.initials { margin-right: auto; }
+	@container (width < 22rem) {
+		.sources :global(svg) { display: none; }
+		.input-row { grid-template-columns: 1fr; }
+	}
+	.help { font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+	.colors {
+		display: grid;
+		grid-template-columns: repeat(6, var(--target-min));
+		gap: var(--space-1);
+	}
+	@container (width < 24rem) {
+		.colors { grid-template-columns: repeat(3, var(--target-min)); }
+	}
+	.swatch {
+		display: grid;
+		place-items: center;
+		width: var(--space-6);
+		height: var(--space-6);
+		border-radius: var(--radius-pill);
+		box-shadow: 0 0 0 var(--border-width) var(--border-strong);
+		color: var(--light-bg);
+	}
+	.colors .swatch :global(svg) { font-size: var(--font-size-sm); }
 	.directory { justify-content: space-between; min-height: var(--target-min); }
 	strong { min-width: 0; overflow-wrap: anywhere; }
 	.files {
@@ -199,6 +286,6 @@
 	p { margin: 0; color: var(--muted-fg); }
 	.files p { grid-column: 1 / -1; }
 	.error { color: var(--ansi-1); overflow-wrap: anywhere; }
-	.preview img { width: 4rem; height: 4rem; object-fit: contain; border-radius: var(--radius-md); background: var(--surface-3); }
+	.preview img { flex: none; width: calc(2 * var(--space-10)); height: calc(2 * var(--space-10)); object-fit: contain; border-radius: var(--radius-md); background: var(--surface-3); }
 	.actions { justify-content: flex-end; margin-top: var(--space-2); }
 </style>
