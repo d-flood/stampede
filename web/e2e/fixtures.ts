@@ -76,6 +76,7 @@ export const test = base.extend<{ starterRigs: boolean; edition: 'stampede' | 'w
 				PATH: [windowsHost ? join(root, 'fake-bin') : fakes, process.env.PATH].join(delimiter),
 				PYTHONUTF8: '1',
 				STAMPEDE_TEST_ROOT: root,
+				STAMPEDE_AGENT_RELEASES_URL: 'http://127.0.0.1:9/',
 				...(starterRigs ? { STAMPEDE_FAKE_FIXTURE: 'simple-turn', CLAUDE_CONFIG_DIR: join(root, 'claude') } : {})
 			}, stdio: ['ignore', output, output] });
 			closeSync(output);

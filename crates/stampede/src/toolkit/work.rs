@@ -16,7 +16,7 @@ use tokio::{process::Command, time::{Instant, sleep_until, timeout}};
 use super::{Entry, name, program};
 use crate::{AppState, chats, config::{self, Agent, Config, Edition, Rig}, files::Failure, origin, programs};
 
-const AGENTS: [Agent; 3] = [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity];
+const WORK_AGENTS: [Agent; 3] = [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity];
 const PROBE: Duration = Duration::from_secs(8);
 const SETUP: Duration = Duration::from_secs(300);
 type Env = BTreeMap<String, String>;
@@ -49,6 +49,13 @@ pub enum Request {
     Update { agents: Vec<Agent>, stampede: Option<String> },
 }
 
+fn supported(edition: Edition) -> &'static [Agent] {
+    match edition {
+        Edition::Work => &WORK_AGENTS,
+        Edition::Stampede => &Agent::ALL,
+    }
+}
+
 fn command(program: &Path, env: &Env) -> Command {
     let mut command = Command::new(program);
     command.envs(env).current_dir(crate::home()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
@@ -64,7 +71,7 @@ fn executable(agent: Agent, env: &Env) -> PathBuf {
 async fn version(program: &Path, env: &Env) -> Option<Version> {
     let output = timeout(PROBE, command(program, env).arg("--version").stdout(Stdio::piped()).output()).await.ok()?.ok()?;
     if !output.status.success() { return None; }
-    String::from_utf8_lossy(&output.stdout).split_whitespace().find_map(|part| Version::parse(part.trim_start_matches('v')).ok())
+    String::from_utf8_lossy(&output.stdout).split_whitespace().find_map(|part| Version::parse(part.trim_start_matches('v').trim_end_matches('.')).ok())
 }
 
 async fn signed_in(agent: Agent, program: &Path, env: &Env) -> Option<bool> {
@@ -82,6 +89,7 @@ async fn signed_in(agent: Agent, program: &Path, env: &Env) -> Option<bool> {
 }
 
 fn channel(agent: Agent, env: &Env) -> String {
+    if let Ok(root) = std::env::var("STAMPEDE_AGENT_RELEASES_URL") { return format!("{root}{}", agent.name()); }
     match agent {
         Agent::ClaudeCode => {
             let stable = chats::claude::config_dir(env).and_then(|dir| chats::claude::setting(&dir, |path| {
@@ -98,16 +106,21 @@ fn channel(agent: Agent, env: &Env) -> String {
             let suffix = if cfg!(target_env = "musl") { "_musl" } else { "" };
             format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}{suffix}.json")
         }
-        _ => unreachable!(),
+        Agent::Copilot => "https://api.github.com/repos/github/copilot-cli/releases/latest".into(),
+        Agent::Opencode => "https://opencode.ai/update/api/latest/cli/npm".into(),
     }
 }
 
 async fn latest(agent: Agent, env: &Env) -> Option<Version> {
-    let client = reqwest::Client::builder().https_only(true).timeout(PROBE).build().ok()?;
+    let client = reqwest::Client::builder().https_only(true).timeout(PROBE).user_agent("Stampede").build().ok()?;
     let text = client.get(channel(agent, env)).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
     if agent == Agent::ClaudeCode { return Version::parse(text.trim()).ok(); }
     let info: Value = serde_json::from_str(&text).ok()?;
-    let tag = if agent == Agent::Codex { info["tag_name"].as_str()?.strip_prefix("rust-v")? } else { info["version"].as_str()? };
+    let tag = match agent {
+        Agent::Codex => info["tag_name"].as_str()?.strip_prefix("rust-v")?,
+        Agent::Copilot => info["tag_name"].as_str()?.strip_prefix('v')?,
+        _ => info["version"].as_str()?,
+    };
     Version::parse(tag).ok()
 }
 
@@ -117,6 +130,7 @@ fn marker(data: &Path, agent: Agent) -> PathBuf {
 
 async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry], force: bool) -> Entry {
     let env = config.rig_for(agent).env;
+    let work = config.edition == Edition::Work;
     let mut details = previous.iter().find(|entry| entry.agent == agent).and_then(|entry| entry.work.clone()).unwrap_or_default();
     details.configured = config.rigs.iter().any(|rig| rig.agent == agent);
     let installed = super::installed(agent, &env);
@@ -147,14 +161,14 @@ async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry],
         if old && details.update.is_none() { details.update = Some("1.5.28".into()); }
         // Require the first update, then offer later ones without blocking a Chat.
         let connected = marker(data, agent);
-        details.required = old || details.update.is_some() && !connected.exists();
-        if !details.unchecked && details.checked.is_some() && signed == Some(true) && details.update.is_none() && !connected.exists() {
+        details.required = work && (old || details.update.is_some() && !connected.exists());
+        if work && !details.unchecked && details.checked.is_some() && signed == Some(true) && details.update.is_none() && !connected.exists() {
             let _ = fs::create_dir_all(data.join("toolkit")).and_then(|_| fs::write(connected, []));
         }
     } else {
         details = Details { configured: details.configured, error: details.error, ..Details::default() };
     }
-    Entry { agent, name: name(agent), installed, signed_in: signed, featured: true, work: Some(details) }
+    Entry { agent, name: name(agent), installed, signed_in: signed, featured: work || super::featured(agent), work: Some(details) }
 }
 
 fn publish(state: &AppState, entries: &[Entry]) {
@@ -165,7 +179,7 @@ fn publish(state: &AppState, entries: &[Entry]) {
 async fn refresh(state: &AppState, force: bool) -> Vec<Entry> {
     let config = state.config.borrow().clone();
     let previous = state.work.entries.lock().unwrap().clone();
-    let entries = futures_util::future::join_all(AGENTS.map(|agent| inspect(agent, &config, state.chats.data_dir(), &previous, force))).await;
+    let entries = futures_util::future::join_all(supported(config.edition).iter().map(|&agent| inspect(agent, &config, state.chats.data_dir(), &previous, force))).await;
     publish(state, &entries);
     entries
 }
@@ -191,7 +205,7 @@ pub fn schedule(state: &AppState) {
                 result = devices.changed() => if result.is_err() { return; },
                 () = sleep_until(due), if connected => {
                     let config = state.config.borrow().clone();
-                    if config.edition == Edition::Work && config.update_check { report(&state, true).await; }
+                    if config.update_check { report(&state, true).await; }
                     due = Instant::now() + origin::EVERY;
                 }
             }
@@ -292,15 +306,17 @@ async fn prepare(state: &AppState, entries: &mut [Entry], index: usize, connect:
 }
 
 pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) -> Result<Json<Vec<Entry>>, Failure> {
-    if state.cloud.is_some() || state.config.borrow().edition != Edition::Work {
-        return Err((StatusCode::FORBIDDEN, "Setup is available on a Stampede Work Home Host.".into()));
+    let edition = state.config.borrow().edition;
+    if state.cloud.is_some() {
+        return Err((StatusCode::FORBIDDEN, "Agent updates are available on a Home Host.".into()));
     }
     let (agents, connect, stampede) = match request {
         Request::Check => return Ok(Json(report(&state, true).await)),
-        Request::Connect { agent } => (vec![agent], true, None),
+        Request::Connect { agent } if edition == Edition::Work => (vec![agent], true, None),
+        Request::Connect { .. } => return Err((StatusCode::FORBIDDEN, "Setup is available on a Stampede Work Home Host.".into())),
         Request::Update { agents, stampede } => (agents, false, stampede),
     };
-    if agents.is_empty() || agents.iter().any(|agent| !AGENTS.contains(agent)) {
+    if agents.is_empty() || agents.iter().any(|agent| !supported(edition).contains(agent)) {
         return Err((StatusCode::BAD_REQUEST, "Choose a supported Agent.".into()));
     }
     tokio::spawn(async move {

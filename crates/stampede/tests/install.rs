@@ -120,6 +120,42 @@ echo '/bin/mkdir -p "$HOME/.local/bin" && /bin/mv "$HOME/claude" "$HOME/.local/b
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn stampede_updates_any_agent_without_requiring_it() {
+    let bin = TempDir::new().unwrap();
+    for (name, script) in [
+        ("agy", r#"#!/bin/sh
+case "$*" in
+    --version) if test -f "$HOME/updated"; then echo 1.5.30; else echo 1.5.27; fi ;;
+    update) : > "$HOME/updated" ;;
+    *) exit 1 ;;
+esac
+"#),
+        ("copilot", "#!/bin/sh\ntest \"$*\" = --version && echo 'GitHub Copilot CLI 1.0.121.'\n"),
+    ] {
+        fs::write(bin.path().join(name), script).unwrap();
+        fs::set_permissions(bin.path().join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let server = Server::with_env("agent-updates-", "update_check = false\n", vec![
+        ("PATH", bin.path().into()), ("AGY_CLI_PATH", "agy".into()), ("COPILOT_CLI_PATH", "copilot".into())
+    ]).await;
+    let find = |agents: &[Value], agent: &str| agents.iter().find(|a| a["agent"] == agent).unwrap()["work"].clone();
+    let agents = toolkit(&server).await;
+    assert_eq!(agents.len(), 5);
+    assert_eq!(find(&agents, "copilot")["version"], "1.0.121");
+    assert_eq!(find(&agents, "antigravity")["update"], "1.5.28");
+    assert_eq!(find(&agents, "antigravity")["required"], false);
+    let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
+    let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
+    assert_eq!(request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().status(), 403);
+    let response = request(json!({"action": "update", "agents": ["antigravity", "copilot"]})).await.unwrap();
+    let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    let google = find(&entries, "antigravity");
+    assert_eq!(google["version"], "1.5.30", "{google}");
+    assert!(google["update"].is_null() && google["error"].is_null(), "{google}");
+}
+
+#[cfg(unix)]
 fn fake(bin: &Path, name: &str, status: u8) {
     let path = bin.join(name);
     fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> \"${{0%/*}}/calls\"\nexit {status}\n")).unwrap();

@@ -412,7 +412,7 @@
 				}
 				view(host);
 				if (host) break;
-				if (work) void loadToolkit();
+				void loadToolkit();
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();

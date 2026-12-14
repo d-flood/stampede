@@ -22,7 +22,7 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast::{self, error::RecvError}, mpsc, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast::error::RecvError, mpsc, watch},
     task::{AbortHandle, JoinSet},
     time::{Instant, interval_at, timeout},
 };
@@ -272,14 +272,11 @@ struct Device {
     review_projects: HashMap<String, PathBuf>,
     runs: Arc<Runs>,
     origin: watch::Receiver<Origin>,
-    toolkit: broadcast::Sender<Vec<toolkit::Entry>>,
+    app: AppState,
 }
 
-async fn connect(
-    socket: WebSocket,
-    AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. }: AppState,
-    local: bool,
-) {
+async fn connect(socket: WebSocket, app: AppState, local: bool) {
+    let AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -348,7 +345,7 @@ async fn connect(
         review_projects: HashMap::new(),
         runs,
         origin: origin.clone(),
-        toolkit,
+        app,
     };
     let mut edition = config.borrow_and_update().edition;
     origin.mark_unchanged();
@@ -1151,11 +1148,10 @@ impl Device {
         match toolkit::open(&self.terminals, &project, agent, step, &config).await {
             Ok(terminal) => {
                 send(&self.outgoing, json!({ "type": "terminal.created", "terminal": terminal }));
-                let (terminals, changed, config) = (Arc::clone(&self.terminals), self.toolkit.clone(), self.config.clone());
+                let (terminals, app) = (Arc::clone(&self.terminals), self.app.clone());
                 tokio::spawn(async move {
                     terminals.exited(&terminal.id).await;
-                    let config = config.borrow().clone();
-                    let _ = changed.send(toolkit::current(config).await);
+                    toolkit::refresh(&app).await;
                 });
             }
             Err(error) => send(&self.outgoing, json!({

@@ -206,7 +206,8 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
         .env("STAMPEDE_TEST_ROOT", root)
         .env("STAMPEDE_TEST_OWNER", format!("{pid}:{started}"))
         // Tests run gate builds, which check for Releases; refuse those checks unless a test serves Releases.
-        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/");
+        .env("STAMPEDE_RELEASES_URL", "http://127.0.0.1:9/")
+        .env("STAMPEDE_AGENT_RELEASES_URL", "http://127.0.0.1:9/");
     command
 }
 

@@ -1,4 +1,5 @@
 import type { Agent } from '#lib/config.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 
 type WorkDetails = {
 	version: string | null;
@@ -59,6 +60,6 @@ export function updateToolkit(next: ToolkitAgent[]) {
 }
 
 export function ready({ installed, signedIn, work }: ToolkitAgent) {
-	if (work) return installed && signedIn === true && work.configured && !work.required && !work.phase;
+	if (work && hostInfo().edition === 'work') return installed && signedIn === true && work.configured && !work.required && !work.phase;
 	return installed && signedIn !== false;
 }

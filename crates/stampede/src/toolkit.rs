@@ -13,6 +13,7 @@ use std::{
 use serde::Serialize;
 
 use crate::{
+    AppState,
     config::{Agent, Config},
     holder::Owner,
     projects::Project,
@@ -72,6 +73,10 @@ pub fn program(agent: Agent, env: &BTreeMap<String, String>) -> String {
     variable(env, variable_name).unwrap_or_else(|| default.to_owned())
 }
 
+pub fn featured(agent: Agent) -> bool {
+    matches!(agent, Agent::ClaudeCode | Agent::Codex)
+}
+
 pub fn install_command(agent: Agent) -> &'static str {
     #[cfg(unix)]
     match agent {
@@ -127,7 +132,7 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>) -> Entry {
         installed,
         signed_in: if installed { signed_in(agent, &resolved, env) } else { None },
         work: None,
-        featured: matches!(agent, Agent::ClaudeCode | Agent::Codex),
+        featured: featured(agent),
     }
 }
 
@@ -137,6 +142,14 @@ pub fn report(config: &Config) -> Vec<Entry> {
 
 pub async fn current(config: Arc<Config>) -> Vec<Entry> {
     tokio::task::spawn_blocking(move || report(&config)).await.unwrap_or_default()
+}
+
+pub async fn refresh(state: &AppState) -> Vec<Entry> {
+    if state.cloud.is_none() { return work::report(state, false).await; }
+    let config = state.config.borrow().clone();
+    let entries = current(config).await;
+    let _ = state.toolkit.send(entries.clone());
+    entries
 }
 
 pub async fn open(terminals: &Arc<Terminals>, project: &Project, agent: Agent, step: Step, config: &Config) -> io::Result<Terminal> {

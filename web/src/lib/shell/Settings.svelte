@@ -312,7 +312,7 @@
 	const source = $derived(update?.kind === 'source' ? update : undefined);
 	const release = $derived(update?.kind === 'release' ? update : undefined);
 	const work = $derived(hostInfo().edition === 'work');
-	const installed = $derived(work ? toolkit()?.filter((entry) => entry.installed && entry.work) ?? [] : []);
+	const installed = $derived(toolkit()?.filter((entry) => entry.installed && entry.work) ?? []);
 	const updates = $derived(installed.filter((entry) => entry.work?.update));
 	const app = window.stampedeWork;
 	const offer = $derived(desktop.offer);
@@ -500,7 +500,7 @@
 		checkResult = '';
 		checkError = '';
 		try {
-			await Promise.all([checkDesktop(), work && loadToolkit({ action: 'check' })]);
+			await Promise.all([checkDesktop(), installed.length && loadToolkit({ action: 'check' })]);
 			if (running?.bundled || !running?.released) {
 				if (app && !desktop.error && !offer) checkResult = 'Stampede Work is up to date.';
 				else if (!app && !setupError()) checkResult = 'Checked installed Agents.';
@@ -666,7 +666,7 @@
 							{#if offer.entries.length}{@render notes(offer.entries, 'work')}{/if}
 						</section>
 					{/if}
-					{#if work && (installed.length || setupError())}
+					{#if installed.length || setupError()}
 						<section class="group update" aria-label="Agent updates">
 							{#each installed as entry (entry.agent)}
 								{@const info = entry.work!}
@@ -751,7 +751,7 @@
 									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
 									{#if checkError}<p role="alert">{checkError}</p>{/if}
 								</div>
-								{#if running.released || work || app}
+								{#if running.released || installed.length || work || app}
 									<div class="control"><Button busy={checkingNow || desktop.checking} disabled={busy} onclick={checkNow}>Check now</Button></div>
 								{/if}
 							</div>
@@ -807,11 +807,11 @@
 								<Toggle aria-labelledby="auto-fetch-label" aria-describedby="auto-fetch-help" bind:checked={autoFetch, chooseAutoFetch} />
 							</div>
 						</section>
-						{#if running?.released || work || app}
+						{#if running?.released || installed.length || work || app}
 							<section class="row" aria-labelledby="update-check-label">
 								<div class="text">
 									<span class="label" id="update-check-label">Check for Updates</span>{@render scope(true)}
-									<p id="update-check-help">Looks for {work ? !app && (running?.bundled || !running?.released) ? 'Agent updates' : 'Stampede and Agent updates' : 'a newer Release'} every half hour while a device is connected. Never updates without your click.</p>
+									<p id="update-check-help">Looks for {!installed.length && !work ? 'a newer Release' : !app && (running?.bundled || !running?.released) ? 'Agent updates' : 'Stampede and Agent updates'} every half hour while a device is connected. Never updates without your click.</p>
 									{#if checkRefusal}<p role="alert">{checkRefusal}</p>{/if}
 								</div>
 								<div class="control">

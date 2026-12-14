@@ -450,11 +450,7 @@ async fn version() -> Json<Value> {
 }
 
 async fn toolkit_report(State(state): State<AppState>) -> Json<Vec<toolkit::Entry>> {
-    let config = state.config.borrow().clone();
-    if config.edition == Edition::Work && state.cloud.is_none() {
-        return Json(toolkit::work::report(&state, false).await);
-    }
-    Json(toolkit::current(config).await)
+    Json(toolkit::refresh(&state).await)
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {
