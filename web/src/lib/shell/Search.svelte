@@ -157,6 +157,7 @@
 				bind:ref={input}
 				bind:value={query}
 				search
+				bare
 				oninput={schedule}
 				placeholder="Search"
 				aria-label="Search in files"
@@ -253,6 +254,8 @@
 	}
 
 	.box {
+		--bare-inset: var(--space-2);
+		--bare-divider: transparent;
 		position: relative;
 		flex: 1;
 		min-width: 0;

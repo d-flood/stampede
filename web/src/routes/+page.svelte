@@ -1938,7 +1938,7 @@
 	{/if}
 {:else}
 	<div class="desktop" class:work>
-		<div class="shell">
+		<div class="shell" class:expanded={rail}>
 			<Rail
 				{meters}
 				bind:open={rail}
@@ -2224,13 +2224,14 @@
 		display: flex;
 		flex: 1;
 		min-height: 0;
-		gap: var(--gutter);
-		box-sizing: border-box;
-		padding: var(--gutter) var(--gutter) var(--gutter) 0;
-		background: var(--canvas);
+	}
+
+	.shell.expanded {
+		background: color-mix(in lab, var(--chrome) 65%, var(--color-bg));
 	}
 
 	.shell > main {
+		margin: var(--gutter);
 		border: var(--border-width) solid var(--pane-border);
 		border-radius: var(--radius-xl);
 		background: var(--color-bg);

@@ -20,8 +20,10 @@
 			{#snippet trigger(props)}
 				<Chip {...props} variant="ghost" title={rig.label} aria-label="Rig: {rig.label}">
 					{#if Logo}<span class="mark" aria-hidden="true"><Logo /></span>{/if}
-					{#if !Logo || !Object.values(agentNames).includes(rig.label)}<span class="name">{rig.label}</span>{/if}
-					<span class="caret"><CaretDown aria-hidden="true" /></span>
+					{#if !Logo || !Object.values(agentNames).includes(rig.label)}
+						<span class="name">{rig.label}</span>
+						<span class="caret"><CaretDown aria-hidden="true" /></span>
+					{/if}
 				</Chip>
 			{/snippet}
 		</Menu>

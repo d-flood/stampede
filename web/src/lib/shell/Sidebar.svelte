@@ -276,12 +276,8 @@
 		display: flex;
 		flex: none;
 		width: 280px;
-		border: var(--border-width) solid var(--pane-border);
-		border-radius: var(--radius-xl);
-		background: var(--chrome);
-		transition:
-			width var(--dur-med) var(--ease-out),
-			margin var(--dur-med) var(--ease-out);
+		margin-block: var(--gutter);
+		transition: width var(--dur-med) var(--ease-out);
 	}
 
 	.dragging {
@@ -289,24 +285,16 @@
 	}
 
 	.closed {
-		margin-right: calc(-1 * var(--gutter) - 2 * var(--border-width));
 		visibility: hidden;
 		transition:
 			width var(--dur-med) var(--ease-out),
-			margin var(--dur-med) var(--ease-out),
 			visibility var(--dur-med);
-	}
-
-	.right.closed {
-		margin-right: 0;
-		margin-left: calc(-1 * var(--gutter) - 2 * var(--border-width));
 	}
 
 	.clip {
 		display: flex;
 		flex: 1;
 		min-width: 0;
-		border-radius: calc(var(--radius-xl) - var(--border-width));
 		overflow: clip;
 	}
 
@@ -325,8 +313,8 @@
 	.resizer {
 		position: absolute;
 		z-index: 1;
-		inset: var(--radius-xl) calc(-1 * var(--gutter) - var(--border-width) - 3px) var(--radius-xl) auto;
-		width: calc(var(--gutter) + 6px);
+		inset: var(--radius-xl) calc(-1 * var(--gutter) - var(--space-1)) var(--radius-xl) auto;
+		width: calc(var(--gutter) + var(--space-2));
 		cursor: col-resize;
 		touch-action: none;
 		user-select: none;
@@ -354,16 +342,16 @@
 	}
 
 	.right .resizer {
-		inset: var(--radius-xl) auto var(--radius-xl) calc(-1 * var(--gutter) - var(--border-width) - 3px);
+		inset: var(--radius-xl) auto var(--radius-xl) calc(-1 * var(--gutter) - var(--space-1));
 	}
 
 	.phone {
 		flex: 1;
 		width: auto;
 		min-height: 0;
+		margin-block: 0;
 		padding-top: var(--space-2);
-		border: none;
-		border-radius: 0;
+		background: var(--chrome);
 	}
 
 	.phone .content {

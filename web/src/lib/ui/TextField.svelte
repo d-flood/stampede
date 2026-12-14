@@ -64,7 +64,7 @@
 		min-height: calc(var(--target-min) + var(--space-4));
 		padding: var(--space-3) var(--bare-inset, var(--space-4));
 		border: none;
-		border-bottom: var(--border-width) solid var(--border);
+		border-bottom: var(--border-width) solid var(--bare-divider, var(--border));
 		border-radius: var(--bare-radius, 0) var(--bare-radius, 0) 0 0;
 		background: transparent;
 	}

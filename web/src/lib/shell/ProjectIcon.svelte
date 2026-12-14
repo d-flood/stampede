@@ -27,7 +27,7 @@
 
 	.monogram {
 		background: var(--tile-base, var(--surface-1));
-		color: color-mix(in oklab, var(--hue), var(--color-fg) 20%);
+		color: var(--tile-ink, color-mix(in oklab, var(--hue), var(--color-fg) 20%));
 		font-weight: 700;
 	}
 

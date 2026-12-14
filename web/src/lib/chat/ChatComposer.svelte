@@ -28,7 +28,7 @@
 	import ChatCircleDots from '~icons/ph/chat-circle-dots';
 	import DotsThree from '~icons/ph/dots-three';
 	import ListPlus from '~icons/ph/list-plus';
-	import PaperPlaneRight from '~icons/ph/paper-plane-right';
+	import ArrowUp from '~icons/ph/arrow-up-bold';
 	import Paperclip from '~icons/ph/paperclip';
 	import Play from '~icons/ph/play';
 	import Plus from '~icons/ph/plus';
@@ -399,7 +399,7 @@
 						onmousedown={keepFocus}
 						onclick={() => send(text, false) && clear()}
 					>
-						<span class="plane" class:launching onanimationend={() => (launching = false)}><PaperPlaneRight /></span>
+						<span class="arrow" class:launching onanimationend={() => (launching = false)}><ArrowUp /></span>
 					</Button>
 				{/if}
 			{/if}
@@ -472,7 +472,7 @@
 		background: var(--border);
 	}
 
-	.plane {
+	.arrow {
 		display: inline-flex;
 	}
 
@@ -481,8 +481,8 @@
 	}
 
 	@keyframes launch {
-		45% { opacity: 0; translate: 1.2em -0.9em; }
-		46% { opacity: 0; translate: -1.2em 0.9em; }
+		45% { opacity: 0; translate: 0 -1.2em; }
+		46% { opacity: 0; translate: 0 1.2em; }
 	}
 
 	.turn {

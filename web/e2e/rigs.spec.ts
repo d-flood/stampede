@@ -389,9 +389,10 @@ test('Copilot rigs use CLI models and open a chat', { tag: '@desktop' }, async (
 	await page.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
 	const panel = page.getByRole('tabpanel').filter({ has: composer });
-	await panel.getByRole('button', { name: 'Model: Gemini 3.8 Flash high', exact: true }).click();
-	await page.getByRole('menuitemcheckbox', { name: 'low', exact: true }).click();
-	await expect(panel.getByRole('button', { name: 'Model: Gemini 3.8 Flash low', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Model: Gemini 3.8 Flash', exact: true })).toBeVisible();
+	await panel.getByRole('button', { name: 'Effort: high', exact: true }).click();
+	await page.getByRole('menuitemcheckbox', { name: 'Low', exact: true }).click();
+	await expect(panel.getByRole('button', { name: 'Effort: low', exact: true })).toBeVisible();
 	await expect.poll(() => page.getByRole('tabpanel').filter({ has: composer }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
@@ -463,5 +464,7 @@ test('OpenCode rigs use daemon models and open a chat', { tag: '@desktop' }, asy
 	await page.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(page.getByText('Welcome—glad you’re here.', { exact: true })).toBeVisible();
 	await expect(page.getByRole('tab', { name: /^Greeting the reader/ }).getByTitle('done')).toBeVisible();
-	await expect(page.getByRole('tabpanel').filter({ has: composer }).getByRole('button', { name: 'Model: Claude Sonnet (Anthropic) high fast', exact: true })).toBeVisible();
+	const panel = page.getByRole('tabpanel').filter({ has: composer });
+	await expect(panel.getByRole('button', { name: 'Model: Claude Sonnet (Anthropic)', exact: true })).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Effort: high fast', exact: true })).toBeVisible();
 });

@@ -18,7 +18,7 @@
 	import type { Status } from '#lib/ui/TabMarks.svelte';
 	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
-	import PaperPlaneRight from '~icons/ph/paper-plane-right';
+	import ArrowUp from '~icons/ph/arrow-up-bold';
 	import X from '~icons/ph/x';
 
 	type Props = {
@@ -112,7 +112,7 @@
 		{:else if !chat.dormant}
 			<Composer id="peek:{chat.id}" placeholder="Reply to {agent}" clips={false} line disabled={!live} onsend={reply}>
 				{#snippet actions(text, clear)}
-					<Button variant="primary" round aria-label="Send" disabled={!text.trim() || !live} onmousedown={(event) => event.preventDefault()} onclick={() => reply(text) && clear()}><PaperPlaneRight /></Button>
+					<Button variant="primary" round aria-label="Send" disabled={!text.trim() || !live} onmousedown={(event) => event.preventDefault()} onclick={() => reply(text) && clear()}><ArrowUp /></Button>
 				{/snippet}
 			</Composer>
 		{/if}

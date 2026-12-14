@@ -452,9 +452,9 @@
 	.projects {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-2);
+		gap: var(--space-4);
 		margin: 0;
-		padding: var(--space-3) 0 0;
+		padding: var(--space-6) 0 0;
 		border-top: var(--border-width) solid var(--border);
 		list-style: none;
 	}

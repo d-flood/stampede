@@ -229,7 +229,8 @@
 @media (pointer: fine) {
 	:root:has(.desktop.work) {
 		--font-size-base: var(--ui-size, 14px);
-		--font-size-chat: var(--chat-size, 16px);
+		--font-size-chat: var(--chat-size, 17px);
+		--font-size-table: max(var(--font-size-md), 0.85em);
 		--tree-row: calc(var(--space-10) + var(--space-1));
 		--target-min: var(--space-10);
 		--control-min: var(--space-8);

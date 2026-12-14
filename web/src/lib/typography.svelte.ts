@@ -5,7 +5,7 @@ const keys: Record<FontRole, string> = { ui: 'stampede.text-size', chat: 'stampe
 const variables: Record<FontRole, string> = { ui: '--ui-size', chat: '--chat-size', code: '--code-size' };
 export const defaultSizes: Record<FontRole, { desktop: number; work: number; phone: number }> = {
 	ui: { desktop: 13, work: 14, phone: 16 },
-	chat: { desktop: 15, work: 16, phone: 17 },
+	chat: { desktop: 15, work: 17, phone: 17 },
 	code: { desktop: 13, work: 13, phone: 16 }
 };
 export const typography = $state<Record<FontRole, number | null>>({ ui: null, chat: null, code: null });

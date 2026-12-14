@@ -157,13 +157,17 @@
 
 {#snippet detail(popover: boolean)}
 	<div class="detail" class:popover>
+		<div class="heading">
+			<strong>Usage</strong>
+			<span class="note">Used · Time to reset</span>
+		</div>
 		{#each visibleAgents as { agent, label, Logo } (agent)}
 			{@const updated = Math.max(0, ...readings.filter((reading) => reading.agent === agent).map((reading) => reading.readAt))}
 			<div class="agent-detail {agent}">
 				<div class="heading">
 					<span class="brand" aria-hidden="true"><Logo /></span>
 					<strong>{label}</strong>
-					{#if updated}<span class="age">{age(updated)}</span>{/if}
+					{#if updated}<span class="note">Updated <span class="age">{age(updated)}</span></span>{/if}
 				</div>
 				{#if agent === 'copilot'}
 					{@render billing()}
@@ -177,7 +181,7 @@
 							<span class="percent">{percent}%</span>
 							{#if reading.resetsAt !== undefined}
 								<span class="reset">
-									<time aria-label="Resets {new Date(reading.resetsAt).toLocaleString()}" datetime={new Date(reading.resetsAt).toISOString()}>{resetTime(reading.resetsAt)}</time>
+									<time class:assistive={!popover} aria-label="Resets {new Date(reading.resetsAt).toLocaleString()}" datetime={new Date(reading.resetsAt).toISOString()}>{resetTime(reading.resetsAt)}</time>
 									<span class="countdown">{until(reading.resetsAt)}</span>
 								</span>
 							{/if}
@@ -213,7 +217,7 @@
 			onopenautofocus={(event) => { event.preventDefault(); popover?.focus(); }}
 		>
 			{#snippet trigger(props)}
-				<Tooltip delayDuration={0} ignoreNonKeyboardFocus bind:open={() => tip, (value) => (tip = value && !open)} content={tooltipDetail}>
+				<Tooltip panel align={strip ? 'center' : 'start'} delayDuration={0} ignoreNonKeyboardFocus bind:open={() => tip, (value) => (tip = value && !open)} content={tooltipDetail}>
 					{#snippet children(tooltip)}
 						<button {...mergeProps(props, tooltip)} class="trigger" aria-label="Usage details"></button>
 					{/snippet}
@@ -261,7 +265,6 @@
 		flex: none;
 		box-sizing: border-box;
 		margin-top: auto;
-		border-top: var(--border-width) solid var(--border);
 		font-size: var(--font-size-sm);
 		container-type: inline-size;
 	}
@@ -272,7 +275,6 @@
 
 	.phone {
 		margin: 0;
-		border-top: none;
 		border-bottom: var(--border-width) solid var(--border);
 	}
 
@@ -281,6 +283,7 @@
 		inset: 0;
 		padding: 0;
 		border: none;
+		border-radius: var(--radius-md);
 		background: transparent;
 		cursor: pointer;
 	}
@@ -314,7 +317,7 @@
 	}
 
 	.row.columns {
-		padding-block: var(--space-2);
+		padding: var(--space-2);
 		row-gap: var(--space-2);
 	}
 
@@ -459,7 +462,8 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.high .number {
+	.high .number,
+	.high .percent {
 		color: var(--status-waiting);
 		font-weight: 600;
 		text-decoration: underline;
@@ -485,20 +489,16 @@
 		display: block;
 		height: 5px;
 		overflow: hidden;
-		border-radius: 3px;
+		border-radius: var(--radius-pill);
 		background: color-mix(in oklab, var(--muted-fg) 25%, transparent);
 	}
 
 	.fill {
+		border-radius: inherit;
 		display: block;
 		height: 100%;
 		background: var(--brand);
 		transition: width calc(4 * var(--dur-med)) var(--ease-out);
-	}
-
-	.window.high .percent {
-		color: var(--status-waiting);
-		font-weight: 500;
 	}
 
 	.percent,
@@ -575,25 +575,24 @@
 
 	.detail {
 		display: grid;
-		gap: var(--space-2);
-		font-size: var(--font-size-sm);
-		min-width: 15rem;
+		gap: var(--space-6);
+		font-size: var(--font-size-md);
+		line-height: 1.4;
 		white-space: normal;
 	}
 
 	.agent-detail {
 		display: grid;
-		grid-template-columns: minmax(3.5rem, max-content) minmax(3rem, 1fr) 2.75rem;
-		column-gap: var(--space-2);
+		grid-template-columns: max-content minmax(0, 1fr) 4ch minmax(max-content, 34%);
+		column-gap: var(--space-4);
 	}
 
 	.agent-detail > :global(*) {
 		grid-column: 1 / -1;
 	}
 
-	.agent-detail + .agent-detail {
-		padding-top: var(--space-2);
-		border-top: var(--border-width) solid var(--border);
+	.popover .agent-detail {
+		grid-template-columns: max-content minmax(0, 1fr) 4ch;
 	}
 
 	.heading {
@@ -602,11 +601,11 @@
 		gap: var(--space-2);
 	}
 
-	.heading strong {
-		font-weight: 500;
+	.heading .brand {
+		--logo: var(--space-6);
 	}
 
-	.age,
+	.note,
 	.period,
 	.reset,
 	.unit,
@@ -616,8 +615,19 @@
 		color: var(--muted-fg);
 	}
 
-	.age {
+	.note {
 		margin-left: auto;
+		text-align: right;
+	}
+
+	.note,
+	.reset,
+	.resets {
+		font-size: var(--font-size-sm);
+	}
+
+	.heading + .window {
+		padding-top: var(--space-2);
 	}
 
 	.window {
@@ -640,14 +650,16 @@
 	}
 
 	.reset {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.popover .reset {
 		display: flex;
+		justify-content: space-between;
 		grid-column: 2 / -1;
 		flex-wrap: wrap;
 		gap: 0 var(--space-1);
-	}
-
-	.reset time::after {
-		content: ' ·';
 	}
 
 	time,

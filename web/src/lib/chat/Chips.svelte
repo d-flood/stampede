@@ -8,6 +8,7 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import type { Snippet } from 'svelte';
 	import CaretDown from '~icons/ph/caret-down';
+	import Signal from '~icons/ph/cell-signal-high';
 
 	type Props = {
 		agent: Agent;
@@ -25,29 +26,28 @@
 	const names: Record<Setting, string> = { model: 'Model', effort: 'Effort', speed: 'Speed', ultracode: 'Ultracode', mode: 'Mode' };
 	const phone = $derived(form() === 'phone');
 	const Logo = $derived(logos[agent]);
-	const tuning = ['model', 'effort', 'speed', 'ultracode'] as const;
+	const tuning = ['effort', 'speed', 'ultracode'] as const;
 	const optional = (setting: Setting) => setting === 'speed' || setting === 'ultracode';
 	const value = (setting: Setting) => chosen(setting, settings, choices);
-	const label = (setting: Setting) => choices[setting].find((choice) => choice.value === value(setting))?.label ?? value(setting);
+	const display = (setting: Setting, text: string) => setting === 'effort' && text === 'xhigh' ? 'Extra high' : text;
+	const label = (setting: Setting) => display(setting, choices[setting].find((choice) => choice.value === value(setting))?.label ?? value(setting) ?? 'Default');
 	const pending = (setting: Setting) => !!settings.pending?.includes(setting);
 	const shown = (setting: Setting) => (optional(setting) ? choices[setting].length > 0 && value(setting) !== choices[setting][0].value : !!settings[setting]);
 	const persistent = $derived(agent === 'codex' && settings.effort === 'persistent');
-	const parts = $derived(tuning.filter(shown));
-	const separateEffort = $derived(!phone && !!settings.model && !!settings.effort && choices.effort.length > 0);
+	const available = $derived(tuning.filter((setting) => choices[setting].length));
+	const groups = $derived<Setting[][]>(!phone && settings.model && available.length ? [['model'], available] : [['model', ...tuning]]);
 	const part = (setting: Setting) => setting === 'ultracode' ? `ultracode ${label(setting)}` : label(setting);
-	const later = $derived(tuning.some(pending));
 	const menu = (setting: Setting) =>
 		choices[setting].map((choice) => ({
-			label: choice.label,
+			label: setting === 'model' ? choice.label : display(setting, choice.label).replace(/^./, (first) => first.toUpperCase()),
 			hint: choice.detail,
 			checked: choice.value === value(setting),
 			onselect: () => onrun(setting, choice.value)
 		}));
-	const sections = $derived(
-		tuning
+	const sections = (group: readonly Setting[]) =>
+		group
 			.filter((setting) => choices[setting].length || (setting === 'model' && ready))
-			.map((setting) => ({ heading: pending(setting) ? `${names[setting]} · next turn` : names[setting], items: menu(setting), empty: 'No models available' }))
-	);
+			.map((setting) => ({ heading: pending(setting) ? `${names[setting]} · next turn` : names[setting], items: menu(setting), empty: 'No models available' }));
 </script>
 
 <span hidden {id}>{agentNames[agent]}</span>
@@ -59,43 +59,41 @@
 			{/snippet}
 		</Tooltip>
 	{/if}
-	{#if parts.length}
-		<Menu side="top" items={sections} loading={ready || choices.model.length ? undefined : 'Loading models…'}>
-			{#snippet trigger(props)}
-				<Chip
-					{...props}
-					variant="ghost"
-					pending={later}
-					aria-label="Model: {parts.map(part).join(' ')}{later ? ', next turn' : ''}"
-					aria-describedby={id}
-					title={later ? 'Takes effect on the next turn' : [agentNames[agent], ...parts.map(part)].join(' · ')}
-				>
-					<span class="label">
-						{agent === 'claude-code' ? part(parts[0])?.replace(/^Claude\s+/i, '') : part(parts[0])}<span class="detail">
-							{#each parts.slice(1).filter((part) => part !== 'effort' || !separateEffort) as setting}
-								{#if setting === 'effort' && persistent}
-									{' ∞'}<span class="suffix">{' '}{settings.effort}</span>
-								{:else}
-									{' · '}{part(setting)}
-								{/if}
+	{#each groups as group (group[0])}
+		{@const model = group[0] === 'model'}
+		{@const parts = group.filter((setting) => shown(setting) || (!model && setting === group[0]))}
+		{@const title = model ? [agentNames[agent], ...parts.map(part)] : group.map((setting) => names[setting])}
+		{@const later = group.some(pending)}
+		{#if parts.length}
+			<Menu side="top" items={sections(group)} loading={model && !ready && !choices.model.length ? 'Loading models…' : undefined}>
+				{#snippet trigger(props)}
+					<Chip
+						{...props}
+						variant="ghost"
+						pending={later}
+						aria-label="{names[group[0]]}: {parts.map(part).join(' ')}{later ? ', next turn' : ''}"
+						aria-describedby={model ? id : undefined}
+						title={later ? 'Takes effect on the next turn' : title.join(' · ')}
+					>
+						{#if group[0] === 'effort'}<Signal aria-hidden="true" />{/if}
+						<span class="label" class:model>
+							{#each parts as setting, index}
+								<span class:detail={index > 0}>
+									{#if index}{' · '}{/if}
+									{#if setting === 'effort' && persistent}
+										∞<span class="suffix">{' '}{settings.effort}</span>
+									{:else}
+										{setting === 'model' && agent === 'claude-code' ? part(setting)?.replace(/^Claude\s+/i, '') : part(setting)}
+									{/if}
+								</span>
 							{/each}
 						</span>
-					</span>
-					<span class="caret"><CaretDown aria-hidden="true" /></span>
-				</Chip>
-			{/snippet}
-		</Menu>
-	{/if}
-	{#if separateEffort}
-		<Menu side="top" items={menu('effort')}>
-			{#snippet trigger(props)}
-				<Chip {...props} variant="ghost" pending={pending('effort')} aria-label="Effort: {label('effort')}" title="Effort">
-					<span class="label">{label('effort')}</span>
-					<span class="caret"><CaretDown aria-hidden="true" /></span>
-				</Chip>
-			{/snippet}
-		</Menu>
-	{/if}
+						<span class="caret"><CaretDown aria-hidden="true" /></span>
+					</Chip>
+				{/snippet}
+			</Menu>
+		{/if}
+	{/each}
 	{#if settings.mode}
 		<Menu side="top" items={menu('mode')} loading={choices.mode.length ? undefined : 'Loading modes…'}>
 			{#snippet trigger(props)}
@@ -106,7 +104,7 @@
 					aria-label="Mode: {label('mode')}{pending('mode') ? ', next turn' : ''}"
 					title={pending('mode') ? 'Takes effect on the next turn' : undefined}
 				>
-					<span class="label">{label('mode')}{#if !phone}<span class="suffix">{' '}mode</span>{/if}</span>
+					<span class="label detail">{label('mode')}{#if !phone}<span class="suffix">{' '}mode</span>{/if}</span>
 					<span class="caret"><CaretDown aria-hidden="true" /></span>
 				</Chip>
 			{/snippet}
@@ -137,8 +135,8 @@
 		color: var(--color-fg);
 	}
 
-	.chips :global(.chip:first-of-type) {
-		font-weight: 500;
+	.model {
+		font-weight: 600;
 	}
 
 	.chips:not(.phone) :global(.chip) {
@@ -146,6 +144,7 @@
 	}
 
 	.detail {
+		font-weight: 400;
 		color: var(--muted-fg);
 	}
 

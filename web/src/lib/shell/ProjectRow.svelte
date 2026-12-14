@@ -307,7 +307,8 @@
 	}
 
 	.project.focused {
-		--tile-base: var(--hover);
+		--tile-base: var(--accent);
+		--tile-ink: var(--color-bg);
 		--badge-ring: var(--canvas);
 		border-color: var(--border-strong);
 		background: none;
@@ -662,6 +663,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	.wide .project::before,
 	.wide .tile::before {
 		display: none;
 	}
@@ -686,8 +688,11 @@
 			visibility var(--dur-med);
 	}
 
-	/* Ties what the Project nests to its icon above. */
-	.wide:has(> .nested > *)::before,
+	.nested:has(> .branches) {
+		padding-left: calc(var(--square) + var(--space-3));
+	}
+
+	.wide:has(> .nested > .branches)::before,
 	.branch:has(> .leaves)::before {
 		content: '';
 		position: absolute;

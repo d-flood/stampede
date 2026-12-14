@@ -180,10 +180,10 @@
 
 	.text :global(.table) {
 		max-width: 100%;
-		margin-block: var(--space-6);
+		margin-block: var(--space-4);
 		overflow-x: auto;
 		overflow-wrap: normal;
-		font: var(--font-size-chat-sm)/1.4 var(--font-ui);
+		font: var(--font-size-table, var(--font-size-chat-sm))/1.4 var(--font-ui);
 		font-variant-numeric: tabular-nums;
 	}
 

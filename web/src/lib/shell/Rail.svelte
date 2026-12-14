@@ -140,8 +140,17 @@
 		transition: width var(--dur-med) var(--ease-out);
 	}
 
-	.open nav {
-		width: calc(var(--tile) + var(--space-4) + var(--space-3) + var(--attention-list));
+	.rail:not(.phone) {
+		background: var(--canvas);
+	}
+
+	.rail:not(.phone) nav {
+		padding-block: var(--space-4);
+	}
+
+	.open:not(.phone) nav {
+		padding-inline: var(--space-6) var(--space-4);
+		width: calc(var(--tile) + var(--space-6) + var(--space-4) + var(--attention-list));
 	}
 
 	.phone {
@@ -168,7 +177,7 @@
 		flex: none;
 		align-items: center;
 		gap: var(--space-2);
-		min-height: var(--target-min);
+		min-height: calc(var(--target-min) + var(--space-1));
 	}
 
 	h2 {
@@ -206,9 +215,8 @@
 		scrollbar-width: none;
 	}
 
-	/* Indents everything below a Project's icon to where its name starts. */
 	.tree {
-		--lane: calc(var(--tile) + var(--space-3));
+		--lane: var(--space-4);
 		flex: 0 1 auto;
 		gap: var(--space-1);
 		overscroll-behavior: contain;
