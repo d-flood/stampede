@@ -213,6 +213,9 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/stampede-browser/open", post(stampede_browser::open))
         .route("/api/stampede-browser/extension", post(stampede_browser::extension))
         .route("/api/stampede-browser/pair", post(stampede_browser::pair))
+        .route("/api/stampede-browser/remote", post(stampede_browser::pair_remote).delete(stampede_browser::cancel_remote))
+        .route("/api/stampede-browser/remote/{name}", delete(stampede_browser::remove_remote))
+        .route("/api/stampede-browser/default", put(stampede_browser::choose_default))
         .route("/api/website-access", get(website_access::list).put(website_access::change))
         .route("/api/projects/{id}/export", post(converter::export))
         .route("/api/cloud", get(cloud::status))
@@ -354,6 +357,14 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
     stampede_browser.grants.follow(&chats);
+    if stampede_browser.has_remotes() {
+        let sharing = Arc::clone(&stampede_browser);
+        tokio::spawn(async move {
+            if let Err(error) = sharing.share().await {
+                eprintln!("cannot share the browser relay on the tailnet: {error}");
+            }
+        });
+    }
     let rigs = config.borrow().rigs.clone();
     let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;

@@ -4,13 +4,11 @@ use std::os::fd::AsRawFd;
 
 use tokio::process::{Child, Command};
 
-use super::{Failure, upstream};
-
-pub(super) fn spawn_serve(port: u16) -> Result<(Child, Option<OwnedFd>), Failure> {
+pub(super) fn spawn_serve(port: u16, target: u16, scheme: &str) -> Result<(Child, Option<OwnedFd>), String> {
     let (mut command, guard): (Command, Option<(OwnedFd, OwnedFd)>) = {
         #[cfg(target_os = "macos")]
         {
-            let (read, write) = std::io::pipe().map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+            let (read, write) = std::io::pipe().map_err(|error| format!("Tailscale Serve: {error}"))?;
             let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
             let read_fd = read.as_raw_fd();
             let mut command = Command::new("/bin/sh");
@@ -24,8 +22,8 @@ pub(super) fn spawn_serve(port: u16) -> Result<(Child, Option<OwnedFd>), Failure
                     "tailscale",
                     "serve",
                     "--yes",
-                    &format!("--https={port}"),
-                    &format!("http://127.0.0.1:{port}"),
+                    &format!("--{scheme}={port}"),
+                    &format!("http://127.0.0.1:{target}"),
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -51,8 +49,8 @@ pub(super) fn spawn_serve(port: u16) -> Result<(Child, Option<OwnedFd>), Failure
                 .args([
                     "serve",
                     "--yes",
-                    &format!("--https={port}"),
-                    &format!("http://127.0.0.1:{port}"),
+                    &format!("--{scheme}={port}"),
+                    &format!("http://127.0.0.1:{target}"),
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -70,7 +68,7 @@ pub(super) fn spawn_serve(port: u16) -> Result<(Child, Option<OwnedFd>), Failure
     };
     let child = command
         .spawn()
-        .map_err(|error| upstream(format!("Tailscale Serve: {error}")))?;
+        .map_err(|error| format!("Tailscale Serve: {error}"))?;
     let guard = guard.map(|(_read, write)| write);
     Ok((child, guard))
 }

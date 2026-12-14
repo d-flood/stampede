@@ -23,6 +23,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const STORE_ID: &str = "mfnicocicmmlkpjnaffgihfjhdgjkdjg";
 const PROFILE_KEY: &str = "11111111-1111-4111-8111-111111111111";
+const REMOTE_KEY: &str = "22222222-2222-4222-8222-222222222222";
 
 fn test_path(bin: &Path) -> OsString {
     #[cfg(unix)]
@@ -40,17 +41,43 @@ fn test_path(bin: &Path) -> OsString {
 
 fn write_fake_browse(bin: &Path, log: &Path) {
     let script = format!(
-        r#"import json, sys
+        r#"import json, os, sys, time
 from pathlib import Path
 
 log = Path({log:?})
+personal = log.parent / 'personal-paired'
 args = sys.argv[1:]
 
-if args[:2] == ['pair', '--list']:
-    print('chrome-stampede  Google Chrome on stampede')
-    print('  profile    {PROFILE_KEY}')
+def listed(browser, name, key):
+    print(browser + '  ' + name)
+    print('  profile    ' + key)
     print('  paired     just now')
     print('  last seen  just now')
+
+if args[:2] == ['pair', '--list']:
+    listed('chrome-stampede', 'Google Chrome on stampede', '{PROFILE_KEY}')
+    if not (log.parent / 'revoked').exists():
+        listed('chrome-stampede-2', 'Google Chrome on stampede', '{REMOTE_KEY}')
+    if personal.exists():
+        listed('chrome-personal', 'Personal', '33333333-3333-4333-8333-333333333333')
+    sys.exit(0)
+
+if args[:2] == ['pair', '--revoke']:
+    with log.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({{'args': args, 'name': 'revoke', 'arguments': args[2]}}) + '\n')
+    if (log.parent / 'revoke-error').exists():
+        sys.exit(1)
+    (log.parent / 'revoked').touch()
+    sys.exit(0)
+
+if args == ['pair', '--wait-seconds', '600']:
+    print('Pairing code: WXYZ-2345', flush=True)
+    print('Enter the code and localhost:' + os.environ['FAKE_RELAY_PORT'] + ' as the relay address.', flush=True)
+    confirmation = log.parent / 'confirmation'
+    while not confirmation.exists():
+        time.sleep(0.02)
+    personal.touch()
+    print('✓ Paired ' + confirmation.read_text() + '.', flush=True)
     sys.exit(0)
 
 if args[:1] == ['pair']:
@@ -81,11 +108,17 @@ if args[:1] == ['mcp']:
                     'description': 'Visit a page in the Stampede browser.',
                     'inputSchema': {{
                         'type': 'object',
-                        'properties': {{'url': {{'type': 'string'}}, 'wait': {{'type': 'boolean'}}}},
+                        'properties': {{'url': {{'type': 'string'}}, 'wait': {{'type': 'boolean'}}, 'browser': {{'type': 'string'}}}},
                         'required': ['url'],
                     }},
                 }}],
             }}
+        elif method == 'tools/call' and req['params']['name'] == 'status':
+            status = {{
+                'extension': {{'browsers': [{{'id': 'chrome-stampede', 'default': True}}, {{'id': 'chrome-stampede-2'}}, {{'id': 'chrome-personal'}}]}},
+                'tabs': [{{'browser': 'chrome-personal'}}, {{'browser': 'chrome-stampede-2'}}],
+            }}
+            result = {{'structuredContent': status, 'content': [{{'type': 'text', 'text': json.dumps(status)}}]}}
         elif method == 'tools/call' and req['params']['name'] == 'tabs':
             tabs = {{'tabs': [{{'tab': 1, 'url': 'https://app.example.com/report', 'title': 'Report'}}]}}
             result = {{'content': [{{'type': 'text', 'text': json.dumps(tabs)}}], 'isError': False}}
@@ -494,4 +527,180 @@ SCRIPT
         assert_eq!(body["browseInstalled"], true);
     }
     assert_eq!(fs::read_to_string(server.root.path().join("home/installs")).unwrap(), "--no-setup\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_on_another_computer_pairs_over_the_tailnet_and_agents_pick_browsers_by_name() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, handshake::server::{Request, Response}};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let bin = scratch.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = scratch.path().join("browse-calls.jsonl");
+    write_fake_browse(&bin, &log);
+    write_fake_browser(&bin, &scratch.path().join("browser-args.json"));
+    let tailscale = bin.join("tailscale");
+    let target = scratch.path().join("target");
+    fs::write(&tailscale, format!(r#"#!/bin/sh
+[ "$1" = serve ] && [ "$2" = --yes ] || exit 1
+echo "${{4#http://127.0.0.1:}}" > {target:?}
+echo "http://host.example.ts.net:${{3#--http=}}/"
+exec /bin/sleep 60
+"#)).unwrap();
+    fs::set_permissions(&tailscale, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Browse's relay: says which Origin and Host reached it, then echoes.
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_port = relay.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = relay.accept().await {
+            tokio::spawn(async move {
+                let mut seen = String::new();
+                let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
+                    let header = |name| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
+                    seen = format!("{} {} {}", request.uri().path(), header("origin"), header("host"));
+                    Ok(response)
+                })
+                .await else { return };
+                socket.send(Message::text(seen)).await.unwrap();
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_text() && socket.send(message).await.is_err() { break }
+                }
+            });
+        }
+    });
+
+    let config = format!(
+        "tailnet_users = [\"owner@example.com\"]\n\n[[rig]]\nname = \"with-browser\"\nagent = \"{}\"\n",
+        shell_command("claude-code", "antigravity")
+    );
+    let server = Server::with_prepared_root(
+        "chat-browser-remote-",
+        vec![("PATH", test_path(&bin)), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()), ("FAKE_RELAY_PORT", relay_port.to_string().into())],
+        |root| {
+            fs::write(root.join("config.toml"), &config).unwrap();
+            seed_paired_profile(&root.join("data"));
+        },
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let api = |path: &str| format!("http://127.0.0.1:{}/api/stampede-browser{path}", server.port);
+    let json_of = |response: reqwest::Response| async move {
+        assert!(response.status().is_success(), "{}", response.text().await.unwrap());
+        serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap()
+    };
+
+    let start = || client.post(api("/remote")).header("content-type", "application/json").body(json!({ "name": "Laptop" }).to_string()).send();
+    let cancelled = json_of(start().await.unwrap()).await;
+    let cancel = || client.delete(api("/remote")).header("content-type", "application/json").body(json!({ "id": cancelled["id"] }).to_string()).send();
+    let proxy_port = || fs::read_to_string(&target).unwrap().trim().parse::<u16>().unwrap();
+    let closed = proxy_port();
+    json_of(cancel().await.unwrap()).await;
+    assert!(TcpStream::connect(("127.0.0.1", closed)).await.is_err());
+
+    let confirmation = scratch.path().join("confirmation");
+    let _ = json_of(start().await.unwrap()).await;
+    let failed = proxy_port();
+    fs::write(&confirmation, "Personal").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = json_of(client.get(api("")).send().await.unwrap()).await;
+        assert_eq!(status["remotes"], json!([]));
+        if status["remoteRefusal"].is_string() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "unconfirmed pairing never failed: {status}");
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(TcpStream::connect(("127.0.0.1", failed)).await.is_err());
+    fs::remove_file(&confirmation).unwrap();
+    fs::remove_file(scratch.path().join("personal-paired")).unwrap();
+
+    let pairing = json_of(start().await.unwrap()).await;
+    assert_eq!(pairing["code"], "WXYZ-2345");
+    assert_eq!(pairing["address"], format!("host.example.ts.net:{relay_port}"));
+    json_of(cancel().await.unwrap()).await;
+    let shared = proxy_port();
+    assert_ne!(shared, relay_port);
+
+    // The tailnet reaches only the extension link, and only with a login this Host allows.
+    let link = |login: Option<&str>| {
+        let mut request = format!("ws://127.0.0.1:{shared}/extension").into_client_request().unwrap();
+        request.headers_mut().insert("origin", format!("chrome-extension://{STORE_ID}").parse().unwrap());
+        if let Some(login) = login {
+            request.headers_mut().insert("tailscale-user-login", login.parse().unwrap());
+        }
+        connect_async(request)
+    };
+    assert!(link(None).await.is_err());
+    assert!(link(Some("stranger@example.com")).await.is_err());
+    let version = client.get(format!("http://127.0.0.1:{shared}/version")).header("tailscale-user-login", "owner@example.com").send().await.unwrap();
+    assert_eq!(version.status(), 404);
+    let (mut extension, _) = link(Some("owner@example.com")).await.unwrap();
+    let protocol = json!({ "method": "protocol", "params": { "protocolVersion": 3 } }).to_string();
+    extension.send(Message::text(protocol.clone())).await.unwrap();
+    let hello = json!({ "method": "hello", "params": { "profileId": REMOTE_KEY, "pairing": { "mode": "code" } } }).to_string();
+    extension.send(Message::text(hello.clone())).await.unwrap();
+    let seen = extension.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(seen.as_str(), format!("/extension chrome-extension://{STORE_ID} 127.0.0.1:{relay_port}"));
+    assert_eq!(extension.next().await.unwrap().unwrap().into_text().unwrap().as_str(), protocol);
+    assert_eq!(extension.next().await.unwrap().unwrap().into_text().unwrap().as_str(), hello);
+    fs::write(&confirmation, "Google Chrome on stampede").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = json_of(client.get(api("")).send().await.unwrap()).await;
+        if status["remotes"] == json!([{ "name": "Laptop", "paired": true }]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the remote browser was never recorded: {status}");
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    drop(extension);
+    let (mut reconnected, _) = link(Some("owner@example.com")).await.unwrap();
+    let token = json!({ "method": "hello", "params": { "profileId": REMOTE_KEY, "pairing": { "mode": "token" } } }).to_string();
+    reconnected.send(Message::text(token.clone())).await.unwrap();
+    assert_eq!(reconnected.next().await.unwrap().unwrap().into_text().unwrap(), seen);
+    assert_eq!(reconnected.next().await.unwrap().unwrap().into_text().unwrap().as_str(), token);
+
+    let mut socket = connect(server.port).await;
+    let chat = create(&mut socket, json!({ "owner": "drawer" })).await;
+    let listed = mcp_exchange(&server, &bin, &chat, &[json!({ "id": 1, "method": "tools/list" })]).await;
+    let visit = listed[0]["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "browser_visit").unwrap();
+    assert_eq!(visit["inputSchema"]["properties"]["browser"]["enum"], json!(["Host", "Laptop"]));
+
+    let opened_in = |arguments: Value| {
+        let (server, bin, chat, log) = (&server, &bin, &chat, &log);
+        async move {
+            let outcome = result(call(server, bin, chat, "browser_navigate", arguments).await).await;
+            let last = fs::read_to_string(log).unwrap_or_default().lines().last().map(|line| serde_json::from_str::<Value>(line).unwrap());
+            (outcome, last.map(|line| line["arguments"]["browser"].clone()))
+        }
+    };
+    assert_eq!(opened_in(json!({ "browser": "laptop" })).await.1, Some(json!("chrome-stampede-2")));
+    assert_eq!(opened_in(json!({})).await.1, Some(json!("chrome-stampede")));
+    let (refused, last) = opened_in(json!({ "browser": "chrome-personal" })).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(last, Some(json!("chrome-stampede")));
+    json_of(client.put(api("/default")).header("content-type", "application/json").body(json!({ "name": "Laptop" }).to_string()).send().await.unwrap()).await;
+    assert_eq!(opened_in(json!({})).await.1, Some(json!("chrome-stampede-2")));
+
+    let response = result(call(&server, &bin, &chat, "browser_status", json!({})).await).await;
+    let status = &response["structuredContent"];
+    assert_eq!(status["extension"]["browsers"], json!([{ "id": "Host", "default": false }, { "id": "Laptop", "default": true }]));
+    assert_eq!(status["tabs"], json!([{ "browser": "Laptop" }]));
+    assert_eq!(serde_json::from_str::<Value>(response["content"][0]["text"].as_str().unwrap()).unwrap(), *status);
+
+    let failure = scratch.path().join("revoke-error");
+    fs::write(&failure, "").unwrap();
+    assert!(!client.delete(api("/remote/Laptop")).send().await.unwrap().status().is_success());
+    assert_eq!(json_of(client.get(api("")).send().await.unwrap()).await["defaultBrowser"], "Laptop");
+    fs::remove_file(failure).unwrap();
+    let status = json_of(client.delete(api("/remote/Laptop")).send().await.unwrap()).await;
+    assert_eq!(status["remotes"], json!([]));
+    let revoked = fs::read_to_string(&log).unwrap();
+    assert!(revoked.contains(&format!("\"arguments\": \"{REMOTE_KEY}\"")), "{revoked}");
 }

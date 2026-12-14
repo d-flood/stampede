@@ -158,6 +158,10 @@
 		browserName: string | null;
 		extensionAdded: boolean;
 		paired: boolean;
+		storeUrl: string;
+		remotes: { name: string; paired: boolean }[];
+		defaultBrowser: string | null;
+		remoteRefusal: string | null;
 	};
 	type BrowserResponses = {
 		setup: BrowserStatus;
@@ -192,6 +196,13 @@
 			if (signal?.aborted || browserBusy) return;
 			browser = status;
 			browserError = false;
+			if (remotePairing && status.remotes.some((remote) => remote.paired && remote.name === remotePairing?.name)) {
+				remotePairing = undefined;
+				remoteName = thisBrowser.name;
+			} else if (remotePairing && status.remoteRefusal) {
+				remoteRefusal = status.remoteRefusal;
+				remotePairing = undefined;
+			}
 			if (status.paired) {
 				waitingForExtension = false;
 				pairing = undefined;
@@ -292,6 +303,80 @@
 			grantRefusal = (error as Error).message;
 		}
 		await loadGrants();
+	}
+
+	type UserAgentData = { brands: { brand: string }[]; mobile: boolean; platform: string };
+	const thisBrowser = (() => {
+		const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
+		const brand = data?.brands.some(({ brand }) => brand === 'Microsoft Edge') ? 'Edge' : 'Chrome';
+		const platform = data?.platform === 'macOS' ? 'Mac' : data?.platform;
+		return {
+			addable: !!data && !data.mobile && data.brands.some(({ brand }) => brand === 'Chromium'),
+			name: platform ? `${brand} on ${platform}` : brand
+		};
+	})();
+	let remoteName = $state(thisBrowser.name);
+	let remotePairing = $state<{ id: string; name: string; code: string; address: string }>();
+	let remoteBusy = $state(false);
+	let remoteRefusal = $state<string | null>(null);
+	let copiedRemote = $state<'address' | 'code'>();
+	const browserNames = $derived(browser ? [...(browser.paired ? ['Host'] : []), ...browser.remotes.filter((remote) => remote.paired).map((remote) => remote.name)] : []);
+
+	async function changeBrowsers(path: string, init: RequestInit) {
+		remoteRefusal = null;
+		try {
+			const response = await fetch(`/api/stampede-browser/${path}`, init);
+			if (!response.ok) throw new Error(await response.text());
+			return await response.json();
+		} catch (error) {
+			remoteRefusal = (error as Error).message;
+		}
+	}
+
+	async function addRemote() {
+		remoteBusy = true;
+		copiedRemote = undefined;
+		const name = remoteName.trim();
+		if (!browser?.browseInstalled) browser = (await changeBrowsers('setup', { method: 'POST' })) ?? browser;
+		const pairing = open && current === 'browser' && browser?.browseInstalled && (await changeBrowsers('remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }));
+		if (pairing) {
+			if (open && current === 'browser') remotePairing = { name, ...pairing };
+			else await cancelRemote(pairing.id);
+		}
+		remoteBusy = false;
+	}
+
+	async function cancelRemote(id: string) {
+		remoteBusy = true;
+		const status = await changeBrowsers('remote', {
+			method: 'DELETE',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ id }),
+			keepalive: true
+		});
+		if (status) {
+			browser = status;
+			if (remotePairing?.id === id) remotePairing = undefined;
+		}
+		remoteBusy = false;
+	}
+
+	async function removeRemote(name: string) {
+		browser = (await changeBrowsers(`remote/${encodeURIComponent(name)}`, { method: 'DELETE' })) ?? browser;
+	}
+
+	async function chooseDefaultBrowser(name: string) {
+		browser = (await changeBrowsers('default', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })) ?? browser;
+	}
+
+	async function copyRemote(part: 'address' | 'code') {
+		if (!remotePairing) return;
+		try {
+			await navigator.clipboard.writeText(remotePairing[part]);
+			copiedRemote = part;
+		} catch {
+			remoteRefusal = 'Clipboard unavailable. Select the text to copy it.';
+		}
 	}
 
 	async function copyPairingCode() {
@@ -411,6 +496,19 @@
 			waitingForExtension = false;
 			pairing = undefined;
 			browserRefusal = null;
+			if (remotePairing) void cancelRemote(remotePairing.id);
+			remotePairing = undefined;
+			remoteRefusal = null;
+		};
+	});
+
+	$effect(() => {
+		if (!remotePairing) return;
+		const controller = new AbortController();
+		const timer = setInterval(() => void loadBrowser(controller.signal), 2000);
+		return () => {
+			controller.abort();
+			clearInterval(timer);
 		};
 	});
 
@@ -953,12 +1051,13 @@
 						</section>
 					</div>
 				{:else if current === 'browser'}
-					<p class="lede">Agents share a separate browser profile on this Host. Your everyday tabs and sign-ins stay private.</p>
+					<p class="lede">Agents share a separate browser profile on this Host, so your everyday tabs and sign-ins stay private. You can also add a browser on another computer.</p>
 					<div class="group">
-						<section class="row browser-step" aria-label="Stampede browser">
+						<section class="row browser-step" aria-label="Host browser">
 							<div class="text" aria-live="polite">
 								<div class="step-head">
-									<span class="label">{browser?.browserName ?? 'Stampede browser'}</span>
+									<span class="label">Host</span>
+									{#if browser?.browserName}<Badge tone="soft">{browser.browserName}</Badge>{/if}
 									{#if browser?.paired}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
 								</div>
 								{#if !browser}
@@ -1015,6 +1114,77 @@
 								<Button variant="link" onclick={() => browserAction('install')}>Run installer in Terminal</Button>
 							{/if}
 						</section>
+						{#each browser?.remotes ?? [] as remote (remote.name)}
+							<section class="row" aria-label={remote.name}>
+								<div class="text">
+									<div class="step-head">
+										<span class="label">{remote.name}</span>
+										{#if remote.paired}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
+									</div>
+									<p>{remote.paired ? 'A browser on another computer, with the sign-ins of the profile it was added from.' : 'No longer paired with OpenCode Browse. Remove it, then add it again.'}</p>
+								</div>
+								<div class="control">
+									<Button onclick={() => removeRemote(remote.name)}>Remove</Button>
+								</div>
+							</section>
+						{/each}
+						{#if remoteRefusal}<div class="row"><p role="alert">{remoteRefusal}</p></div>{/if}
+						{#if browser && thisBrowser.addable && !hostInfo().local}
+							<section class="row browser-step" aria-label="Browser on this computer">
+								<div class="text" aria-live="polite">
+									<span class="label">Browser on this computer</span>
+									{#if remotePairing}
+										<p>Waiting for {remotePairing.name}. The code works once, within 10 minutes.</p>
+									{:else}
+										<p>Agents use the profile you add it from, with its tabs and sign-ins. Website access still applies.</p>
+									{/if}
+								</div>
+								<div class="control">
+									{#if remotePairing}
+										<Button disabled={remoteBusy} busy={remoteBusy} onclick={() => remotePairing && cancelRemote(remotePairing.id)}>Cancel</Button>
+									{:else}
+										<Button variant="primary" disabled={remoteBusy || !remoteName.trim()} busy={remoteBusy} onclick={addRemote}>Add browser</Button>
+									{/if}
+								</div>
+								{#if remotePairing}
+									<div class="field pairing">
+										<ol class="pairing-steps">
+											<li>Add OpenCode Browse to this browser. <Button variant="link" onclick={() => window.open(browser?.storeUrl, '_blank', 'noopener')}>Open Chrome Web Store</Button></li>
+											<li>On its setup page, or its Options if it was already added, choose Connect an agent on another computer and enter:</li>
+										</ol>
+										<div class="pairing-values">
+											<span class="label">Relay address</span>
+											<code>{remotePairing.address}</code>
+											<Button size="sm" onclick={() => copyRemote('address')}><Copy />{copiedRemote === 'address' ? 'Copied' : 'Copy'}</Button>
+											<span class="label">Pairing code</span>
+											<code>{remotePairing.code}</code>
+											<Button size="sm" onclick={() => copyRemote('code')}><Copy />{copiedRemote === 'code' ? 'Copied' : 'Copy'}</Button>
+										</div>
+									</div>
+								{:else}
+									<div class="field">
+										<label for="remote-browser-name">Name</label>
+										<TextField id="remote-browser-name" bind:value={remoteName} maxlength={40} aria-describedby="remote-browser-name-help" />
+										<p id="remote-browser-name-help">Agents use it when you ask for this browser in a Chat.</p>
+									</div>
+								{/if}
+							</section>
+						{:else if browser && !hostInfo().local}
+							<p class="row">To add this computer's browser, open Stampede in Chrome or Edge on a computer.</p>
+						{/if}
+						{#if browserNames.length > 1}
+							<section class="row" aria-labelledby="default-browser-label">
+								<div class="text">
+									<span class="label" id="default-browser-label">Default browser</span>
+									<p>Agents open tabs here unless you name another browser in the Chat.</p>
+								</div>
+								<div class="control">
+									<Select aria-labelledby="default-browser-label" value={browser?.defaultBrowser ?? ''} onchange={(event) => chooseDefaultBrowser(event.currentTarget.value)}>
+										{#each browserNames as name (name)}<option value={name}>{name}</option>{/each}
+									</Select>
+								</div>
+							</section>
+						{/if}
 					</div>
 					<h4 id="website-access-label">Website access</h4>
 					<p class="lede">Agents ask in the Chat before they use a new website. A grant limits where an Agent acts, not what it does on a website you allowed.</p>
@@ -1391,7 +1561,31 @@
 		gap: var(--space-3);
 	}
 
-	.pairing-code code {
+	.pairing-steps {
+		margin: 0;
+		padding-left: var(--space-6);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+		line-height: 1.5;
+	}
+
+	.pairing-values {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
+		gap: var(--space-2) var(--space-3);
+	}
+
+	.pairing-values .label {
+		font-size: var(--font-size-sm);
+	}
+
+	.pairing-values code {
+		overflow-wrap: anywhere;
+	}
+
+	.pairing-code code,
+	.pairing-values code {
 		font-size: var(--font-size-lg);
 		font-weight: 600;
 		letter-spacing: 0.08em;

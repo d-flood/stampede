@@ -76,7 +76,7 @@ impl Endpoint {
                 .host_str()
                 .is_some_and(|host| host.ends_with(".ts.net"))
         {
-            let (origin, child, guard) = expose(port, device.host_str().unwrap()).await?;
+            let (origin, child, guard) = expose(port, port, "https", device.host_str()).await.map_err(upstream)?;
             (origin, Some(child), guard)
         } else {
             return Err(bad(
@@ -88,6 +88,20 @@ impl Endpoint {
             let _ = axum::serve(listener, router).await;
         });
         Ok(Self { origin, port, task, tailscale, _tailscale_guard: tailscale_guard })
+    }
+
+    pub(crate) async fn tailnet(port: u16, app: Router) -> Result<Self, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|error| error.to_string())?;
+        let target = listener.local_addr().map_err(|error| error.to_string())?.port();
+        let (origin, child, guard) = expose(port, target, "http", None).await?;
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self { origin, port, task, tailscale: Some(child), _tailscale_guard: guard })
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 
     pub(crate) fn alive(&mut self) -> bool {
@@ -271,13 +285,13 @@ fn upstream(error: impl std::fmt::Display) -> Failure {
     )
 }
 
-async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<OwnedFd>), Failure> {
-    let (mut child, guard) = platform::spawn_serve(port)?;
+async fn expose(port: u16, target: u16, scheme: &str, hostname: Option<&str>) -> Result<(String, Child, Option<OwnedFd>), String> {
+    let (mut child, guard) = platform::spawn_serve(port, target, scheme)?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = timeout(Duration::from_secs(15), async {
-        while let Some(line) = lines.next_line().await.map_err(upstream)? {
+        while let Some(line) = lines.next_line().await.map_err(|error| format!("Tailscale Serve: {error}"))? {
             if let Some(url) = line.split_whitespace().find_map(|word| Url::parse(word).ok()) {
-                if url.scheme() == "https" && url.host_str() == Some(hostname) && url.port() == Some(port) {
+                if url.scheme() == scheme && hostname.is_none_or(|hostname| url.host_str() == Some(hostname)) && url.port() == Some(port) {
                     return Ok(url.origin().ascii_serialization());
                 }
             }
@@ -286,8 +300,8 @@ async fn expose(port: u16, hostname: &str) -> Result<(String, Child, Option<Owne
         if let Some(mut stderr) = child.stderr.take() {
             let _ = stderr.read_to_string(&mut error).await;
         }
-        Err(upstream(format!("Tailscale Serve: {}", error.trim())))
-    }).await.map_err(|_| upstream("Tailscale Serve timed out. Check that Serve is enabled and available to the Host user."))??;
+        Err(format!("Tailscale Serve: {}", error.trim()))
+    }).await.map_err(|_| "Tailscale Serve timed out. Check that Serve is enabled and available to the Host user.".to_owned())??;
     Ok((ready, child, guard))
 }
 
