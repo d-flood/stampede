@@ -22,6 +22,7 @@
 	import Caret from '#lib/ui/Caret.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
@@ -465,12 +466,12 @@
 			<p class="unset">Landed into {epic.landed.base} at <span class="head">{epic.landed.head.slice(0, 12)}</span></p>
 		{/if}
 		{#if standing.length}
-			<div class="standing" role="status">
-				<h3>Left standing</h3>
-				<ul>
+			<InlineWarning role="status">
+				<h3 class="standing">Left standing</h3>
+				<ul class="reasons">
 					{#each standing as reason, index (index)}<li>{reason}</li>{/each}
 				</ul>
-			</div>
+			</InlineWarning>
 		{/if}
 		{#each epic.notes ?? [] as note, index (index)}
 			<div class="entry">
@@ -1377,29 +1378,21 @@
 	}
 
 	.standing {
-		padding: var(--space-2) var(--space-3);
-		border-left: 2px solid var(--status-waiting);
-		background: color-mix(in oklab, var(--status-waiting) 10%, transparent);
-		font-size: var(--font-size-sm);
-		overflow-wrap: anywhere;
-	}
-
-	.standing h3 {
 		margin: 0;
+		color: var(--color-fg);
 		font-size: inherit;
+		font-weight: 600;
 	}
 
-	.standing ul {
+	.reasons {
 		margin: 0;
-		padding-left: 1.25em;
+		padding-left: var(--space-6);
 	}
 
 	.entry {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		padding-left: var(--space-2);
-		border-left: var(--border-width) solid var(--border-strong);
 		font-size: var(--font-size-sm);
 	}
 

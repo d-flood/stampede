@@ -94,6 +94,7 @@
 	import SidebarSimple from '~icons/ph/sidebar-simple';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import Swatches from '~icons/ph/swatches';
+	import Warning from '~icons/ph/warning';
 	import Tray from '~icons/ph/tray';
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
@@ -1732,7 +1733,7 @@
 									</div>
 								{:else if setup?.state === 'failed'}
 									<div class="ended failed" role="status">
-										<span class="message">Cloud Setup failed{setup.status != null ? `, exit ${setup.status}` : ''}. Fix it in this Terminal or in a Chat, then run it again.</span>
+										<span class="message"><Warning aria-hidden="true" /> Cloud Setup failed{setup.status != null ? `, exit ${setup.status}` : ''}. Fix it in this Terminal or in a Chat, then run it again.</span>
 										<div class="choices">
 											<Button size="sm" onclick={() => runSetupAgain(projectId)}>Run again</Button>
 										</div>
@@ -2534,7 +2535,11 @@
 	}
 
 	.failed {
-		border-left: var(--space-1) solid var(--ansi-1);
+		background: var(--error-bg);
+	}
+
+	.failed :global(svg) {
+		color: var(--ansi-1);
 	}
 
 	.message {

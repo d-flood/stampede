@@ -416,7 +416,7 @@
 					<Transcript {host} items={selected.items} main={items} {active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
 					{#if selected.report}
 						<section class="report" aria-label="Report">
-							<span class="label">Report</span>
+							<h3>Report</h3>
 							<Text item={{ kind: 'text', text: selected.report, streaming: false, phase: 'final' }} />
 						</section>
 					{/if}
@@ -482,12 +482,12 @@
 <style>
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }
 	.subagent { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--font-size-sm); }
-	.subagent span, .report .label, .failure { color: var(--muted-fg); }
+	.subagent span, .failure { color: var(--muted-fg); }
 	.ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended p { margin: 0; }
 	.failure { margin: 0; overflow-wrap: anywhere; }
 	.report { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); }
-	.report .label { font-size: var(--font-size-sm); }
+	.report h3 { margin: 0; font-size: inherit; font-weight: 600; }
 	.conversation { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 	.conversation::before, .conversation::after { content: ''; position: absolute; z-index: 1; right: 0; left: 0; height: calc(4 * var(--space-2)); pointer-events: none; }
 	.conversation::before { top: 0; height: calc(1.55 * var(--font-size-chat)); background: linear-gradient(var(--color-bg), transparent); }

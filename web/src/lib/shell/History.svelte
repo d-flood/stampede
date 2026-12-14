@@ -10,7 +10,6 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
@@ -234,7 +233,7 @@
 <div class="row heading" class:pinned {@attach track}>
 	<button class="entry" aria-expanded={!collapsed} title={pinned ? 'Jump to History' : undefined} onclick={activate}>
 		<Caret />
-		<span class="title"><Eyebrow>History</Eyebrow></span>
+		<span class="title">History</span>
 		{#if pinned}<span class="jump">Jump<ArrowDown /></span>{/if}
 	</button>
 </div>
@@ -422,6 +421,7 @@
 
 	.title {
 		flex: 1;
+		font-weight: 600;
 	}
 
 	.jump {

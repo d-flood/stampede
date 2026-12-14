@@ -90,6 +90,8 @@
 	--focus-inset: -2px;
 	--status-working: var(--ansi-4);
 	--status-waiting: var(--ansi-3);
+	--warning-bg: color-mix(in srgb, var(--status-waiting) 7%, var(--color-bg));
+	--error-bg: color-mix(in srgb, var(--ansi-1) 7%, var(--color-bg));
 	--status-done: var(--ansi-2);
 	--status-background: var(--ansi-6);
 	--subagent-1: var(--ansi-4);

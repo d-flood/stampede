@@ -22,7 +22,7 @@
 		flex: none;
 		margin: 0;
 		padding: var(--space-2) var(--inset, var(--space-4));
-		background: color-mix(in srgb, var(--ansi-1) 7%, var(--color-bg));
+		background: var(--error-bg);
 		color: var(--muted-fg);
 		font-family: var(--font-ui);
 		font-size: 0.92em;

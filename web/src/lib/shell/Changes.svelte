@@ -43,7 +43,6 @@
 	import Caret from '#lib/ui/Caret.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import ProgressLine from '#lib/ui/ProgressLine.svelte';
@@ -457,7 +456,7 @@
 				<div class="row heading">
 					<button data-key={section} class="entry" aria-expanded={open} onclick={() => toggle(section)}>
 						<Caret />
-						<span class="name"><Eyebrow>{label}</Eyebrow></span>
+						<span class="name">{label}</span>
 						<span class="count">{changes.length}</span>
 					</button>
 					{@render controls(targets.get(section))}
@@ -498,7 +497,7 @@
 				<div class="row heading">
 					<button class="entry" aria-expanded={open} onclick={() => toggle('stashes')}>
 						<Caret />
-						<span class="name"><Eyebrow>Stashes</Eyebrow></span>
+						<span class="name">Stashes</span>
 						<span class="count">{saved.length}</span>
 					</button>
 				</div>
@@ -695,12 +694,13 @@
 		margin: 0 var(--space-3) var(--space-2);
 		overflow: auto;
 		padding: var(--space-2);
-		border-left: 3px solid var(--git-deleted);
-		background: var(--surface-1);
+		border-radius: var(--radius-md);
+		background: var(--error-bg);
 		color: var(--color-fg);
 		font-family: var(--font-mono);
 		font-size: var(--font-size-sm);
 		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 
 	/* Column-reverse keeps the newest output in view as it streams in. */
@@ -711,15 +711,15 @@
 
 	.log:not(.failure) {
 		max-height: 8em;
-		border-left-color: var(--accent);
+		background: var(--surface-2);
 		color: var(--muted-fg);
 	}
 
 	.operation {
 		margin: 0 var(--space-3) var(--space-2);
 		padding: var(--space-2);
-		border-left: 3px solid var(--git-conflicted);
-		background: var(--surface-1);
+		border-radius: var(--radius-md);
+		background: var(--warning-bg);
 		font-size: var(--font-size-sm);
 		line-height: 1.5;
 	}
@@ -784,7 +784,9 @@
 		outline-offset: var(--focus-inset);
 	}
 
-
+	.heading .name {
+		font-weight: 600;
+	}
 
 	.name {
 		flex: 1;

@@ -11,6 +11,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import ChatCircle from '~icons/ph/chat-circle';
 
 	type Props = {
@@ -132,10 +133,10 @@
 		{/if}
 	</div>
 	{#if ticket.attention}
-		<p class="attention" role="status">{ticket.attention}</p>
+		<InlineWarning role="status">{ticket.attention}</InlineWarning>
 	{/if}
 	{#if error}
-		<p class="attention" role="alert">{error}</p>
+		<InlineWarning role="alert">{error}</InlineWarning>
 	{/if}
 	{#if unmoved}<p class="error" role="alert">{unmoved}</p>{/if}
 	{#if startable && epic.setup === null}
@@ -289,14 +290,6 @@
 		margin-left: auto;
 	}
 
-	.attention {
-		padding: var(--space-2) var(--space-3);
-		border-left: 2px solid var(--status-waiting);
-		background: color-mix(in oklab, var(--status-waiting) 10%, transparent);
-		color: var(--color-fg);
-		overflow-wrap: anywhere;
-	}
-
 	.columns {
 		display: grid;
 		grid-template-columns: minmax(0, 68ch) minmax(11rem, 15rem);
@@ -421,8 +414,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		padding-left: var(--space-2);
-		border-left: var(--border-width) solid var(--border-strong);
 		--font-size-chat: var(--font-size-chat-sm);
 	}
 

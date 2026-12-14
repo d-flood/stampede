@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MessageQuote from '#lib/chat/MessageQuote.svelte';
 	import type { Item } from '#lib/device.svelte.ts';
 	import { plan, reasons, restore, type Plan } from '#lib/snapshots.ts';
 	import Button from '#lib/ui/Button.svelte';
@@ -60,7 +61,7 @@
 
 <Dialog bind:open title={number ? `Restore files to before message ${number}?` : 'Restore files'}>
 	{#if message}
-		<blockquote><span>Before message {number}</span>{message.text || `${message.images} attached images`}</blockquote>
+		<MessageQuote item={message} />
 	{/if}
 	{#if planned}
 		<p class="summary">
@@ -96,8 +97,6 @@
 <style>
 	p { margin: 0 0 var(--space-3); color: var(--muted-fg); }
 	.summary strong { display: block; color: var(--color-fg); }
-	blockquote { max-height: 9rem; margin: 0 0 var(--space-4); padding: var(--space-3); overflow-y: auto; border-left: 2px solid var(--ansi-1); background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-	blockquote span { display: block; margin-bottom: var(--space-1); color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.files { max-height: 40dvh; margin: 0 0 var(--space-3); overflow-y: auto; border-block: var(--border-width) solid var(--border); }
 	section + section { margin-top: var(--space-2); }
 	h3 { position: sticky; top: 0; margin: 0; padding: var(--space-2) 0 var(--space-1); background: var(--surface-1); font-size: inherit; font-weight: 600; }

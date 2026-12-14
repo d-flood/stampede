@@ -5,7 +5,6 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Checkbox from '#lib/ui/Checkbox.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 
 	type Props = { projectId: string; review: PrReview; open: boolean };
 
@@ -46,7 +45,7 @@
 		<div class="body">
 			<section aria-labelledby="send-drafts">
 				<h3 id="send-drafts">
-					<Eyebrow>Draft comments</Eyebrow> <span class="count">{review.drafts.length}</span>
+					Draft comments <span class="count">{review.drafts.length}</span>
 				</h3>
 				{#if review.drafts.length}
 					<ul aria-label="Draft comments to send">
@@ -63,11 +62,11 @@
 				{/if}
 			</section>
 			<section class="summary">
-				<h3><Eyebrow>Summary</Eyebrow></h3>
+				<h3>Summary</h3>
 				<MarkdownEditor bind:text={summary} label="Review summary" />
 			</section>
 			<fieldset>
-				<legend><Eyebrow>Review as</Eyebrow></legend>
+				<legend>Review as</legend>
 				{#each offered as choice (choice.event)}
 					<label class="choice">
 						<Checkbox type="radio" name="event" value={choice.event} checked={event === choice.event} onchange={() => (event = choice.event)} disabled={pending} />
@@ -101,12 +100,13 @@
 	legend {
 		margin: 0 0 var(--space-2);
 		padding: 0;
-		color: var(--muted-fg);
-		font-size: var(--font-size-sm);
+		font-size: inherit;
+		font-weight: 600;
 	}
 
 	.count {
 		margin-left: var(--space-1);
+		color: var(--muted-fg);
 		font-weight: 400;
 	}
 
@@ -213,8 +213,8 @@
 	.error {
 		margin: 0;
 		padding: var(--space-2);
-		border-left: 3px solid var(--git-deleted);
-		background: var(--surface-2);
+		border-radius: var(--radius-md);
+		background: var(--error-bg);
 		overflow-wrap: anywhere;
 		white-space: pre-wrap;
 	}

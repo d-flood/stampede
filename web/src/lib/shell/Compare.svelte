@@ -14,7 +14,6 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Checkbox from '#lib/ui/Checkbox.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import TreeRow from '#lib/ui/TreeRow.svelte';
@@ -171,7 +170,7 @@
 
 {#snippet draftList(label: string, drafts: DraftComment[])}
 	<div class="heading">
-		<span class="name"><Eyebrow>{label}</Eyebrow></span>
+		<span class="name">{label}</span>
 		<span class="count">{drafts.length}</span>
 	</div>
 	<ul class="drafts" aria-label={label}>
@@ -193,7 +192,7 @@
 
 {#snippet displacedList(pr: number, drafts: DraftComment[])}
 	<div class="heading">
-		<span class="name"><Eyebrow>Displaced</Eyebrow></span>
+		<span class="name">Displaced</span>
 		<span class="count">{drafts.length}</span>
 	</div>
 	<ul class="drafts" aria-label="Displaced">
@@ -290,7 +289,7 @@
 		</div>
 		{#if reviewable && reviews?.length}
 			<div class="heading">
-				<span class="name"><Eyebrow>PR reviews in progress</Eyebrow></span>
+				<span class="name">PR reviews in progress</span>
 			</div>
 			<ul class="reviews" aria-label="PR reviews in progress">
 				{#each reviews as listedReview (listedReview.number)}
@@ -311,7 +310,7 @@
 		<p class="note" role="status">No changes</p>
 	{:else if files}
 		<div class="heading">
-			<span class="name"><Eyebrow>Changed files</Eyebrow></span>
+			<span class="name">Changed files</span>
 			{#if review}
 				<span class="count">{viewedCount}/{files.length} viewed</span>
 			{:else}
@@ -449,8 +448,8 @@
 
 	.failure {
 		padding: var(--space-2);
-		border-left: 3px solid var(--git-deleted);
-		background: var(--surface-1);
+		border-radius: var(--radius-md);
+		background: var(--error-bg);
 		color: var(--color-fg);
 		text-align: left;
 	}
@@ -462,6 +461,10 @@
 		min-height: var(--target-min);
 		padding: 0 var(--space-2) 0 var(--space-3);
 		border-top: var(--border-width) solid var(--border);
+	}
+
+	.heading .name {
+		font-weight: 600;
 	}
 
 	.list {
@@ -622,8 +625,8 @@
 		gap: var(--space-2);
 		margin: 0 var(--space-2) var(--space-2);
 		padding: var(--space-2);
-		border-left: 3px solid var(--status-waiting);
-		background: var(--surface-1);
+		border-radius: var(--radius-md);
+		background: var(--warning-bg);
 		font-size: var(--font-size-sm);
 	}
 

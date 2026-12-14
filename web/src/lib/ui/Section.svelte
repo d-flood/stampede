@@ -1,5 +1,4 @@
 <script lang="ts">
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 	import type { Snippet } from 'svelte';
 
 	let { title, actions, children }: { title: string; actions?: Snippet; children: Snippet } = $props();
@@ -7,7 +6,7 @@
 
 <section>
 	<header>
-		<Eyebrow element="h2">{title}</Eyebrow>
+		<h2>{title}</h2>
 		{@render actions?.()}
 	</header>
 	<div>{@render children()}</div>
@@ -32,8 +31,11 @@
 		border-bottom: var(--border-width) solid var(--border);
 	}
 
-	header > :global(h2) {
+	h2 {
 		flex: 1;
+		margin: 0;
+		font-size: inherit;
+		font-weight: 600;
 	}
 
 	div {

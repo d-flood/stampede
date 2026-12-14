@@ -4,7 +4,6 @@
 	import { regroup, type Regroupable, type Regroupee } from '#lib/git.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Eyebrow from '#lib/ui/Eyebrow.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
@@ -201,9 +200,9 @@
 		</div>
 	{:else}
 		<div class="columns heads">
-			<span><Eyebrow>Now</Eyebrow>{commits.length} commits</span>
+			<span><strong>Now</strong>{commits.length} commits</span>
 			<span></span>
-			<span><Eyebrow>After</Eyebrow>{groups.length} commit{groups.length === 1 ? '' : 's'}</span>
+			<span><strong>After</strong>{groups.length} commit{groups.length === 1 ? '' : 's'}</span>
 		</div>
 	{/if}
 	<div class="body" class:phone>
@@ -249,6 +248,12 @@
 		display: flex;
 		align-items: baseline;
 		gap: var(--space-2);
+	}
+
+	.heads strong {
+		color: var(--color-fg);
+		font-size: var(--font-size-md);
+		font-weight: 600;
 	}
 
 	.views {

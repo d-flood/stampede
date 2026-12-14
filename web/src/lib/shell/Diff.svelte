@@ -762,8 +762,7 @@
 		gap: var(--space-2);
 		padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
 		border-bottom: var(--border-width) solid var(--border);
-		border-left: 3px solid var(--accent);
-		background: var(--surface-1);
+		background: var(--selected-bg);
 		font-size: var(--font-size-sm);
 	}
 
