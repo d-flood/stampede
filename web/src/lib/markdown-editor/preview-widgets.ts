@@ -171,13 +171,14 @@ function appendInline(view: EditorView, parent: HTMLElement, nodes: InlineNode[]
 export class TableWidget extends WidgetType {
 	constructor(
 		readonly source: string,
-		readonly model: TableModel
+		readonly model: TableModel,
+		readonly write = false
 	) {
 		super();
 	}
 
 	eq(other: TableWidget) {
-		return other.source === this.source;
+		return other.source === this.source && this.write === other.write;
 	}
 
 	get estimatedHeight() {
@@ -211,6 +212,10 @@ export class TableWidget extends WidgetType {
 		for (const cells of this.model.rows) body.append(row(cells, 'td'));
 		table.append(head, body);
 		wrap.append(table);
+		if (this.write) {
+			wrap.title = 'Switch to Markdown to edit this table';
+			return wrap;
+		}
 
 		wrap.addEventListener('click', (event) => {
 			const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-offset]');

@@ -44,19 +44,20 @@ test('the row shows labelled bars with numbers, reset times, the Reset count, an
 	await expect.element(view.getByRole('meter', { name: 'Codex · week' })).toHaveAttribute('aria-valuenow', '43');
 	const claude = view.getByRole('group', { name: 'Claude', exact: true }).element();
 	const codex = view.getByRole('group', { name: 'Codex', exact: true }).element();
-	expect(text(claude)).toBe('5h 100 3h 9m wk 12 6d 14h');
+	expect([...section.element().querySelectorAll('.heading-period')].map((label) => label.textContent)).toEqual(['5 hours', 'Weekly']);
+	expect(text(claude)).toBe('100% 3h 9m 12% 6d 14h');
 	const warning = claude.querySelector('.high .number')!;
 	const probe = warning.appendChild(document.createElement('i'));
 	probe.style.color = 'var(--status-waiting)';
 	expect(getComputedStyle(warning).color).toBe(getComputedStyle(probe).color);
 	probe.remove();
-	expect(text(codex)).toBe('wk 43 4d 20h 2 resets');
+	expect(text(codex)).toBe('43% 4d 20h 2 resets');
 	await expect.element(view.getByRole('group', { name: 'Codex', exact: true }).getByText('2 resets')).toBeVisible();
 	expect(text(view.getByRole('group', { name: 'Copilot', exact: true }).element())).toBe('$12.345 this month');
 	for (const [used, high] of [[0.79, false], [0.8, true]] as const) {
 		await view.rerender({ readings: [{ ...readings[2], used }], codexResets: { availableCount: 1 } });
 		await expect.poll(() => codex.querySelector('.meter')?.classList.contains('high')).toBe(high);
-		expect(codex.querySelector('.number')?.textContent).toBe(String(Math.round(used * 100)));
+		expect(codex.querySelector('.number')?.textContent).toBe(Math.round(used * 100) + '%');
 		expect(codex.textContent).toContain('1 reset');
 	}
 	await view.rerender({ readings: [readings[2]], codexResets: { availableCount: 0 } });
@@ -86,7 +87,7 @@ test('Resets, logos, bars, and reset times fit at every Sidebar width when every
 		view.container.style.width = `${width}px`;
 		await expect.poll(() => {
 			const box = row.getBoundingClientRect();
-			return box.width === width && [...row.querySelectorAll('.brand, .period, .number, .count, .cost')].every((node) => {
+			return box.width === width && [...row.querySelectorAll('.brand, .heading-period, .number, .count, .cost')].every((node) => {
 				const { left, right, width } = node.getBoundingClientRect();
 				return width > 0 && left >= box.left && right <= box.right;
 			}) && [...row.querySelectorAll('.gauge, .remaining')].every((node) => {
@@ -107,8 +108,8 @@ test('every Agent window and the Copilot cost line up in shared columns that spa
 	for (const width of [160, 320]) {
 		view.container.style.width = `${width}px`;
 		await expect.poll(() => row.getBoundingClientRect().width).toBe(width);
-		expect(row.querySelectorAll('.weekly .period')).toHaveLength(3);
-		for (const selector of ['.brand', '.weekly .period', '.weekly .gauge', '.weekly .remaining']) expect(edges(selector).size, selector).toBe(1);
+		expect(row.querySelectorAll('.meter.weekly')).toHaveLength(3);
+		for (const selector of ['.brand', '.weekly', '.weekly .gauge', '.weekly .remaining']) expect(edges(selector).size, selector).toBe(1);
 		expect(edges('.weekly .number', 'right').size).toBe(1);
 		expect(edges('.cost')).toEqual(edges('.five-hour'));
 	}
@@ -122,7 +123,7 @@ test('every Agent window and the Copilot cost line up in shared columns that spa
 test('high usage follows the displayed percent', async () => {
 	const view = await render(Usage, { readings: [{ ...readings[2], used: 0.796 }], codexResets: null });
 	await expect.element(view.getByRole('meter', { name: 'Codex · week' })).toHaveClass('high');
-	expect(view.container.querySelector('.number')?.textContent).toBe('80');
+	expect(view.container.querySelector('.number')?.textContent).toBe('80%');
 	await view.getByRole('button', { name: 'Usage details' }).click();
 	const popover = page.getByRole('dialog', { name: 'Usage details' });
 	await expect.element(popover).toBeVisible();

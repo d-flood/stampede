@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { edition } from '#lib/config.svelte.ts';
 	import { adopt, artifactOf } from '#lib/artifacts.ts';
 	import type { Chat, Device } from '#lib/device.svelte.ts';
-	import { copy, create, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
+	import { copy, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
 	import Rename from '#lib/shell/Rename.svelte';
@@ -11,7 +12,9 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
-	import TextField from '#lib/ui/TextField.svelte';
+	import NewEntry from '#lib/shell/NewEntry.svelte';
+	import FileText from '~icons/ph/file-text';
+	import { documentLabels } from '#lib/paths.ts';
 	import TreeRow from '#lib/ui/TreeRow.svelte';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -34,17 +37,18 @@
 		device: Device;
 		changes: Change[];
 		hidden: boolean;
+		activePath?: string;
 		/** Whether the Project is a plain folder, whose pages can become artifacts. */
 		plain: boolean;
 		/** The Project's open Chats, whose titles a file changed in one leads to. */
 		chats: Chat[];
 		onchat(chatId: string): void;
-		onopen(path: string, cursor?: Cursor): void;
+		onopen(path: string, cursor?: Cursor, write?: boolean): void;
 		onrename(from: string, to: string): void;
 		onartifact(path: string): void;
 	};
 
-	let { projectId, device, changes, hidden, plain, chats, onchat, onopen, onrename, onartifact }: Props = $props();
+	let { projectId, device, changes, hidden, activePath, plain, chats, onchat, onopen, onrename, onartifact }: Props = $props();
 
 	let query = $state('');
 	let includeIgnored = $state(false);
@@ -53,11 +57,6 @@
 	let confirming = $state(false);
 	let deleting = $state(false);
 	let error = $state('');
-	let destination = $state({ path: '', dir: false });
-	let naming = $state(false);
-	let name = $state('');
-	let creating = $state(false);
-	let createError = $state('');
 	let copied = $state<Entry>();
 	let pasting = $state(false);
 	let pasteError = $state('');
@@ -68,6 +67,7 @@
 	let uploadStatus = $state('');
 	let uploadError = $state('');
 	let dropDirectory = $state<string>();
+	let creator: NewEntry;
 	let renamer: Rename;
 	let restorer: Restore;
 	let search: Search;
@@ -166,8 +166,9 @@
 
 	function creationItems(path: string) {
 		return [
-			{ label: 'New File', icon: FilePlus, onselect: () => startCreate(path, false) },
-			{ label: 'New Directory', icon: FolderPlus, onselect: () => startCreate(path, true) },
+			{ label: 'New document', icon: FileText, onselect: () => creator.start(projectId, path, 'document') },
+			{ label: 'New File', icon: FilePlus, onselect: () => creator.start(projectId, path, 'file') },
+			{ label: 'New Directory', icon: FolderPlus, onselect: () => creator.start(projectId, path, 'directory') },
 			{ label: 'Upload Files…', icon: UploadSimple, disabled: uploading, onselect: () => chooseUpload(path) },
 			{ label: 'Paste', icon: Clipboard, disabled: !copied || pasting, onselect: () => paste(path) }
 		];
@@ -297,34 +298,6 @@
 		}
 	}
 
-	function startCreate(path: string, dir: boolean) {
-		if (creating) return;
-		destination = { path, dir };
-		name = '';
-		createError = '';
-		naming = true;
-	}
-
-	async function createEntry(event: SubmitEvent) {
-		event.preventDefault();
-		if (!name.trim() || creating) return;
-		const path = destination.path ? `${destination.path}/${name.trim()}` : name.trim();
-		creating = true;
-		try {
-			await create(projectId, path, destination.dir);
-			if (destination.path) expanded.add(destination.path);
-			reload();
-			naming = false;
-			if (!destination.dir) onopen(path);
-		} catch (cause) {
-			createError = cause instanceof RequestError && cause.status === 409
-				? 'A file or directory with that name already exists.'
-				: cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			creating = false;
-		}
-	}
-
 	function renamed(from: string, to: string) {
 		const kept = { ...listings };
 		for (const path of [...expanded]) {
@@ -373,8 +346,10 @@
 {/snippet}
 
 {#snippet tree(path: string, depth: number)}
+	{@const entries = listings[path] ?? []}
+	{@const label = edition() === 'work' ? documentLabels(entries) : undefined}
 	<ul>
-		{#each listings[path] ?? [] as entry (entry.path)}
+		{#each entries as entry (entry.path)}
 			{@const open = entry.dir && expanded.has(entry.path)}
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
@@ -386,7 +361,8 @@
 							<TreeRow
 								{...props}
 								tabindex={0}
-								name={entry.name}
+								aria-current={entry.path === activePath ? 'true' : undefined}
+								name={entry.dir || !label ? entry.name : label(entry.name)}
 								{depth}
 								open={entry.dir ? open : undefined}
 								git={changed}
@@ -412,7 +388,7 @@
 
 <section aria-label="Files" {hidden} ondragover={dragover} ondragleave={dragleave} ondrop={drop}>
 	<input type="file" multiple hidden bind:this={picker} onchange={picked} />
-	<Search bind:this={search} {projectId} {device} bind:query {includeIgnored} {uploading} onupload={() => chooseUpload('')} onignored={showIgnored} {onopen} />
+	<Search bind:this={search} {projectId} {device} bind:query {includeIgnored} {uploading} ondocument={() => creator.start(projectId, '', 'document')} onupload={() => chooseUpload('')} onignored={showIgnored} {onopen} />
 	{#if !query}
 		<Menu context items={creationItems('')}>
 			{#snippet trigger(props)}
@@ -426,21 +402,11 @@
 	{/if}
 </section>
 
-<Dialog
-	bind:open={naming}
-	title={destination.dir ? 'New Directory' : 'New File'}
-	description={`Create in ${destination.path || 'Project root'}`}
->
-	<form id="create-entry" onsubmit={createEntry}>
-		<label for="entry-name">Name</label>
-		<TextField id="entry-name" bind:value={name} required pattern="[^/]+" autocomplete="off" spellcheck="false" disabled={creating} />
-		{#if createError}<p role="alert">{createError}</p>{/if}
-	</form>
-	{#snippet actions()}
-		<Button disabled={creating} onclick={() => (naming = false)}>Cancel</Button>
-		<Button type="submit" form="create-entry" variant="primary" disabled={creating || !name.trim()}>{creating ? 'Creating…' : 'Create'}</Button>
-	{/snippet}
-</Dialog>
+<NewEntry bind:this={creator} oncreate={(_, parent, path, kind) => {
+	if (parent) expanded.add(parent);
+	reload();
+	if (kind !== 'directory') onopen(path, undefined, kind === 'document');
+}} />
 
 <Rename bind:this={renamer} {projectId} onrename={renamed} />
 
@@ -500,11 +466,6 @@
 		list-style: none;
 	}
 
-	label {
-		display: block;
-		margin-bottom: var(--space-1);
-	}
-
 	.row {
 		display: flex;
 		align-items: center;
@@ -513,6 +474,11 @@
 
 	.row:hover {
 		background: var(--hover);
+	}
+
+	.row:has(:global([aria-current])) {
+		background: var(--selected-bg);
+		font-weight: 500;
 	}
 
 	/* Shows row actions where a pointer can hover; touch keeps them visible. */

@@ -95,27 +95,13 @@
 		padding-bottom: calc(var(--space-6) + 16vh);
 	}
 
-	.launchpad:not(.phone) h2 {
-		text-align: center;
-	}
-
-	.launchpad:not(.phone) .where {
-		align-items: center;
-		justify-content: center;
-	}
-
-	.launchpad:not(.phone) .path {
-		max-width: 100%;
-		text-align: center;
-	}
-
 	.pad {
-		width: min(var(--measure), 100%);
+		width: min(var(--measure-prose), 100%);
 	}
 
 	h2 {
 		margin: 0;
-		font: 600 calc(2 * var(--font-size-base))/1.2 var(--font-ui);
+		font: var(--font-title);
 		overflow-wrap: anywhere;
 	}
 
@@ -123,7 +109,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		margin: var(--space-1) 0 var(--space-6);
+		margin: var(--space-2) 0 var(--space-8);
 		color: var(--muted-fg);
 		white-space: nowrap;
 	}
@@ -146,7 +132,7 @@
 	}
 
 	.recent {
-		margin-top: 1.75rem;
+		margin-top: var(--space-10);
 	}
 
 	.waiting {
@@ -157,17 +143,16 @@
 
 	h3 {
 		margin: 0 0 var(--space-4);
-		color: var(--muted-fg);
-		font: 500 var(--font-size-sm) var(--font-ui);
+		font: 500 var(--font-size-lg) var(--font-ui);
 	}
 
 	.phone {
 		place-items: start stretch;
-		padding: var(--space-6) 1rem;
+		padding: var(--space-6);
 	}
 
 	.phone h2 {
-		font-size: 1.625rem;
+		font-size: calc(1.65 * var(--font-size-base));
 	}
 
 </style>

@@ -984,7 +984,7 @@
 								<div class="control font">
 									<FontSwitcher {role} />
 									<Select aria-label="{fontNames[role]} size" value={typography[role] ?? ''} onchange={(event) => selectTextSize(role, event.currentTarget.value ? Number(event.currentTarget.value) : null)}>
-										<option value="">Default · {defaultSizes[role][phone ? 'phone' : 'desktop']} px</option>
+										<option value="">Default · {defaultSizes[role][phone ? 'phone' : work ? 'work' : 'desktop']} px</option>
 										{#each sizes as size (size)}<option value={size}>{size} px</option>{/each}
 									</Select>
 								</div>

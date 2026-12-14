@@ -15,6 +15,9 @@
 		toggleQuote,
 		toggleTasks
 	} from '#lib/markdown-editor';
+	import Button from '#lib/ui/Button.svelte';
+	import Dialog from '#lib/ui/Dialog.svelte';
+	import TextField from '#lib/ui/TextField.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -38,7 +41,12 @@
 
 	type Tool = { label: string; command: Command; icon: Component };
 
-	let { view, inTable, docked = false }: { view: EditorView; inTable: boolean; docked?: boolean } = $props();
+	let { view, inTable, write, formats, docked = false }: { view: EditorView; inTable: boolean; write: boolean; formats?: Set<Command>; docked?: boolean } = $props();
+
+	const id = $props.id();
+	let linking = $state(false);
+	let title = $state('');
+	let url = $state('');
 
 	const bold = { label: 'Bold', command: toggleBold, icon: TextB };
 	const italic = { label: 'Italic', command: toggleItalic, icon: TextItalic };
@@ -68,12 +76,12 @@
 	let width = $state(0);
 	let slot = $state(0);
 	let gap = $state(0);
-	const groups = $derived(inTable ? table : writing);
+	const groups = $derived(write ? [writing[0].filter((tool) => tool.command !== insertPipe)] : inTable ? table : writing);
 	const tools = $derived(groups.flat());
 	const slots = $derived(tools.length + groups.length - 1);
 	const shown = $derived(slot ? fitting(Math.floor((width + gap) / (slot + gap))) : tools.length);
 	const span = (count: number) => `${count * slot + (count - 1) * gap}px`;
-	const overflow = $derived(tools.slice(shown).map(({ label, icon, command }) => ({ label, icon, onselect: () => command(view) })));
+	const overflow = $derived(tools.slice(shown).map(({ label, icon, command }) => ({ label, icon, onselect: () => run(command) })));
 
 	// A divider takes a slot, so the count stops early rather than overlap the More button.
 	function fitting(fit: number) {
@@ -91,8 +99,25 @@
 	}
 
 	function run(command: Command) {
+		if (write && command === insertLink) {
+			const { from, to } = view.state.selection.main;
+			const text = view.state.sliceDoc(from, to);
+			url = /^https?:\/\/\S+$/.test(text) ? text : '';
+			title = text;
+			linking = true;
+			return;
+		}
 		command(view);
 		view.focus();
+	}
+
+	function addLink(event: SubmitEvent) {
+		event.preventDefault();
+		const label = title.trim().replace(/[\\\[\]]/g, '\\$&');
+		const address = url.trim().replace(/[\s()<>\\]/g, (char) => '%' + char.charCodeAt(0).toString(16));
+		if (!address) return;
+		view.dispatch(view.state.replaceSelection('[' + (label || address) + '](' + address + ')'), { userEvent: 'input.format', scrollIntoView: true });
+		linking = false;
 	}
 
 	function measure(row: HTMLElement) {
@@ -109,7 +134,7 @@
 {#snippet tool({ label, command, icon: Icon }: Tool)}
 	<Tooltip text={label} ignoreNonKeyboardFocus>
 		{#snippet children(trigger)}
-			<IconButton {...mergeProps(trigger, { onclick: () => run(command) })} {label}><Icon /></IconButton>
+			<IconButton {...mergeProps(trigger, { onclick: () => run(command) })} {label} pressed={write && [toggleBold, toggleItalic, toggleCode].includes(command) ? !!formats?.has(command) : undefined}><Icon /></IconButton>
 		{/snippet}
 	</Tooltip>
 {/snippet}
@@ -147,11 +172,28 @@
 	</div>
 </div>
 
+<Dialog bind:open={linking} title="Insert link" oncloseautofocus={(event) => { event.preventDefault(); view.focus(); }}>
+	<form id={id} onsubmit={addLink}>
+		<label for="{id}-address">Address</label><TextField id="{id}-address" bind:value={url} required placeholder="https://" spellcheck="false" />
+		<label for="{id}-title">Text</label><TextField id="{id}-title" bind:value={title} placeholder={url} />
+	</form>
+	{#snippet actions()}
+		<Button onclick={() => (linking = false)}>Cancel</Button>
+		<Button type="submit" form={id} variant="primary" disabled={!url.trim()}>Insert</Button>
+	{/snippet}
+</Dialog>
+
 <style>
+	form {
+		display: grid;
+		gap: var(--space-3);
+	}
+
+
 	/* Outgrows the path, so buttons leave the More menu before the path widens; wraps only when half can't fit. */
 	.formatting {
 		flex: 1000 1 auto;
-		margin-left: var(--space-2);
+		margin-left: auto;
 		outline: none;
 	}
 

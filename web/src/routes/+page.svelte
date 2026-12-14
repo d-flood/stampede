@@ -12,7 +12,7 @@
 	import MoveToProject from '#lib/chat/MoveToProject.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
 	import { scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
-	import { hostName, rigs, runsOn, updateCheck, type Agent, type Rig } from '#lib/config.svelte.ts';
+	import { edition, hostName, rigs, runsOn, updateCheck, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
 		deviceId,
@@ -46,7 +46,7 @@
 	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { loadToolkit, ready, toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
-	import { projectRelative } from '#lib/paths.ts';
+	import { documentLabels, projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
@@ -74,6 +74,7 @@
 	import Sidebar, { savedSection, type Section } from '#lib/shell/Sidebar.svelte';
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import TerminalView from '#lib/shell/TerminalView.svelte';
+	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
@@ -166,10 +167,11 @@
 	let sidebar = $state(restored.sidebar?.open ?? form() === 'desktop');
 	let handoff = false;
 	let section = $state<Section>(savedSection(restored.sidebar?.section));
+	let creator: NewEntry;
 	let sidebarView = $state<Sidebar>();
 	let rail = $state(restored.rail?.open ?? false);
 	let folded = $state(restored.rail?.folded ?? []);
-	let markdownMode = $state(restored.markdownMode);
+	const markdownModes = $state({ stampede: restored.markdownMode, work: restored.workMarkdownMode });
 	let documentTheme = $state(restored.documentTheme);
 	let comparisons = $state<Record<string, Selection | Reviewing>>(restored.compare);
 	const plainComparisons: Record<string, Selection> = {};
@@ -278,6 +280,7 @@
 	const tabs = $derived(focused ? visibleTerminals(focused.id) : []);
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	const fileTabs = $derived((focused && files[focused.id]) || []);
+	const fileLabel = $derived(work ? documentLabels(fileTabs) : undefined);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
 	const artifactTabs = $derived((focused && openArtifacts[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
@@ -343,7 +346,8 @@
 			splits,
 			sidebar: { open: sidebar, section },
 			rail: { open: rail, folded },
-			markdownMode,
+			markdownMode: markdownModes.stampede,
+			workMarkdownMode: markdownModes.work,
 			documentTheme,
 			compare: comparisons
 		})
@@ -897,6 +901,7 @@
 			terminal: () => devices.of(projectId).send({ type: 'terminal.create', projectId }),
 			browser: () => openBrowser(projectId),
 			files: () => openPalette('files'),
+			document: () => creator.start(projectId, '', 'document'),
 			reopen: (session) => reopen(projectId, session),
 			search: () => (palette = 'sessions')
 		}, hostOf(projectId));
@@ -1145,7 +1150,8 @@
 		return existing ?? tab;
 	}
 
-	function openFile(projectId: string, path: string, cursor?: Cursor) {
+	function openFile(projectId: string, path: string, cursor?: Cursor, write = false) {
+		if (write) markdownModes[edition()] = 'write';
 		const artifact = git.get(projectId)?.isRepo === false && !hostOf(projectId) ? artifactOf(path) : undefined;
 		if (artifact) return openArtifact(projectId, artifact);
 		const file = openTab(new OpenFile(projectId, path));
@@ -1397,9 +1403,14 @@
 	{/key}
 {/snippet}
 
+{#snippet meters()}
+	<Usage readings={usage} {codexResets} />
+{/snippet}
+
 {#snippet sidebarPanel()}
 	<Sidebar
 		bind:this={sidebarView}
+		activePath={fileTabs.find((file) => file.id === activeTab)?.path}
 		open={phone || (sidebar && !!focused)}
 		visible={phone ? panel === 'sidebar' || pull < 0 : sidebar && !!focused}
 		project={focused}
@@ -1408,8 +1419,7 @@
 		trunk={focused && trunks[focused.id]}
 		device={devices.at(host)}
 		bind:section
-		{usage}
-		{codexResets}
+		meters={rail ? undefined : meters}
 		epics={focused && epics[focused.id]}
 		comparison={focused && comparisons[focused.id]}
 		chats={focused && chats[focused.id]}
@@ -1418,7 +1428,7 @@
 		oncompare={(selection) => focused && compare(focused.id, selection)}
 		onchat={(chatId) => focused && attend(focused.id, chatId)}
 		onresume={(key) => focused && reopen(focused.id, { key })}
-		onopen={(path, cursor) => focused && openFile(focused.id, path, cursor)}
+		onopen={(path, cursor, write) => focused && openFile(focused.id, path, cursor, write)}
 		onrename={(from, to) => focused && retarget(focused.id, from, to)}
 		onartifact={(path) => focused && openArtifact(focused.id, path)}
 		onremoveartifact={(path) => focused && openArtifacts[focused.id]?.filter((artifact) => artifact.path === path).forEach(closeArtifact)}
@@ -1582,7 +1592,7 @@
 												bottom={phone}
 												variant={file instanceof OpenDiff || file instanceof OpenChanges ? 'diff' : 'editor'}
 												against={file instanceof OpenDiff ? file.versus : undefined}
-												label={file.name}
+												label={fileLabel?.(file.name) ?? file.name}
 												tooltip={file instanceof OpenChanges ? 'Uncommitted changes' : file.deleted ? `${file.path} (deleted on disk)` : file.path}
 												dirty={file.dirty}
 												deleted={file.deleted}
@@ -1618,6 +1628,11 @@
 					{/if}
 					{#if focused && index === groups.length - 1}
 						{@const projectId = focused.id}
+						{#if work && group.tabs.length && !phone && !split}
+							<span class="new-document">
+								<Button variant="ghost" onclick={() => creator.start(projectId, '', 'document')}><Plus />New document</Button>
+							</span>
+						{/if}
 						<ChatList
 							chats={chatTabs.filter((chat) => !chat.closing)}
 							status={chatStatus}
@@ -1804,7 +1819,7 @@
 								{active}
 								displayed={active && foreground}
 								focused={file.id === activeTab}
-								bind:markdownMode
+								bind:markdownMode={markdownModes[edition()]}
 								bind:documentTheme
 								{onshowdiff}
 								onopen={(path) => openFile(file.projectId, path)}
@@ -1824,7 +1839,10 @@
 				{@render launchpad(focused)}
 			{:else if !focused && listed && !picking}
 				<div class="empty">
-					<img class="mark" src="/icons/icon.svg" alt="" />
+					<div class="brand">
+						<img src="/icons/mark.svg" alt="" />
+						<span>Stampede{#if work}{' '}<span class="edition">Work</span>{/if}</span>
+					</div>
 					{#if work && !connected && !skippedSetup}
 						<h2>Connect your AI</h2>
 						<p class="lede">Which account would you like to use with Stampede Work?</p>
@@ -1834,7 +1852,6 @@
 						{#if work}
 							<h2>Open a folder to start</h2>
 							<p class="lede">Choose a folder to work in. Its Chats and files stay together as a Project.</p>
-							{#if connected}<Button variant="link" onclick={() => drawer?.toggle()}>Start a quick Chat</Button>{/if}
 						{:else}
 							<h2>Open a Project</h2>
 							<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
@@ -1842,6 +1859,7 @@
 						{#await loadPicker() then { default: Picker }}
 							<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
 						{/await}
+						{#if work && connected}<Button variant="link" onclick={() => drawer?.toggle()}>Start a quick Chat</Button>{/if}
 					{/if}
 				</div>
 			{/if}
@@ -1919,37 +1937,43 @@
 		</Sheet>
 	{/if}
 {:else}
-	<div class="shell">
-		<Rail
-			bind:open={rail}
-			bind:folded
-			projects={ownProjects}
-			labels={projectLabels}
-			worktrees={nested}
-			{epics}
-			{roots}
-			{working}
-			{background}
-			focused={focused?.id}
-			onfocus={(id) => (chosen = id)}
-			onreorder={reorder}
-			onclose={(projectId) => closeProject(projectId)}
-			ondelete={(projectId) => removeWorktree(projectId)}
-			onsetup={runSetupAgain}
-			onworktree={(project) => (branching = project)}
-			onmenu={freshen}
-			onpick={pick}
-			onicon={(project) => (iconProject = project)}
-			{needs}
-			{trunks}
-			{attention}
-			{list}
-		/>
-		{@render sidebarPanel()}
-		{@render workspace()}
+	<div class="desktop" class:work>
+		<div class="shell">
+			<Rail
+				{meters}
+				bind:open={rail}
+				bind:folded
+				projects={ownProjects}
+				labels={projectLabels}
+				worktrees={nested}
+				{epics}
+				{roots}
+				{working}
+				{background}
+				focused={focused?.id}
+				onfocus={(id) => (chosen = id)}
+				onreorder={reorder}
+				onclose={(projectId) => closeProject(projectId)}
+				ondelete={(projectId) => removeWorktree(projectId)}
+				onsetup={runSetupAgain}
+				onworktree={(project) => (branching = project)}
+				onmenu={freshen}
+				onpick={pick}
+				onicon={(project) => (iconProject = project)}
+				{needs}
+				{trunks}
+				{attention}
+				{list}
+			/>
+			{@render sidebarPanel()}
+			{@render workspace()}
+		</div>
+		{#if !rail && !sidebar && focused}<Usage readings={usage} {codexResets} strip />{/if}
 	</div>
 	{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
 {/if}
+
+<NewEntry bind:this={creator} oncreate={(id, _, path) => openFile(id, path, undefined, true)} />
 
 <Drawer
 	bind:this={drawer}
@@ -2185,11 +2209,23 @@
 		color: var(--color-fg);
 	}
 
+	.desktop {
+		display: flex;
+		flex-direction: column;
+		height: 100dvh;
+		background: var(--canvas);
+	}
+
+	.work {
+		--measure: var(--measure-prose);
+	}
+
 	.shell {
 		display: flex;
+		flex: 1;
+		min-height: 0;
 		gap: var(--gutter);
 		box-sizing: border-box;
-		height: 100dvh;
 		padding: var(--gutter) var(--gutter) var(--gutter) 0;
 		background: var(--canvas);
 	}
@@ -2329,6 +2365,12 @@
 		background: var(--color-bg);
 		user-select: none;
 		container-type: inline-size;
+	}
+
+	@container (width < 36rem) {
+		.new-document {
+			display: none;
+		}
 	}
 
 	.strip :global(.controls:has(+ .trigger))::after {
@@ -2498,7 +2540,7 @@
 
 	.empty h2 {
 		margin: 0;
-		font: 600 calc(2 * var(--font-size-base))/1.2 var(--font-ui);
+		font: var(--font-title);
 	}
 
 	.lede {
@@ -2506,11 +2548,21 @@
 		color: var(--muted-fg);
 	}
 
-	.mark {
-		display: block;
-		width: calc(1.5 * var(--tile));
-		height: calc(1.5 * var(--tile));
-		margin-bottom: var(--space-6);
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		margin-bottom: var(--space-10);
+		font: 600 var(--font-size-xl) var(--font-ui);
+	}
+
+	.brand img {
+		width: calc(var(--space-10) * 2);
+	}
+
+	.edition {
+		color: var(--accent);
+		font-weight: 400;
 	}
 
 	.reconnecting {

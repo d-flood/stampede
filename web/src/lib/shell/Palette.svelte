@@ -7,7 +7,8 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
 	import { logos } from '#lib/chat/sessions.ts';
-	import { rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
+	import { documentName } from '#lib/paths.ts';
+	import { edition, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { DRAWER, type Chat, type Coverage, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
 	import { formatSize } from '#lib/size.ts';
 	import { listing } from '#lib/files.svelte.ts';
@@ -270,7 +271,7 @@
 																{#if shortcut && form() !== 'phone'}<span class="keycap" aria-hidden="true"><Shortcut keys={shortcut} /></span>{/if}
 															{:else}
 																<span class="slot" aria-hidden="true"><FileIcon path={label} /></span>
-																<span class="path" title={parent ? `${parent}${label}` : label}><span class="parent">{parent}</span><span class="name">{label}</span></span>
+																<span class="path" title={parent ? `${parent}${label}` : label}><span class="parent">{parent}</span><span class="name">{edition() === 'work' ? documentName(label) : label}</span></span>
 															{/if}
 														</ListItem>
 													{/snippet}

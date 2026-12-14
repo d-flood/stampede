@@ -4,7 +4,8 @@ import type { Session } from '#lib/device.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import { hostInfo } from '#lib/host-info.svelte.ts';
 import type { Component } from 'svelte';
-import FileCode from '~icons/ph/file-code';
+import FilePlus from '~icons/ph/file-plus';
+import FolderOpen from '~icons/ph/folder-open';
 import Globe from '~icons/ph/globe';
 import MagnifyingGlass from '~icons/ph/magnifying-glass';
 import TerminalWindow from '~icons/ph/terminal-window';
@@ -21,6 +22,7 @@ type Actions = {
 	terminal(): void;
 	browser(): void;
 	files(): void;
+	document(): void;
 	reopen(session: Session): void;
 	search(): void;
 };
@@ -46,7 +48,8 @@ export function tabItems(rigs: Rig[], sessions: Session[], actions: Actions, hos
 		tools: [
 			...(supports(info, 'terminals') ? [terminal(actions.terminal)] : []),
 			...(supports(info, 'dev-browser') ? [{ label: 'Browser', icon: Globe, onselect: actions.browser }] : []),
-			{ label: 'Open file', shortcut: 'Ctrl+Shift+O', icon: FileCode, onselect: actions.files }
+			{ label: 'Open file', shortcut: 'Ctrl+Shift+O', icon: FolderOpen, onselect: actions.files },
+			{ label: 'New document', icon: FilePlus, onselect: actions.document }
 		],
 		sessions: recent.map((session) => ({ label: session.title, icon: logos[session.key.agent], hint: ago(session.updatedAt), onselect: () => actions.reopen(session) })),
 		search: { label: 'Search sessions…', icon: MagnifyingGlass, onselect: actions.search }

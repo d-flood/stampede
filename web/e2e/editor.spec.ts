@@ -4,7 +4,39 @@ import { openProject, pinned, showSidebar } from './shell.ts';
 
 test.use({ reducedMotion: 'reduce' });
 
-test('Markdown opens in Live, keeps edits across modes and refreshes, saves, and remembers the mode', async ({ page }, { project }) => {
+test.describe('Stampede Work', () => {
+	test.use({ edition: 'work' });
+
+	test('New document writes rich text to a Markdown file', async ({ page }, { project }) => {
+		const folder = 'writing-' + project.name;
+		const root = process.env.STAMPEDE_E2E_ROOT + '/projects/' + folder;
+		mkdirSync(root);
+		await openProject(page, folder);
+		await page.getByRole('main').getByRole('button', { name: 'New document' }).click();
+		const dialog = page.getByRole('dialog', { name: 'New document' });
+		await dialog.getByRole('textbox').fill('Chapter');
+		await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+		const editor = page.getByRole('tabpanel');
+		await expect(editor.getByRole('radio', { name: 'Write' })).toBeChecked();
+		const content = editor.locator('.cm-content');
+		await content.focus();
+		await page.keyboard.press('ControlOrMeta+b');
+		await page.keyboard.type('N');
+		await page.keyboard.press('Backspace');
+		await expect(content).toHaveText('');
+		await page.keyboard.type('North Quay');
+		await page.keyboard.press('ControlOrMeta+b');
+		await page.keyboard.type(' records');
+		await page.keyboard.press('ControlOrMeta+Shift+ArrowLeft');
+		await page.keyboard.press('ControlOrMeta+i');
+		await expect(content).toHaveText('North Quay records');
+		await expect(editor.getByRole('button', { name: 'Italic', exact: true })).toHaveAttribute('aria-pressed', 'true');
+		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect.poll(() => readFileSync(root + '/Chapter.md', 'utf8')).toBe('**North Quay** *records*');
+	});
+});
+
+test('Markdown opens with live formatting, keeps edits across modes and refreshes, saves, and remembers the mode', async ({ page }, { project }) => {
 	const name = `markdown-${project.name}`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
 	mkdirSync(root);
@@ -20,9 +52,9 @@ test('Markdown opens in Live, keeps edits across modes and refreshes, saves, and
 	const source = editor.locator('.cm-content');
 	const preview = editor.getByRole('region', { name: 'Markdown preview' });
 	const sourceButton = editor.getByRole('radio', { name: 'Source', exact: true });
-	const liveButton = editor.getByRole('radio', { name: 'Live', exact: true });
+	const liveButton = editor.getByRole('radio', { name: 'Markdown', exact: true });
 	const previewButton = editor.getByRole('radio', { name: 'Preview', exact: true });
-	await expect(editor.getByRole('radiogroup', { name: 'View' }).getByRole('radio')).toHaveText(['Source', 'Live', 'Preview']);
+	await expect(editor.getByRole('radiogroup', { name: 'View' }).getByRole('radio')).toHaveText(['Write', 'Markdown', 'Source', 'Preview']);
 	await expect(liveButton).toBeChecked();
 	await expect(source).toBeVisible();
 	const paragraph = source.locator('.cm-line').nth(2);

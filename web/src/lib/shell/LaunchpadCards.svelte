@@ -9,7 +9,10 @@
 	import type { DrawerItems } from '#lib/shell/new-tab.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
+	import Menu from '#lib/ui/Menu.svelte';
 	import Shortcut from '#lib/ui/Shortcut.svelte';
+	import CaretDown from '~icons/ph/caret-down';
+	import ChatCircle from '~icons/ph/chat-circle';
 	import Plus from '~icons/ph/plus';
 
 	type Props = {
@@ -28,7 +31,10 @@
 	const phone = $derived(form() === 'phone');
 	const rigs = $derived(items.rigs.slice(0, shown));
 	const work = $derived(local && hostInfo().edition === 'work');
+	let selected = $state<string>();
+	const current = $derived(items.rigs.find((item) => item.label === selected) ?? rigs[0]);
 	const unready = $derived(agents && !agents.some(ready) && (!work || !rigs.length));
+	const quickStart = $derived(work && items.tools.length > 0 && agents && !unready && current);
 	const adding = $derived(agents?.some((entry) => !ready(entry)) && !unready);
 </script>
 
@@ -39,6 +45,24 @@
 		<h3 id="{id}-setup">Set up an Agent to start a Chat</h3>
 		{#if work}<WorkAgents />{:else}<AgentSetup {agents} {onsetup} />{/if}
 	</section>
+{:else if quickStart}
+	<div class="actions" class:phone>
+		<div class="start">
+			<Button size="lg" variant="primary" onclick={current.onselect} tip={current.shortcut}><ChatCircle />New Chat</Button>
+			<Menu items={items.rigs.map(({ icon, label, model }) => ({ icon, label, hint: model, checked: label === current.label, onselect: () => (selected = label) }))}>
+				{#snippet trigger(props)}
+					<Button {...props} size="lg" variant="ghost" aria-label="Rig: {current.label}">
+						{#if current.icon}<current.icon />{/if}
+						<span class="label">{current.label}</span><CaretDown />
+					</Button>
+				{/snippet}
+			</Menu>
+		</div>
+		{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
+			<Button size="lg" variant="outline" onclick={onselect} tip={shortcut}>{#if Icon}<Icon />{/if}{label}</Button>
+		{/each}
+	</div>
+	{#if adding}<Button variant="link" onclick={() => openSettings('agents')}>Add another Agent</Button>{/if}
 {:else}
 	<div class="rigs" class:phone>
 		{#each rigs as { label, icon: Icon, model, shortcut, onselect }, index (label)}
@@ -71,7 +95,7 @@
 		</div>
 	{/if}
 {/if}
-{#if items.tools.length}
+{#if items.tools.length && !quickStart}
 	<div class="tools" class:phone class:single={items.tools.length === 1}>
 		{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
 			<Card onclick={onselect}>
@@ -90,6 +114,35 @@
 		margin: 0 0 var(--space-4);
 		color: var(--muted-fg);
 		font: 500 var(--font-size-sm) var(--font-ui);
+	}
+
+	.actions:not(.phone) {
+		--target-min: calc(var(--space-6) * 2);
+	}
+
+	.actions,
+	.start {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+	}
+
+	.actions {
+		flex-wrap: wrap;
+		gap: var(--space-3);
+	}
+
+	.start {
+		margin-right: auto;
+	}
+
+	.start :global(button) {
+		min-width: 0;
+	}
+
+	.start :global(svg) {
+		flex: none;
 	}
 
 	.rigs {
@@ -156,8 +209,7 @@
 
 	.tools {
 		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(0, 1fr);
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
 		gap: var(--space-2);
 		margin-top: var(--space-3);
 	}
@@ -176,6 +228,10 @@
 
 	.rigs.phone {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.tools.phone:not(.single) {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
 	.tools.phone .tool {

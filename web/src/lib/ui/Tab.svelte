@@ -23,7 +23,7 @@
 		dirty?: boolean;
 		deleted?: boolean;
 		ended?: boolean;
-		/** A Chat whose Agent hasn't started: its logo dims and it shows no status. */
+		/** A Chat whose Agent hasn't started has no status. */
 		dormant?: boolean;
 		closing?: boolean;
 		/** Hangs from the content above, as on a phone's bottom strip, instead of rising into the content below. */
@@ -77,7 +77,6 @@
 		class:active
 		class:deleted
 		class:ended
-		class:dormant
 		class:closing
 		{...props}
 	>
@@ -250,10 +249,6 @@
 		color: color-mix(in oklab, var(--muted-fg) 55%, var(--color-bg));
 		font-weight: 400;
 		cursor: default;
-	}
-
-	.dormant > :global(svg:first-child) {
-		color: color-mix(in oklab, var(--muted-fg) 55%, var(--color-bg));
 	}
 
 	.closing :global(svg) {

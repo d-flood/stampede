@@ -17,7 +17,7 @@ export type TabRef =
 	| { kind: 'config' }
 	| { kind: 'diff'; path: string; against: Exclude<Against, 'disk'>; from?: string };
 
-export type MarkdownMode = 'source' | 'live' | 'preview';
+export type MarkdownMode = 'write' | 'source' | 'live' | 'preview';
 
 type Half = { tabs: TabRef[]; active: TabRef | null };
 
@@ -30,6 +30,7 @@ export type Layout = {
 	rail?: { open: boolean; folded?: string[] };
 	diffModes: Record<string, DiffMode>;
 	markdownMode: MarkdownMode;
+	workMarkdownMode?: MarkdownMode;
 	documentTheme?: DocumentTheme;
 	compare: Record<string, Selection | Reviewing>;
 };
@@ -47,6 +48,7 @@ export type Workspace = {
 	sidebar: Layout['sidebar'];
 	rail?: Layout['rail'];
 	markdownMode: MarkdownMode;
+	workMarkdownMode?: MarkdownMode;
 	documentTheme: DocumentTheme;
 	compare: Record<string, Selection | Reviewing>;
 };
@@ -154,7 +156,7 @@ export function capture(workspace: Workspace): Layout {
 		};
 		for (const file of files) if (file instanceof OpenDiff) diffModes[file.id] = file.layout;
 	}
-	return { focusedProject: workspace.chosen ?? null, projects, sidebar: workspace.sidebar, rail: workspace.rail, diffModes, markdownMode: workspace.markdownMode, documentTheme: workspace.documentTheme, compare: workspace.compare };
+	return { focusedProject: workspace.chosen ?? null, projects, sidebar: workspace.sidebar, rail: workspace.rail, diffModes, markdownMode: workspace.markdownMode, workMarkdownMode: workspace.workMarkdownMode, documentTheme: workspace.documentTheme, compare: workspace.compare };
 }
 
 export function restore() {
@@ -203,6 +205,7 @@ export function restore() {
 		sidebar: saved?.sidebar,
 		rail: saved?.rail,
 		markdownMode: saved?.markdownMode ?? 'live',
+		workMarkdownMode: saved?.workMarkdownMode ?? 'write',
 		documentTheme: isDocumentTheme(saved?.documentTheme) ? saved.documentTheme : 'plain',
 		compare: saved?.compare ?? {}
 	};

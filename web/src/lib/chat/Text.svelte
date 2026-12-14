@@ -55,7 +55,7 @@
 	}
 
 	.text :global(:is(h1, h2, h3, h4, h5, h6)) {
-		margin: var(--space-6) 0 var(--space-2);
+		margin: var(--space-8) 0 var(--space-3);
 		font-size: 1em;
 		font-weight: 600;
 		line-height: 1.25;
@@ -179,21 +179,21 @@
 	}
 
 	.text :global(.table) {
-		width: fit-content;
 		max-width: 100%;
+		margin-block: var(--space-6);
 		overflow-x: auto;
 		overflow-wrap: normal;
-		border-radius: var(--radius-lg);
-		background: var(--surface-1);
-		box-shadow: var(--shadow-lift);
+		font: var(--font-size-chat-sm)/1.4 var(--font-ui);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.text :global(table) {
+		width: 100%;
 		border-collapse: collapse;
 	}
 
 	.text :global(:is(th, td)) {
-		padding: var(--space-2) var(--space-3);
+		padding: var(--space-3);
 		border-bottom: var(--border-width) solid var(--border);
 		vertical-align: top;
 	}
@@ -205,13 +205,15 @@
 	}
 
 	.text :global(th) {
-		background: var(--surface-2);
-		font-weight: 600;
+		color: var(--muted-fg);
+		font-weight: 500;
+		border-color: var(--border-strong);
 		text-align: start;
 	}
 
-	.text :global(tbody tr:last-child td) {
-		border-bottom: none;
+	.text :global(:is(th, td):first-child) {
+		padding-left: 0;
+		font-weight: 500;
 	}
 
 	.text :global(a) {

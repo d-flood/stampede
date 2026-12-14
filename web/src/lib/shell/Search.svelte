@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { edition } from '#lib/config.svelte.ts';
+	import { documentName } from '#lib/paths.ts';
 	import type { Device, Found, ServerMessage } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { split } from '#lib/git.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import FileIcon from '#lib/ui/FileIcon.svelte';
+	import FilePlus from '~icons/ph/file-plus';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { onMount } from 'svelte';
@@ -14,10 +17,10 @@
 	import UploadSimple from '~icons/ph/upload-simple';
 	import X from '~icons/ph/x';
 
-	type Props = { projectId: string; device: Device; query: string; includeIgnored: boolean; uploading: boolean; onupload(): void; onignored(): void; onopen(path: string, cursor?: Cursor): void };
+	type Props = { projectId: string; device: Device; query: string; includeIgnored: boolean; uploading: boolean; ondocument(): void; onupload(): void; onignored(): void; onopen(path: string, cursor?: Cursor): void };
 	type Result = { file: string; matches: Found[] };
 
-	let { projectId, device, query = $bindable(), includeIgnored, uploading, onupload, onignored, onopen }: Props = $props();
+	let { projectId, device, query = $bindable(), includeIgnored, uploading, ondocument, onupload, onignored, onopen }: Props = $props();
 
 	let include = $state('');
 	let exclude = $state('');
@@ -153,10 +156,9 @@
 			<TextField
 				bind:ref={input}
 				bind:value={query}
-				mono
 				search
 				oninput={schedule}
-				placeholder="Search in files"
+				placeholder="Search"
 				aria-label="Search in files"
 				aria-invalid={!!done?.error}
 				enterkeyhint="search"
@@ -166,6 +168,7 @@
 			{#if query}<IconButton type="button" label="Clear search" title="Clear search" onclick={clear}><X /></IconButton>{/if}
 		</div>
 		{#if !query}
+			<IconButton type="button" label="New document" title="New document" onclick={ondocument}><FilePlus /></IconButton>
 			<IconButton type="button" label="Upload files" title="Upload files" disabled={uploading} onclick={onupload}><UploadSimple /></IconButton>
 			{@render eye()}
 		{/if}
@@ -213,7 +216,7 @@
 		<li>
 			<div class="file" title={file}>
 				<FileIcon path={name} />
-				<span class="name">{name}</span>
+				<span class="name">{edition() === 'work' ? documentName(name) : name}</span>
 				<span class="dir">{dir}</span>
 				<Badge>{matches.length}</Badge>
 			</div>
@@ -255,7 +258,7 @@
 		min-width: 0;
 	}
 
-	.box :global(input) {
+	.box:has(:global(button)) :global(input) {
 		padding-right: var(--target-min);
 	}
 

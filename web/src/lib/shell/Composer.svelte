@@ -268,7 +268,7 @@
 
 	.boxed .actions {
 		align-items: center;
-		flex-wrap: nowrap;
+		flex-wrap: wrap;
 		gap: var(--space-1);
 		padding: 0 var(--space-3) var(--space-3) var(--space-2);
 		container-type: inline-size;
@@ -305,7 +305,7 @@
 		position: relative;
 		display: flex;
 		flex-direction: column;
-		border: var(--border-width) solid var(--border);
+		border: var(--border-width) solid var(--border-strong);
 		border-radius: var(--radius-xl);
 		background: var(--card);
 		box-shadow: var(--shadow-card);

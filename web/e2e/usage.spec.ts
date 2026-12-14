@@ -28,7 +28,7 @@ test('redeeming a Codex reset from the popover updates the Usage row', { tag: '@
 	const usage = page.getByRole('region', { name: 'Usage windows' });
 	await expect(usage).toBeInViewport();
 	const codex = usage.getByRole('group', { name: 'Codex', exact: true });
-	await expect(codex).toHaveText('5h 100 2 resets');
+	await expect(codex).toHaveText('5h 100% 2 resets');
 	await expect.poll(() => usage.locator('.row').evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
 	await usage.getByRole('button', { name: 'Usage details' }).click();
 	const details = page.getByRole('dialog', { name: 'Usage details' });
@@ -42,5 +42,5 @@ test('redeeming a Codex reset from the popover updates the Usage row', { tag: '@
 	expect(attempts).toEqual([{ creditId: 'next', idempotencyKey: expect.stringMatching(/\S/) }]);
 	await expect(row).toContainText('1 reset');
 	await expect(usage.getByRole('meter', { name: 'Codex · 5h' })).toHaveAttribute('aria-valuenow', '0');
-	await expect(codex).toHaveText('5h 0 1 reset');
+	await expect(codex).toHaveText('5h 0% 1 reset');
 });

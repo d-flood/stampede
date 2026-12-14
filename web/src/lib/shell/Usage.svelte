@@ -9,7 +9,7 @@
 	import { onMount } from 'svelte';
 	import ResetIcon from '~icons/ph/arrow-counter-clockwise-bold';
 
-	let { readings, codexResets = null }: { readings: Reading[]; codexResets?: ResetCredits | null } = $props();
+	let { readings, codexResets = null, strip = false }: { strip?: boolean; readings: Reading[]; codexResets?: ResetCredits | null } = $props();
 
 	const windows = [
 		{ window: 'five-hour', label: '5h', name: '5h', short: '5h' },
@@ -26,6 +26,8 @@
 	const high = 80;
 
 	const visibleAgents = $derived(agents.filter(({ agent }) => (agent === 'codex' && codexResets !== null) || readings.some((reading) => reading.agent === agent && (agent === 'copilot' || reading.used !== undefined))));
+	const columns = $derived(!strip && readings.some((reading) => reading.window === 'weekly' && reading.used !== undefined)
+		&& !readings.some((reading) => reading.window === 'monthly' && reading.agent !== 'copilot'));
 	const resets = $derived(codexResets?.availableCount ?? 0);
 	const copilot = $derived.by(() => {
 		const reading = readings.find((reading) => reading.agent === 'copilot' && reading.window === 'monthly');
@@ -201,7 +203,7 @@
 {/snippet}
 
 <svelte:boundary onerror={(error) => console.error(error)}>
-	<section aria-label="Usage windows" class:phone={form() === 'phone'} hidden={!visibleAgents.length}>
+	<section class:strip aria-label="Usage windows" class:phone={form() === 'phone'} hidden={!visibleAgents.length}>
 		<Popover
 			bind:open={() => open, (value) => { open = value; if (value) tip = false; }}
 			bind:ref={popover}
@@ -219,7 +221,11 @@
 			{/snippet}
 			{@render detail(true)}
 		</Popover>
-		<div class="row">
+		<div class="row" class:columns>
+			{#if columns}
+				<span class="heading-period five-hour" aria-hidden="true">5 hours</span>
+				<span class="heading-period weekly" aria-hidden="true">Weekly</span>
+			{/if}
 			{#each visibleAgents as { agent, label, Logo } (agent)}
 				<div class="agent {agent}" role="group" aria-label={label}>
 					<span class="brand" aria-hidden="true"><Logo /></span>
@@ -231,9 +237,9 @@
 					{:else}
 						{#each hottest(agent) as meter (meter.name)}
 							<span class="meter {meter.window}" class:high={meter.percent >= high} role="meter" aria-label="{label} · {meter.name}" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter.percent} aria-valuetext={`${meter.percent}% used. ${details(meter.reading)}`}>
-								<span class="period">{meter.short}</span>
+								{#if !columns}<span class="period">{meter.short}</span>{/if}
 								<span class="gauge" aria-hidden="true"><span class="level" style:width="{Math.min(meter.percent, 100)}%"></span></span>
-								<span class="number">{meter.percent}</span>
+								<span class="number">{meter.percent}%</span>
 								{#if meter.reading.resetsAt !== undefined}
 									<span class="remaining">{remaining(meter.reading.resetsAt)}</span>
 								{/if}
@@ -295,7 +301,7 @@
 		--logo: 14px;
 		position: relative;
 		display: grid;
-		grid-template-columns: auto auto 1fr auto auto minmax(0, var(--space-3)) auto 1fr auto auto auto auto;
+		grid-template-columns: auto auto 1fr auto auto var(--space-3) auto 1fr auto auto auto auto;
 		row-gap: var(--space-3);
 		align-items: center;
 		padding: var(--space-4);
@@ -305,6 +311,28 @@
 		line-height: 1;
 		white-space: nowrap;
 		pointer-events: none;
+	}
+
+	.row.columns {
+		padding-block: var(--space-2);
+		row-gap: var(--space-2);
+	}
+
+	.heading-period {
+		font-size: var(--font-size-caption);
+		font-weight: 500;
+	}
+
+	.columns .brand {
+		margin-right: var(--space-3);
+	}
+
+	.columns .gauge {
+		grid-column: 2;
+	}
+
+	.phone .row.columns {
+		padding-block: var(--space-1);
 	}
 
 	.phone .row {
@@ -326,7 +354,6 @@
 	}
 
 	.meter {
-		--brand: color-mix(in oklab, var(--agent-brand) 65%, var(--muted-fg));
 		align-items: baseline;
 	}
 
@@ -372,17 +399,17 @@
 	}
 
 	.row .brand :global(svg) {
-		color: color-mix(in oklab, var(--agent-brand) 78%, var(--muted-fg));
+		color: var(--brand);
 	}
 
 	.meter .period {
-		padding-inline: var(--space-3) var(--space-1);
+		padding-inline: var(--space-2) var(--space-1);
 		color: color-mix(in oklab, var(--muted-fg) 80%, transparent);
 	}
 
 	.gauge {
 		align-self: center;
-		min-width: calc(1.5 * var(--logo));
+		min-width: var(--space-4);
 		height: calc(4 * var(--border-width));
 		margin-right: var(--space-2);
 		overflow: hidden;
@@ -398,8 +425,24 @@
 		transition: width calc(4 * var(--dur-med)) var(--ease-out);
 	}
 
-	.high .level {
-		background: var(--status-waiting);
+	.strip {
+		border: none;
+	}
+
+	.strip .row {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: var(--space-6);
+		padding-block: var(--space-1) var(--space-3);
+	}
+
+	.strip .agent {
+		grid-template-columns: auto auto var(--space-10) auto auto 0 auto var(--space-10) auto auto auto auto;
+	}
+
+	.strip .remaining {
+		display: none;
 	}
 
 	.number {
@@ -418,7 +461,9 @@
 
 	.high .number {
 		color: var(--status-waiting);
-		font-weight: 500;
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: var(--space-1);
 	}
 
 	.cost {
@@ -447,12 +492,8 @@
 	.fill {
 		display: block;
 		height: 100%;
-		background: var(--muted-fg);
+		background: var(--brand);
 		transition: width calc(4 * var(--dur-med)) var(--ease-out);
-	}
-
-	.high .fill {
-		background: var(--status-waiting);
 	}
 
 	.window.high .percent {
@@ -493,15 +534,6 @@
 		}
 	}
 
-	/* Percent signs need the room that reset times give up below 340px. */
-	@container (260px <= width < 340px) or (width >= 380px) {
-		.number::after {
-			content: '%';
-			color: var(--muted-fg);
-			font-weight: 400;
-		}
-	}
-
 	@container (width < 330px) {
 		.phone .remaining {
 			display: none;
@@ -509,6 +541,14 @@
 	}
 
 	@container (width < 216px) {
+		.columns .number {
+			grid-column: 3;
+		}
+
+		.columns .brand {
+			margin-right: var(--space-1);
+		}
+
 		.row {
 			padding-inline: var(--space-3);
 		}

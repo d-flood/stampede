@@ -361,13 +361,15 @@ test('speed and Ultracode change from the slash menu and show on the model contr
 	const composer = panel.getByRole('textbox', { name: 'Composer' });
 	const menu = panel.getByRole('region', { name: 'Commands' });
 	const standard = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh', exact: true });
-	await expect(standard).toHaveText(/^\s*Opus 5\.5\s+xhigh\s*$/);
+	const phone = project.name === 'pixel';
+	await expect(standard).toHaveText(phone ? 'Opus 5.5 · xhigh' : 'Opus 5.5');
+	if (!phone) await expect(panel.getByRole('button', { name: 'Effort: xhigh' })).toHaveText('xhigh');
 	await standard.click();
 	for (const heading of ['Model', 'Effort', 'Speed', 'Ultracode']) await expect(page.getByRole('menu').getByText(heading, { exact: true })).toBeVisible();
 	await expect(page.getByRole('menuitemcheckbox', { name: 'standard' })).toHaveAttribute('aria-checked', 'true');
 	await page.getByRole('menuitemcheckbox', { name: 'fast' }).click();
 	const fast = panel.getByRole('button', { name: 'Model: Opus 5.5 xhigh fast', exact: true });
-	await expect(fast).toHaveText(/^\s*Opus 5\.5\s+xhigh\s+fast\s*$/);
+	await expect(fast).toHaveText(phone ? 'Opus 5.5 · xhigh · fast' : 'Opus 5.5 · fast');
 	await fast.click();
 	await page.getByRole('menuitemcheckbox', { name: 'standard' }).click();
 	await expect(standard).toBeVisible();
@@ -637,9 +639,10 @@ test('four Usage window meters show their readings and warn from 80%', { tag: '@
 	}
 	const high = usage.getByRole('meter', { name: 'Codex · 5h' });
 	await expect(high).toHaveAttribute('aria-valuenow', '91');
-	await expect(high.locator('.period')).toHaveText('5h');
-	await expect(high.locator('.number')).toHaveText('91');
-	await expect.poll(() => filledWith(high, '--status-waiting')).toBe(true);
+	await expect(usage.locator('.heading-period')).toHaveText(['5 hours', 'Weekly']);
+	await expect(high.locator('.number')).toHaveText('91%');
+	await expect(high.locator('.number')).toHaveCSS('text-decoration-line', 'underline');
+	await expect.poll(() => filledWith(high, '--brand')).toBe(true);
 	await expect.poll(() => filledWith(usage.getByRole('meter', { name: 'Claude · week' }), '--brand')).toBe(true);
 	await usage.getByRole('button', { name: 'Usage details' }).click();
 	const details = page.getByRole('dialog', { name: 'Usage details' });

@@ -350,7 +350,7 @@
 	onkeydown={keydown}
 >
 	<div class="zone" role="group" aria-label="Needs attention">
-		<ListLabel element="h3">Needs attention{#if items.length}<Badge tone="waiting" small>{items.length}</Badge>{/if}</ListLabel>
+		{#if items.length}<ListLabel element="h3">Needs attention<Badge tone="waiting" small>{items.length}</Badge></ListLabel>{/if}
 		{#each zones.attention as group (group.projectId)}
 			<div class="group">
 				<NavList element="ul" aria-label={named(group.projectId)}>
@@ -518,7 +518,7 @@
 		align-items: center;
 		gap: var(--space-2);
 		min-height: var(--target-min);
-		margin: 0;
+		margin: 0 0 0 calc(-1 * var(--lane));
 		padding: 0 var(--space-2);
 		color: var(--muted-fg);
 	}

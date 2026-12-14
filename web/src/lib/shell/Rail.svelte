@@ -33,6 +33,7 @@
 		onmenu(id: string): void;
 		onpick(): void;
 		onicon(project: Project): void;
+		meters?: Snippet;
 		attention?: Snippet;
 		/** The Attention list shown while expanded, given each Project's row to nest its Chats under, in rail order. */
 		list?: Snippet<[Snippet<[Project, Snippet<[string]>, Map<string, number>]>, Project[]]>;
@@ -42,7 +43,7 @@
 		phone?: boolean;
 	};
 
-	let { open = $bindable(false), folded = $bindable([]), phone = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, attention, list }: Props = $props();
+	let { open = $bindable(false), folded = $bindable([]), phone = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, meters, attention, list }: Props = $props();
 
 	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
 
@@ -113,6 +114,7 @@
 		{/if}
 		{#if attention}
 			<span class="fill"></span>
+			{#if open}{@render meters?.()}{/if}
 			<div class="foot">{@render attention()}</div>
 		{/if}
 	</nav>
@@ -275,6 +277,16 @@
 
 	.fill {
 		flex: 1;
+	}
+
+	.open .foot {
+		flex-direction: row;
+		width: auto;
+		gap: var(--space-3);
+	}
+
+	.open .foot > :global(:last-child) {
+		margin-left: auto;
 	}
 
 	.foot {

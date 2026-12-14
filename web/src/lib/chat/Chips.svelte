@@ -21,6 +21,7 @@
 
 	let { agent, settings, ready, choices, mark = true, children, onrun }: Props = $props();
 
+	const id = $props.id();
 	const names: Record<Setting, string> = { model: 'Model', effort: 'Effort', speed: 'Speed', ultracode: 'Ultracode', mode: 'Mode' };
 	const phone = $derived(form() === 'phone');
 	const Logo = $derived(logos[agent]);
@@ -32,6 +33,7 @@
 	const shown = (setting: Setting) => (optional(setting) ? choices[setting].length > 0 && value(setting) !== choices[setting][0].value : !!settings[setting]);
 	const persistent = $derived(agent === 'codex' && settings.effort === 'persistent');
 	const parts = $derived(tuning.filter(shown));
+	const separateEffort = $derived(!phone && !!settings.model && !!settings.effort && choices.effort.length > 0);
 	const part = (setting: Setting) => setting === 'ultracode' ? `ultracode ${label(setting)}` : label(setting);
 	const later = $derived(tuning.some(pending));
 	const menu = (setting: Setting) =>
@@ -48,8 +50,9 @@
 	);
 </script>
 
+<span hidden {id}>{agentNames[agent]}</span>
 <div class="chips" class:marked={mark} class:phone class:persistent>
-	{#if mark && !phone}
+	{#if mark}
 		<Tooltip text={agentNames[agent]} delayDuration={0}>
 			{#snippet children(props)}
 				<span {...props} class="agent" role="img" aria-label={agentNames[agent]}><Logo /></span>
@@ -64,19 +67,30 @@
 					variant="ghost"
 					pending={later}
 					aria-label="Model: {parts.map(part).join(' ')}{later ? ', next turn' : ''}"
-					title={later ? 'Takes effect on the next turn' : undefined}
+					aria-describedby={id}
+					title={later ? 'Takes effect on the next turn' : [agentNames[agent], ...parts.map(part)].join(' · ')}
 				>
 					<span class="label">
-						{part(parts[0])}<span class="detail">
-							{#each parts.slice(1) as setting}
+						{agent === 'claude-code' ? part(parts[0])?.replace(/^Claude\s+/i, '') : part(parts[0])}<span class="detail">
+							{#each parts.slice(1).filter((part) => part !== 'effort' || !separateEffort) as setting}
 								{#if setting === 'effort' && persistent}
 									{' ∞'}<span class="suffix">{' '}{settings.effort}</span>
 								{:else}
-									{' '}{part(setting)}
+									{' · '}{part(setting)}
 								{/if}
 							{/each}
 						</span>
 					</span>
+					<span class="caret"><CaretDown aria-hidden="true" /></span>
+				</Chip>
+			{/snippet}
+		</Menu>
+	{/if}
+	{#if separateEffort}
+		<Menu side="top" items={menu('effort')}>
+			{#snippet trigger(props)}
+				<Chip {...props} variant="ghost" pending={pending('effort')} aria-label="Effort: {label('effort')}" title="Effort">
+					<span class="label">{label('effort')}</span>
 					<span class="caret"><CaretDown aria-hidden="true" /></span>
 				</Chip>
 			{/snippet}
@@ -123,6 +137,10 @@
 		color: var(--color-fg);
 	}
 
+	.chips :global(.chip:first-of-type) {
+		font-weight: 500;
+	}
+
 	.chips:not(.phone) :global(.chip) {
 		flex: 0 1 auto;
 	}
@@ -144,7 +162,7 @@
 		align-items: center;
 		/* Pulls the next ghost Chip's padding in, so the glyph reads as its leading icon. */
 		margin-right: calc(-1 * var(--space-1));
-		color: var(--muted-fg);
+		font-size: var(--font-size-lg);
 	}
 
 	.label {

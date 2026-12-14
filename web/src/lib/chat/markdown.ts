@@ -79,7 +79,7 @@ markdown.core.ruler.push('column_widths', ({ tokens }) => {
 		}
 		if (token.type === 'table_close') {
 			tokens.slice(table, index).filter(({ type }) => type === 'th_open').forEach((header, position) => {
-				const width = Math.round(Math.min(longest[position] / 5, 24));
+				const width = Math.round(Math.min(longest[position] / 5, 30));
 				header.attrSet('style', `${header.attrGet('style') ?? ''};min-width:${width}ch`);
 			});
 		}

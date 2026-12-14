@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { agentNames } from '#lib/chat/sessions.ts';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import type { Component } from 'svelte';
@@ -17,9 +18,9 @@
 	<span class="rig-picker">
 		<Menu side="top" align="start" {items}>
 			{#snippet trigger(props)}
-				<Chip {...props} variant="ghost" aria-label="Rig: {rig.label}">
+				<Chip {...props} variant="ghost" title={rig.label} aria-label="Rig: {rig.label}">
 					{#if Logo}<span class="mark" aria-hidden="true"><Logo /></span>{/if}
-					<span class="name">{rig.label}</span>
+					{#if !Logo || !Object.values(agentNames).includes(rig.label)}<span class="name">{rig.label}</span>{/if}
 					<span class="caret"><CaretDown aria-hidden="true" /></span>
 				</Chip>
 			{/snippet}
@@ -42,7 +43,7 @@
 		display: inline-flex;
 		flex: none;
 		align-items: center;
-		margin-right: var(--space-1);
+		font-size: var(--font-size-lg);
 	}
 
 	.name {

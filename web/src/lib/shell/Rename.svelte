@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { edition } from '#lib/config.svelte.ts';
+	import { documentName } from '#lib/paths.ts';
 	import { rename, RequestError } from '#lib/files.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -16,18 +18,22 @@
 	let error = $state('');
 	const original = $derived(target.path.slice(target.path.lastIndexOf('/') + 1));
 
+	const title = $derived(!target.dir && edition() === 'work' ? documentName(original) : original);
+	const extension = $derived(original.slice(title.length));
+
 	export function start(path: string, dir: boolean) {
 		if (renaming) return;
 		target = { path, dir };
-		name = original;
+		name = title;
 		error = '';
 		open = true;
 	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
-		const trimmed = name.trim();
-		if (!trimmed || renaming) return;
+		const value = name.trim();
+		if (!value || renaming) return;
+		const trimmed = value.endsWith(extension) ? value : value + extension;
 		if (trimmed === original) {
 			open = false;
 			return;
@@ -47,7 +53,7 @@
 	}
 </script>
 
-<Dialog bind:open title={target.dir ? 'Rename Directory' : 'Rename File'} description={`Rename “${target.path}”`}>
+<Dialog bind:open title={target.dir ? 'Rename Directory' : 'Rename File'} description={`Rename “${extension ? documentName(target.path) : target.path}”`}>
 	<form id={`${id}-form`} onsubmit={submit}>
 		<label for={`${id}-name`}>Name</label>
 		<TextField
@@ -59,8 +65,8 @@
 			spellcheck="false"
 			disabled={renaming}
 			{@attach (input) => {
-				const dot = target.dir ? -1 : original.lastIndexOf('.');
-				input.setSelectionRange(0, dot > 0 ? dot : original.length);
+				const dot = target.dir || extension ? -1 : original.lastIndexOf('.');
+				input.setSelectionRange(0, dot > 0 ? dot : title.length);
 			}}
 		/>
 		{#if error}<p role="alert">{error}</p>{/if}

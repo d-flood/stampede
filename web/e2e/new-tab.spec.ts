@@ -43,7 +43,7 @@ test('the Launchpad and New Tab load the same sessions and actions, then closing
 		return bounds.left >= 0 && bounds.right <= innerWidth;
 	})).toBe(true);
 	const rigs = ['Claude Code', 'Codex'];
-	const tools = ['Terminal', 'Browser', 'Open file', session, 'Search sessions…'];
+	const tools = ['Terminal', 'Browser', 'Open file', 'New document', session, 'Search sessions…'];
 	if (!phone) {
 		const items = menu.getByRole('menuitem');
 		await expect(items).toHaveCount(rigs.length + tools.length);

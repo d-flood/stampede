@@ -31,8 +31,9 @@
 </script>
 
 <script lang="ts">
+	import { edition } from '#lib/config.svelte.ts';
 	import { any, touches } from '#lib/artifacts.ts';
-	import type { Chat, Device, Epic, Project, Reading, ResetCredits, SessionKey } from '#lib/device.svelte.ts';
+	import type { Chat, Device, Epic, Project, SessionKey } from '#lib/device.svelte.ts';
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
@@ -46,7 +47,6 @@
 	import Files from '#lib/shell/Files.svelte';
 	import History from '#lib/shell/History.svelte';
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
-	import Usage from '#lib/shell/Usage.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
@@ -58,14 +58,14 @@
 		open: boolean;
 		/** Whether the Sidebar is on screen, which a phone's always-open one is only while its Sheet shows. */
 		visible: boolean;
+		activePath?: string;
 		project?: Project;
 		label?: string;
 		git?: Git;
 		trunk?: Trunk;
 		device: Device;
 		section: Section;
-		usage: Reading[];
-		codexResets?: ResetCredits | null;
+		meters?: Snippet;
 		epics?: Epic[];
 		comparison?: Selection | Reviewing;
 		chats?: Chat[];
@@ -74,7 +74,7 @@
 		oncompare(selection?: Selection | Reviewing): void;
 		onchat(chatId: string): void;
 		onresume(session: SessionKey): void;
-		onopen(path: string, cursor?: Cursor): void;
+		onopen(path: string, cursor?: Cursor, write?: boolean): void;
 		onrename(from: string, to: string): void;
 		onartifact(path: string): void;
 		onremoveartifact(path: string): void;
@@ -88,14 +88,14 @@
 	let {
 		open,
 		visible,
+		activePath,
 		project,
 		label,
 		git,
 		trunk,
 		device,
 		section = $bindable(),
-		usage,
-		codexResets,
+		meters,
 		epics,
 		comparison,
 		chats = [],
@@ -126,11 +126,11 @@
 	const current = $derived(showing(section, git, project?.host, artifacts).id);
 	const id = $props.id();
 	let viewport = $state(window.innerWidth);
-	let width = $state(280);
+	let width = $state<number>();
 	let drag = $state<{ x: number; width: number }>();
 	const maximum = $derived(Math.min(640, viewport * 0.6));
 	const minimum = $derived(Math.min(160, maximum));
-	const size = $derived(Math.min(maximum, Math.max(minimum, width)));
+	const size = $derived(Math.min(maximum, Math.max(minimum, width ?? (edition() === 'work' ? 232 : 280))));
 	const direction = $derived(sidebarPosition.side === 'right' ? -1 : 1);
 
 	$effect(() =>
@@ -216,7 +216,7 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onartifact} />
+					<Files bind:this={files} {activePath} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onartifact} />
 				{/key}
 				{#if current === 'artifacts'}
 					{#key project.id}
@@ -238,7 +238,7 @@
 					<Epics epics={epics ?? []} onopen={onepic} />
 				{/if}
 			{/if}
-			{#if form() === 'desktop'}<Usage readings={usage} {codexResets} />{/if}
+			{#if form() === 'desktop'}{@render meters?.()}{/if}
 		</div>
 	</div>
 	{#if form() === 'desktop'}

@@ -344,8 +344,8 @@
 				<Button variant="ghost" aria-label="Attach image" disabled={!live || reading || !imageable} onclick={() => picker.click()}><Paperclip /></Button>
 			</div>
 		{:else}
-			{@render meta()}
 			<Button variant="ghost" aria-label="Attach image" tip="Attach image" disabled={!live || reading || !imageable} onclick={() => picker.click()}><Paperclip /></Button>
+			<div class="settings">{@render meta()}</div>
 			<Menu side="top" items={chatItems}>
 				{#snippet trigger(props)}
 					<Button {...props} variant="ghost" aria-label="More" tip="More"><DotsThree /></Button>
@@ -425,6 +425,20 @@
 </Dialog>
 
 <style>
+	.settings {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		min-width: 0;
+	}
+
+	@container (width < 29rem) {
+		.settings {
+			flex-basis: 100%;
+			order: -1;
+		}
+	}
+
 	.tuning {
 		display: flex;
 		flex: 1 1 auto;

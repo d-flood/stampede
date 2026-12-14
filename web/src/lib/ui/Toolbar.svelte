@@ -3,12 +3,12 @@
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import type { Snippet } from 'svelte';
 
-	type Props = { projectId?: string; path?: string; title?: string; deleted?: boolean; wrap?: boolean; children?: Snippet };
+	type Props = { projectId?: string; path?: string; title?: string; deleted?: boolean; wrap?: boolean; prose?: boolean; children?: Snippet };
 
-	let { projectId, path, title, deleted = false, wrap = false, children }: Props = $props();
+	let { projectId, path, title, deleted = false, wrap = false, prose = false, children }: Props = $props();
 </script>
 
-<div class="toolbar" class:wrap>
+<div class="toolbar" class:wrap class:prose>
 	{#if path !== undefined}
 		{@const cut = path.length - basename(path, projectHost(projectId ?? '')).length}
 		<span class="path" title={title ?? path}>{path.slice(0, cut)}<span class="name">{path.slice(cut)}</span></span>
@@ -27,6 +27,11 @@
 		min-height: var(--target-min);
 		padding: 0 var(--space-1) 0 var(--space-3);
 		border-bottom: var(--border-width) solid var(--border);
+	}
+
+	.prose {
+		justify-content: flex-start;
+		padding: var(--space-2) var(--space-3);
 	}
 
 	.wrap {

@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { editor as settings } from '#lib/config.svelte.ts';
+	import { edition, editor as settings } from '#lib/config.svelte.ts';
 	import type { Device } from '#lib/device.svelte.ts';
 	import { changeMarkers, setBaseline } from '#lib/editor/changes.ts';
 	import { find } from '#lib/editor/find.ts';
 	import { keybindings } from '#lib/editor/keymap.ts';
 	import { language } from '#lib/editor/languages.ts';
-	import { caretInTable, documentThemes, livePreview, smartQuotes, tableHelper, type DocumentTheme } from '#lib/markdown-editor';
+	import { activeFormats, caretInTable, documentThemes, livePreview, smartQuotes, tableHelper, type DocumentTheme } from '#lib/markdown-editor';
 	import { languageServer } from '#lib/editor/lsp-editor.ts';
 	import type { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { Sync } from '#lib/editor/sync.svelte.ts';
@@ -15,6 +15,7 @@
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostOf, hostUrl, projectUrl } from '#lib/host.ts';
+	import { documentName } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { baseline, headOf, type Git } from '#lib/git.ts';
 	import type { MarkdownMode } from '#lib/layout.ts';
@@ -79,12 +80,15 @@
 	let mode = $state<MarkdownMode>('source');
 	let content = $state<string>();
 	let inTable = $state(false);
+	let formats = $state.raw<ReturnType<typeof activeFormats>>();
 	let printing = $state(false);
 	let exportDialog = $state(false);
 	let exporting = $state(false);
 	let installing = $state(false);
 	let exportError = $state<string>();
 	let exported = $state<string>();
+	const formatted = $derived(markdown && !rendered && mode !== 'source');
+	const pathLabel = $derived(markdown && edition() === 'work' ? documentName(file.path) : file.path);
 	const themeName = $derived(documentThemes.find(({ id }) => id === documentTheme)!.name);
 	const themeItems = $derived([{ heading: 'Document theme', items: documentThemes.map(({ id, name }) => ({ label: name, checked: id === documentTheme, onselect: () => (documentTheme = id) })) }]);
 	const sync = new Sync(() => file, () => view);
@@ -173,14 +177,15 @@
 	function writingExtension() {
 		if (!markdown) return [];
 		const tools = [
-			tableHelper,
+			mode === 'write' ? [] : tableHelper,
 			// closeBrackets would otherwise pair a straight quote before it could curl.
 			Prec.high(smartQuotes),
 			EditorView.updateListener.of((update) => {
-				if (update.docChanged || update.selectionSet) inTable = caretInTable(update.state);
+				if (mode === 'write') formats = activeFormats(update.state);
+				else if (update.docChanged || update.selectionSet || update.transactions.some((tr) => tr.reconfigured)) inTable = caretInTable(update.state);
 			})
 		];
-		return mode === 'live' ? [tools, livePreview({ image: (src) => imageSource(file.projectId, file.path, src) })] : tools;
+		return mode === 'live' || mode === 'write' ? [tools, livePreview({ write: mode === 'write', image: (src) => imageSource(file.projectId, file.path, src) })] : tools;
 	}
 
 	function show(next: MarkdownMode) {
@@ -334,11 +339,11 @@
 </script>
 
 <div class="editor" role="tabpanel" hidden={!active}>
-	<Toolbar projectId={file.projectId} path={file.path} deleted={file.deleted} wrap={previewable}>
+	<Toolbar projectId={file.projectId} title={file.path} prose={formatted} path={formatted && form() === 'desktop' ? undefined : pathLabel} deleted={file.deleted} wrap={previewable}>
 		{#if svg}
 			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={() => rendered, (next) => (renderedOverride = next)} />
 		{:else if markdown}
-			<Segmented aria-label="View" options={[{ value: 'source', label: 'Source' }, { value: 'live', label: 'Live' }, { value: 'preview', label: 'Preview' }]} bind:value={() => mode, choose} />
+			<Segmented aria-label="View" options={[{ value: 'write', label: 'Write' }, { value: 'live', label: 'Markdown' }, { value: 'source', label: 'Source' }, { value: 'preview', label: 'Preview' }]} bind:value={() => mode, choose} />
 		{:else if html}
 			<Segmented aria-label="View" options={[{ value: false, label: 'Edit' }, { value: true, label: 'Preview' }]} bind:value={() => rendered, (next) => (renderedOverride = next)} />
 		{/if}
@@ -361,10 +366,10 @@
 			<IconButton label="Line wrapping" title="Line wrapping" pressed={wrapped} onclick={toggleWrap}><ArrowUDownLeft /></IconButton>
 			{#if prose}<IconButton label="Spell check" title="Spell check" pressed={spell} onclick={toggleSpell}><span class="squiggle">abc</span></IconButton>{/if}
 		{/if}
-		{#if (form() === 'phone' || rendered) && view && !(markdown && rendered)}
+		{#if (form() === 'phone' || rendered || mode === 'write') && view && !(markdown && rendered)}
 			<IconButton label="Save" title="Save" onclick={() => sync.write()} disabled={!file.dirty}><FloppyDisk /></IconButton>
 		{/if}
-		{#if markdown && view && !rendered && form() === 'desktop'}<MarkdownToolbar {view} {inTable} />{/if}
+		{#if markdown && view && !rendered && form() === 'desktop'}<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} />{/if}
 	</Toolbar>
 	{#if exported}<div class="export-notice" role="status">Exported {exported}</div>
 	{:else if exporting && !exportDialog}<div class="export-notice" role="status">Exporting to Word…</div>
@@ -388,7 +393,7 @@
 	<div class="content" hidden={rendered} bind:this={container}>
 		{#if note}<p>{note}</p>{/if}
 	</div>
-	{#if markdown && view && !rendered && form() === 'phone'}<MarkdownToolbar {view} {inTable} docked />{/if}
+	{#if markdown && view && !rendered && form() === 'phone'}<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} docked />{/if}
 	{#if rendered}
 		<div class="content">
 			{#if note}<p role="alert">{note}</p>

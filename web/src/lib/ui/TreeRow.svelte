@@ -1,5 +1,7 @@
 <script lang="ts">
 	import type { Kind } from '#lib/git.ts';
+	import Folder from '~icons/ph/folder';
+	import FolderOpen from '~icons/ph/folder-open';
 	import Caret from '#lib/ui/Caret.svelte';
 	import FileIcon from '#lib/ui/FileIcon.svelte';
 	import type { Component, Snippet } from 'svelte';
@@ -23,7 +25,9 @@
 	aria-expanded={open}
 	{...rest}
 >
-	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<FileIcon path={name} />{/if}</span>{:else}<Caret />{/if}
+	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<FileIcon path={name} />{/if}</span>{:else}
+		<Caret /><span class="icon" aria-hidden="true">{#if open}<FolderOpen />{:else}<Folder />{/if}</span>
+	{/if}
 	<span class="name" class:faded>{name}</span>
 	{#if detail !== undefined}<span class="detail">{detail}</span>{/if}
 	{@render children?.()}
@@ -35,7 +39,7 @@
 		display: flex;
 		flex: 1;
 		align-items: center;
-		gap: var(--space-1);
+		gap: var(--space-2);
 		min-width: 0;
 		min-height: var(--tree-row);
 		padding: 0 var(--space-2) 0 calc(var(--space-2) + var(--depth) * var(--space-4));

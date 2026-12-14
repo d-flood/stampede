@@ -1,7 +1,8 @@
 import type { markdown } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import { StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
+import { Facet, StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
+import { writeFormatting } from './markup.ts';
 import { tags } from '@lezer/highlight';
 import {
 	ChipWidget,
@@ -99,13 +100,14 @@ const movedField = StateField.define<boolean>({
 	update: (value, tr) => value || !!tr.selection || tr.docChanged
 });
 
+const writeMode = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? false });
 const hidden = Decoration.replace({});
 const HEADING = /^(?:ATX|Setext)Heading([1-6])$/;
 const BULLET = '•';
 
 function touchedLines(state: EditorState) {
 	const lines = new Set<number>();
-	if (!state.field(focusedField)) return lines;
+	if (state.facet(writeMode) || !state.field(focusedField)) return lines;
 	for (const range of state.selection.ranges) {
 		const last = state.doc.lineAt(range.to).number;
 		for (let line = state.doc.lineAt(range.from).number; line <= last; line++) lines.add(line);
@@ -359,7 +361,10 @@ function buildDecorations(state: EditorState, tree = syntaxTree(state)): Decorat
 			if (name === 'Frontmatter') {
 				if (ref.node.getChildren('DashLine').length < 2) return false;
 				const lines = { from: doc.lineAt(from).from, to: doc.lineAt(to - 1).to };
-				if (state.field(frontMatterOpenField) || isFrontMatterTouched(state, ref.node)) {
+				if (state.facet(writeMode)) {
+					ranges.push(Decoration.replace({ block: true }).range(lines.from, lines.to));
+					blockRanges.push(lines);
+				} else if (state.field(frontMatterOpenField) || isFrontMatterTouched(state, ref.node)) {
 					ranges.push(Decoration.widget({ widget: new ChipWidget(true, toggleFrontMatter), block: true, side: -1 }).range(lines.from));
 					eachLine(lines.from, lines.to, (line) => addLineClass(line, 'cm-lp-frontmatter'));
 				} else {
@@ -507,7 +512,7 @@ function buildDecorations(state: EditorState, tree = syntaxTree(state)): Decorat
 					const model = tableModel(state, ref.node, lines.from, footnoteNumbers, linkLabels);
 					if (!model) return false;
 					ranges.push(
-						Decoration.replace({ widget: new TableWidget(state.sliceDoc(lines.from, lines.to), model), block: true }).range(lines.from, lines.to)
+						Decoration.replace({ widget: new TableWidget(state.sliceDoc(lines.from, lines.to), model, state.facet(writeMode)), block: true }).range(lines.from, lines.to)
 					);
 					blockRanges.push(lines);
 					return false;
@@ -583,7 +588,8 @@ const previewField = StateField.define<DecorationSet>({
 	update(value, tr) {
 		const relevant =
 			tr.docChanged ||
-			tr.selection ||
+			tr.state.facet(writeMode) !== tr.startState.facet(writeMode) ||
+			(tr.selection && !tr.state.facet(writeMode)) ||
 			tr.effects.some((effect) => effect.is(setFocused) || effect.is(setFrontMatterOpen)) ||
 			syntaxTree(tr.state) !== syntaxTree(tr.startState);
 		return relevant ? buildDecorations(tr.state) : value;
@@ -591,12 +597,26 @@ const previewField = StateField.define<DecorationSet>({
 	provide: (field) => EditorView.decorations.from(field)
 });
 
+const atomic = EditorView.atomicRanges.from(previewField, (decorations) => {
+	const ranges = decorations.update({ filter: (from, to, decoration) => decoration.point && to > from });
+	return () => ranges;
+});
+
 const indent = (extra = '0px') => `calc(var(--markdown-space-2) + var(--quote, 0) * 0.85em + var(--list, 0) * 1.5em + ${extra})`;
 
 const styles = EditorView.theme({
-	'&.cm-live-preview': { fontSize: 'var(--markdown-font-size)' },
-	'&.cm-live-preview .cm-scroller': { fontFamily: 'var(--markdown-font-prose)', lineHeight: '1.6' },
+	'&.cm-live-preview': { fontSize: 'var(--font-document)' },
+	'&.cm-live-preview .cm-gutters': { display: 'none' },
+	'&.cm-live-preview .cm-activeLine': { backgroundColor: 'transparent' },
+	'&.cm-live-preview .cm-content.cm-lineWrapping': {
+		boxSizing: 'border-box',
+		paddingBlock: 'var(--space-6)',
+		paddingInline: 'max(var(--space-3), calc((100% - var(--measure-prose)) / 2))'
+	},
+	'&.cm-live-preview :is(.cm-lp-h1, .cm-lp-h2, .cm-lp-h3) span': { color: 'var(--markdown-foreground)', fontWeight: '600' },
+	'&.cm-live-preview .cm-scroller': { fontFamily: 'var(--markdown-font-prose)', lineHeight: '1.65' },
 
+	'&.cm-live-preview .cm-line:has(> br:only-child)': { lineHeight: '1' },
 	'.cm-lp-h1, .cm-lp-h2, .cm-lp-h3': { lineHeight: '1.25' },
 	'.cm-lp-h1': { paddingTop: 'var(--markdown-space-4)', fontSize: '1.6em' },
 	'.cm-lp-h2': { paddingTop: 'var(--markdown-space-3)', fontSize: '1.35em' },
@@ -617,10 +637,7 @@ const styles = EditorView.theme({
 	'.cm-lp-quote': {
 		paddingLeft: indent(),
 		color: 'var(--markdown-muted)',
-		backgroundImage: 'repeating-linear-gradient(to right, var(--markdown-border) 0 var(--markdown-border-width), transparent var(--markdown-border-width) 0.85em)',
-		backgroundPosition: 'var(--markdown-space-2) 0',
-		backgroundSize: 'calc(var(--quote, 1) * 0.85em) 100%',
-		backgroundRepeat: 'no-repeat'
+		fontStyle: 'italic'
 	},
 	'.cm-lp-li, .cm-lp-li-rest': { paddingLeft: indent() },
 	'.cm-lp-li': { textIndent: '-1.5em' },
@@ -739,8 +756,10 @@ const styles = EditorView.theme({
 	}
 });
 
-export function livePreview(options: { image?: ImageSource } = {}): Extension {
+export function livePreview(options: { write?: boolean; image?: ImageSource } = {}): Extension {
 	return [
+		writeMode.of(!!options.write),
+		options.write ? [atomic, writeFormatting] : [],
 		focusedField,
 		frontMatterOpenField,
 		movedField,

@@ -86,3 +86,21 @@ export function fromFileUri(path: string, host: HostPath): string {
 	if (/^\/([a-z]:)/i.test(target)) return native(target.slice(1), host);
 	return native(/^\//.test(target) ? target : '//' + target, host);
 }
+
+export function documentName(name: string) {
+	return name.replace(/([^/])\.(md|markdown)$/i, '$1');
+}
+
+export function documentLabels(entries: { name: string; dir?: boolean }[]) {
+	const seen = new Set<string>();
+	const collisions = new Set<string>();
+	for (const { name, dir } of entries) {
+		const title = dir ? name : documentName(name);
+		if (seen.has(title)) collisions.add(title);
+		seen.add(title);
+	}
+	return (name: string) => {
+		const title = documentName(name);
+		return collisions.has(title) ? name : title;
+	};
+}

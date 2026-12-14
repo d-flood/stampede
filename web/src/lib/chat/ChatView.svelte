@@ -526,7 +526,7 @@
 		min-width: 0;
 		min-height: 0;
 		overflow-y: auto;
-		padding: var(--space-6) var(--chat-gutter) calc(2 * var(--space-6));
+		padding: var(--space-8) var(--chat-gutter) calc(2 * var(--space-6));
 	}
 
 	.column {
@@ -536,7 +536,7 @@
 		max-width: var(--measure);
 		min-height: 100%;
 		margin: 0 auto;
-		line-height: 1.55;
+		line-height: 1.65;
 	}
 
 	/* Lifts the Composer's comet glow over the transcript's bottom fade. */

@@ -14,6 +14,7 @@ export { documentThemes, isDocumentTheme, type DocumentTheme } from './document-
 export { livePreview, footnotes } from './live-preview.ts';
 export { imageSource, type ImageSource } from './preview-widgets.ts';
 export {
+	activeFormats,
 	cycleHeading,
 	insertLink,
 	insertPipe,
