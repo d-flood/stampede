@@ -1,3 +1,25 @@
+## 0.12.0
+
+- Jump to latest now skips straight to the bottom of a long Chat and stays there as messages finish loading.
+- Look for ∞ persistent under Effort in Codex Chats and Rigs for long-running tasks. You can also choose it with `/effort persistent` on supported models.
+- Stampede loads the visible Chat first after a reload and opens large directories faster. Sending the first message in a large Project also does less work to save its Snapshot.
+- Stampede has a new folded-paper dinosaur, a refreshed workspace, and compact usage meters that keep each provider’s limits in view. Choose New document to write with rich formatting, or switch to Markdown for live editing.
+- Snapshots reuse committed files from Git and save smaller files first when a Project exceeds its limits. Open the shield beside the Project name to see which files were skipped and why.
+- The Sidebar now shares the window background with the collapsed Project rail. Hover over Usage to compare limits and reset times, and use the desktop effort menu to adjust speed without reopening the model list.
+- Choose a model, set effort, and adjust available speed and Ultracode options in one Composer popover. The shield opens a separate permission menu.
+- Warnings in Chats, Epics, and Tickets now appear inline with a small icon. Git and Compare use clearer headings and quieter error messages.
+- Settings → Agents shows a quiet Sign in link instead of a button for Agents whose sign-in Stampede can't check, so they no longer look signed out.
+- Chats no longer go missing from the Project rail while the pointer or keyboard focus rests on it. A working Chat's activity line also keeps its height now, so the rail stops jumping as activity changes.
+- Project tiles now show two initials. Generate a folded-paper icon in the icon picker, or choose a Rig and enable automatic icons for new Projects in Settings → Projects.
+- Add a browser on another computer from Settings → Browser so Agents can use it over Tailscale. Ask for a browser by name in a Chat, or choose the default.
+- Rewind lets you choose the conversation, files, or both. Stampede previews file changes and uses Project Snapshots for every Agent, so rewinding the conversation alone always leaves files unchanged.
+- Both editions now share Work’s typography, spacing and refreshed buttons. Turn on Compact lists in Settings → Appearance for tighter desktop rows in Files, search results, Git and Compare.
+- Sidebar position moved from General to Appearance in Settings. Your saved choice stays the same.
+- Settings → General now lists each installed Agent's version and can update every Agent with one click on any Home Host, not only in Stampede Work.
+- The Stampede dinosaur now has a transparent background in browser tabs and desktop app icons.
+- The paper dinosaur unfolds once per session on the welcome screen in both editions. It stays still when you prefer reduced motion.
+- The Project rail and right Sidebar now share one background. Buttons and badges have clearer states, and simple progress rings, raised hands and dots replace the dinosaur animations and their appearance setting.
+
 ## 0.11.0
 
 - Stampede Work can set up Codex, Claude Code and Google Antigravity before you open a folder, without showing a Terminal. Settings now checks for Agent updates and lets you apply them together.
