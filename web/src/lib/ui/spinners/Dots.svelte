@@ -12,14 +12,14 @@
 		height: var(--space-1);
 		border-radius: 50%;
 		background: currentColor;
-		animation: pulse 1.2s ease-in-out var(--pulse);
+		animation: wave calc(6 * var(--dur-med)) ease-in-out var(--pulse);
 	}
 
-	.dots span:nth-child(2) { animation-delay: 150ms; }
-	.dots span:nth-child(3) { animation-delay: 300ms; }
+	.dots span:first-child { animation-delay: calc(-2 * var(--dur-med)); }
+	.dots span:nth-child(2) { animation-delay: calc(-1 * var(--dur-med)); }
 
-	@keyframes pulse {
-		0%, 80%, 100% { opacity: 0.3; }
-		40% { opacity: 1; }
+	@keyframes wave {
+		0%, 75%, 100% { opacity: 0.55; transform: scale(0.9); }
+		25% { opacity: 1; transform: translateY(-50%) scale(1.25); }
 	}
 </style>
