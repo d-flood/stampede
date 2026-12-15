@@ -10,7 +10,7 @@ use std::{
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
 use tokio::sync::broadcast;
 
-use super::{Changed, Ignores, Signal, debounce, git_dirs, relative, walk};
+use super::{Changed, Ignores, Signal, debounce, directories, git_dirs};
 use crate::projects::Project;
 
 const CHANGES: WatchMask = WatchMask::ATTRIB
@@ -60,7 +60,7 @@ pub struct Tree {
     root: PathBuf,
     git: HashMap<WatchDescriptor, (PathBuf, bool)>,
     watches: Watches,
-    dirs: HashMap<WatchDescriptor, PathBuf>,
+    relative_dirs: HashMap<WatchDescriptor, Box<Path>>,
     opened: HashSet<PathBuf>,
     ignores: Ignores,
 }
@@ -72,12 +72,12 @@ impl Tree {
             root,
             git: HashMap::new(),
             watches,
-            dirs: HashMap::new(),
+            relative_dirs: HashMap::new(),
             opened: HashSet::new(),
         };
         tree.watch_git_dirs();
-        tree.scan(&tree.root.clone());
-        tree.reach_artifacts();
+        tree.scan(&tree.root.clone(), None);
+        tree.reach_artifacts(None);
         tree
     }
 
@@ -87,7 +87,7 @@ impl Tree {
         let mut rescan = false;
         for Event { wd, mask, name } in batch {
             if mask.contains(EventMask::IGNORED) {
-                self.dirs.remove(&wd);
+                self.relative_dirs.remove(&wd);
                 self.git.remove(&wd);
                 continue;
             }
@@ -109,12 +109,12 @@ impl Tree {
                 }
                 continue;
             }
-            let Some(parent) = self.dirs.get(&wd) else { continue };
-            let path = match name {
+            let Some(parent) = self.relative_dirs.get(&wd) else { continue };
+            let rel = match name {
                 Some(name) => parent.join(name),
-                None => parent.clone(),
+                None => parent.to_path_buf(),
             };
-            let Some(rel) = relative(&self.root, &path) else { continue };
+            let Ok(rel) = rel.into_os_string().into_string() else { continue };
             if rel == ".git" {
                 self.watch_git_dirs();
                 git = true;
@@ -123,30 +123,31 @@ impl Tree {
             if rel.is_empty() || Path::new(&rel).starts_with(".git") {
                 continue;
             }
+            let path = self.root.join(&rel);
             let dir = mask.contains(EventMask::ISDIR) || path.is_dir();
             let gone = mask.intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF)
                 || mask.contains(EventMask::ISDIR) && mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM);
             if self.ignores.ignored(&path, dir) && !self.opened.iter().any(|opened| opened.starts_with(&path)) {
                 if self.ignores.artifacts.starts_with(&path) {
-                    if gone { self.forget(&path); } else if dir { paths.extend(self.reach_artifacts()); }
+                    if gone { self.forget(&path, &rel); } else if dir { self.reach_artifacts(Some(&mut paths)); }
                 }
                 continue;
             }
             rescan |= path.file_name().is_some_and(|name| name == ".gitignore");
             if gone {
-                self.forget(&path);
+                self.forget(&path, &rel);
             } else if dir {
-                paths.extend(self.scan(&path));
+                self.scan(&path, Some(&mut paths));
             }
             paths.insert(rel);
         }
         if rescan {
-            for (wd, _) in self.dirs.drain() {
+            for (wd, _) in self.relative_dirs.drain() {
                 let _ = self.watches.remove(wd);
             }
             self.ignores.dirs.clear();
-            self.scan(&self.root.clone());
-            self.reach_artifacts();
+            self.scan(&self.root.clone(), None);
+            self.reach_artifacts(None);
             for path in self.opened.clone() { self.open(path); }
         }
         (paths, git)
@@ -154,30 +155,28 @@ impl Tree {
 
     pub fn open(&mut self, path: PathBuf) {
         self.opened.insert(path.clone());
-        for parent in path.ancestors().skip(1).take_while(|parent| parent.starts_with(&self.root)) {
-            match self.watches.add(parent, CHANGES) {
-                Ok(wd) => { self.dirs.insert(wd, parent.to_owned()); }
-                Err(error) => eprintln!("cannot watch {}: {error}", parent.display()),
+        for parent in path.ancestors().skip(1) {
+            if !parent.starts_with(&self.root) { break; }
+            if let Err(error) = self.watch_dir(parent, CHANGES) {
+                eprintln!("cannot watch {}: {error}", parent.display());
             }
         }
     }
 
-    /// Watches `dir` and what it holds, giving its files; nothing when `dir` was already watched.
-    fn scan(&mut self, dir: &Path) -> Vec<String> {
-        let mut files = Vec::new();
+    fn watch_dir(&mut self, path: &Path, mask: WatchMask) -> io::Result<bool> {
+        let relative = path.strip_prefix(&self.root).map_err(io::Error::other)?;
+        let wd = self.watches.add(path, mask)?;
+        Ok(self.relative_dirs.insert(wd, relative.into()).is_none())
+    }
+
+    fn scan(&mut self, dir: &Path, files: Option<&mut BTreeSet<String>>) {
         let mut failure = None;
-        for entry in walk(&self.root, dir) {
+        let root = self.root.clone();
+        for entry in directories(&root, dir, files) {
             let path = entry.path();
-            if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
-                files.extend(relative(&self.root, path));
-                continue;
-            }
-            match self.watches.add(path, CHANGES) {
-                Ok(wd) => {
-                    if self.dirs.insert(wd, path.to_owned()).is_some() && path == dir {
-                        return files;
-                    }
-                }
+            match self.watch_dir(path, CHANGES) {
+                Ok(false) if path == dir => return,
+                Ok(_) => (),
                 Err(error) => failure = Some(error),
             }
             self.ignores.read(path);
@@ -185,23 +184,21 @@ impl Tree {
         if let Some(error) = failure {
             eprintln!("cannot watch all of {}: {error}", dir.display());
         }
-        files
     }
 
-    /// Watches the directories holding the Artifacts folder even when ignored, to see it appear, giving its files.
-    fn reach_artifacts(&mut self) -> Vec<String> {
+    /// Watches the directories holding the Artifacts folder even when ignored, to see it appear.
+    fn reach_artifacts(&mut self, files: Option<&mut BTreeSet<String>>) {
         let artifacts = self.ignores.artifacts.clone();
-        for dir in artifacts.ancestors().skip(1).take_while(|dir| *dir != self.root) {
-            if let Ok(wd) = self.watches.add(dir, CHANGES | WatchMask::DONT_FOLLOW | WatchMask::ONLYDIR) {
-                self.dirs.insert(wd, dir.to_owned());
-            }
+        for dir in artifacts.ancestors().skip(1) {
+            if dir == self.root { break; }
+            let _ = self.watch_dir(dir, CHANGES | WatchMask::DONT_FOLLOW | WatchMask::ONLYDIR);
         }
-        self.scan(&artifacts)
+        self.scan(&artifacts, files);
     }
 
-    fn forget(&mut self, path: &Path) {
-        self.dirs.retain(|wd, dir| {
-            let gone = dir.starts_with(path);
+    fn forget(&mut self, path: &Path, rel: &str) {
+        self.relative_dirs.retain(|wd, dir| {
+            let gone = dir.starts_with(rel);
             if gone {
                 let _ = self.watches.remove(wd.clone());
             }
@@ -211,7 +208,7 @@ impl Tree {
     }
 
     fn close(mut self) {
-        for wd in self.dirs.into_keys().chain(self.git.into_keys()) {
+        for wd in self.relative_dirs.into_keys().chain(self.git.into_keys()) {
             let _ = self.watches.remove(wd);
         }
     }

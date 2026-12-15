@@ -46,8 +46,10 @@ async fn the_watcher_follows_nested_new_renamed_and_removed_directories() {
     fs::write(root.join("a/b/nested.txt"), "nested").unwrap();
     until(&mut socket, "a/b/nested.txt").await;
 
-    fs::create_dir_all(root.join("new/inner")).unwrap();
-    fs::write(root.join("new/inner/first.txt"), "first").unwrap();
+    let incoming = server.root.path().join("incoming");
+    fs::create_dir_all(incoming.join("inner")).unwrap();
+    fs::write(incoming.join("inner/first.txt"), "first").unwrap();
+    fs::rename(incoming, root.join("new")).unwrap();
     assert!(until(&mut socket, "new/inner/first.txt").await.iter().any(|path| path == "new"));
     fs::write(root.join("new/inner/second.txt"), "second").unwrap();
     until(&mut socket, "new/inner/second.txt").await;

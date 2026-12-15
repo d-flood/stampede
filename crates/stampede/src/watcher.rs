@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
@@ -150,8 +150,8 @@ impl Ignores {
     }
 }
 
-/// What the watcher sees of `dir` in `root`: what the ignore rules leave, and the Artifacts folder whatever they say.
-fn walk(root: &Path, dir: &Path) -> impl Iterator<Item = DirEntry> {
+/// Only a newly arrived directory needs to report its files. Initial scans and rescans just install watches.
+fn directories<'a>(root: &'a Path, dir: &Path, mut files: Option<&'a mut BTreeSet<String>>) -> impl Iterator<Item = DirEntry> {
     let location = crate::artifacts::location(root);
     let folder = crate::artifacts::folder(root);
     let inside = dir.starts_with(&location);
@@ -163,7 +163,11 @@ fn walk(root: &Path, dir: &Path) -> impl Iterator<Item = DirEntry> {
         .filter_entry(move |entry| entry.file_name() != ".git" && entry.path() != location)
         .build());
     let artifacts = folder.filter(|folder| !inside && folder.starts_with(dir)).map(|folder| WalkBuilder::new(folder).standard_filters(false).build());
-    walk.into_iter().flatten().chain(artifacts.into_iter().flatten()).flatten()
+    walk.into_iter().flatten().chain(artifacts.into_iter().flatten()).flatten().filter(move |entry| {
+        if entry.file_type().is_some_and(|kind| kind.is_dir()) { return true; }
+        if let Some(files) = &mut files { files.extend(relative(root, entry.path())); }
+        false
+    })
 }
 
 /// The Git directories holding `root`'s HEAD, index, and refs: a worktree's own, the one it shares, and those of

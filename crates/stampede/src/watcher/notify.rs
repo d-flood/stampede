@@ -9,7 +9,7 @@ use std::{
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
-use super::{Changed, Ignores, Signal, debounce, git_dirs, relative, walk};
+use super::{Changed, Ignores, Signal, debounce, directories, git_dirs, relative};
 use crate::projects::Project;
 
 pub type Event = notify::Event;
@@ -54,7 +54,7 @@ impl Tree {
             ignores: Ignores::new(&root),
             root,
         };
-        tree.scan(&tree.root.clone());
+        tree.scan(&tree.root.clone(), None);
         tree
     }
 
@@ -83,7 +83,7 @@ impl Tree {
             }
             rescan |= path.file_name().is_some_and(|name| name == ".gitignore");
             if dir {
-                paths.extend(self.scan(&path));
+                self.scan(&path, Some(&mut paths));
             } else if !path.exists() {
                 self.ignores.dirs.retain(|dir, _| !dir.starts_with(&path));
             }
@@ -91,7 +91,7 @@ impl Tree {
         }
         if rescan {
             self.ignores.dirs.clear();
-            self.scan(&self.root.clone());
+            self.scan(&self.root.clone(), None);
         }
         (paths, git)
     }
@@ -100,17 +100,10 @@ impl Tree {
         self.opened.insert(path);
     }
 
-    /// Reads the ignore rules in `dir`, giving its files.
-    fn scan(&mut self, dir: &Path) -> Vec<String> {
-        let mut files = Vec::new();
-        for entry in walk(&self.root, dir) {
-            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
-                self.ignores.read(entry.path());
-            } else {
-                files.extend(relative(&self.root, entry.path()));
-            }
+    fn scan(&mut self, dir: &Path, files: Option<&mut BTreeSet<String>>) {
+        for entry in directories(&self.root, dir, files) {
+            self.ignores.read(entry.path());
         }
-        files
     }
 }
 
