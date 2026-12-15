@@ -14,8 +14,10 @@ fn instructions(data_dir: &Path, chat_id: &str) -> String {
 
 #[test]
 fn chat_html_tool_speaks_mcp_and_validates_snippets() {
+    let root = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
-        .arg("chat-tools").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .arg("chat-tools").arg("--data-dir").arg(root.path())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let requests = [
         json!({ "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }),

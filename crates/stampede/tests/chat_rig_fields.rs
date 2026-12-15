@@ -74,6 +74,7 @@ async fn a_codex_chat_starts_its_thread_with_its_rig_settings() {
     assert!(instructions.contains(".stampede/artifacts/<name>/index.html") && instructions.contains("render_html"));
     assert!(instructions.contains("ChatGPT visualize") && !instructions.contains("stampede.store"));
     assert!(!instructions.contains("render_media"));
+    assert!(instructions.contains("Do not create an Artifact just to") && instructions.contains("reusable production files"));
     assert_eq!(
         common::without_storage(&received[3]["params"]),
         json!({
