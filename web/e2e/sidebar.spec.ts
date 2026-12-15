@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { newTab, openProject, showSidebar } from './shell.ts';
+import { newTab, openProject, openSettings, showSidebar } from './shell.ts';
 
 test('desktop Sidebar resizes within its limits and keeps width and focus when toggled', { tag: '@desktop' }, async ({ page }) => {
 	await openProject(page, 'alpha');
@@ -34,7 +34,7 @@ test('desktop Sidebar resizes within its limits and keeps width and focus when t
 	await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(initial.width + 120);
 	await resizer.focus();
 	await page.keyboard.press('ArrowLeft');
-	await expect(resizer).toHaveAttribute('aria-valuenow', '384');
+	await expect(resizer).toHaveAttribute('aria-valuenow', String(initial.width + 120 - 16));
 	await page.keyboard.press('Home');
 	await expect(resizer).toHaveAttribute('aria-valuenow', '160');
 	const sections = sidebar.getByRole('radiogroup', { name: 'Sections' });
@@ -140,8 +140,16 @@ test.describe('Stampede Work', () => {
 		await expect(sections.getByRole('radio', { name: 'Epics', exact: true })).toBeVisible();
 		await expect(sections.getByRole('radio', { name: 'Artifacts', exact: true })).toHaveCount(0);
 
-		await page.getByRole('button', { name: 'Settings' }).click();
-		const dialog = page.getByRole('dialog', { name: 'Settings' });
+		const width = await sidebar.evaluate((element) => element.clientWidth);
+		const file = sidebar.getByRole('button', { name: 'greeting.ts', exact: true });
+		await expect(file).toHaveCSS('height', '33px');
+		const dialog = await openSettings(page, 'Appearance');
+		await dialog.getByRole('switch', { name: 'Compact lists' }).click();
+		await page.keyboard.press('Escape');
+		await expect(file).toHaveCSS('height', '24px');
+		await page.reload();
+		await expect(file).toHaveCSS('height', '24px');
+		await openSettings(page, 'General');
 		const edition = dialog.getByRole('radiogroup', { name: 'Edition' });
 		await expect(edition.getByRole('radio', { name: 'Stampede Work', exact: true })).toHaveAttribute('aria-checked', 'true');
 		await edition.getByRole('radio', { name: 'Stampede', exact: true }).click();
@@ -149,6 +157,9 @@ test.describe('Stampede Work', () => {
 
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();
+		await expect(file).toHaveCSS('height', '24px');
+		await expect(file).toHaveCSS('font-size', '14px');
+		await expect(sidebar).toHaveCSS('width', `${width}px`);
 		await newTab(page, 'Terminal');
 		const terminal = page.getByRole('tablist', { name: 'Tabs' }).getByRole('tab');
 		await expect(terminal).toHaveCount(1);

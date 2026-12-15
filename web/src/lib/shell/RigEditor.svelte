@@ -252,8 +252,8 @@
 					<Button variant="ghost" disabled={busy || position === rigs().length - 1} onclick={() => move(1)}>Move down</Button>
 				</div>
 			{/if}
+			{#if selected}<Button variant="ghost" tone="danger" disabled={busy} onclick={() => { deleteError = ''; confirming = true; }}>Delete rig</Button>{/if}
 			{#if saved}<span role="status">{saved}</span>{/if}
-			{#if selected}<Button variant="danger" disabled={busy} onclick={() => { deleteError = ''; confirming = true; }}>Delete rig</Button>{/if}
 			<Button variant="primary" disabled={loading || busy || !name.trim() || !options.models.length || !options.modes.length} onclick={save}>{saving ? 'Saving…' : 'Save rig'}</Button>
 		</div>
 	</div>
@@ -322,7 +322,7 @@
 	{#if deleteError}<p role="alert">{deleteError}</p>{/if}
 	{#snippet actions()}
 		<Button disabled={deleting} onclick={() => (confirming = false)}>Cancel</Button>
-		<Button variant="danger" disabled={deleting} onclick={remove}>{deleting ? 'Deleting…' : 'Delete'}</Button>
+		<Button variant="primary" tone="danger" disabled={deleting} onclick={remove}>{deleting ? 'Deleting…' : 'Delete'}</Button>
 	{/snippet}
 </Dialog>
 
@@ -581,10 +581,13 @@
 		margin-top: var(--space-3);
 	}
 
+	.actions > :global(button.danger) {
+		margin-right: auto;
+	}
+
 	.order {
 		display: flex;
 		gap: var(--space-1);
-		margin-right: auto;
 	}
 
 	.footer:not(:empty) {

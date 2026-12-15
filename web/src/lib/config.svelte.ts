@@ -4,7 +4,7 @@ import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import type { Edition } from '#lib/paths.ts';
 import { isDark } from '#lib/scheme.svelte.ts';
-import { loadSidebarSide } from '#lib/sidebar.svelte.ts';
+import { loadSidebarPreferences } from '#lib/sidebar.svelte.ts';
 import { loadTextSizes, textSize } from '#lib/typography.svelte.ts';
 
 export type Palette = {
@@ -101,7 +101,7 @@ let startup: ReturnType<typeof fetchConfig> | undefined = fetchConfig();
 
 export async function loadConfig() {
 	loadTextSizes();
-	loadSidebarSide();
+	loadSidebarPreferences();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
 	const [name, savedEdition, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking, iconSettings] = await responses;

@@ -315,7 +315,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		min-height: var(--target-min);
+		min-height: var(--file-row);
 		padding: 0 var(--space-3);
 		white-space: nowrap;
 	}
@@ -349,7 +349,7 @@
 		align-items: baseline;
 		gap: var(--space-2);
 		width: 100%;
-		min-height: var(--target-min);
+		min-height: var(--file-row);
 		padding: 0 var(--space-3) 0 var(--space-6);
 		border: none;
 		border-radius: var(--radius-md);

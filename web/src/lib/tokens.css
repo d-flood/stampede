@@ -125,13 +125,14 @@
 	--space-6: 18px;
 	--space-8: 24px;
 	--space-10: 30px;
-	--measure: 736px;
+	--measure: var(--measure-prose);
 	--measure-prose: 41rem;
 	--font-title: 550 calc(2.25 * var(--font-size-base))/1.25 var(--font-chat);
 	--font-document: var(--chat-size, 17px);
 	--font-size-caption: 12px;
-	--font-size-base: var(--ui-size, 13px);
-	--font-size-chat: var(--chat-size, 15px);
+	--font-size-base: var(--ui-size, 14px);
+	--font-size-chat: var(--chat-size, 17px);
+	--font-size-table: max(var(--font-size-md), 0.85em);
 	--font-size-chat-sm: calc(var(--font-size-chat) - 1px);
 	--font-size-code: var(--code-size, 13px);
 	--font-size-sm: calc(var(--font-size-base) - 1px);
@@ -150,10 +151,11 @@
 	--dur-med: 200ms;
 	--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 	--pulse: infinite;
-	--target-min: 24px;
-	--control-min: 20px;
-	--tree-row: var(--target-min);
-	--tile: calc(var(--target-min) + 10px);
+	--target-min: var(--space-10);
+	--control-min: var(--space-8);
+	--tree-row: calc(var(--space-10) + var(--space-1));
+	--file-row: var(--tree-row);
+	--tile: var(--tree-row);
 	--attention-list: 14rem;
 	--peek: 24rem;
 	--peek-message: 16rem;
@@ -227,16 +229,8 @@
 	--diff-tint: 1;
 }
 
-@media (pointer: fine) {
-	:root:has(.desktop.work) {
-		--font-size-base: var(--ui-size, 14px);
-		--font-size-chat: var(--chat-size, 17px);
-		--font-size-table: max(var(--font-size-md), 0.85em);
-		--tree-row: calc(var(--space-10) + var(--space-1));
-		--target-min: var(--space-10);
-		--control-min: var(--space-8);
-		--tile: calc(var(--space-10) + var(--space-1));
-	}
+.compact-lists {
+	--file-row: var(--space-8);
 }
 
 @media (pointer: coarse) {
@@ -244,6 +238,7 @@
 		--target-min: 48px;
 		--control-min: 36px;
 		--tree-row: var(--target-min);
+		--tile: calc(var(--target-min) + 10px);
 	}
 }
 

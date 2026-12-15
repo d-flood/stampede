@@ -108,8 +108,8 @@
 			{/snippet}
 		</Menu>
 		<span class="steps">
-			<Button variant="ghost" size="sm" aria-label="Previous message" title="Previous message" disabled={!above} onclick={() => step(-1)}><CaretUp /></Button>
-			<Button variant="ghost" size="sm" aria-label="Next message" title="Next message" disabled={!below} onclick={() => step(1)}><CaretDown /></Button>
+			<IconButton label="Previous message" title="Previous message" disabled={!above} onclick={() => step(-1)}><CaretUp /></IconButton>
+			<IconButton label="Next message" title="Next message" disabled={!below} onclick={() => step(1)}><CaretDown /></IconButton>
 		</span>
 	</nav>
 {/if}

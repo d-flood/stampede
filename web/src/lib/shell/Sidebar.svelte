@@ -31,7 +31,6 @@
 </script>
 
 <script lang="ts">
-	import { edition } from '#lib/config.svelte.ts';
 	import { any, touches } from '#lib/artifacts.ts';
 	import type { Chat, Device, Epic, Project, SessionKey } from '#lib/device.svelte.ts';
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
@@ -130,7 +129,7 @@
 	let drag = $state<{ x: number; width: number }>();
 	const maximum = $derived(Math.min(640, viewport * 0.6));
 	const minimum = $derived(Math.min(160, maximum));
-	const size = $derived(Math.min(maximum, Math.max(minimum, width ?? (edition() === 'work' ? 232 : 280))));
+	const size = $derived(Math.min(maximum, Math.max(minimum, width ?? 232)));
 	const direction = $derived(sidebarPosition.side === 'right' ? -1 : 1);
 
 	$effect(() =>
@@ -275,7 +274,6 @@
 		position: relative;
 		display: flex;
 		flex: none;
-		width: 280px;
 		margin-block: var(--gutter);
 		transition: width var(--dur-med) var(--ease-out);
 	}

@@ -43,14 +43,18 @@
 		}
 	}
 
-	button[aria-pressed='true'] {
-		background: var(--selected-bg);
-		box-shadow: inset 0 0 0 var(--border-width) color-mix(in oklab, var(--accent) 28%, transparent);
-		color: var(--accent);
-	}
-
 	button:active:enabled {
 		background: var(--surface-3);
+	}
+
+	button[aria-pressed='true'] {
+		background: var(--accent);
+		color: var(--color-bg);
+	}
+
+	button[aria-pressed='true']:enabled:is(:hover, :active) {
+		background: color-mix(in oklab, var(--accent), var(--color-fg) 8%);
+		color: var(--color-bg);
 	}
 
 	button:focus-visible {

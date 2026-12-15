@@ -420,7 +420,7 @@
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#snippet actions()}
 		<Button disabled={deleting} onclick={() => (confirming = false)}>Cancel</Button>
-		<Button variant="danger" disabled={deleting} onclick={deleteEntry}>{deleting ? 'Deleting…' : 'Delete'}</Button>
+		<Button variant="primary" tone="danger" disabled={deleting} onclick={deleteEntry}>{deleting ? 'Deleting…' : 'Delete'}</Button>
 	{/snippet}
 </Dialog>
 
@@ -437,6 +437,7 @@
 	}
 
 	.tree {
+		--tree-row: var(--file-row);
 		flex: 1;
 		overflow: auto;
 		padding: 0 var(--space-2) var(--space-3);

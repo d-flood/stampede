@@ -476,6 +476,8 @@
 	}
 
 	.row {
+		--tree-row: var(--file-row);
+		--target-min: var(--tree-row);
 		display: flex;
 		align-items: center;
 		min-height: var(--tree-row);

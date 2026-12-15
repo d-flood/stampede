@@ -133,7 +133,7 @@
 			{#if error}
 				<Button onclick={() => reviews++}>Review again</Button>
 			{:else}
-				<Button variant="danger" disabled={blocked} {busy} onclick={confirm}>{action}</Button>
+				<Button variant="primary" tone="danger" disabled={blocked} {busy} onclick={confirm}>{action}</Button>
 			{/if}
 		{/if}
 	{/snippet}

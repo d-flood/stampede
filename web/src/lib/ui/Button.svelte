@@ -34,9 +34,9 @@
 		gap: var(--space-2);
 		min-height: var(--target-min);
 		padding: 0 var(--space-3);
-		border: var(--border-width) solid var(--border);
+		border: var(--border-width) solid var(--border-strong);
 		border-radius: var(--radius-md);
-		background: var(--raised);
+		background: transparent;
 		color: var(--color-fg);
 		font: inherit;
 		font-weight: 500;
@@ -48,21 +48,21 @@
 			box-shadow var(--dur-fast),
 			color var(--dur-fast),
 			opacity var(--dur-fast),
-			scale var(--dur-fast) var(--ease-out);
+			translate var(--dur-fast) var(--ease-out);
 	}
 
-	.default:enabled,
 	.primary:enabled {
 		box-shadow: var(--shadow-control);
 	}
 
-	.default:enabled:is(:hover, [data-state='open']) {
-		border-color: var(--border-strong);
-		background: color-mix(in lab, var(--raised) 95%, var(--color-fg));
+	.default:enabled:is(:hover, [data-state='open']),
+	.outline:hover:not(:disabled) {
+		border-color: var(--selected-border);
+		background: var(--hover);
 	}
 
 	button:active:not(:disabled) {
-		scale: 0.98;
+		translate: 0 var(--border-width);
 		box-shadow: none;
 	}
 
@@ -79,15 +79,20 @@
 	}
 
 	.primary {
-		--fill: var(--accent);
+		--action: var(--accent);
+		--fill: var(--action);
 		border-color: color-mix(in oklab, var(--fill), var(--color-fg) 10%);
 		background: var(--fill);
 		color: var(--color-bg);
 		font-weight: 600;
 	}
 
+	.primary.danger {
+		--action: var(--ansi-1);
+	}
+
 	.primary:hover:not(:disabled) {
-		--fill: color-mix(in oklab, var(--accent), var(--color-fg) 8%);
+		--fill: color-mix(in oklab, var(--action), var(--color-fg) 8%);
 		background: var(--fill);
 	}
 
@@ -98,18 +103,7 @@
 	}
 
 	.primary.round:disabled {
-		background: color-mix(in oklab, var(--fill) 65%, var(--muted-fg));
-		color: var(--color-bg);
-	}
-
-	.outline {
-		border-color: var(--border-strong);
-		background: none;
-	}
-
-	.outline:hover:not(:disabled) {
-		border-color: var(--selected-border);
-		background: var(--surface-1);
+		background: color-mix(in oklab, var(--card) 90%, var(--color-fg));
 	}
 
 	.outline:disabled {
@@ -146,17 +140,17 @@
 
 	.primary.busy,
 	.primary.busy:hover:not(:disabled) {
-		--fill: color-mix(in oklab, var(--accent) 22%, var(--surface-2));
+		--fill: color-mix(in oklab, var(--action) 22%, var(--surface-2));
 		color: var(--color-fg);
 	}
 
-	.danger:not(.ghost, :disabled) {
+	.danger:not(.ghost, .primary, :disabled) {
 		border-color: color-mix(in oklab, var(--ansi-1) 32%, transparent);
 		background: transparent;
 		color: var(--ansi-1);
 	}
 
-	.danger:not(.ghost):hover:not(:disabled) {
+	.danger:not(.ghost, .primary):hover:not(:disabled) {
 		border-color: color-mix(in oklab, var(--ansi-1) 60%, transparent);
 		background: color-mix(in oklab, var(--ansi-1) 8%, transparent);
 	}

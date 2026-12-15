@@ -39,7 +39,7 @@ async function expectBundledFonts(page: Page, settings: Locator) {
 
 test('UI, Chat and code load their bundled fonts and keep per-device size choices', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
-	const defaults = { ui: phone ? 16 : 13, chat: phone ? 17 : 15, code: phone ? 16 : 13 };
+	const defaults = { ui: phone ? 16 : 14, chat: 17, code: phone ? 16 : 13 };
 	await page.goto('/');
 	await expect(page.locator('body')).toHaveCSS('font-size', `${defaults.ui}px`);
 	const settings = await openSettings(page, 'Appearance');

@@ -533,7 +533,7 @@
 >
 	{#snippet actions()}
 		<Button onclick={() => (discarding = undefined)}>Cancel</Button>
-		<Button variant="danger" onclick={confirmDiscard}>Discard</Button>
+		<Button variant="primary" tone="danger" onclick={confirmDiscard}>Discard</Button>
 	{/snippet}
 </Dialog>
 
@@ -544,7 +544,7 @@
 >
 	{#snippet actions()}
 		<Button onclick={() => (dropping = undefined)}>Cancel</Button>
-		<Button variant="danger" onclick={confirmDrop}>Drop</Button>
+		<Button variant="primary" tone="danger" onclick={confirmDrop}>Drop</Button>
 	{/snippet}
 </Dialog>
 
@@ -731,6 +731,8 @@
 	}
 
 	.row {
+		--tree-row: var(--file-row);
+		--target-min: var(--tree-row);
 		display: flex;
 		align-items: center;
 		min-height: var(--tree-row);

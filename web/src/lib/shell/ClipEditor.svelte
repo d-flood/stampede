@@ -125,9 +125,9 @@
 	</fieldset>
 	{#if error}<p role="alert">{error}</p>{/if}
 	<div class="actions">
+		{#if selected}<Button variant="ghost" tone="danger" disabled={busy} onclick={() => { deleteError = ''; confirming = true; }}>Delete clip</Button>{/if}
 		{#if saved}<span role="status">{saved}</span>{/if}
-		{#if selected}<Button variant="danger" disabled={busy} onclick={() => { deleteError = ''; confirming = true; }}>Delete clip</Button>{/if}
-		{#if ondone}<Button disabled={busy} onclick={ondone}>Cancel</Button>{/if}
+		{#if ondone}<Button variant="ghost" disabled={busy} onclick={ondone}>Cancel</Button>{/if}
 		<Button variant="primary" disabled={busy || !name.trim() || !text.trim()} onclick={save}>{saving ? 'Saving…' : 'Save clip'}</Button>
 	</div>
 </div>
@@ -136,7 +136,7 @@
 	{#if deleteError}<p role="alert">{deleteError}</p>{/if}
 	{#snippet actions()}
 		<Button disabled={deleting} onclick={() => (confirming = false)}>Cancel</Button>
-		<Button variant="danger" disabled={deleting} onclick={remove}>{deleting ? 'Deleting…' : 'Delete'}</Button>
+		<Button variant="primary" tone="danger" disabled={deleting} onclick={remove}>{deleting ? 'Deleting…' : 'Delete'}</Button>
 	{/snippet}
 </Dialog>
 
@@ -304,6 +304,10 @@
 
 	[role='alert'] {
 		color: var(--ansi-1);
+	}
+
+	.actions > :global(button.danger) {
+		margin-right: auto;
 	}
 
 	.order,

@@ -52,7 +52,7 @@
 	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
-	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import ChatList from '#lib/shell/ChatList.svelte';
@@ -1943,7 +1943,7 @@
 		</Sheet>
 	{/if}
 {:else}
-	<div class="desktop" class:work>
+	<div class="desktop" class:compact-lists={finePointer.current && listDensity.compact}>
 		<div class="shell" class:adjacent={rail && sidebar && focused && sidebarPosition.side === 'left'}>
 			<Rail
 				{meters}
@@ -2140,7 +2140,7 @@
 >
 	{#snippet actions()}
 		<Button onclick={() => (closing = undefined)}>Cancel</Button>
-		<Button variant="primary" onclick={() => closing && closeFile(closing, true)}>Discard</Button>
+		<Button variant="primary" tone="danger" onclick={() => closing && closeFile(closing, true)}>Discard</Button>
 	{/snippet}
 </Dialog>
 
@@ -2193,7 +2193,7 @@
 	{#snippet actions()}
 		{#if deletion?.unmerged}
 			<Button disabled={deleting} onclick={() => (deletion = undefined)}>Cancel</Button>
-			<Button variant="danger" disabled={deleting} onclick={() => deletion && removeWorktree(deletion.projectId, true)}>{deleting ? 'Deleting…' : 'Delete'}</Button>
+			<Button variant="primary" tone="danger" disabled={deleting} onclick={() => deletion && removeWorktree(deletion.projectId, true)}>{deleting ? 'Deleting…' : 'Delete'}</Button>
 		{:else}
 			<Button variant="primary" onclick={() => (deletion = undefined)}>OK</Button>
 		{/if}
@@ -2220,10 +2220,6 @@
 		flex-direction: column;
 		height: 100dvh;
 		background: var(--canvas);
-	}
-
-	.work {
-		--measure: var(--measure-prose);
 	}
 
 	.shell {

@@ -24,7 +24,7 @@
 	import type { Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
-	import { selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, selectCompactLists, selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import { checkDesktop, desktop } from '#lib/work-update.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
@@ -992,6 +992,17 @@
 								<Segmented aria-labelledby="scheme-label" options={schemes} bind:value={() => colorScheme.choice, selectScheme} />
 							</div>
 						</section>
+						{#if finePointer.current}
+							<section class="row" aria-labelledby="compact-label">
+								<div class="text">
+									<span class="label" id="compact-label">Compact lists</span>{@render scope(false)}
+									<p id="compact-help">Reduce row spacing in Files, search results, Git and Compare.</p>
+								</div>
+								<div class="control">
+									<Toggle aria-labelledby="compact-label" aria-describedby="compact-help" bind:checked={() => listDensity.compact, selectCompactLists} />
+								</div>
+							</section>
+						{/if}
 						{#each themeSlots as { slot, label } (slot)}
 							<section class="row" aria-labelledby="{slot}-theme-label">
 								<div class="text">
@@ -1020,7 +1031,7 @@
 								<div class="control font">
 									<FontSwitcher {role} />
 									<Select aria-label="{fontNames[role]} size" value={typography[role] ?? ''} onchange={(event) => selectTextSize(role, event.currentTarget.value ? Number(event.currentTarget.value) : null)}>
-										<option value="">Default · {defaultSizes[role][phone ? 'phone' : work ? 'work' : 'desktop']} px</option>
+										<option value="">Default · {defaultSizes[role][phone ? 'phone' : 'desktop']} px</option>
 										{#each sizes as size (size)}<option value={size}>{size} px</option>{/each}
 									</Select>
 								</div>
@@ -1341,7 +1352,7 @@
 <Dialog bind:open={() => !!foreign, (open) => !open && (foreign = undefined)} title="Destroy Cloud Host?" description={foreign && `${foreign.id} was made by ${foreign.home.name}. Destroy it anyway?`}>
 	{#snippet actions()}
 		<Button disabled={!!destroying} onclick={() => (foreign = undefined)}>Cancel</Button>
-		<Button variant="danger" disabled={!!destroying} onclick={() => foreign && destroyHost(foreign, true)}>Destroy</Button>
+		<Button variant="primary" tone="danger" disabled={!!destroying} onclick={() => foreign && destroyHost(foreign, true)}>Destroy</Button>
 	{/snippet}
 </Dialog>
 

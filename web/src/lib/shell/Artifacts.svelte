@@ -244,7 +244,7 @@
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#snippet actions()}
 		<Button disabled={busy} onclick={() => (confirmOpen = false)}>Cancel</Button>
-		<Button variant="danger" disabled={busy} onclick={() => confirming && run(confirming.run)}>{confirming?.label}</Button>
+		<Button variant="primary" tone="danger" disabled={busy} onclick={() => confirming && run(confirming.run)}>{confirming?.label}</Button>
 	{/snippet}
 </Dialog>
 
