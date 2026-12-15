@@ -87,9 +87,15 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 	return { attention, others: [...runs, ...others] };
 }
 
-/** Keeps `held`'s placement of every row, with `live`'s data where it still lists the row, and holds back rows `held` lacks. */
+/** Keeps `held`'s placement of every row, with `live`'s data where it still lists the row, and adds rows `held` lacks after them. */
 export function steady(held: Zones, live: Zones): Zones {
 	const rows = new Map([...live.attention.flatMap((group) => group.rows), ...live.others].map((row) => [row.tab, row]));
-	const keep = (list: Row[]) => list.map((row) => rows.get(row.tab) ?? row);
-	return { attention: held.attention.map((group) => ({ ...group, rows: keep(group.rows) })), others: keep(held.others) };
+	const placed = new Set([...held.attention.flatMap((group) => group.rows), ...held.others].map(({ tab }) => tab));
+	const keep = (list: Row[] = [], fresh: Row[] = []) => [...list.map((row) => rows.get(row.tab) ?? row), ...fresh.filter(({ tab }) => !placed.has(tab))];
+	const before = new Map(held.attention.map((group) => [group.projectId, group.rows]));
+	const after = new Map(live.attention.map((group) => [group.projectId, group.rows]));
+	const attention = [...new Set([...before.keys(), ...after.keys()])]
+		.map((projectId) => ({ projectId, rows: keep(before.get(projectId), after.get(projectId)) }))
+		.filter(({ rows }) => rows.length);
+	return { attention, others: keep(held.others, live.others) };
 }

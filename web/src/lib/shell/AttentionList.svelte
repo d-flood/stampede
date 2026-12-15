@@ -299,7 +299,7 @@
 			lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
 			{title}
 			project={nested ? undefined : named(row.root)}
-			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity : undefined)}
+			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
 			code={row.item?.why?.code}
 			failed={row.item?.failed}
 			age={ageOf(row)}

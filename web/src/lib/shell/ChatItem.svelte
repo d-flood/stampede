@@ -158,7 +158,9 @@
 		padding-block: var(--space-1);
 	}
 
+	/* Holds one line whatever the text, so a working Chat's changing activity never resizes the row. */
 	.detail {
+		height: 1lh;
 		overflow: hidden;
 		color: var(--muted-fg);
 		font-size: var(--font-size-sm);

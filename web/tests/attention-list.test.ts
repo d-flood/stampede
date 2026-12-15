@@ -1,6 +1,6 @@
 import type { Attention, Chat, Epic, Project, Status } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
-import { arrange, nextAttention } from '#lib/shell/attention-list.ts';
+import { arrange, nextAttention, steady } from '#lib/shell/attention-list.ts';
 import { expect, test } from 'vitest';
 
 const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, owner: { project: projectId }, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
@@ -45,4 +45,18 @@ test('the Attention list groups the feed by root Project with the most urgent fi
 	expect(zones.attention[0].rows.find(({ tab }) => tab === 'setup')).toMatchObject({ root: 'a', tile: { id: 'a2', mark: '2' } });
 	expect(zones.others.map(({ tab }) => tab)).toEqual(['epic:a:tiles', 'c2', 'c5', 'c1', 'c4', 'c6', 'c3', 'c7']);
 	expect(zones.others.find(({ tab }) => tab === 'c2')).toMatchObject({ root: 'a', tile: { id: 'a2', mark: '2' } });
+});
+
+test('a held Attention list keeps its rows in place and still shows Chats it lacked', () => {
+	const projects: Project[] = [{ id: 'a', path: '/a' }, { id: 'b', path: '/b' }];
+	const sources = { projects, tiles: new Map(), status: (chat: Chat) => chat.status };
+	const held = arrange({ ...sources, items: [], chats: [chat('c1', 'a', 'working'), chat('c2', 'a', 'done')] });
+	const live = arrange({
+		...sources,
+		items: [{ projectId: 'a', chatId: 'c1', label: 'Fake Claude', status: 'done' }, { projectId: 'b', chatId: 'c3', label: 'Fake Claude', status: 'done' }],
+		chats: [chat('c1', 'a', 'done'), chat('c2', 'a', 'done'), chat('c3', 'b', 'done'), chat('c4', 'a', 'working')]
+	});
+	const zones = steady(held, live);
+	expect(zones.attention.map((group) => [group.projectId, group.rows.map(({ tab }) => tab)])).toEqual([['b', ['c3']]]);
+	expect(zones.others.map(({ tab }) => tab)).toEqual(['c1', 'c2', 'c4']);
 });
