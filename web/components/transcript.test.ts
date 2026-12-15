@@ -189,7 +189,7 @@ test('jumping to an unrendered turn renders it, then scrolls it into view', asyn
 	await render(MessageNav, { items, scroller, reveal: view.component.reveal });
 	expect(scroller.querySelector('[data-item="0"]')).toBeNull();
 	await page.getByRole('button', { name: /^(Message \d+ of 40|40 user messages)/ }).click();
-	await page.getByRole('menuitemcheckbox', { name: '1. Prompt 1', exact: true }).click();
+	await page.getByRole('option', { name: '1. Prompt 1', exact: true }).click();
 	const target = scroller.querySelector('[data-item="0"]')!;
 	expect(scroller.querySelectorAll('[aria-label^="User message"]')).toHaveLength(40);
 	await expect.poll(() => target.getBoundingClientRect().top).toBeGreaterThanOrEqual(scroller.getBoundingClientRect().top - 1);
