@@ -17,7 +17,7 @@
 	const background = $derived(status === 'done' && !!shell);
 	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background ? `Running ${shell}` : activity || 'Working…');
 
-	function finish() {
+	function finish(_: Element) {
 		return {
 			duration: status === 'done' && !background ? 1400 : 0,
 			css: (_: number, u: number) => `visibility: visible; opacity: ${Math.min(1, u * 7, (1 - u) * 2.5)}`
