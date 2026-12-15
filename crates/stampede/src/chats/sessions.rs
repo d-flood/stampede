@@ -24,7 +24,15 @@ use platform::fingerprint;
 
 const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
-const ARCHIVE_VERSION: i32 = 3;
+const ARCHIVE_VERSION: i32 = 4;
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Selection {
+    pub rig: String,
+    pub settings: super::Settings,
+    pub changes: Vec<super::SettingChange>,
+    pub restore_settings: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -235,7 +243,7 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
         archive.execute_batch("BEGIN; CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, path TEXT NOT NULL, parent TEXT, common_dir TEXT); PRAGMA user_version = 1; COMMIT;").map_err(io::Error::other)?;
     }
     if archive_version < 2 {
-        archive.execute_batch(&format!("BEGIN; {}; {}; PRAGMA user_version = {ARCHIVE_VERSION}; COMMIT;", session_schema(true), SNAPSHOT_SCHEMA)).map_err(io::Error::other)?;
+        archive.execute_batch(&format!("BEGIN; {}; {}; PRAGMA user_version = 3; COMMIT;", session_schema(true), SNAPSHOT_SCHEMA)).map_err(io::Error::other)?;
     } else if archive_version == 2 {
         archive.execute_batch("BEGIN;
             DROP TABLE titles_fts;
@@ -246,6 +254,15 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
             INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
             PRAGMA user_version = 3;
             COMMIT;").map_err(io::Error::other)?;
+    }
+    if archive_version < 4 {
+        archive.execute_batch(&format!("BEGIN;
+            CREATE TABLE selections (
+                agent TEXT NOT NULL, store TEXT NOT NULL, session_id TEXT NOT NULL, selection BLOB NOT NULL,
+                PRIMARY KEY(agent, store, session_id)
+            );
+            PRAGMA user_version = {ARCHIVE_VERSION};
+            COMMIT;")).map_err(io::Error::other)?;
     }
     let path = dir.join("index.sqlite");
     let existing = if path.exists() { Some(connection(&path).and_then(|db| Ok((version(&db)?, db)))) } else { None };
@@ -394,6 +411,20 @@ impl Sessions {
         result.await.map_err(io::Error::other)?
     }
 
+    pub(super) fn remember_selection(&self, chat: &Chat) {
+        let Some(key) = chat.session_key() else { return };
+        let restore_settings = !chat.dormant || chat.restore_settings;
+        if chat.ended.is_some() || chat.gone || !restore_settings && chat.settings.pending.is_empty() { return; }
+        let selection = Selection { rig: chat.rig.clone(), settings: chat.settings.clone(), changes: chat.setting_changes.clone(), restore_settings };
+        let _ = self.writer.send(Box::new(move |_, archive| {
+            let saved = serde_json::to_vec(&selection).map_err(io::Error::other).and_then(|bytes| {
+                archive.execute("INSERT OR REPLACE INTO selections VALUES (?, ?, ?, ?)",
+                    params![key.agent.name(), key.store, key.session_id, bytes]).map_err(io::Error::other)
+            });
+            if let Err(error) = saved { eprintln!("cannot save Session settings: {error}"); }
+        }));
+    }
+
     pub fn follow(self: &Arc<Self>, chats: Arc<Chats>) {
         let service = self.clone();
         let mut lifecycle = chats.lifecycle();
@@ -476,8 +507,12 @@ impl Sessions {
     /// Deletes an Ended Session and closes any Dormant Chat on it.
     pub async fn dismiss(&self, key: SessionKey, chats: &Chats) -> io::Result<()> {
         let archived = key.clone();
-        let deleted = self.write(move |_, archive| archive.execute("DELETE FROM sessions WHERE agent=? AND store=? AND session_id=?",
-            params![archived.agent.name(), archived.store, archived.session_id]).map_err(io::Error::other)).await?;
+        let deleted = self.write(move |_, archive| {
+            let key = params![archived.agent.name(), archived.store, archived.session_id];
+            let deleted = archive.execute("DELETE FROM sessions WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
+            if deleted > 0 { archive.execute("DELETE FROM selections WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?; }
+            Ok(deleted)
+        }).await?;
         let dormant = chats.driving(&key).filter(|chat| chat.dormant);
         if deleted == 0 && !dormant.as_ref().is_some_and(|chat| chat.ended.is_some()) { return Err(io::Error::other("That Session is not an Ended Session.")); }
         if let Some(chat) = dormant { chats.close(&chat.id); }
@@ -825,12 +860,20 @@ impl Sessions {
             return Err(io::Error::other("Session is not in the catalogue."));
         }
         let config = self.config.borrow().clone();
+        let read = key.clone();
+        // Read on the writer so even an immediate reopen sees the preceding close.
+        let selection = self.write(move |_, archive| {
+            let bytes = archive.query_row("SELECT selection FROM selections WHERE agent=? AND store=? AND session_id=?",
+                params![read.agent.name(), read.store, read.session_id], |row| row.get::<_, Vec<u8>>(0)).optional().map_err(io::Error::other)?;
+            Ok(bytes.and_then(|bytes| serde_json::from_slice::<Selection>(&bytes).ok()))
+        }).await?;
+        let preferred = selection.as_ref().map(|saved| saved.rig.clone());
         let (directory, ended, agent, store) = (snapshot.directory.clone(), snapshot.ended, key.agent, key.store.clone());
         let (rig, rigs, cwd, owner, gone) = tokio::task::spawn_blocking(move || {
             let cwd = PathBuf::from(directory);
             let gone = !cwd.is_dir();
             let resumable = ended.is_none() && !gone;
-            let rig = matching_rig(&config.rigs, agent, &store, None)
+            let rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
                 .or_else(|| (!resumable).then(|| config.rigs.iter().find(|rig| rig.agent == agent).cloned().unwrap_or_else(|| Rig::starter(agent))))
                 .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
             let rigs = if resumable { eligible_rigs(&config.rigs, agent, &store, &rig.name) } else { Vec::new() };
@@ -847,7 +890,7 @@ impl Sessions {
             (Some(positions), Some(item)) => Landing { item: positions.iter().position(|&at| at >= item), ..landing },
             _ => landing,
         });
-        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, landing, gone, self)
+        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self)
     }
 
     /// The Session's snapshot, rebuilt first when it is missing or stale.
@@ -986,6 +1029,7 @@ fn stored(dir: &Path, key: &SessionKey) -> io::Result<Option<Snapshot>> {
 fn prune(archive: &Connection, keep_days: Option<u64>) -> io::Result<bool> {
     let Some(days) = keep_days else { return Ok(false) };
     let cutoff = (super::now() as i64).saturating_sub(days.saturating_mul(86_400_000).min(i64::MAX as u64) as i64);
+    archive.execute("DELETE FROM selections WHERE (agent, store, session_id) IN (SELECT agent, store, session_id FROM sessions WHERE ended_at < ?)", [cutoff]).map_err(io::Error::other)?;
     Ok(archive.execute("DELETE FROM sessions WHERE ended_at < ?", [cutoff]).map_err(io::Error::other)? > 0)
 }
 

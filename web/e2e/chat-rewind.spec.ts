@@ -10,7 +10,7 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		let chatId: string;
 		const sent: ClientMessage[] = [];
 		const items: Item[] = Array.from({ length: 6 }, (_, index): Item[] => [
-			{ kind: 'user', text: `Prompt ${index + 1}`, images: 0, ...(agent === 'codex' && index === 2 ? { rewindFrom: 0 } : {}) },
+			{ kind: 'user', text: index === 2 ? 'Prompt 3\n\nReview these changes.\n\nKeep the layout.' + '\n'.repeat(9) + 'Hidden phrase' : `Prompt ${index + 1}`, images: 0, ...(agent === 'codex' && index === 2 ? { rewindFrom: 0 } : {}) },
 			{ kind: 'text', text: `Reply ${index + 1}\n\n` + 'A paragraph of conversation.\n\n'.repeat(30), streaming: false, phase: 'final' }
 		]).flat();
 		await page.routeWebSocket('**/ws', (socket) => {
@@ -77,14 +77,18 @@ for (const agent of ['claude-code', 'codex'] as const) {
 		await landed(6);
 		await expect.poll(opacity).toBe('1');
 		await nav.getByRole('button', { name: 'Message 6 of 6: Prompt 6', exact: true }).click();
-		await page.getByRole('menuitemcheckbox', { name: '1. Prompt 1', exact: true }).click();
+		await page.getByRole('option', { name: '1. Prompt 1', exact: true }).click();
 		await expect.poll(() => transcript.evaluate((node) => node.scrollTop)).toBe(0);
 		await expect.poll(opacity).toBe(floating ? '0' : '1');
 		await transcript.evaluate((node) => new Promise((resolve) => { node.addEventListener('scroll', resolve, { once: true }); node.scrollTop = 200; }));
 		await transcript.evaluate((node) => { node.scrollTop = 100; });
 		await expect.poll(opacity).toBe('1');
 		await nav.getByRole('button', { name: 'Message 1 of 6: Prompt 1', exact: true }).click();
-		await page.getByRole('menuitemcheckbox', { name: '3. Prompt 3', exact: true }).click();
+		const search = page.getByPlaceholder('Search your messages');
+		await search.fill('hidden phrase');
+		await expect(page.getByRole('option')).toHaveText(/3\..*Hidden phrase/);
+		await search.press('Enter');
+		await expect(message(3).getByText('Hidden phrase', { exact: true })).toBeVisible();
 		await landed(3);
 		await expect(nav.getByRole('button', { name: 'Message 3 of 6: Prompt 3', exact: true })).toBeVisible();
 		await expect.poll(() => nav.evaluate((node) => {

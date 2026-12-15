@@ -69,12 +69,15 @@ enum FileState {
 }
 
 impl FileState {
-    fn unchanged(&self, size: u64, modified: u64) -> bool {
+    fn stamp(&self) -> Option<(u64, u64)> {
         match self {
-            Self::Content { size: len, modified: when, .. } | Self::Git { size: len, modified: when, .. }
-            | Self::Skipped { size: len, modified: when, .. } => size == *len && modified == *when,
-            Self::Deleted => false,
+            Self::Content { size, modified, .. } | Self::Git { size, modified, .. } | Self::Skipped { size, modified, .. } => Some((*size, *modified)),
+            Self::Deleted => None,
         }
+    }
+
+    fn unchanged(&self, size: u64, modified: u64) -> bool {
+        self.stamp() == Some((size, modified))
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -131,6 +134,21 @@ struct History {
     incomplete: bool,
     error: Option<String>,
     dirty: HashMap<String, String>,
+}
+
+impl History {
+    /// Each Snapshot with the files it lists that changed on disk since the one before.
+    fn edits(&self) -> impl Iterator<Item = (&Snapshot, Vec<&File>)> {
+        let mut stamps = HashMap::new();
+        self.snapshots.iter().map(move |snapshot| {
+            // A commit or a shift in the size budget also lists files nobody touched.
+            let edited = snapshot.files.iter().filter(|file| {
+                let stamp = file.state.stamp();
+                stamps.insert(file.path.as_str(), stamp) != Some(stamp)
+            }).collect();
+            (snapshot, edited)
+        })
+    }
 }
 
 struct Pending {
@@ -465,15 +483,15 @@ impl Snapshots {
         }).collect()
     }
 
-    /// The Chat id, title and Session, and the id, of the newest "after" Snapshot that lists each file.
+    /// The Chat id, title and Session, and the id, of the newest "after" Snapshot in which each file changed.
     pub fn changers(&self, project: &str) -> HashMap<String, (String, String, u64, Option<SessionKey>)> {
         let history = self.history(project);
         let history = history.lock().unwrap();
         let mut changers = HashMap::new();
-        for snapshot in history.snapshots.iter().rev().filter(|snapshot| snapshot.phase == Phase::After) {
+        for (snapshot, edited) in history.edits().filter(|(snapshot, _)| snapshot.phase == Phase::After) {
             let (Some(chat), Some(title)) = (&snapshot.chat, &snapshot.title) else { continue };
-            for file in &snapshot.files {
-                changers.entry(file.path.clone()).or_insert_with(|| (chat.clone(), title.clone(), snapshot.id, snapshot.session.clone()));
+            for file in edited {
+                changers.insert(file.path.clone(), (chat.clone(), title.clone(), snapshot.id, snapshot.session.clone()));
             }
         }
         changers
@@ -487,7 +505,7 @@ impl Snapshots {
         let mut described = HashMap::new();
         let mut turns = BTreeMap::new();
         let mut made: BTreeMap<usize, Vec<crate::artifacts::Made>> = BTreeMap::new();
-        for snapshot in history.snapshots.iter().filter(|snapshot| snapshot.chat.as_deref() == Some(chat)) {
+        for (snapshot, edited) in history.edits().filter(|(snapshot, _)| snapshot.chat.as_deref() == Some(chat)) {
             let Some(turn) = snapshot.turn else { continue };
             if snapshot.phase == Phase::Before {
                 let _ = turns.split_off(&turn);
@@ -495,7 +513,7 @@ impl Snapshots {
                 turns.insert(turn, snapshot.id);
             } else {
                 let artifacts = made.entry(turn).or_default();
-                for file in &snapshot.files {
+                for file in edited {
                     if matches!(file.state, FileState::Deleted) { continue; }
                     let Some(name) = crate::artifacts::changed_name(&file.path) else { continue };
                     if artifacts.iter().any(|item| item.name == name) { continue; }

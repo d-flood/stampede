@@ -1,0 +1,12 @@
+:root {
+	--sky: coral;
+	--stars: #ffe7a6;
+}
+
+body {
+	background: linear-gradient(var(--sky), #765186 70%, #fbb394);
+}
+
+i {
+	color: var(--stars);
+}

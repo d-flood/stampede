@@ -712,6 +712,7 @@ pub enum Event {
     Todos(Vec<Todo>),
     Reset,
     Settings(Settings),
+    TurnSettings { applied: Vec<(Setting, Option<String>)>, selected: Settings },
     Capabilities(Capabilities),
     ShellContext(Vec<String>),
 }
@@ -846,6 +847,16 @@ pub struct Settings {
     pub pending: Vec<Setting>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SettingChange {
+    after: usize,
+    setting: Setting,
+    from: Option<String>,
+    to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
+}
+
 impl Settings {
     pub fn get(&self, setting: Setting) -> &Option<String> {
         match setting {
@@ -864,6 +875,13 @@ impl Settings {
             Setting::Speed => &mut self.chosen.speed,
             Setting::Ultracode => &mut self.chosen.ultracode,
             Setting::Mode => &mut self.chosen.mode,
+        }
+    }
+
+    fn display_value(&self, setting: Setting) -> Option<&str> {
+        match (setting, self.get(setting).as_deref()) {
+            (Setting::Speed, Some("default" | "standard")) | (Setting::Ultracode, Some("off")) => None,
+            (_, value) => value,
         }
     }
 
@@ -894,6 +912,19 @@ pub enum Builtin {
     Mode(String),
     Compact,
     Rewind(Rewind),
+}
+
+impl Builtin {
+    fn selection(&self) -> Option<(Setting, &str)> {
+        Some(match self {
+            Self::Model(value) => (Setting::Model, value),
+            Self::Effort(value) => (Setting::Effort, value),
+            Self::Speed(value) => (Setting::Speed, value),
+            Self::Ultracode(value) => (Setting::Ultracode, value),
+            Self::Mode(value) => (Setting::Mode, value),
+            Self::Compact | Self::Rewind(_) => return None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -986,6 +1017,8 @@ pub struct Chat {
     pub tokens: Option<Tokens>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    setting_changes: Vec<SettingChange>,
     #[serde(default)]
     pub queued: Vec<String>,
     #[serde(default)]
@@ -1012,6 +1045,9 @@ pub struct Chat {
     /// The Agent has not started; the transcript is the Session's snapshot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dormant: bool,
+    /// Apply the saved or explicitly chosen Rig's settings, never an inferred Rig's defaults over native history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restore_settings: bool,
     /// The Rigs a Dormant Chat can resume with: its Agent's, sharing its history store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rigs: Vec<String>,
@@ -1140,7 +1176,7 @@ pub enum Change {
     Request { chat_id: String, seq: u64, request: Request },
     Resolved { chat_id: String, seq: u64, request_id: String },
     Todos { chat_id: String, todos: Vec<Todo> },
-    Settings(String, Settings),
+    Settings(String, Settings, Vec<SettingChange>),
     Capabilities(String, Capabilities),
     SideQuestions { chat_id: String, thread: Vec<SideQuestion>, progress: Option<SideProgress> },
 }
@@ -1274,6 +1310,8 @@ struct Transcript {
     websites: HashMap<String, oneshot::Sender<websites::Reply>>,
     /// A Dormant Chat's Agent is launching.
     starting: bool,
+    /// Match user choices to Agent reports so startup and replay don't create changes.
+    selections: Vec<(Setting, String)>,
     /// How many items there were when the Agent last finished or was prompted while idle, where a running turn's own items begin.
     settled: Option<usize>,
 }
@@ -1599,12 +1637,21 @@ impl Chats {
     }
 
     /// Opens a Dormant Chat on a past Session, showing `items` without starting its Agent.
-    pub(crate) fn open_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
+    fn open_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, selection: Option<sessions::Selection>, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
         if self.session_keys().contains(key) {
             return Err(io::Error::other("Another Chat is still running that conversation."));
         }
         let title = Some(snapshot.title).filter(|title| !title.trim().is_empty());
-        let chat = Chat { title, dormant: true, rigs, ended: snapshot.ended, gone, answered_questions: snapshot.answered, landing, ..Chat::new(owner, cwd, rig, key.store.clone(), Some(&key.session_id))? };
+        let mut chat = Chat { title, dormant: true, rigs, ended: snapshot.ended, gone, answered_questions: snapshot.answered, landing, ..Chat::new(owner, cwd, rig, key.store.clone(), Some(&key.session_id))? };
+        if let Some(saved) = selection {
+            chat.setting_changes = saved.changes;
+            if saved.rig == rig.name {
+                chat.settings = saved.settings;
+                chat.restore_settings = saved.restore_settings;
+            } else {
+                chat.setting_changes.retain(|change| !change.pending);
+            }
+        }
         fs::create_dir_all(self.data_dir.join("chats"))?;
         write_record(&self.data_dir, &chat)?;
         let entry = self.adopt_dormant(chat.clone(), snapshot.items);
@@ -1615,7 +1662,7 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -1678,13 +1725,13 @@ impl Chats {
         if !chat.dormant || transcript.starting {
             return Err(io::Error::other("The Session is already resuming."));
         }
-        chat.settings = Settings { chosen: rig.settings(), pending: Vec::new() };
+        let settings = Settings { chosen: rig.settings(), pending: Vec::new() };
+        chat.restore_settings = true;
         chat.rig = rig.name;
         chat.disabled_tools = rig.disabled_tools;
-        let (settings, owner) = (chat.settings.clone(), chat.owner.clone());
-        self.save(&entry, chat);
+        let owner = chat.owner.clone();
+        self.update_settings(&entry, chat, settings, transcript.items.len(), true);
         drop(transcript);
-        let _ = self.changed.send(Change::Settings(id.to_owned(), settings));
         let _ = self.changed.send(Change::Chats(owner));
         Ok(())
     }
@@ -1776,6 +1823,8 @@ impl Chats {
         if rig.name != source.rig {
             let mut chat = entry.chat.lock().unwrap();
             chat.rig.clone_from(&rig.name);
+            chat.restore_settings = false;
+            chat.setting_changes.retain(|change| !change.pending);
             chat.settings = Settings { chosen: rig.settings(), pending: Vec::new() };
             chat.disabled_tools.clone_from(&rig.disabled_tools);
             self.save(entry, chat);
@@ -1800,6 +1849,7 @@ impl Chats {
             let _ = entry.storage.set(storage);
             (!chat.closing).then(|| {
                 chat.dormant = false;
+                chat.restore_settings = false;
                 chat.rigs.clear();
                 let owner = chat.owner.clone();
                 self.save(entry, chat);
@@ -2100,11 +2150,13 @@ impl Chats {
             pending_render_errors: Vec::new(),
             create_epic: None,
             todos: Vec::new(),
+            setting_changes: source.setting_changes.iter().filter(|change| cut.is_none_or(|cut| change.after <= cut)).cloned().collect(),
             answered_questions: source.answered_questions.iter().filter(|record| cut.is_none_or(|cut| record.after <= cut)).cloned().collect(),
             handoff_from: None,
             forked_from: Some(source.id.clone()),
             forking: false,
             dormant: false,
+            restore_settings: false,
             rigs: Vec::new(),
             ended: None,
             gone: false,
@@ -2153,7 +2205,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -2202,6 +2254,7 @@ impl Chats {
                 Event::QuestionsTruncated(after) => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.answered_questions.retain(|record| record.after <= after);
+                    chat.setting_changes.retain(|change| change.after <= after);
                     let owner = chat.owner.clone();
                     self.save(&entry, chat);
                     let _ = self.changed.send(Change::Chats(owner));
@@ -2244,7 +2297,10 @@ impl Chats {
                 Event::Session(session) => {
                     let mut chat = entry.chat.lock().unwrap();
                     if chat.agent_session.as_ref() != Some(&session) {
-                        if chat.agent_session.is_some() && !chat.forking { chat.answered_questions.clear(); }
+                        if chat.agent_session.is_some() && !chat.forking {
+                            chat.answered_questions.clear();
+                            chat.setting_changes.clear();
+                        }
                         chat.agent_session = Some(session.clone());
                         chat.forking = false;
                         let owner = chat.owner.clone();
@@ -2410,14 +2466,26 @@ impl Chats {
                     let _ = self.changed.send(Change::Todos { chat_id: id.clone(), todos: Vec::new() });
                     let _ = self.changed.send(Change::Meters { chat_id: id.clone(), context: None, tokens: None });
                 }
-                Event::Settings(settings) => {
+                Event::TurnSettings { applied, selected } => {
+                    let transcript = entry.transcript.lock().unwrap();
                     let mut chat = entry.chat.lock().unwrap();
-                    if chat.settings == settings {
-                        continue;
+                    let start = transcript.settled.unwrap_or(transcript.items.len());
+                    // A second choice can arrive before the Agent confirms the first.
+                    let mut used = selected.clone();
+                    for (key, value) in applied {
+                        *used.get_mut(key) = value;
+                        used.pending.retain(|other| *other != key);
                     }
-                    chat.settings = settings.clone();
-                    self.save(&entry, chat);
-                    let _ = self.changed.send(Change::Settings(id.clone(), settings));
+                    chat.record_settings(used, start, true);
+                    self.update_settings(&entry, chat, selected, transcript.items.len().max(start + 1), true);
+                }
+                Event::Settings(settings) => {
+                    let mut transcript = entry.transcript.lock().unwrap();
+                    let chat = entry.chat.lock().unwrap();
+                    let requested = transcript.selections.iter().position(|(key, value)| settings.get(*key).as_ref() == Some(value));
+                    if let Some(index) = requested { transcript.selections.remove(index); }
+                    if chat.settings == settings { continue; }
+                    self.update_settings(&entry, chat, settings, transcript.items.len(), requested.is_some());
                 }
                 Event::Capabilities(mut capabilities) => {
                     let transcript = entry.transcript.lock().unwrap();
@@ -2437,13 +2505,14 @@ impl Chats {
 
     /// Drops a Chat whose Agent has stopped, or never started, along with its record.
     fn forget(&self, entry: &Arc<Entry>) {
-        let removed = {
+        {
             let mut chats = self.chats.lock().unwrap();
-            let before = chats.len();
-            chats.retain(|other| !Arc::ptr_eq(other, entry));
-            chats.len() != before
-        };
-        if !removed { return; }
+            let Some(index) = chats.iter().position(|other| Arc::ptr_eq(other, entry)) else { return };
+            if let Some(sessions) = self.sessions.get().and_then(std::sync::Weak::upgrade) {
+                sessions.remember_selection(&entry.chat.lock().unwrap());
+            }
+            chats.remove(index);
+        }
         let chat = {
             let mut chat = entry.chat.lock().unwrap();
             entry.forgotten.store(true, Ordering::Relaxed);
@@ -3203,10 +3272,20 @@ impl Chats {
 
     pub fn run(&self, id: &str, builtin: Builtin) {
         if let Some(entry) = self.get(id) {
-            if entry.driver.get().is_none() {
-                self.choose_setting(&entry, builtin);
-                return;
-            }
+            if let Some((key, value)) = builtin.selection() {
+                let mut transcript = entry.transcript.lock().unwrap();
+                let chat = entry.chat.lock().unwrap();
+                if entry.driver.get().is_none() {
+                    if !chat.dormant || chat.ended.is_some() || chat.gone || transcript.starting { return; }
+                    let mut settings = chat.settings.clone();
+                    *settings.get_mut(key) = Some(value.to_owned());
+                    settings.mark_pending(key);
+                    self.update_settings(&entry, chat, settings, transcript.items.len(), true);
+                    return;
+                }
+                transcript.selections.retain(|(other, _)| *other != key);
+                transcript.selections.push((key, value.to_owned()));
+            } else if entry.driver.get().is_none() { return; }
             if matches!(builtin, Builtin::Rewind(_) | Builtin::Compact)
                 && entry.chat.lock().unwrap().status != Status::Done { return; }
             if let Builtin::Rewind(rewind) = &builtin {
@@ -3223,24 +3302,11 @@ impl Chats {
         }
     }
 
-    /// Records a setting chosen while the Chat is Dormant, for its Agent to apply when it starts.
-    fn choose_setting(&self, entry: &Entry, builtin: Builtin) {
-        let (setting, value) = match builtin {
-            Builtin::Model(value) => (Setting::Model, value),
-            Builtin::Effort(value) => (Setting::Effort, value),
-            Builtin::Speed(value) => (Setting::Speed, value),
-            Builtin::Ultracode(value) => (Setting::Ultracode, value),
-            Builtin::Mode(value) => (Setting::Mode, value),
-            Builtin::Compact | Builtin::Rewind(_) => return,
-        };
-        let transcript = entry.transcript.lock().unwrap();
-        let mut chat = entry.chat.lock().unwrap();
-        if !chat.dormant || chat.ended.is_some() || chat.gone || transcript.starting { return; }
-        *chat.settings.get_mut(setting) = Some(value);
-        chat.settings.mark_pending(setting);
-        let (id, settings) = (chat.id.clone(), chat.settings.clone());
+    fn update_settings(&self, entry: &Entry, mut chat: MutexGuard<'_, Chat>, settings: Settings, after: usize, requested: bool) {
+        chat.record_settings(settings, after, requested);
+        let change = Change::Settings(chat.id.clone(), chat.settings.clone(), chat.setting_changes.clone());
         self.save(entry, chat);
-        let _ = self.changed.send(Change::Settings(id, settings));
+        let _ = self.changed.send(change);
     }
 
     pub fn close(&self, id: &str) {
@@ -3392,6 +3458,27 @@ pub async fn usage(rig: &Rig) -> io::Result<Option<Snapshot>> {
 }
 
 impl Chat {
+    fn record_settings(&mut self, settings: Settings, after: usize, requested: bool) {
+        for key in [Setting::Model, Setting::Effort, Setting::Speed, Setting::Ultracode, Setting::Mode] {
+            let pending = settings.pending.contains(&key);
+            let to = settings.display_value(key);
+            if let Some(index) = self.setting_changes.iter().rposition(|change| change.setting == key && change.pending) {
+                let change = &mut self.setting_changes[index];
+                if change.from.as_deref() == to {
+                    self.setting_changes.remove(index);
+                } else {
+                    if !pending && self.agent == Agent::Codex { change.after = after; }
+                    change.pending = pending;
+                    change.to = to.map(str::to_owned);
+                }
+            } else if requested && self.settings.display_value(key) != to {
+                let from = self.settings.display_value(key).map(str::to_owned);
+                self.setting_changes.push(SettingChange { after, setting: key, from, to: to.map(str::to_owned), pending });
+            }
+        }
+        self.settings = settings;
+    }
+
     pub(crate) fn for_device(mut self) -> Self {
         self.reported_renders.clear();
         self.pending_render_errors.clear();
@@ -3431,11 +3518,13 @@ impl Chat {
             pending_render_errors: Vec::new(),
             create_epic: None,
             todos: Vec::new(),
+            setting_changes: Vec::new(),
             answered_questions: Vec::new(),
             handoff_from: None,
             forked_from: None,
             forking: false,
             dormant: false,
+            restore_settings: false,
             rigs: Vec::new(),
             ended: None,
             gone: false,
@@ -3857,7 +3946,7 @@ mod tests {
             Reading::new(chat.agent, Window::FiveHour, 1.0, Some(97_200_000)),
             Reading::new(chat.agent, Window::Weekly, 0.91, Some(345_600_000)),
         ]);
-        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, settled: None };
+        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let summary = |transcript: &Transcript| transcript.attention_reason(Status::Done, &chat, &usage, since).0.unwrap().text;
         assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
         transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };

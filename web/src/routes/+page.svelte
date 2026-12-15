@@ -573,7 +573,10 @@
 				break;
 			case 'chat.settings':
 				for (const chat of Object.values(chats).flat()) {
-					if (chat.id === message.chatId) chat.settings = message.settings;
+					if (chat.id === message.chatId) {
+						chat.settings = message.settings;
+						chat.settingChanges = message.settingChanges;
+					}
 				}
 				break;
 			case 'chat.created': {

@@ -1,0 +1,68 @@
+<style>
+	#timer {
+		padding: 27px 12px;
+		border-radius: 20px;
+		background: radial-gradient(ellipse at 30% 100%, #3c4767, #121734 85%);
+		color: #fff2cf;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 46px;
+		font: 600 19px system-ui;
+	}
+	#time {
+		width: 182px;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: conic-gradient(#ffc77b var(--stop), #ffffff27 0);
+		display: grid;
+		place-items: center;
+		transition: --stop 0.44s ease;
+	}
+	#time b {
+		display: grid;
+		place-items: center;
+		width: 157px;
+		height: 157px;
+		border-radius: 50%;
+		background: #1a2241;
+		font: 600 40px system-ui;
+		letter-spacing: -1px;
+	}
+	#timer div {
+		display: grid;
+		gap: 9px;
+	}
+	#timer button {
+		border-radius: 40px;
+		border: 1px solid #ffefcf85;
+		padding: 10px 30px;
+		color: inherit;
+		background: none;
+		font: inherit;
+		cursor: pointer;
+	}
+	#timer button[aria-pressed='true'] {
+		color: #1b1c32;
+		background: #ffdda5;
+	}
+	@property --stop {
+		syntax: '<percentage>';
+		inherits: false;
+		initial-value: 16.666%;
+	}
+</style>
+<section id="timer">
+	<span id="time"><b>05:00</b></span>
+	<div><button aria-pressed="true">5 min</button><button>15 min</button><button>30 min</button></div>
+</section>
+<script>
+	const dial = document.getElementById('time');
+	for (const opt of document.querySelectorAll('button'))
+		opt.onclick = () => {
+			for (const b of document.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === opt));
+			const v = parseInt(opt.textContent);
+			dial.style.setProperty('--stop', (v / 30) * 100 + '%');
+			dial.firstChild.textContent = String(v).padStart(2, '0') + ':00';
+		};
+</script>

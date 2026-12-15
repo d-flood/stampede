@@ -312,6 +312,10 @@
 		box-shadow: var(--shadow-card);
 	}
 
+	.card:has(> .outline) {
+		border-color: transparent;
+	}
+
 	.card textarea, .card .mirror {
 		border: 0;
 		border-radius: var(--radius-xl) var(--radius-xl) 0 0;

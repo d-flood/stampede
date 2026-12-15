@@ -392,7 +392,7 @@
 </script>
 
 <!-- svelte-ignore a11y_interactive_supports_focus (Dropped images have the Attach image button as their keyboard path.) -->
-<div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && attached && !items.length && !chat.queued.length} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
+<div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && attached && !items.length && !chat.queued.length && !chat.settingChanges?.length} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
 	{#if !selected}
 		{#if source || handoffs.length || forks.length}
 			<div class="handoffs" aria-label="Related Chats">
@@ -408,8 +408,8 @@
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
-				{#if attached && !items.length && !chat.queued.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				{#if attached && !items.length && !chat.queued.length && !chat.settingChanges?.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -548,7 +548,6 @@
 		line-height: 1.65;
 	}
 
-	/* Lifts the Composer's comet glow over the transcript's bottom fade. */
 	.foot {
 		position: relative;
 		z-index: 1;

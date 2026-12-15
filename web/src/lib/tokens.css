@@ -147,6 +147,7 @@
 	--shadow-float: 0 1px 2px color-mix(in oklab, var(--ansi-0) 30%, transparent),
 		0 14px 36px -12px color-mix(in oklab, var(--ansi-0) 55%, transparent);
 	--gutter: 6px;
+	--dur-relay-step: 325ms;
 	--dur-fast: 100ms;
 	--dur-med: 200ms;
 	--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

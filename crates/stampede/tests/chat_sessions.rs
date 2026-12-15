@@ -479,8 +479,15 @@ async fn chats_take_their_agents_title_and_otherwise_their_first_prompt() {
 }
 
 #[tokio::test]
-async fn a_past_codex_thread_opens_dormant_and_resumes_from_the_first_codex_rig() {
-    let (server, mut socket, project_id) = start(RIGS, Vec::new()).await;
+async fn a_past_codex_thread_remembers_its_rig_and_setting_changes() {
+    let config = format!(r#"{RIGS}
+[[rig]]
+name = "another codex"
+agent = "codex"
+model = "gpt-6-luna"
+env = {{ STAMPEDE_FAKE_FIXTURE = "resume", STAMPEDE_FAKE_THREADS = "threads" }}
+"#);
+    let (server, mut socket, project_id) = start(&config, Vec::new()).await;
     let chat = open(&mut socket, &project_id, "codex", THREAD).await;
     let chat_id = chat["id"].as_str().unwrap();
     assert_eq!(chat["rig"], "codex");
@@ -493,6 +500,9 @@ async fn a_past_codex_thread_opens_dormant_and_resumes_from_the_first_codex_rig(
     let mut snapshot = hi.clone();
     snapshot[1]["elided"] = json!(true);
     assert_eq!(attach(&mut socket, chat_id).await, snapshot);
+    control(&mut socket, json!({ "type": "chat.rig", "chatId": chat_id, "rig": "another codex" })).await;
+    let changed = next_control(&mut socket, "chat.settings").await;
+    assert_eq!(changed["settingChanges"], json!([{ "after": 3, "setting": "model", "from": null, "to": "gpt-6-luna" }]));
 
     assert_eq!(turn(&mut socket, chat_id, "Now say bye in two words.").await, ["working", "done"]);
     let bye = [
@@ -500,20 +510,38 @@ async fn a_past_codex_thread_opens_dormant_and_resumes_from_the_first_codex_rig(
         json!({ "kind": "text", "text": "Bye, friend!", "streaming": false, "phase": "final" }),
     ];
     assert_eq!(attach(&mut socket, chat_id).await, [&hi[..], &bye].concat());
+    control(&mut socket, json!({ "type": "chat.run", "chatId": chat_id, "command": "effort", "value": "low" })).await;
+    let changed = next_control(&mut socket, "chat.settings").await;
+    assert_eq!(changed["settingChanges"], json!([
+        { "after": 3, "setting": "model", "from": null, "to": "gpt-6-luna" },
+        { "after": 5, "setting": "effort", "from": "high", "to": "low", "pending": true }
+    ]));
     close_chat(&mut socket, server.root.path(), chat_id).await;
-    let received: Vec<_> = received(&server).into_iter().filter(|message| message["catalogue"] != true).collect();
-    let methods: Vec<Value> = received.iter().map(|message| message["method"].clone()).collect();
+    let messages: Vec<_> = received(&server).into_iter().filter(|message| message["catalogue"] != true).collect();
+    let methods: Vec<Value> = messages.iter().map(|message| message["method"].clone()).collect();
     assert_eq!(methods, [
         "initialize", "initialized", "config/read", "thread/resume", "thread/items/list", "thread/items/list", "thread/turns/list",
         "model/list", "skills/list", "turn/start", "thread/unsubscribe",
     ]);
-    let instructions = received[3]["params"]["developerInstructions"].as_str().unwrap();
+    assert_eq!(messages[9]["params"]["model"], "gpt-6-luna");
+    let instructions = messages[3]["params"]["developerInstructions"].as_str().unwrap();
     assert!(instructions.contains(".stampede/artifacts/"));
-    assert_eq!(common::without_storage(&received[3]["params"]), json!({ "developerInstructions": instructions, "threadId": THREAD, "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(), "excludeTurns": true, "config": {
+    assert_eq!(common::without_storage(&messages[3]["params"]), json!({ "developerInstructions": instructions, "threadId": THREAD, "cwd": stampede::paths::canonicalize(server.root.path().join("home")).unwrap(), "excludeTurns": true, "config": {
         "tools.update_plan": { "enabled": true },
         "tools.experimental_request_user_input": { "enabled": false },
         "mcp_servers.stampede_chat": { "command": env!("CARGO_BIN_EXE_stampede"), "args": ["chat-tools", "--data-dir", server.root.path().join("data"), "--chat-id", chat_id], "tool_timeout_sec": 86400 },
     } }));
+
+    let reopened = open(&mut socket, &project_id, "codex", THREAD).await;
+    assert_eq!(reopened["rig"], "another codex");
+    assert_eq!(reopened["settings"], changed["settings"]);
+    assert_eq!(reopened["settingChanges"], changed["settingChanges"]);
+    let reopened_id = reopened["id"].as_str().unwrap();
+    assert_eq!(turn(&mut socket, reopened_id, "Now say bye in two words.").await, ["working", "done"]);
+    close_chat(&mut socket, server.root.path(), reopened_id).await;
+    let turns: Vec<_> = received(&server).into_iter().filter(|message| message["method"] == "turn/start").collect();
+    assert_eq!(turns[1]["params"]["model"], "gpt-6-luna");
+    assert_eq!(turns[1]["params"]["effort"], "low");
 }
 
 #[tokio::test]

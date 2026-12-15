@@ -95,6 +95,7 @@ export type Tokens = { input: number; output: number };
 
 export type Setting = 'model' | 'effort' | 'speed' | 'ultracode' | 'mode';
 
+export type SettingChange = { after: number; setting: Setting; from: string | null; to: string | null; pending?: boolean };
 export type Settings = Partial<Record<Setting, string>> & { pending?: Setting[] };
 
 export type Choice = { value: string; label: string; detail?: string };
@@ -148,6 +149,7 @@ export type Chat = {
 	todos: Todo[];
 	answeredQuestions: AnsweredQuestions[];
 	settings: Settings;
+	settingChanges?: SettingChange[];
 	handoffFrom?: string;
 	forkedFrom?: string;
 	/** Its Agent hasn't started; the transcript is its Session's snapshot. */
@@ -284,7 +286,7 @@ export type ServerMessage =
 	| { type: 'chat.unqueued'; chatId: string; text: string; images: Image[] }
 	| { type: 'chat.request'; chatId: string; request: Request }
 	| { type: 'chat.resolved'; chatId: string; requestId: string }
-	| { type: 'chat.settings'; chatId: string; settings: Settings }
+	| { type: 'chat.settings'; chatId: string; settings: Settings; settingChanges?: SettingChange[] }
 	| { type: 'chat.capabilities'; chatId: string; capabilities: Capabilities }
 	| { type: 'config.changed' }
 	| { type: 'host.changed'; host: HostInfo }

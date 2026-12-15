@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { agentNames } from '#lib/config.svelte.ts';
+	import Activity from '#lib/chat/Activity.svelte';
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
 	import { builtins, matchChoice, recognize, sideQuestion } from '#lib/chat/commands.ts';
@@ -11,7 +12,6 @@
 	import RigPicker from '#lib/chat/RigPicker.svelte';
 	import { ago } from '#lib/chat/sessions.ts';
 	import SlashMenu from '#lib/chat/SlashMenu.svelte';
-	import TurnRing from '#lib/chat/TurnRing.svelte';
 	import { ownerKey, type Builtin, type Capabilities, type Chat, type Choice, type Device, type Image, type Request, type Setting, type Settings } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { attachmentUrl, hostOf } from '#lib/host.ts';
@@ -286,11 +286,13 @@
 	{/if}
 {/snippet}
 
+<Activity status={chat.status} activity={chat.activity} {shell} composer />
 <Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}
-		<TurnRing status={chat.status} activity={chat.activity} {shell} />
-		{#if known}
+		{#if chat.status === 'waiting'}
+			<span class="frame waiting" aria-hidden="true"></span>
+		{:else if known}
 			<span class="frame" aria-hidden="true" transition:fade={{ duration: 150 }}></span>
 			<span class="legend" in:fly={{ y: prefersReducedMotion.current ? 0 : 4, duration: 200 }} out:fade={{ duration: 150 }}>
 				<span class="name">{known.token}</span>
@@ -497,6 +499,11 @@
 		border-radius: var(--radius-xl);
 		box-shadow: 0 0 0 var(--border-width) var(--selected-border);
 		pointer-events: none;
+	}
+
+	.frame.waiting {
+		border-color: var(--status-waiting);
+		box-shadow: none;
 	}
 
 	.legend {

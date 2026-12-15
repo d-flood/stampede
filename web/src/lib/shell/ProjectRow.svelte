@@ -5,8 +5,7 @@
 	import { failures, perform, progress } from '#lib/git-busy.svelte.ts';
 	import { pullTrunk, type Trunk } from '#lib/git.ts';
 	import { hue, type Cloud, type Tile } from '#lib/projects.ts';
-	import ShellMark from '#lib/ui/ShellMark.svelte';
-	import { WorkingMark } from '#lib/ui/spinners.ts';
+	import { BackgroundMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -120,7 +119,7 @@
 					{tile.mark}
 					{#if cloud}<span class="cloud" class:hollow={cloud.hollow}>{#if cloud.hollow}<CloudBold />{:else}<CloudFill />{/if}</span>{/if}
 					{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
-					{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><ShellMark /></span>{/if}
+					{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><BackgroundMark /></span>{/if}
 				</span>
 				{#if wide}<span class="name">{name}{#if cloud?.text}<span class="state">{' · '}{cloud.text}</span>{/if}</span>{/if}
 			</button>
@@ -157,7 +156,7 @@
 						{#if needs}<span class="attention" title="{needs} {needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{needs}</span></span>{/if}
 						{#if trunk}<span class="behind" class:pulling class:failed title={failed ?? `${trunk.behind} new on origin/${trunk.branch}`}><ArrowDownBold /></span>{/if}
 						{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
-						{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><ShellMark /></span>{/if}
+						{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><BackgroundMark /></span>{/if}
 					</span>
 					{#if wide}<span class="name">{label}</span>{/if}
 				</button>

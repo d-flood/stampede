@@ -329,7 +329,7 @@ test('the Tray counts Subagents with colored dots, surfaces waiting ones and kee
 	await expect.poll(() => panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
-test('working and waiting marks keep moving in the viewed Chat, its Tab and the rail', { tag: '@desktop' }, async ({ page }) => {
+test('activity moves while working and stops for user input or reduced motion', { tag: '@desktop' }, async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
 	let route: WebSocketRoute;
 	const chatIds: string[] = [];
@@ -363,12 +363,10 @@ test('working and waiting marks keep moving in the viewed Chat, its Tab and the 
 		.flatMap((element) => element.getAnimations({ subtree: true }))
 		.filter((animation) => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity).length);
 	const mark = (chatId: string) => page.locator(`[data-tab="${chatId}"] .mark`);
-	const ring = panel.locator('.ring');
-	const label = panel.getByRole('status', { name: 'Current activity' }).locator('.label');
+	const activity = panel.getByRole('status', { name: 'Current activity' });
 
 	await expect(mark(viewed)).toHaveAttribute('title', 'working');
-	await expect.poll(() => moving(ring)).toBeGreaterThan(0);
-	await expect.poll(() => moving(label)).toBeGreaterThan(0);
+	await expect.poll(() => moving(activity)).toBeGreaterThan(0);
 	await expect.poll(() => moving(mark(background))).toBeGreaterThan(0);
 	await expect.poll(() => moving(mark(viewed))).toBeGreaterThan(0);
 	const rail = page.locator('[data-project] .spinner');
@@ -377,17 +375,29 @@ test('working and waiting marks keep moving in the viewed Chat, its Tab and the 
 
 	send({ type: 'chat.status', chatId: viewed, status: 'waiting' });
 	await expect(mark(viewed)).toHaveAttribute('title', 'waiting');
-	await expect.poll(() => moving(mark(viewed))).toBeGreaterThan(0);
-	await expect.poll(() => moving(ring)).toBeGreaterThan(0);
-	await expect.poll(() => moving(panel.getByRole('status', { name: 'Current activity' }))).toBeGreaterThan(0);
-	await expect.poll(() => moving(label)).toBe(0);
+	await expect(activity).toHaveText('Waiting for your reply');
+	await expect.poll(() => moving(mark(viewed))).toBe(0);
+	await expect.poll(() => moving(activity)).toBe(0);
+
+	send({ type: 'chat.items', chatId: viewed, items: [{ kind: 'command', command: 'pnpm build', status: 'running', output: '' }] });
+	send({ type: 'chat.background', chatId: viewed, background: true });
+	send({ type: 'chat.status', chatId: viewed, status: 'done' });
+	await expect(activity).toContainText('Running pnpm build');
+	await expect(mark(viewed)).toHaveAttribute('title', 'background');
+	await expect.poll(() => moving(activity)).toBeGreaterThan(0);
 
 	send({ type: 'chat.status', chatId: viewed, status: 'working' });
-	await expect.poll(() => moving(label)).toBeGreaterThan(0);
+	await expect(mark(viewed)).toHaveAttribute('title', 'working');
+	await expect.poll(() => moving(activity)).toBeGreaterThan(0);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await expect.poll(() => moving(label)).toBe(0);
-	await expect.poll(() => moving(ring)).toBe(0);
+	await expect.poll(() => moving(activity)).toBe(0);
 	await expect.poll(() => moving(mark(viewed))).toBe(0);
 	await expect.poll(() => moving(mark(background))).toBe(0);
 	await expect.poll(() => moving(rail)).toBe(0);
+
+	send({ type: 'chat.background', chatId: viewed, background: false });
+	send({ type: 'chat.status', chatId: viewed, status: 'done' });
+	const done = panel.getByText('Done', { exact: true });
+	await expect(done).toBeVisible();
+	await expect(done).toBeHidden();
 });

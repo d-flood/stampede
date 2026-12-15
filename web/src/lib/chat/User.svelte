@@ -47,10 +47,8 @@
 			{:else if lines.length > 12}
 				<details class="user">
 					<summary>
-						<span class="first">
-							{#if first}<span class="label">First prompt</span>{' · '}{/if}{lines[0]}
-						</span>
-						<span class="label">{lines.length} lines</span>
+						<span class="preview">{lines.filter((line) => line.trim()).slice(0, 3).join('\n')}</span>
+						<span class="label">{#if first}First prompt · {/if}<span class="expand">Show more</span><span class="collapse">Show less</span> · {lines.length} lines</span>
 						<Caret />
 					</summary>
 					<div class="body"><Text item={markdown(item.text)} /></div>
@@ -119,33 +117,46 @@
 		background: var(--surface-3);
 	}
 
-	details.user {
-		padding-block: 0;
+	.user, .images {
+		outline: calc(2 * var(--border-width)) solid transparent;
+		outline-offset: var(--focus-offset);
+		transition: outline-color var(--dur-med);
+	}
+
+	:global([data-jumped]) .user, :global([data-jumped]) .images {
+		outline-color: var(--accent);
 	}
 
 	summary {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
 		min-height: var(--target-min);
+		align-items: center;
+		gap: var(--space-2);
 		list-style: none;
 		cursor: pointer;
-		font-size: 0.92em;
+		font-size: var(--font-size-chat-sm);
 	}
 
 	summary::-webkit-details-marker {
 		display: none;
 	}
 
+	details[open] .preview, details[open] .expand, details:not([open]) .collapse {
+		display: none;
+	}
 
-
-	.first {
-		flex: 1;
-		min-width: 0;
+	.preview {
+		grid-column: 1 / -1;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		white-space: pre-line;
+		font-family: var(--font-ui);
+		font-size: var(--font-size-chat);
 	}
 
 	.label {
@@ -240,6 +251,6 @@
 	}
 
 	.body {
-		padding-bottom: var(--space-3);
+		padding-top: var(--space-3);
 	}
 </style>

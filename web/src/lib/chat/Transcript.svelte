@@ -11,19 +11,44 @@
 	import Questions from '#lib/chat/Questions.svelte';
 	import Shell from '#lib/chat/Shell.svelte';
 	import type { Agent } from '#lib/config.svelte.ts';
-	import type { AnsweredQuestions, Item, ResetCredits, Subagent } from '#lib/device.svelte.ts';
+	import type { AnsweredQuestions, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
 	import type { Made as Artifact } from '#lib/snapshots.ts';
 	import { tick } from 'svelte';
 
-	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions };
-	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
-	const wrapped = new WeakMap<AnsweredQuestions, Entry>();
-	const entries = $derived.by(() => {
-		if (!answered.length) return items;
-		const wrap = (record: AnsweredQuestions) => wrapped.get(record) ?? wrapped.set(record, { kind: 'questions', record }).get(record)!;
-		const records = (after: number): Entry[] => answered.filter((record) => Math.min(record.after, items.length) === after).map(wrap);
-		return [...records(0), ...items.flatMap((item, index): Entry[] => [item, ...records(index + 1)])];
+	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange };
+	let { host, onrendererror, items, continued, main, active = true, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	const annotations = $derived.by(() => {
+		const byIndex = new Map<number, Entry[]>();
+		function add(entry: Exclude<Entry, Item>) {
+			const after = entry.record.after;
+			const group = byIndex.get(after) ?? [];
+			group.push(entry);
+			byIndex.set(after, group);
+		}
+		for (const record of answered) add({ kind: 'questions', record });
+		for (const record of changes) add({ kind: 'setting', record });
+		return byIndex;
 	});
+	const entries = $derived.by(() => {
+		if (!annotations.size) return items;
+		const entries: Entry[] = [];
+		items.forEach((item, index) => {
+			entries.push(...(annotations.get(index) ?? []), item);
+		});
+		for (const [after, records] of annotations) {
+			if (after >= items.length) entries.push(...records);
+		}
+		return entries;
+	});
+
+	const names = { model: 'Model', effort: 'Effort', speed: 'Speed', ultracode: 'Ultracode', mode: 'Permission mode' };
+	function label(setting: Setting, value: string | null) {
+		if (!value) return setting === 'speed' ? 'Standard' : setting === 'ultracode' ? 'Off' : 'Default';
+		const text = choices?.[setting].find((choice) => choice.value === value)?.label ?? value;
+		if (setting === 'model') return text;
+		if (text === 'xhigh') return 'Extra high';
+		return text.replace(/^./, (first) => first.toUpperCase());
+	}
 
 	const positions = $derived(new Map(items.map((item, index) => [item, index])));
 
@@ -34,7 +59,7 @@
 	});
 
 	function interim(item: Entry) {
-		return !['user', 'shell', 'text', 'html', 'media', 'notice', 'questions'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
+		return !['user', 'shell', 'text', 'html', 'media', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
@@ -107,6 +132,7 @@
 
 	function space(turn: Block[], index: number) {
 		if (!index) return undefined;
+		if (turn[index].entries[0].kind === 'setting' && turn[index - 1].entries[0].kind === 'setting') return 'var(--space-1)';
 		const [previous, current] = [role(turn[index - 1]), role(turn[index])];
 		if (previous === 'prompt') return '20px';
 		if (current === 'final') return '22px';
@@ -116,10 +142,10 @@
 	}
 </script>
 
-{#snippet entry(item: Entry, index: number)}
+{#snippet entry(item: Entry)}
 	{#if item.kind === 'user'}
 		{@const prompt = prompts.get(item)!}
-		<User {host} {item} {continued} first={index === 0} index={prompt.index} number={prompt.number} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
+		<User {host} {item} {continued} first={prompt.number === 1} index={prompt.index} number={prompt.number} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
 	{:else if item.kind === 'text'}
 		<Text {item} {active} />
 	{:else if item.kind === 'html'}
@@ -133,6 +159,11 @@
 		<Shell {item} onexpand={onexpand && (() => onexpand(items.indexOf(item)))} />
 	{:else if item.kind === 'notice'}
 		<Notice {item} {agent} {resets} {onhandoff} />
+	{:else if item.kind === 'setting'}
+		{@const { setting, from, to, pending } = item.record}
+		<div class="change">
+			{names[setting]}{pending ? ' next turn' : ' changed'} · {label(setting, from)} → <strong>{label(setting, to)}</strong>
+		</div>
 	{:else if item.kind === 'questions'}
 		<Questions {host} record={item.record} />
 	{/if}
@@ -148,9 +179,9 @@
 					{#if block.kind === 'spawn'}
 						<Spawn subagents={block.entries.filter((item): item is Subagent => item.kind === 'subagent')} {path} main={main ?? items} {onopen} {onattend} />
 					{:else if block.kind === 'rail'}
-						<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {onkeep} onexpand={onexpand && ((item) => onexpand(items.indexOf(item)))} />
+						<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions' && item.kind !== 'setting')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {onkeep} onexpand={onexpand && ((item) => onexpand(items.indexOf(item)))} />
 					{:else}
-						{@render entry(block.entries[0], block.indices[0])}
+						{@render entry(block.entries[0])}
 					{/if}
 				</div>
 			{/each}
@@ -174,6 +205,18 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+	}
+
+	.change {
+		color: var(--muted-fg);
+		font-family: var(--font-ui);
+		font-size: var(--font-size-sm);
+		overflow-wrap: anywhere;
+	}
+
+	.change strong {
+		color: var(--color-fg);
+		font-weight: 500;
 	}
 
 	.outlined {

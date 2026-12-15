@@ -1,0 +1,273 @@
+<!doctype html><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+	Bedtime
+</title>
+<style>
+	* {
+		box-sizing: border-box;
+	}
+	body {
+		margin: 0;
+		background: radial-gradient(ellipse 100% 90% at 52% 100%, #be7291, #594a91 48%, #1c1940 97%);
+		height: 100dvh;
+		display: grid;
+		place-content: center;
+		text-align: center;
+		color: #fff4d2;
+		overflow: hidden;
+		font: 16px system-ui;
+	}
+	main {
+		isolation: isolate;
+		display: grid;
+		justify-items: center;
+		gap: 1.8vh;
+	}
+	h1 {
+		font: italic clamp(34px, 9vw, 60px)/1.1 Georgia;
+		margin: 0;
+	}
+	button {
+		border: 1px solid #ffedc38c;
+		background: #41285655;
+		color: #fff5ce;
+		border-radius: 99px;
+		padding: 12px 26px;
+		font: bold 16px system-ui;
+		cursor: pointer;
+	}
+	svg {
+		width: min(40vh, 67vw);
+		filter: drop-shadow(0 0 34px #ffab733b);
+		animation: sway PERIODs ease-in-out infinite;
+	}
+	i {
+		z-index: -1;
+		position: fixed;
+		animation: twinkle 3s ease-in-out infinite alternate;
+		color: #ffdc90;
+	}
+	@keyframes twinkle {
+		to {
+			opacity: 0.13;
+			transform: scale(0.6);
+		}
+	}
+	@keyframes sway {
+		0%,
+		100% {
+			transform: translateX(-9%) rotate(-12deg);
+		}
+		50% {
+			transform: translateX(9%) rotate(12deg);
+		}
+	}
+	b {
+		position: fixed;
+		border-radius: 50%;
+		background: linear-gradient(#ffdcbd, #c583b0);
+		width: 26vw;
+		height: 24vw;
+		bottom: -17vw;
+		z-index: -1;
+	}
+
+	body[data-scene='Forest'] {
+		background: radial-gradient(ellipse 110% 100% at 45% 100%, #469380, #174559 48%, #101636 94%);
+	}
+	body[data-scene='Forest'] b,
+	body:not([data-scene='Forest']) .trees {
+		display: none;
+	}
+	.trees {
+		position: fixed;
+		inset: auto 0 0;
+		z-index: -1;
+		height: 31vh;
+		pointer-events: none;
+	}
+	.trees span {
+		position: absolute;
+		bottom: 0;
+		clip-path: polygon(
+			50% 0,
+			78% 42%,
+			66% 42%,
+			93% 70%,
+			73% 70%,
+			100% 100%,
+			0 100%,
+			27% 70%,
+			7% 70%,
+			34% 42%,
+			22% 42%
+		);
+		background: #091936;
+	}
+	.trees span:nth-child(3n) {
+		background: #11304a;
+	}
+	input {
+		border: 1px solid #f6edd658;
+		border-radius: 10px;
+		padding: 9px 13px;
+		width: 211px;
+		color: #fff5ce;
+		font: 16px system-ui;
+		background: #10113055;
+		outline-color: #ffda8c;
+	}
+	nav {
+		display: flex;
+		gap: 9px;
+	}
+	nav button {
+		font-size: 15px;
+		padding: 8px 23px;
+	}
+	nav button[aria-pressed='true'],
+	#save {
+		background: #ffe5ae;
+		color: #301b3d;
+	}
+	#scene {
+		font: 500 16px system-ui;
+		color: #ffe4a2;
+	}
+	#save {
+		width: 211px;
+		border: none;
+		font-size: 16px;
+		padding: 10px 20px;
+	}
+	section {
+		display: grid;
+		gap: 12px;
+		justify-items: center;
+	}
+	em {
+		position: fixed;
+		z-index: -1;
+		width: 5px;
+		height: 5px;
+		background: #ffffb6;
+		box-shadow:
+			0 0 5px 3px #ffcf4c88,
+			0 0 13px 6px #ffeb5444;
+		border-radius: 50%;
+		animation: fly 4s ease-in-out infinite alternate;
+	}
+	@keyframes fly {
+		0% {
+			opacity: 0.04;
+			transform: translate(8px, 10px);
+		}
+		48% {
+			opacity: 0.95;
+		}
+		100% {
+			opacity: 0.17;
+			transform: translate(-23px, -79px);
+		}
+	}
+</style>
+<main>
+	<svg viewBox="0 0 320 280">
+		<defs>
+			<linearGradient id="glow" x2="0" y2="1">
+				<stop stop-color="#fffdd8" />
+				<stop offset="1" stop-color="#ffc267" />
+			</linearGradient>
+		</defs>
+		<path fill="url(#glow)" d="M172 18C-5 15 5 260 160 260Q247 260 280 166C154 237 82 89 172 18" />
+		<path
+			stroke="#813d44"
+			stroke-width="6"
+			stroke-linecap="round"
+			fill="none"
+			d="M79 153q9 15 24 6m37 36q7 16 24 7m-58-11q0 9 10 8"
+		/>
+		<g fill="#fa8865">
+			<ellipse cx="71" cy="172" rx="14" ry="8" />
+			<ellipse cx="146" cy="220" rx="14" ry="8" />
+		</g>
+		<path
+			fill="#ffdb83"
+			d="M226 35q3 45 36 49-34 1-36 49-7-48-38-49 34-5 38-49M276 104q2 20 17 22-14 3-17 22-3-17-16-22 14-3 16-22"
+		/>
+	</svg>
+	<h1>Good night, CHILD</h1>
+	<button>Start　·　15 min</button>
+</main>
+<div class="trees"></div>
+<script>
+	const btn = document.querySelector('button');
+	let id,
+		remaining = 900;
+	btn.onclick = () => {
+		if (id) {
+			clearInterval(id);
+			id = null;
+			btn.textContent = 'Resume';
+			return;
+		}
+		function tick() {
+			btn.textContent = 'Ⅱ　' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
+			if (remaining === 0) {
+				clearInterval(id);
+				btn.textContent = 'Good night';
+				btn.disabled = true;
+			} else remaining--;
+		}
+		tick();
+		id = setInterval(tick, 1000);
+	};
+	for (let i = 0; i < 52; i++) {
+		const s = document.createElement('i');
+		s.textContent = i % 5 ? '•' : '✦';
+		s.style.cssText =
+			'left:' +
+			((i * 317) % 100) +
+			'%;top:' +
+			((i * 347) % 97) +
+			'%;font-size:' +
+			(5 + ((i * 7) % 17)) +
+			'px;animation-delay:-' +
+			i * 0.17 +
+			's';
+		document.body.prepend(s);
+	}
+	for (let i = 0; i < 8; i++) {
+		const s = document.createElement('b');
+		s.style.cssText = 'left:' + (i * 16 - 15) + '%;bottom:' + (-16 - 5 * Math.sin(i * 2)) + 'vw;opacity:.76';
+		document.body.prepend(s);
+	}
+
+	for (let i = 0; i < 17; i++) {
+		let tree = document.createElement('span');
+		tree.style.cssText =
+			'width:' +
+			(13 + (i % 4) * 3) +
+			'vw;left:' +
+			(i * 7 - 12) +
+			'vw;height:' +
+			(18 + Math.abs(i - 8) * 8 + 16 * Math.sin(i * 5)) +
+			'%';
+		document.querySelector('.trees').append(tree);
+	}
+
+	document.body.dataset.scene = 'SCENE';
+	for (let i = 0; i < FIREFLIES; i++) {
+		let s = document.createElement('em');
+		s.style.cssText =
+			'left:' +
+			((i * 137) % 100) +
+			'%;top:' +
+			(48 + ((i * 29) % 55)) +
+			'%;animation-delay:-' +
+			i * 0.35 +
+			's;animation-duration:' +
+			(2.5 + (i % 6) * 0.45) +
+			's';
+		document.body.prepend(s);
+	}
+</script>

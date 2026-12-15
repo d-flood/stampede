@@ -244,7 +244,7 @@ pub async fn resume(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>
     transcript.status = chat.status;
     transcript.settings = chat.settings.clone();
     transcript.plan_resolved = chat.plan_resolved.clone();
-    let (connection, proxy) = rejoin(data_dir, &chat.cwd, env, &mut transcript).await?;
+    let (connection, proxy) = rejoin(data_dir, &chat.cwd, env, &mut transcript, chat.restore_settings).await?;
     Ok((run(connection, proxy, transcript, data_dir, &chat.cwd, env), received))
 }
 
@@ -303,6 +303,7 @@ async fn rejoin(
     cwd: &Path,
     env: &BTreeMap<String, String>,
     transcript: &mut Transcript,
+    restore_settings: bool,
 ) -> io::Result<(Connection, Child)> {
     let (mut connection, proxy, mut params) = transcript.chat_tools.connect(data_dir, cwd, env).await?;
     params["threadId"] = json!(transcript.thread);
@@ -328,11 +329,13 @@ async fn rejoin(
     let turns = connection.history(&transcript.thread, &mut held).await?;
     let mut done = HashSet::new();
     finished(&turns, &mut done);
-    let pending = transcript.settings.clone();
-    transcript.settings = current(&resumed);
-    for &setting in &pending.pending {
-        *transcript.settings.get_mut(setting) = pending.get(setting).clone();
-        transcript.settings.mark_pending(setting);
+    let saved = std::mem::replace(&mut transcript.settings, current(&resumed));
+    for setting in [Setting::Model, Setting::Effort, Setting::Speed, Setting::Mode] {
+        let value = saved.get(setting);
+        if saved.pending.contains(&setting) || restore_settings && value.is_some() && value != transcript.settings.get(setting) {
+            *transcript.settings.get_mut(setting) = value.clone();
+            transcript.settings.mark_pending(setting);
+        }
     }
     transcript.report_settings();
     if let Some(name) = resumed["thread"]["name"].as_str() {
@@ -407,7 +410,7 @@ async fn reconnect(
 ) -> Option<(Connection, Child)> {
     let deadline = Instant::now() + RECONNECTING;
     loop {
-        match rejoin(data_dir, cwd, env, transcript).await {
+        match rejoin(data_dir, cwd, env, transcript, false).await {
             Ok(rejoined) => return Some(rejoined),
             Err(_) if Instant::now() < deadline => sleep(Duration::from_secs(1)).await,
             Err(error) => {
@@ -1667,12 +1670,12 @@ impl Transcript {
                 Some(turn) => {
                     self.turn = Some(turn.to_owned());
                     if !applying.is_empty() {
-                        for (setting, value) in applying {
-                            if self.settings.get(setting) == &value {
-                                self.settings.pending.retain(|pending| *pending != setting);
+                        for (setting, value) in &applying {
+                            if self.settings.get(*setting) == value {
+                                self.settings.pending.retain(|pending| pending != setting);
                             }
                         }
-                        self.report_settings();
+                        let _ = self.events.send(Event::TurnSettings { applied: applying, selected: self.settings.clone() });
                     }
                 }
                 None => {

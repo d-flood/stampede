@@ -3,14 +3,16 @@
 	import { form } from '#lib/form.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
-	import Menu from '#lib/ui/Menu.svelte';
-	import { untrack } from 'svelte';
+	import Popover from '#lib/ui/Popover.svelte';
+	import MessageIndex from './MessageIndex.svelte';
+	import { literal, mark } from './landing.ts';
+	import { onDestroy, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 	import CaretDown from '~icons/ph/caret-down';
 	import CaretUp from '~icons/ph/caret-up';
 
 	let { items, scroller, reveal }: { items: Item[]; scroller?: HTMLElement | null; reveal(item: number, land: (node: HTMLElement) => void): void } = $props();
-	const messages = $derived(items.flatMap((item, index) => item.kind === 'user' ? [{ index, summary: item.text.trim().split('\n')[0] || `${item.images} attached image${item.images === 1 ? '' : 's'}` }] : []));
+	const messages = $derived(items.flatMap((item, index) => item.kind === 'user' ? [{ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` }] : []));
 	let nav = $state<HTMLElement>();
 	let current = $state<number>();
 	let above = $state(false);
@@ -21,9 +23,11 @@
 	let inset = 0;
 	const phone = $derived(form() === 'phone');
 	const position = $derived(messages.findIndex(({ index }) => index === current));
-	const shown = $derived(!atTop && away);
-	const label = $derived(position < 0 ? `${messages.length} user messages` : `Message ${position + 1} of ${messages.length}: ${messages[position].summary}`);
-	const menu = $derived(messages.map((message, number) => ({ label: `${number + 1}. ${message.summary}`, checked: message.index === current, onselect: () => reveal(message.index, jump) })));
+	let open = $state(false);
+	const shown = $derived(open || (!atTop && away));
+	const label = $derived(position < 0 ? `${messages.length} user messages` : `Message ${position + 1} of ${messages.length}: ${messages[position].text.slice(0, 100).split('\n')[0]}`);
+	let clear: (() => void) | undefined;
+	onDestroy(() => clear?.());
 
 	function bottom() {
 		return nav ? nav.offsetTop + nav.offsetHeight : 0;
@@ -72,9 +76,22 @@
 		return messages.filter(({ index }) => index < first);
 	}
 
-	function jump(node: HTMLElement) {
+	function jump(node: HTMLElement, query = '') {
 		if (!scroller) return;
-		scroller.scrollTop += node.getBoundingClientRect().top - edge();
+		clear?.();
+		if (query) node.querySelector('details.user')?.setAttribute('open', '');
+		const marked = query ? mark(node, literal(query)) : undefined;
+		const match = marked?.ranges[0]?.getBoundingClientRect();
+		const top = node.getBoundingClientRect().top;
+		scroller.scrollTop += (match ? Math.max(top, match.top - scroller.clientHeight / 3) : top) - edge();
+		node.dataset.jumped = '';
+		const timer = setTimeout(() => clear?.(), 1500);
+		clear = () => {
+			clearTimeout(timer);
+			delete node.dataset.jumped;
+			marked?.clear();
+			clear = undefined;
+		};
 	}
 
 	function step(direction: -1 | 1) {
@@ -86,27 +103,29 @@
 	}
 </script>
 
+{#snippet picker()}
+	<Popover bind:open label="Your messages" align="end" width="calc(var(--measure) * 2 / 3)" flush onopenautofocus={(event) => { if (phone) event.preventDefault(); }}>
+		{#snippet trigger(props)}
+			<Button {...props} variant="ghost" size="sm" aria-label={label} title="Search your messages">
+				<span class="count">{position < 0 ? '–' : position + 1}/{messages.length}</span>
+			</Button>
+		{/snippet}
+		<MessageIndex {messages} {current} onselect={(index, query) => {
+			open = false;
+			reveal(index, (node) => jump(node, query));
+		}} />
+	</Popover>
+{/snippet}
+
 {#if phone && messages.length && scroller}
 	<nav bind:this={nav} aria-label="User messages" class="pill" class:shown style:--gutter="{gutter}px" inert={!shown} {@attach () => watch(scroller!)}>
 		<IconButton label="Previous message" disabled={!above} onclick={() => step(-1)}><CaretUp /></IconButton>
-		<Menu items={menu}>
-			{#snippet trigger(props)}
-				<button {...props} class="current" aria-label={label}>
-					{#if position < 0}{messages.length} message{messages.length === 1 ? '' : 's'}{:else}<span class="count">{position + 1}/{messages.length}</span>{/if}
-				</button>
-			{/snippet}
-		</Menu>
+		{@render picker()}
 		<IconButton label="Next message" disabled={!below} onclick={() => step(1)}><CaretDown /></IconButton>
 	</nav>
 {:else if !phone && messages.length > 1 && scroller}
 	<nav aria-label="User messages" class="controls" {@attach () => watch(scroller!)}>
-		<Menu items={menu} align="end">
-			{#snippet trigger(props)}
-				<Button {...props} variant="ghost" size="sm" aria-label={label} title={label}>
-					<span class="count">{position < 0 ? '–' : position + 1}/{messages.length}</span>
-				</Button>
-			{/snippet}
-		</Menu>
+		{@render picker()}
 		<span class="steps">
 			<IconButton label="Previous message" title="Previous message" disabled={!above} onclick={() => step(-1)}><CaretUp /></IconButton>
 			<IconButton label="Next message" title="Next message" disabled={!below} onclick={() => step(1)}><CaretDown /></IconButton>
@@ -121,9 +140,5 @@
 	.count { font-variant-numeric: tabular-nums; }
 	.pill { position: absolute; z-index: 2; top: var(--space-2); right: calc(var(--gutter) + var(--space-2)); display: flex; align-items: center; border: var(--border-width) solid var(--border); border-radius: var(--radius-pill); background: var(--color-bg); box-shadow: var(--shadow-float); opacity: 0; transform: translateY(calc(-1 * var(--space-2))); pointer-events: none; transition: transform var(--dur-med) ease, opacity var(--dur-med) ease; }
 	.pill.shown { opacity: 1; transform: none; pointer-events: auto; }
-	.pill :global(button) { border-radius: var(--radius-pill); }
-	.current { display: flex; flex: none; align-items: center; justify-content: center; min-width: var(--target-min); min-height: var(--target-min); padding: 0 var(--space-1); border: none; background: none; color: var(--color-fg); font: inherit; cursor: pointer; }
-	.current:hover, .current[data-state='open'] { background: var(--hover); }
-	.current:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-inset); }
-	.pill .count { color: var(--muted-fg); }
+	.pill :global(button) { min-width: var(--target-min); border-radius: var(--radius-pill); }
 </style>

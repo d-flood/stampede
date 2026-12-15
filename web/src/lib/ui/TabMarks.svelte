@@ -1,12 +1,11 @@
 <script lang="ts" module>
-	import ShellMark from '#lib/ui/ShellMark.svelte';
-	import { WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
+	import { BackgroundMark, WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import CheckBold from '~icons/ph/check-bold';
 	import XCircle from '~icons/ph/x-circle';
 
 	export type Status = 'working' | 'waiting' | 'background' | 'done';
 
-	const marks = { working: WorkingMark, waiting: WaitingMark, background: ShellMark, done: CheckBold };
+	const marks = { working: WorkingMark, waiting: WaitingMark, background: BackgroundMark, done: CheckBold };
 </script>
 
 <script lang="ts">

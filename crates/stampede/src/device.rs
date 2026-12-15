@@ -488,8 +488,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 Ok(chats::Change::Todos { chat_id, todos }) => {
                     send(&device.outgoing, json!({ "type": "chat.todos", "chatId": chat_id, "todos": todos }));
                 }
-                Ok(chats::Change::Settings(chat_id, settings)) => {
-                    send(&device.outgoing, json!({ "type": "chat.settings", "chatId": chat_id, "settings": settings }));
+                Ok(chats::Change::Settings(chat_id, settings, changes)) => {
+                    send(&device.outgoing, json!({ "type": "chat.settings", "chatId": chat_id, "settings": settings, "settingChanges": changes }));
                 }
                 Ok(chats::Change::Capabilities(chat_id, capabilities)) => {
                     if device.attached.contains_key(&chat_id) {

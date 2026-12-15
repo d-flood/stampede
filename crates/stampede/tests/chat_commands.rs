@@ -462,6 +462,10 @@ async fn a_codex_choice_made_while_a_turn_starts_stays_pending_for_the_next_turn
     assert_eq!(view.last()["pending"], json!([]));
     assert_eq!(received(&server)[6]["params"]["effort"], "low");
     assert_eq!(received(&server)[7]["params"]["effort"], "high");
+    assert_eq!(record(&server, &chat_id)["settingChanges"], json!([
+        { "after": 0, "setting": "effort", "from": "high", "to": "low" },
+        { "after": 2, "setting": "effort", "from": "low", "to": "high" },
+    ]));
     close_chat(&mut socket, server.root.path(), &chat_id).await;
 }
 

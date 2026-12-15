@@ -900,6 +900,7 @@ async fn run(session: &CopilotSession, transcript: &mut Transcript, builtin: Bui
                 rpc(session.rpc().history().truncate(copilot_sdk::rpc::HistoryTruncateRequest { event_id })).await?;
                 rpc(session.get_events()).await
             }.await.inspect_err(|_| transcript.status(Status::Done))?;
+            let _ = transcript.events.send(Event::QuestionsTruncated(index));
             transcript.reset();
             for event in history { transcript.read(&event, true); }
             transcript.finish();

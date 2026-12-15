@@ -1,0 +1,262 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Mockups</title>
+<style>
+	* {
+		box-sizing: border-box;
+	}
+	body {
+		margin: 0;
+		background: #f9f6ec;
+		color: #182332;
+		font: 15px system-ui;
+		display: grid;
+		place-items: center;
+		height: 100dvh;
+	}
+	main {
+		width: min(94vw, 480px);
+		padding: 0 6px;
+	}
+	h1 {
+		font: 700 clamp(21px, 6.7vw, 31px)/1.15 system-ui;
+		letter-spacing: -0.045em;
+		margin: 0 0 14px;
+	}
+	section {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+	}
+	button {
+		cursor: pointer;
+		background: white;
+		color: inherit;
+		font: 650 16px system-ui;
+		border: 2px solid #dbd9d1;
+		border-radius: 14px;
+		padding: 4px;
+		transition: 0.18s;
+	}
+	button[aria-pressed='true'] {
+		border-color: #077764;
+		background: #e6f6ed;
+		color: #065c4e;
+	}
+	figure {
+		position: relative;
+		border-radius: 9px;
+		overflow: hidden;
+		margin: 0;
+		display: grid;
+		justify-items: center;
+		align-content: center;
+		gap: 6px;
+		height: clamp(140px, 39vh, 260px);
+		background: radial-gradient(ellipse at bottom, #dc8999, #5c4990 52%, #28244c);
+		color: #fff1d9;
+		isolation: isolate;
+	}
+	#Forest figure {
+		background: radial-gradient(ellipse at bottom, #418d82, #184859 51%, #101734);
+	}
+	svg {
+		width: 56%;
+		filter: drop-shadow(0 0 12px #ffb85a45);
+	}
+	h2 {
+		margin: 0;
+		font: italic 5vw Georgia;
+	}
+	small {
+		font: 600 8px system-ui;
+		border: 1px solid #ffffff80;
+		padding: 3px 8px;
+		border-radius: 19px;
+		margin-bottom: 17px;
+	}
+	i,
+	em,
+	b {
+		position: absolute;
+		z-index: -1;
+	}
+	i {
+		font-style: normal;
+		color: #ffe299;
+	}
+	b {
+		background: linear-gradient(#f9d8bc, #c490b7);
+		border-radius: 100%;
+	}
+	#Forest b {
+		background: #10203c;
+		clip-path: polygon(
+			50% 0,
+			80% 45%,
+			66% 45%,
+			97% 73%,
+			75% 73%,
+			100% 100%,
+			0 100%,
+			24% 73%,
+			4% 73%,
+			34% 45%,
+			21% 45%
+		);
+		border-radius: 0;
+	}
+	p {
+		display: flex;
+		gap: 6px;
+		align-items: center;
+		justify-content: center;
+		margin: 8px 0 5px;
+	}
+	p:before {
+		content: '';
+		width: 14px;
+		height: 14px;
+		border: 1.5px solid #adb5b8;
+		border-radius: 100%;
+	}
+	[aria-pressed='true'] p:before {
+		background: #077764;
+		border-color: #077764;
+		box-shadow: inset 0 0 0 3px white;
+	}
+	#fx {
+		background: none;
+		border: 0;
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 13px 2px;
+		margin: 4px 0 6px;
+	}
+	span {
+		width: 44px;
+		background: #bcc1c5;
+		border-radius: 30px;
+		border: 3px solid transparent;
+		display: flex;
+	}
+	span:after {
+		content: '';
+		display: block;
+		width: 20px;
+		height: 20px;
+		background: white;
+		border-radius: 50%;
+		transition: 0.2s;
+	}
+	[aria-checked='true'] span {
+		background: #077764;
+	}
+	[aria-checked='true'] span:after {
+		transform: translateX(18px);
+	}
+	#save {
+		background: #14263b;
+		color: white;
+		border: none;
+		border-radius: 11px;
+		width: 100%;
+		padding: 13px;
+	}
+	#save:disabled {
+		background: #077764;
+	}
+	em {
+		height: 3px;
+		width: 3px;
+		background: #fff9b1;
+		box-shadow: 0 0 5px 2px #ffcd40;
+		border-radius: 50%;
+		animation: drift 2s infinite alternate ease-in-out;
+		display: none;
+	}
+	.on [aria-pressed='true'] em {
+		display: block;
+	}
+	@keyframes drift {
+		from {
+			transform: translate(-4px, 9px);
+			opacity: 0.38;
+		}
+		to {
+			transform: translate(4px, -8px);
+		}
+	}
+</style>
+<main>
+	<h1>Choose a mockup</h1>
+	<section></section>
+	<button role="switch" aria-checked="false" id="fx">Add fireflies<span></span></button
+	><button id="save">Save design</button>
+</main>
+<script>
+	let state = { design: 'Clouds', fireflies: false };
+	function refresh(saved = false) {
+		for (let b of document.querySelectorAll('section button'))
+			b.setAttribute('aria-pressed', b.id === state.design);
+		fx.setAttribute('aria-checked', state.fireflies);
+		document.body.classList.toggle('on', state.fireflies);
+		save.disabled = saved;
+		save.textContent = saved ? '✓  Design saved' : 'Save design';
+	}
+	for (const name of ['Clouds', 'Forest']) {
+		const b = document.createElement('button');
+		b.id = name;
+		b.setAttribute('aria-label', name);
+		b.innerHTML =
+			'<figure><svg viewBox="0 0 320 280"><defs><linearGradient id="glow" x2="0" y2="1"><stop stop-color="#fffdd8"/><stop offset="1" stop-color="#ffc267"/></linearGradient></defs><path fill="url(#glow)" d="M172 18C-5 15 5 260 160 260Q247 260 280 166C154 237 82 89 172 18"/><path stroke="#813d44" stroke-width="6" stroke-linecap="round" fill="none" d="M79 153q9 15 24 6m37 36q7 16 24 7m-58-11q0 9 10 8"/><g fill="#fa8865"><ellipse cx="71" cy="172" rx="14" ry="8"/><ellipse cx="146" cy="220" rx="14" ry="8"/></g><path fill="#ffdb83" d="M226 35q3 45 36 49-34 1-36 49-7-48-38-49 34-5 38-49M276 104q2 20 17 22-14 3-17 22-3-17-16-22 14-3 16-22"/></svg><h2>Good night, Leo</h2><small>Start　·　15 min</small></figure><p>' +
+			name +
+			'</p>';
+		const fig = b.firstChild;
+		for (let i = 0; i < 20; i++)
+			fig.insertAdjacentHTML(
+				'beforeend',
+				'<i style="left:' + ((i * 37) % 99) + '%;top:' + ((i * 11) % 61) + '%;font-size:8px">✦</i>',
+			);
+		for (let i = 0; i < 13; i++)
+			fig.insertAdjacentHTML(
+				'beforeend',
+				'<b style="width:28%;bottom:-6%;left:' +
+					(i * 10 - 18) +
+					'%;height:' +
+					(15 + 5 * Math.cos(i * 2) + Math.abs(i - 6) * 1.7) +
+					'%"></b>',
+			);
+		for (let i = 0; i < 14; i++)
+			fig.insertAdjacentHTML(
+				'beforeend',
+				'<em style="left:' +
+					(6 + ((i * 37) % 87)) +
+					'%;bottom:' +
+					(7 + ((i * 29) % 42)) +
+					'%;animation-delay:-' +
+					i * 0.36 +
+					's"></em>',
+			);
+		b.onclick = () => {
+			state.design = name;
+			refresh();
+		};
+		document.querySelector('section').append(b);
+	}
+	fx.onclick = () => {
+		state.fireflies = !state.fireflies;
+		refresh();
+	};
+	save.onclick = async () => {
+		await stampede.store.set('selection', state);
+		refresh(true);
+	};
+	refresh();
+	stampede.store.get('selection').then((s) => {
+		if (s) {
+			state = s;
+			refresh(true);
+		}
+	});
+</script>

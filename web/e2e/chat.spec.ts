@@ -146,7 +146,7 @@ test('a Chat folds tools, thinking, commands and a long first prompt into lines 
 	await expect(panel.getByText(/^All steps are done/)).toBeVisible();
 
 	const prompt = panel.locator('summary', { hasText: 'First prompt' });
-	await expect(prompt).toContainText('Brief line 1');
+	await expect(prompt).toContainText('Brief line 1 Brief line 2 Brief line 3');
 	await expect(prompt).toContainText('14 lines');
 	const rest = panel.getByText('Brief line 14');
 	await expect(rest).toBeHidden();

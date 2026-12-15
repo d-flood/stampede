@@ -160,7 +160,7 @@ async fn reported(socket: &mut Socket, project: &str, path: &str) -> Vec<String>
 
 #[tokio::test]
 async fn artifacts_a_repository_ignores_are_still_watched_listed_and_credited_to_their_chat() {
-    let config = "[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"artifact\" }\n";
+    let config = "[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = { STAMPEDE_FAKE_FIXTURE = \"artifact\" }\n[storage]\nsnapshot_max_mib = 1\n";
     let server = Server::with_config("artifacts-ignored-", config).await;
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "artifacts" })).await;
@@ -168,11 +168,14 @@ async fn artifacts_a_repository_ignores_are_still_watched_listed_and_credited_to
     for (name, ignored) in [("listed", ".stampede/artifacts\n"), ("wholesale", ".stampede/\n")] {
         let repo = common::init(server.root.path(), name);
         fs::write(repo.join(".gitignore"), ignored).unwrap();
+        // Fits the Snapshot size limit only once the turn shrinks the quiz.
+        artifact(&repo, "untouched", "<title>Untouched</title>", 500);
+        fs::write(repo.join(".stampede/artifacts/untouched/capture.jpg"), vec![1; 800 * 1024]).unwrap();
         control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
         let project_id = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
         watching(&mut socket, &repo).await;
 
-        artifact(&repo, "quiz", "<title>Draft</title>", 1000);
+        artifact(&repo, "quiz", &format!("<title>Draft</title>{}", " ".repeat(500 * 1024)), 1000);
         reported(&mut socket, &project_id, ".stampede/artifacts/quiz/index.html").await;
         fs::write(repo.join(".stampede/notes.txt"), "notes").unwrap();
         fs::write(repo.join(".stampede/artifacts/quiz/app.js"), "").unwrap();
@@ -189,6 +192,7 @@ async fn artifacts_a_repository_ignores_are_still_watched_listed_and_credited_to
         let api = format!("http://127.0.0.1:{}/api/projects/{project_id}", server.port);
         let listed = credited(&api, &chat_id).await;
         assert_eq!((&listed[0]["title"], &listed[0]["chat"]["session"]["sessionId"]), (&json!("Quiz"), &json!("artifact-session")));
+        assert_eq!((&listed[1]["title"], &listed[1]["chat"]), (&json!("Untouched"), &Value::Null));
         let turns = get(&format!("{api}/snapshots/turns?chat={chat_id}")).await;
         assert_eq!(turns.iter().map(|turn| turn["made"].clone()).collect::<Vec<_>>(), [json!([{ "name": "quiz", "path": ".stampede/artifacts/quiz", "title": "Quiz" }])]);
 

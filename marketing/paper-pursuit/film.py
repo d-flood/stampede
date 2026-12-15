@@ -1,0 +1,359 @@
+import ctypes as C
+import functools
+from math import pi
+
+import cairo
+import gi
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from paths import BUILD, CAPTURES, HERE
+from recordings import device_screen, sample, tex
+
+gi.require_version("Rsvg", "2.0")
+from gi.repository import Rsvg
+
+lib = C.CDLL(str(BUILD / "studio.so"))
+
+
+def mark():
+    s = (HERE / "studio/icon.svg").read_text()
+    h = Rsvg.Handle.new_from_data(s.encode())
+    p = h.get_pixbuf()
+    return np.frombuffer(p.get_pixels(), np.uint8).reshape(512, 512, 4)[:, :, [2, 1, 0, 3]]
+
+
+atlas = np.zeros((35, 512, 512, 4), np.uint8)
+atlas[0] = mark()
+for i, l in enumerate("QWERTYUIOPASDFGHJKLZXCVBNM12345678", 1):
+    im = Image.new("RGBA", (512, 512))
+    d = ImageDraw.Draw(im)
+    d.text(
+        (256, 245),
+        l,
+        font=ImageFont.truetype("/usr/share/fonts/opentype/inter/Inter-Medium.otf", 127),
+        anchor="mm",
+        fill="#c1c3be",
+    )
+    atlas[i] = np.array(im)[:, :, [2, 1, 0, 3]]
+
+
+def model(b, w, pic=None):
+    h = w * 5 // 4
+    out = np.empty((h, w, 4), np.uint8)
+    dsp = [None, 0, 0] if pic is None else [C.c_void_p(pic.ctypes.data), pic.shape[1], pic.shape[0]]
+    lib.frame(C.c_void_p(out.ctypes.data), w, h, C.c_float(b), C.c_void_p(atlas.ctypes.data), *dsp)
+    return Image.frombuffer("RGB", (w, h), out, "raw", "BGRX", 0, 1)
+
+
+def E(x, a, b):
+    v = max(0, min(1, (x - a) / (b - a)))
+    return v * v * (3 - 2 * v)
+
+
+cream = "#fffaf1"
+orange = "#ff7028"
+
+
+@functools.lru_cache(200)
+def line(label, size, weight, color, tracking):
+    f = ImageFont.truetype("/usr/share/fonts/opentype/inter/InterDisplay-" + weight + ".otf", size)
+    gap = tracking * size
+    widths = [f.getlength(l) for l in label]
+    layer = Image.new("RGBA", (int(sum(widths) + gap * (len(label) - 1) + size * 0.6), int(size * 1.42)))
+    d = ImageDraw.Draw(layer)
+    p = size * 0.3
+    for l, w in zip(label, widths):
+        d.text((p, size * 1.02), l, font=f, anchor="ls", fill=color)
+        p += w + gap
+    return layer.crop(layer.getbbox())
+
+
+def stage(b, w):
+    frame = model(b, w, device_screen(b))
+    s = w / 1080
+
+    def phrase(label, at, stop, y, size, color=cream, style="Bold", track=-0.038, x=540, travel=63):
+        if not at <= b < stop:
+            return
+        q = E(b, at, at + 0.545)
+        f = E(b, stop - 0.325, stop)
+        if at == 0:
+            q = 1
+        if stop > 71:
+            f = 0
+        img = line(label, round(s * size), style, color, track)
+        k = 1 - 0.081 * (1 - q) + 0.032 * f
+        if k != 1:
+            img = img.resize((round(img.width * k), round(img.height * k)), Image.Resampling.LANCZOS)
+        if q - f < 1:
+            img = img.copy()
+            img.putalpha(img.getchannel("A").point(lambda a: a * (q - f)))
+        frame.paste(
+            img, (round(s * x - img.width / 2), round(s * (y + travel * (1 - q - f)) - img.height / 2)), img
+        )
+
+    def shade(y, strength):
+        shade_h = round(y * s)
+        overlay = Image.new("RGB", (w, shade_h), "#090b11")
+        mask = Image.fromarray(
+            np.interp(np.linspace(0, 1, shade_h), [0, 0.55, 0.8, 1], [255, 251, 88, 0])
+            .__mul__(strength)
+            .astype("uint8")
+            .reshape(-1, 1)
+        ).resize((w, shade_h))
+        frame.paste(overlay, (0, 0), mask)
+
+    if 19.55 < b < 25.14:
+        shade(563, 0.999 * E(b, 19.55, 20.19) * (1 - E(b, 24.42, 25.14)))
+    if 39.36 < b < 48.45:
+        shade(580, 0.995 * E(b, 39.36, 40.05) * (1 - E(b, 47.97, 48.45)))
+    if b < 8:
+        shade(516, 0.71 - 0.66 * E(b, 3, 5))
+        phrase("What if your IDE", 0, 4.02, 178, 116)
+        phrase("had legs?", 3.87, 8, 177, 154, cream, "BoldItalic")
+    elif b < 12:
+        phrase("Meet", 7.97, 12, 125, 84)
+        phrase("Stampede.", 8.35, 12, 271, 167, orange)
+    elif b < 19.94:
+        phrase("Claude Code + Codex", 12, 19.91, 178, 96)
+        phrase("Side by side.", 12.61, 19.91, 323, 126, orange)
+    elif b < 32:
+        phrase("Run your tests.", 27.88, 32, 228, 121)
+    elif b < 36:
+        phrase("Gotta run?", 32, 36, 149, 134, "#191718", "BoldItalic")
+    elif b < 40.27:
+        phrase("Same terminal.", 36, 39.76, 134, 104)
+        phrase("On your phone.", 36.42, 39.76, 257, 101, orange)
+    elif b < 47.45:
+        phrase("Same chat.", 40.26, 47.3, 192, 135)
+    elif b < 51.74:
+        phrase("Review the diff.", 48.24, 51.74, 155, 106)
+    elif b < 58:
+        phrase("Commit.", 51.84, 58, 147, 130)
+    elif b < 66:
+        phrase("Use your existing", 58, 65.58, 84, 95)
+        phrase("subscriptions.", 58.23, 65.58, 190, 110, orange)
+        for j, (name, sz) in enumerate(
+            [
+                ("Claude Code", 95),
+                ("Codex", 95),
+                ("Google Antigravity", 80),
+                ("GitHub Copilot", 92),
+                ("OpenCode", 95),
+            ]
+        ):
+            x = 363 + line(name, round(s * sz), "SemiBold", cream, -0.024).width * 0.5 / s
+            phrase(
+                name, 58.47 + j * 0.52, 65.41 + 0.042 * j, 367 + 201 * j, sz, cream, "SemiBold", -0.024, x, 37
+            )
+    elif b >= 70:
+        b -= 8
+        phrase("Stampede", 63.18, 73, 748, 174)
+        phrase("A self-hosted IDE for AI agents.", 64, 73, 918, 61, cream, "Medium", -0.016)
+        phrase("github.com/d-flood/stampede", 64.76, 73, 1154, 54, orange, "SemiBold", -0.01)
+    return frame
+
+
+def compose(b, w):
+    t = 0.5 * b
+    if t < 10:
+        return stage(b, w)
+    if 46 <= t < 50:
+        return stage(b - 64, w)
+    if t >= 56:
+        return stage(b - 76, w)
+    s = w / 1080
+
+    def glass(img, width, top, a=0, tilt=0, x=540):
+        y = top + width * img.shape[0] / img.shape[1] / 2
+        lib.pose(*map(C.c_float, [width, x, y, a, tilt]))
+        return model(90, w, img)
+
+    def phrase(label, at, stop, y, size, color=cream, style="Bold", track=-0.034, x=540, travel=48):
+        if not at <= t < stop:
+            return
+        q = E(t, at, at + 0.27)
+        f = E(t, stop - 0.155, stop)
+        img = line(label, round(s * size), style, color, track)
+        k = 1 - 0.066 * (1 - q) + 0.024 * f
+        if k != 1:
+            img = img.resize((round(img.width * k), round(img.height * k)), Image.Resampling.LANCZOS)
+        if q - f < 1:
+            img = img.copy()
+            img.putalpha(img.getchannel("A").point(lambda a: a * (q - f)))
+        frame.paste(
+            img, (round(s * x - img.width / 2), round(s * (y + travel * (1 - q - f)) - img.height / 2)), img
+        )
+
+    def cover(h):
+        h = int(h * s)
+        mask = Image.fromarray(
+            np.interp(np.linspace(0, 1, h), [0, 0.737, 0.83, 1], [255, 255, 212, 0])
+            .astype("uint8")
+            .reshape(-1, 1)
+        ).resize((w, h))
+        frame.paste(Image.new("RGB", (w, h), "#10141b"), (0, 0), mask)
+
+    def title(l1, l2, a, end, size=97, size2=103, y=148):
+        phrase(l1, a, end, y, size)
+        phrase(l2, a + 0.16, end, y + 123, size2, orange)
+
+    if t < 16:
+        pic = sample(
+            t,
+            "question",
+            (295, 0, 813, 739),
+            [
+                (10, "send", 610),
+                (11.5, "rock", -830),
+                (13.5, "rock"),
+                (15, "accept"),
+                (15.27, "accept", 62),
+                (15.31, "play", -760),
+                (15.35, "play", -440),
+                (16, "play", -371),
+            ],
+        )
+        q = E(t, 10, 10.62)
+        z = E(t, 11.6, 13.13)
+        u = E(t, 15.04, 15.73)
+        frame = glass(
+            pic,
+            826 + 178 * z - 115 * u,
+            327 + 154 * (1 - q) - 429 * z + 236 * u,
+            -0.167 * (1 - q) + 0.052 * (1 - z) - 0.035 * z,
+            0.025 * z,
+        )
+        cover(round(303 + 88 * z))
+        title("Your agent asks.", "You choose.", 10, 16, 98, 111, 115)
+    elif t < 20:
+        pic = sample(
+            t,
+            "question",
+            (295, 0, 813, 739),
+            [(16, "play", -371), (16.04, "play", -15), (16.5, "play"), (20, "play", 3490)],
+        )
+        q = E(t, 16, 18.86)
+        frame = glass(pic, 932 + 102 * q, 135 - 117 * q, -0.068 + 0.108 * q, -0.016)
+        cover(430)
+        title("Play video", "right in chat.", 16, 20, 111, 108)
+    elif t < 24:
+        pic = sample(
+            t,
+            "timer",
+            (295, 0, 950, 802),
+            [(20, "fifteen", -611), (22, "fifteen"), (23.45, "fifteen", 1450), (24, "fifteen", 1670)],
+        )
+        q = E(t, 20, 22.3)
+        frame = glass(pic, 940 + 101 * q, 48 - 84 * q, 0.11 - 0.118 * q, 0.016)
+        cover(439)
+        title("Try an inline", "HTML timer.", 20, 24, 110, 118)
+    elif t < 26.5:
+        pic = sample(
+            t, "design", (294, 0, 1079, 647), [(24, "day", -345), (24.95, "theme"), (26.5, "artifacts", -160)]
+        )
+        q = E(t, 24, 26.4)
+        frame = glass(pic, 932 + 78 * q, 403 - 29 * q, -0.119 + 0.157 * q, -0.036)
+        title("Your agent makes", "an Artifact.", 24, 27, 93, 117)
+    elif t < 37.25:
+        pic = sample(
+            t,
+            "design",
+            (294, 0, 1079, 647),
+            [
+                (26.5, "forest", -1470),
+                (28.46, "forest"),
+                (29.76, "fx"),
+                (31, "save"),
+                (32.15, "typedesign", -330),
+                (32.43, "typedesign"),
+                (33.41, "finishdesign"),
+                (33.74, "apply"),
+                (34.41, "built", 90),
+                (37.25, "create", -144),
+            ],
+        )
+        zoom = E(t, 26.52, 27.43)
+        pan = E(t, 31.48, 32.5)
+        settle = E(t, 33.73, 34.34)
+        widen = E(t, 31.48, 32) - E(t, 32, 32.5)
+        focus = E(t, 34.28, 35.44) + 0.11 * E(t, 35.44, 37.25)
+        ww = 1008 + 561 * zoom - 411 * widen + 107 * settle + 342 * focus
+        pic = pic.copy()
+        pic[:, :734] = (pic[:, :734] * (1 - 0.81 * zoom * (1 - pan))).astype("uint8")
+        pic[:, 734:] = (pic[:, 734:] * (1 - 0.87 * pan)).astype("uint8")
+        frame = glass(
+            pic,
+            ww,
+            369 - 268 * zoom + 141 * widen - 134 * pan + 179 * settle - 81 * focus,
+            0.052 - 0.094 * zoom + 0.068 * pan,
+            -0.008,
+            540 + (2 * pan - 1) * ww * 0.249 * zoom,
+        )
+        cover(422)
+        title("Your agent makes", "an Artifact.", 24, 27, 93, 117)
+        title("Pick a mockup.", "Add fireflies.", 27, 31.9, 100, 109)
+        title("Your agent reads", "both choices.", 31.9, 37.25, 95, 110)
+    elif t < 42:
+        pic = sample(
+            t,
+            "design",
+            (294, 0, 1079, 647),
+            [
+                (37.25, "typehost", -100),
+                (37.98, "finishhost"),
+                (38.3, "go"),
+                (38.87, "live"),
+                (39.69, "play"),
+                (42, "played", -156),
+            ],
+        )
+        q = E(t, 37.26, 38.21)
+        u = E(t, 38.66, 39.59)
+        v = E(t, 39.65, 42)
+        pic = pic.copy()
+        pic[:, :734] = (pic[:, :734] * 0.25).astype("uint8")
+        ww = 1298 + 279 * q - 185 * u + 43 * v
+        frame = glass(
+            pic, ww, 380 - 182 * u - 38 * v, -0.107 + 0.101 * q + 0.061 * u, 0.011, 540 - 0.249 * ww
+        )
+        cover(408)
+        title("Test the app", "on localhost.", 37.25, 42, 111, 110)
+    elif t < 46:
+        pic = sample(
+            t, "pair", (482, 128, 1150, 655), [(42, "browser", -511), (44, "pickRemote"), (46, "away", 270)]
+        )
+        q = E(t, 42, 43.9)
+        z = E(t, 43.84, 45.83)
+        r = E(t, 43.07, 43.93)
+        if r:
+            pic = pic.copy()
+            ctx = cairo.Context(
+                cairo.ImageSurface.create_for_data(pic, cairo.FORMAT_RGB24, pic.shape[1], pic.shape[0])
+            )
+            ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+            ctx.rectangle(0, 0, pic.shape[1], pic.shape[0])
+            ctx.new_sub_path()
+            for x, y, a in [(964, 429, 1.5), (964, 522, 0), (38, 522, 0.5), (38, 429, 1)]:
+                ctx.arc(x, y, 16, pi * a, pi * (a + 0.5))
+            ctx.close_path()
+            ctx.set_source_rgba(0.035, 0.053, 0.085, 0.73 * r)
+            ctx.fill()
+        frame = glass(pic, 917 + 54 * q + 34 * z, 386 - 24 * z, -0.135 + 0.17 * q - 0.071 * z, 0.019, 540)
+        cover(439)
+        title("Agents can browse", "on your host", 42, 44, 86, 111)
+        title("or on a", "paired computer.", 44, 46, 110, 96)
+    else:
+        pics = []
+        for j, name in enumerate(["chrome", "fire", "cell"]):
+            k = 34 - abs(34 - int((t - 50) * 11.3) % 68)
+            pic = tex(CAPTURES / name / (str(k) + ".jpg"), None)
+            pics.append(pic)
+            lib.pane(j, C.c_void_p(pic.ctypes.data), pic.shape[1], pic.shape[0])
+        frame = model(100 + t - 50, w)
+        phrase("Any device.", 50, 56, 152, 144)
+        phrase("Chromebook, Kindle Fire, phone.", 50.62, 56, 305, 61, orange, "SemiBold", -0.024)
+        phrase("Use a modern browser that", 52.65, 56, 1154, 55, cream, "Medium", -0.012)
+        phrase("can reach your host.", 52.77, 56, 1234, 56, cream, "Medium", -0.012)
+    return frame

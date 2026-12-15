@@ -55,10 +55,14 @@ export function says(item: Item | undefined, pattern: RegExp): boolean {
 	return fold(item.text).folded.search(pattern) >= 0;
 }
 
+export function literal(query: string) {
+	return new RegExp(fold(query).folded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gu');
+}
+
 /** Highlights the terms inside `node` without touching its DOM, and returns the marked ranges with a way to clear them. */
 export function mark(node: HTMLElement, pattern: RegExp): { ranges: Range[]; clear(): void } {
 	const ranges: Range[] = [];
-	const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+	const walker = document.createTreeWalker(node.querySelector('details.user .body') ?? node, NodeFilter.SHOW_TEXT);
 	for (let text = walker.nextNode() as Text | null; text; text = walker.nextNode() as Text | null) {
 		const { folded, starts, ends } = fold(text.data);
 		for (const match of folded.matchAll(pattern)) {
