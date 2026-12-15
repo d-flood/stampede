@@ -382,12 +382,14 @@
 	if (queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
-		sessionStorage.removeItem('reloadAfterError');
+		// Restoring Tabs can fail after mount. Keep the guard until they've had time to render.
+		const stable = sessionStorage.getItem('reloadAfterError') ? setTimeout(() => sessionStorage.removeItem('reloadAfterError'), 10_000) : undefined;
 		if (!queryProject && queryTab) attend(DRAWER, queryTab);
 		const unlisten = home.listen({ message: (heard) => message(heard) });
 		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));
 		navigator.serviceWorker?.addEventListener('message', notified);
 		return () => {
+			clearTimeout(stable);
 			unlisten();
 			navigator.serviceWorker?.removeEventListener('message', notified);
 			devices.close();

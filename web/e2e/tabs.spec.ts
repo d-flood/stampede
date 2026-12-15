@@ -33,14 +33,23 @@ test('active tabs expose a close button and preserve unsaved edits', async ({ pa
 		const box = await close.boundingBox();
 		return box && box.width >= 24 && box.height >= 24;
 	}).toBe(true);
-	await page.locator('.editor:not([hidden]) .cm-content').click();
+	const editor = page.locator('.editor:not([hidden]) .cm-content');
+	await editor.click();
 	await page.keyboard.type('unsaved');
+	if (project.name === 'pixel') {
+		const portrait = page.viewportSize()!;
+		await page.setViewportSize({ width: portrait.height, height: portrait.width });
+		await editor.click();
+		await expect(editor).toContainText('unsaved');
+		await page.setViewportSize(portrait);
+		await expect(editor).toContainText('unsaved');
+	}
 	await close.click();
 	const dialog = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
 	await expect(dialog).toBeVisible();
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expectCurrent(page, file);
-	await page.locator('.editor:not([hidden]) .cm-content').click();
+	await editor.click();
 	await page.keyboard.press('Control+W');
 	await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
 	await expect(tabs.getByRole('tab', { name: file })).toHaveCount(0);

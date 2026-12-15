@@ -242,7 +242,7 @@
 	}
 }
 
-@media (pointer: coarse) and (max-width: 767px) {
+@media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
 	:root {
 		--font-size-base: var(--ui-size, 16px);
 		--font-size-chat: var(--chat-size, 17px);

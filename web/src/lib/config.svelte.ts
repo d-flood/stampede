@@ -98,6 +98,8 @@ function fetchConfig() {
 
 // The first load starts with this module, so its requests overlap the download of the page code.
 let startup: ReturnType<typeof fetchConfig> | undefined = fetchConfig();
+// A fast failure can precede the page loader, which awaits the original rejection.
+startup.catch(() => {});
 
 export async function loadConfig() {
 	loadTextSizes();

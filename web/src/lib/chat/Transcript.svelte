@@ -192,7 +192,7 @@
 		}
 	}
 
-	@media (pointer: coarse) and (max-width: 767px) {
+	@media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
 		.turns {
 			gap: 32px;
 		}

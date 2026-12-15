@@ -44,7 +44,8 @@ test('a new server build offers a reload without discarding dirty edits', async 
 	await expect(editor).toContainText('with edits');
 });
 
-test('a failed frontend load reloads once before giving up', { tag: '@desktop' }, async ({ page }) => {
+test('a failed frontend load retries once and can recover on return', { tag: '@desktop' }, async ({ page }) => {
+	await page.clock.install();
 	let loads = 0;
 	let persistent = false;
 	await page.route('/', async (route) => {
@@ -58,11 +59,16 @@ test('a failed frontend load reloads once before giving up', { tag: '@desktop' }
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
 	await expect(page.getByRole('navigation', { name: 'Projects' })).toBeVisible();
 	expect(loads).toBe(2);
+	await page.clock.fastForward(15_000);
 
 	persistent = true;
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	await expect.poll(() => loads).toBe(4);
-	await expect(page.getByRole('heading', { name: 'Internal Error' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible();
 	await expect(page.waitForEvent('framenavigated', { timeout: 500 })).rejects.toThrow('Timeout');
 	expect(loads).toBe(4);
+	persistent = false;
+	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+	await expect(page.getByRole('navigation', { name: 'Projects' })).toBeVisible();
+	expect(loads).toBe(5);
 });

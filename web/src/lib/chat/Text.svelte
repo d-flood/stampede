@@ -198,7 +198,7 @@
 		vertical-align: top;
 	}
 
-	@media (pointer: coarse) and (max-width: 767px) {
+	@media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
 		.text :global(:is(th, td)) {
 			white-space: nowrap;
 		}
