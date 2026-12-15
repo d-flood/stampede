@@ -881,18 +881,6 @@
 								<Segmented aria-labelledby="edition-label" aria-describedby="edition-help" options={editions} bind:value={edition, chooseEdition} />
 							</div>
 						</section>
-						<section class="row" aria-labelledby="sidebar-side-label">
-							<div class="text">
-								<label id="sidebar-side-label" for="sidebar-side">Sidebar position</label>{@render scope(false)}
-								<p id="sidebar-side-help">Left or right of the tabs, including on phones.</p>
-							</div>
-							<div class="control">
-								<Select id="sidebar-side" value={sidebarPosition.side} onchange={(event) => selectSidebarSide(event.currentTarget.value as SidebarSide)} aria-describedby="sidebar-side-help">
-									<option value="left">Left</option>
-									<option value="right">Right</option>
-								</Select>
-							</div>
-						</section>
 						{#if push !== 'unsupported'}
 							<section class="row" aria-labelledby="notifications-label">
 								<div class="text">
@@ -990,6 +978,18 @@
 							</div>
 							<div class="control">
 								<Segmented aria-labelledby="scheme-label" options={schemes} bind:value={() => colorScheme.choice, selectScheme} />
+							</div>
+						</section>
+						<section class="row" aria-labelledby="sidebar-side-label">
+							<div class="text">
+								<label id="sidebar-side-label" for="sidebar-side">Sidebar position</label>{@render scope(false)}
+								<p id="sidebar-side-help">Applies to the desktop layout. On phones, the Sidebar opens from the right.</p>
+							</div>
+							<div class="control">
+								<Select id="sidebar-side" value={sidebarPosition.side} onchange={(event) => selectSidebarSide(event.currentTarget.value as SidebarSide)} aria-describedby="sidebar-side-help">
+									<option value="left">Left</option>
+									<option value="right">Right</option>
+								</Select>
 							</div>
 						</section>
 						{#if finePointer.current}
