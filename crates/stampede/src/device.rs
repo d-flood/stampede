@@ -19,7 +19,7 @@ use axum::{
     response::Response,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast::error::RecvError, mpsc, watch},
@@ -1181,10 +1181,17 @@ impl Device {
     }
 
     fn attach_chat(&mut self, chat_id: String) {
-        let Some((seq, items, requests)) = self.chats.attach(&chat_id) else { return };
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "chat.items", rename_all = "camelCase")]
+        struct ChatItems<'a> {
+            chat_id: &'a str,
+            items: Vec<chats::Item>,
+        }
+
+        let Some((seq, mut items, requests)) = self.chats.attach(&chat_id) else { return };
         self.expanded.retain(|(expanded, _), _| *expanded != chat_id);
-        let items: Vec<Value> = items.into_iter().map(brief).collect();
-        send(&self.outgoing, json!({ "type": "chat.items", "chatId": chat_id, "items": items }));
+        for item in &mut items { trim_brief(item); }
+        send(&self.outgoing, ChatItems { chat_id: &chat_id, items });
         for request in requests {
             send(&self.outgoing, json!({ "type": "chat.request", "chatId": chat_id, "request": request }));
         }
@@ -1418,7 +1425,7 @@ fn share(len: usize, budget: u32) -> u32 {
     u32::try_from(len).map_or(budget / 2, |len| len.min(budget / 2))
 }
 
-pub(crate) fn send(outgoing: &Outgoing, message: Value) {
-    let text = message.to_string();
+pub(crate) fn send(outgoing: &Outgoing, message: impl Serialize) {
+    let text = serde_json::to_string(&message).unwrap();
     outgoing.queue(text.len(), Message::Text(text.into()));
 }

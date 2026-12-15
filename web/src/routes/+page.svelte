@@ -280,6 +280,7 @@
 	}
 	const tabs = $derived(focused ? visibleTerminals(focused.id) : []);
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
+	afterPaint(() => { if (chatTabs.length) void loadChatView(); });
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const fileLabel = $derived(work ? documentLabels(fileTabs) : undefined);
 	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
@@ -679,12 +680,9 @@
 				for (const projectId of subscribed) {
 					if (!projects.some((project) => project.id === projectId)) subscribed.delete(projectId);
 				}
-				for (const { id, host } of projects) {
-					if (host || subscribed.has(id)) continue;
-					subscribed.add(id);
-					home.send({ type: 'epics.subscribe', projectId: id });
-					home.send({ type: 'pr-reviews.subscribe', projectId: id });
-				}
+				// Each subscription waits for Git on the same connection that delivers the visible Chat.
+				if (shownChats.length) afterPaint(subscribeProjects);
+				else subscribeProjects();
 				if (!activeTab) warmUp();
 				break;
 			}
@@ -761,6 +759,20 @@
 		const peek = peeked && visible && hostOf(ownerKey(peeked)) === on ? [peeked.id] : [];
 		const drawn = on === undefined && drawerShown ? [drawerShown] : [];
 		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...drawn, ...peek])], epics: here ? shownEpics : [] });
+	}
+
+	function subscribeProjects() {
+		for (const { id, host } of projects) {
+			if (host || subscribed.has(id)) continue;
+			subscribed.add(id);
+			home.send({ type: 'epics.subscribe', projectId: id });
+			home.send({ type: 'pr-reviews.subscribe', projectId: id });
+		}
+	}
+
+	function mountChat(chat: Chat, active: boolean) {
+		// Keep drafts and scroll positions after first use. Background Subagents supply their status through the transcript.
+		return active || !!chatViews[chat.id] || (warm() && chat.running?.some(({ kind }) => kind === 'subagent'));
 	}
 
 	function chatStatus(chat: ChatSummary) {
@@ -1774,7 +1786,7 @@
 						style:grid-column={column(chat.id)}
 						onfocusin={() => choose(projectId, chat.id)}
 					>
-						{#if showing(chat.id) || warm()}
+						{#if mountChat(chat, showing(chat.id))}
 							{#await loadChatView() then { default: ChatView }}
 								<ChatView
 									bind:this={chatViews[chat.id]}
@@ -1993,24 +2005,26 @@
 	onsetup={focused && !hostOf(focused.id) ? (agent, step) => (home.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
 >
 	{#snippet chatView(chat, active, focused)}
-		{#await loadChatView() then { default: ChatView }}
-			<ChatView
-				bind:this={chatViews[chat.id]}
-				device={home}
-				{chat}
-				chats={allChats}
-				movable={false}
-				onmoveproject={() => (movingDrawerChat = chat.id)}
-				onchat={openChat}
-				items={chatItems[chat.id] ?? []}
-				opened={openSubagents[chat.id] ?? []}
-				bind:scroller={transcripts[chat.id]}
-				onopen={(path) => (openSubagents[chat.id] = path)}
-				{active}
-				{focused}
-				{codexResets}
-			/>
-		{/await}
+		{#if mountChat(chat, active)}
+			{#await loadChatView() then { default: ChatView }}
+				<ChatView
+					bind:this={chatViews[chat.id]}
+					device={home}
+					{chat}
+					chats={allChats}
+					movable={false}
+					onmoveproject={() => (movingDrawerChat = chat.id)}
+					onchat={openChat}
+					items={chatItems[chat.id] ?? []}
+					opened={openSubagents[chat.id] ?? []}
+					bind:scroller={transcripts[chat.id]}
+					onopen={(path) => (openSubagents[chat.id] = path)}
+					{active}
+					{focused}
+					{codexResets}
+				/>
+			{/await}
+		{/if}
 	{/snippet}
 </Drawer>
 

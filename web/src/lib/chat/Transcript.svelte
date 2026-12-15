@@ -19,6 +19,7 @@
 	let { host, onrendererror, items, continued, main, active = true, answered = [], activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 	const wrapped = new WeakMap<AnsweredQuestions, Entry>();
 	const entries = $derived.by(() => {
+		if (!answered.length) return items;
 		const wrap = (record: AnsweredQuestions) => wrapped.get(record) ?? wrapped.set(record, { kind: 'questions', record }).get(record)!;
 		const records = (after: number): Entry[] => answered.filter((record) => Math.min(record.after, items.length) === after).map(wrap);
 		return [...records(0), ...items.flatMap((item, index): Entry[] => [item, ...records(index + 1)])];
@@ -68,7 +69,7 @@
 	const shown = $derived(turns.length > limit ? turns.slice(-limit) : turns);
 
 	$effect(() => {
-		if (limit === Infinity || !turns.length) return;
+		if (!active || limit === Infinity || !turns.length) return;
 		if (limit >= turns.length) {
 			limit = Infinity;
 			return;

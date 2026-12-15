@@ -73,6 +73,7 @@
 	let search: Search;
 	let treeElement = $state<HTMLDivElement>();
 	let focused: Entry | undefined;
+	let context = $state.raw<Entry>();
 	const expanded = new SvelteSet<string>();
 	const kinds = $derived(new Map(changes.map((change) => [change.path, change.kind])));
 	const marked = $derived(new Set(changes.flatMap(({ path, from }) => [...parents(path), ...parents(from ?? '')])));
@@ -90,7 +91,6 @@
 				if (message.type === 'snapshots.changed' && message.projectId === projectId) changers = undefined;
 				if (message.type !== 'fs.changed' || message.projectId !== projectId) return;
 				changers = undefined;
-				const parent = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 				// Refresh the parent listing when its folder gains or loses an index page.
 				const dirs = new Set(message.paths.flatMap((path) => (path === 'index.html' || path.endsWith('/index.html') ? [parent(path), parent(parent(path))] : [parent(path)])));
 				for (const dir of dirs) if (dir === '' || expanded.has(dir)) load(dir);
@@ -148,7 +148,16 @@
 		confirming = true;
 	}
 
-	function entryItems(entry: Entry, path: string) {
+	function contextTarget(event: MouseEvent) {
+		const path = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-entry]')?.dataset.entry : undefined;
+		context = path ? listings[parent(path)]?.find((entry) => entry.path === path) : undefined;
+	}
+
+	function parent(path: string) {
+		return path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+	}
+
+	function entryItems(entry: Entry) {
 		const chat = chats.find(({ id }) => id === changers?.get(entry.path));
 		const page = entry.hasIndex || (!entry.dir && /\.html?$/i.test(entry.name));
 		return [
@@ -157,7 +166,7 @@
 			...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
 			{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
 			...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
-			...creationItems(entry.dir ? entry.path : path),
+			...creationItems(entry.dir ? entry.path : parent(entry.path)),
 			...(!entry.dir ? [{ label: 'Restore…', icon: ClockCounterClockwise, onselect: () => restorer.start(entry.path) }] : []),
 			{ label: 'Rename', icon: PencilSimple, onselect: () => renamer.start(entry.path, entry.dir) },
 			{ label: 'Delete', icon: Trash, onselect: () => confirm(entry) }
@@ -353,32 +362,26 @@
 			{@const open = entry.dir && expanded.has(entry.path)}
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
-			{@const items = entryItems(entry, path)}
 			<li>
-				<div class="row" class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
-					<Menu context {items} onopen={readChangers}>
-						{#snippet trigger(props)}
-							<TreeRow
-								{...props}
-								tabindex={0}
-								aria-current={entry.path === activePath ? 'true' : undefined}
-								name={entry.dir || !label ? entry.name : label(entry.name)}
-								{depth}
-								open={entry.dir ? open : undefined}
-								git={changed}
-								letter={kind ? letters[kind] : changed ? '•' : undefined}
-								muted={entry.ignored}
-								title={kind ? `${entry.path} (${kind})` : entry.path}
-								onclick={(event) => {
-									if (event.currentTarget.dataset.state !== 'open') {
-										if (entry.dir) toggle(entry.path);
-										else onopen(entry.path);
-									}
-								}}
-							/>
-						{/snippet}
-					</Menu>
-					{@render actions(entry.path, items)}
+				<div class="row" data-entry={entry.path} class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
+					<TreeRow
+						tabindex={0}
+						aria-current={entry.path === activePath ? 'true' : undefined}
+						name={entry.dir || !label ? entry.name : label(entry.name)}
+						{depth}
+						open={entry.dir ? open : undefined}
+						git={changed}
+						letter={kind ? letters[kind] : changed ? '•' : undefined}
+						muted={entry.ignored}
+						title={kind ? `${entry.path} (${kind})` : entry.path}
+						onclick={() => {
+							if (treeElement?.dataset.state !== 'open') {
+								if (entry.dir) toggle(entry.path);
+								else onopen(entry.path);
+							}
+						}}
+					/>
+					{@render actions(entry.path, entryItems(entry))}
 				</div>
 				{#if open}{@render tree(entry.path, depth + 1)}{/if}
 			</li>
@@ -390,9 +393,21 @@
 	<input type="file" multiple hidden bind:this={picker} onchange={picked} />
 	<Search bind:this={search} {projectId} {device} bind:query {includeIgnored} {uploading} ondocument={() => creator.start(projectId, '', 'document')} onupload={() => chooseUpload('')} onignored={showIgnored} {onopen} />
 	{#if !query}
-		<Menu context items={creationItems('')}>
+		<Menu context items={context ? entryItems(context) : creationItems('')} onopen={() => context && readChangers()}>
 			{#snippet trigger(props)}
-				<div {...props} bind:this={treeElement} class="tree" class:dropTarget={dropDirectory === ''} role="group" aria-label="File tree" aria-busy={pasting || uploading}>{@render tree('', 0)}</div>
+				<div
+					{...props}
+					bind:this={treeElement}
+					oncontextmenucapture={contextTarget}
+					onpointerdowncapture={(event) => event.pointerType !== 'mouse' && contextTarget(event)}
+					class="tree"
+					class:dropTarget={dropDirectory === ''}
+					role="group"
+					aria-label="File tree"
+					aria-busy={pasting || uploading}
+				>
+					{@render tree('', 0)}
+				</div>
 			{/snippet}
 		</Menu>
 		{#if pasteError}<p class="notice" role="alert">{pasteError}</p>{/if}
@@ -468,6 +483,8 @@
 	}
 
 	.row {
+		content-visibility: auto;
+		contain-intrinsic-block-size: auto var(--tree-row);
 		display: flex;
 		align-items: center;
 		border-radius: var(--radius-md);

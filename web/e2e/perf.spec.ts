@@ -8,7 +8,7 @@ import { newTab, openProject, screen, showSidebar } from './shell.ts';
 declare global {
 	interface Window {
 		clicked?: number;
-		loaded?: { id: string; count: number; elapsed: number; latest?: string | null };
+		loaded?: { id: string; count: number; received: number; painted: number; latest?: string | null };
 		received?: number;
 		shown?: Promise<number>;
 	}
@@ -71,12 +71,17 @@ async function newTerminal(page: Page) {
 	return id;
 }
 
-async function measure(page: Page, target: Locator, tab: Locator) {
+async function startClick(page: Page, target: Locator) {
 	await page.evaluate(() =>
 		addEventListener('click', ({ timeStamp }) => (window.clicked = timeStamp), { capture: true, once: true })
 	);
 	await target.click();
-	const [clicked, id] = await Promise.all([page.evaluate(() => window.clicked ?? Infinity), tab.getAttribute('data-tab')]);
+	return page.evaluate(() => window.clicked!);
+}
+
+async function measure(page: Page, target: Locator, tab: Locator) {
+	const clicked = await startClick(page, target);
+	const id = await tab.getAttribute('data-tab');
 	return (await mark(page, `painted:${id}`, clicked)) - clicked;
 }
 
@@ -85,6 +90,54 @@ function check(name: string, times: number[], budget: number) {
 	console.log(`${test.info().project.name} ${name}: median ${median.toFixed(1)} ms of ${times.map((time) => time.toFixed(1))}`);
 	expect.soft(median, `${name} median`).toBeLessThanOrEqual(budget);
 }
+
+async function untilShown(page: Page, target: Locator, selector: string) {
+	await page.evaluate((selector) => {
+		window.shown = new Promise((resolve) => {
+			const observer = new MutationObserver(() => {
+				if (!document.querySelector(selector)) return;
+				observer.disconnect();
+				requestAnimationFrame(() => setTimeout(() => resolve(performance.now())));
+			});
+			observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ['class'] });
+		});
+	}, selector);
+	const clicked = await startClick(page, target);
+	return (await page.evaluate(() => window.shown!)) - clicked;
+}
+
+test('Files, new Tabs and first send in a large Project', async ({ page }, { project }) => {
+	const name = fixture(`large-${project.name}`);
+	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;
+	const dirs = Array.from({ length: runs }, (_, index) => `src-${index}`);
+	for (const dir of dirs) {
+		mkdirSync(`${root}/${dir}`);
+		for (let i = 0; i < 300; i++) writeFileSync(`${root}/${dir}/file-${i}.ts`, `export const value = "${dir}-${i}";`);
+	}
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Open Project' }).click();
+	const entry = page.getByRole('option').filter({ hasText: name });
+	check('Project to File tree', [await untilShown(page, entry, '.tree [title="src-0"]')], 300);
+	const sidebar = await showSidebar(page);
+	const times = [];
+	for (const dir of dirs) {
+		times.push(await untilShown(page, sidebar.locator(`[title="${dir}"]`), `.tree [title="${dir}/file-0.ts"]`));
+	}
+	check('Expand directory', times, 150);
+	const toggle = page.getByRole('button', { name: 'Sidebar', exact: true });
+	await toggle.click();
+	check('Reopen Files', [await untilShown(page, toggle, `aside:not(.closed) .tree [title="${dirs.at(-1)}"]`)], 200);
+
+	const menu = page.getByRole('button', { name: 'New Tab' });
+	for (const [item, kind] of [['Terminal', 'terminal'], ['Fake Claude', 'agent']]) {
+		await menu.click();
+		const trigger = page.getByRole('menuitem', { name: item, exact: true });
+		check(`New ${item}`, [await measure(page, trigger, page.locator(`[data-tab].${kind}`))], 500);
+	}
+	await page.getByRole('textbox', { name: 'Composer' }).fill('Greet the reader');
+	check('First send to user message', [await untilShown(page, page.getByRole('button', { name: 'Send', exact: true }), '.panel:not([hidden]) .user')], 500);
+	await expect(page.locator('.panel:visible .block > .text')).toContainText('welcome');
+});
 
 test('switching Tab or Project paints within 50 ms, and opening a file within 100 ms', async ({ page }, { project }) => {
 	const [one, two] = [fixture(`perf-${project.name}-one`), fixture(`perf-${project.name}-two`)];
@@ -140,8 +193,12 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 						const painted = list.getEntriesByName(`painted:${chatId}`)[0];
 						if (!painted) return;
 						observer.disconnect();
-						const latest = document.querySelector('.panel:not([hidden]) .turn:last-child .user')?.textContent;
-						window.loaded = { id: chatId, count: items.length, elapsed: painted.startTime - at, latest };
+						const panel = document.querySelector('.panel:not([hidden]) .transcript');
+						const reply = panel?.querySelector('.turn:last-child .block:last-child > .text');
+						const view = panel?.getBoundingClientRect();
+						const box = reply?.getBoundingClientRect();
+						const latest = view && box && box.top < view.bottom && box.bottom > view.top ? reply?.textContent : null;
+						window.loaded = { id: chatId, count: items.length, received: at, painted: painted.startTime, latest };
 					}).observe({ type: 'mark' });
 				});
 			}
@@ -157,15 +214,31 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 	await openProject(page, name);
 	const terminal = page.locator(`[data-tab="${await newTerminal(page)}"]`);
 	await page.getByRole('button', { name: 'New Tab' }).click();
-	await page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem').filter({ hasText: 'Turn 0:' }).click();
+	const opened = await startClick(page, page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem').filter({ hasText: 'Turn 0:' }));
 	const id = (await page.getByRole('tab', { name: /^Turn 0:/ }).getAttribute('data-tab'))!;
-	await page.waitForFunction((id) => window.loaded?.id === id, id);
-	const loaded = (await page.evaluate(() => window.loaded))!;
-	expect(loaded.latest).toContain('Turn 499:');
-	check('Long Chat paint', [loaded.elapsed], 300);
+	const chat = page.locator(`[data-tab="${id}"]`);
+	async function latestReply() {
+		await page.waitForFunction((id) => window.loaded?.id === id, id);
+		const loaded = (await page.evaluate(() => window.loaded))!;
+		expect(loaded.latest).toContain('Handled case 499');
+		return loaded;
+	}
+	const first = await latestReply();
+	check('Open Session to latest reply', [first.painted - opened], 900);
+	check('Long Chat paint', [first.painted - first.received], 300);
+
+	await page.reload();
+	const restored = await latestReply();
+	check('Reload to latest reply', [restored.painted], 900);
+	await terminal.click();
+	await page.reload();
+	await mark(page, `painted:${await terminal.getAttribute('data-tab')}`);
+	const clicked = await startClick(page, chat);
+	const loaded = await latestReply();
+	expect(loaded.received).toBeGreaterThanOrEqual(clicked);
+	check('Open long Chat after reload', [loaded.painted - clicked], 300);
 	await expect(page.locator('.panel:not([hidden]) [data-user-message]')).toHaveCount(500, { timeout: 30_000 });
 
-	const chat = page.locator(`[data-tab="${id}"]`);
 	const switches = [];
 	for (let run = 0; run < runs; run++) {
 		await terminal.click();

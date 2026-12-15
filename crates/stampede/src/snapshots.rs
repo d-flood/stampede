@@ -381,8 +381,10 @@ impl Snapshots {
         }
         fs::create_dir_all(&self.root)?;
         let mut copies = NewCopies::reserve(self, needed, limits.min_free_gib)?;
+        if !changed.is_empty() { fs::create_dir_all(&contents)?; }
+        let mut buffer = vec![0; 64 * 1024];
         for (path, size, modified) in changed {
-            let state = match copies.keep(&contents, &root.join(paths::from_wire(&path)), size) {
+            let state = match copies.keep(&contents, &root.join(paths::from_wire(&path)), size, &mut buffer) {
                 Ok(hash) => FileState::Content { hash, size, modified },
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => FileState::Skipped { reason: Reason::Unreadable, size, modified },
@@ -440,7 +442,7 @@ impl Snapshots {
             }
         }
         let snapshot = Snapshot { id, project: project.to_owned(), chat, title, turn, session, at, phase, files, missed };
-        let manifest = serde_json::to_vec_pretty(&snapshot)?;
+        let manifest = serde_json::to_vec(&snapshot)?;
         copies.commit(history, &snapshot, &manifest, !restoring.is_empty())?;
         history.head = head;
         history.dirty = dirty;
@@ -715,14 +717,12 @@ impl<'a> NewCopies<'a> {
         Ok(Self { snapshots, remaining: bytes, created: Vec::new(), added: 0 })
     }
 
-    fn keep(&mut self, contents: &Path, path: &Path, size: u64) -> io::Result<String> {
+    fn keep(&mut self, contents: &Path, path: &Path, size: u64, buffer: &mut [u8]) -> io::Result<String> {
         let mut source = fs::File::open(path)?.take(size + 1);
-        fs::create_dir_all(contents)?;
         let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(contents)?;
         let mut hasher = Sha256::new();
-        let mut buffer = vec![0; 64 * 1024];
         loop {
-            let read = source.read(&mut buffer)?;
+            let read = source.read(buffer)?;
             if read == 0 { break; }
             hasher.update(&buffer[..read]);
             copy.write_all(&buffer[..read])?;
@@ -768,7 +768,11 @@ fn digest<D: Digest>(path: &Path, size: u64, prefix: &[u8]) -> io::Result<String
 }
 
 fn hex(digest: impl Digest) -> String {
-    digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    use std::fmt::Write;
+    let bytes = digest.finalize();
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { write!(hex, "{byte:02x}").unwrap(); }
+    hex
 }
 
 fn modified(metadata: &fs::Metadata) -> u64 {
