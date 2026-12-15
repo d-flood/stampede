@@ -877,6 +877,7 @@ const RESULT: Only = Only(&[
     "type", "content", "structuredPatch", "original_file", "updated_file", "filePath", "notebook_path", "answers", "questions",
     "task_type", "task_id", "task", "agentId", "resolvedModel", "isAsync", "status", "totalDurationMs", "totalToolUseCount",
     "totalTokens", "backgroundTaskId", "resumedAgentId", "result", "commandName", "background", "transcriptDir", "workflowName", "summary",
+    "taskId",
 ]);
 
 fn entry(line: &[u8]) -> Option<Value> {
@@ -1211,6 +1212,7 @@ struct Background {
     live: Option<HashSet<String>>,
     owners: HashMap<String, String>,
     waiting: HashSet<String>,
+    commands: HashSet<String>,
 }
 
 impl Background {
@@ -1918,11 +1920,22 @@ impl Transcript {
     fn background_tasks(&mut self, tasks: &Value) {
         let first = self.background.live.is_none();
         self.background.list(tasks);
+        self.end_commands(&self.background.live.clone().unwrap_or_default());
         if !first { return; }
         let running: Vec<_> = self.tasks.iter().filter(|(task, _)| self.background.runs(task)).map(|(task, agent)| (task.clone(), agent.clone())).collect();
         for (task, agent) in running {
             self.change(&agent, &Subagent::resume);
             self.background.waiting.insert(task);
+        }
+    }
+
+    /// An expired Monitor only reports one more event, so leaving the list is what ends it.
+    fn end_commands(&mut self, live: &HashSet<String>) {
+        let ended: Vec<_> = self.background.commands.extract_if(|task| !live.contains(task)).collect();
+        for task in ended { self.task_status(Some(&task), None, Some("stopped"), None, [None; 3]); }
+        for (subagent, transcript) in self.subagents.values_mut() {
+            transcript.end_commands(live);
+            if subagent.update() { let _ = self.events.send(Event::Item(subagent.index, subagent.item())); }
         }
     }
 
@@ -2541,9 +2554,10 @@ impl Transcript {
         let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) else { return };
         let input = &block["input"];
         let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
+        let command = || input["command"].as_str().or(input["ws"]["url"].as_str()).unwrap_or_default().to_owned();
         if !self.replaying && name != super::questions::CLAUDE_TOOL {
             let label = match name {
-                "Bash" | "PowerShell" => format!("Running {}", text("command")),
+                "Bash" | "PowerShell" | "Monitor" => format!("Running {}", command()),
                 "Read" => format!("Reading {}", self.relative(&text("file_path"))),
                 "Grep" | "Glob" => format!("Searching {}", text("pattern")),
                 "WebFetch" => format!("Fetching {}", text("url")),
@@ -2566,8 +2580,8 @@ impl Transcript {
                     self.call(ToolKind::Mcp, name, input.to_string());
                 }
             }
-            "Bash" | "PowerShell" => {
-                let command = text("command");
+            "Bash" | "PowerShell" | "Monitor" => {
+                let command = command();
                 let powershell = name == "PowerShell";
                 let started_at = timestamp.as_str().and_then(super::epoch_ms).unwrap_or_else(super::now);
                 let running = Item::Command { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell };
@@ -2742,11 +2756,12 @@ impl Transcript {
                     texts.join("\n")
                 }
             };
-            let task = result["backgroundTaskId"].as_str();
+            let task = result["backgroundTaskId"].as_str().or(result["taskId"].as_str());
             let status = if block["is_error"] == true {
                 CommandStatus::Failed
             } else if let Some(task) = task {
                 self.tasks.insert(task.to_owned(), id.to_owned());
+                self.background.commands.insert(task.to_owned());
                 self.commands.insert(id.to_owned(), (index, command.clone(), output.clone(), started_at, powershell));
                 CommandStatus::Running
             } else {
@@ -3521,37 +3536,48 @@ mod subagent_tests {
     }
 
     #[test]
-    fn background_shells_remain_running_until_notified_live_and_from_history() {
-        for recorded in [false, true] {
-            for status in ["completed", "failed", "stopped", "killed"] {
-                let (events, mut received) = mpsc::unbounded_channel();
-                let mut transcript = Transcript::new(events, Path::new("/project"));
-                let assistant = json!({ "type": "assistant", "timestamp": "2026-11-05T14:00:00Z", "message": { "content": [{
-                    "type": "tool_use", "id": "shell", "name": "Bash", "input": { "command": "pnpm dev", "run_in_background": true },
-                }] } });
-                let mut result = json!({ "type": "user", "message": { "content": [{
-                    "type": "tool_result", "tool_use_id": "shell", "content": "Server starting",
-                }] } });
-                result[if recorded { "toolUseResult" } else { "tool_use_result" }] = json!({ "backgroundTaskId": "task" });
-                for entry in [assistant, result] {
-                    if recorded { transcript.recorded(&entry); } else { transcript.read(&entry); }
+    fn background_shells_remain_running_until_ended_live_and_from_history() {
+        for (tool, key) in [("Bash", "backgroundTaskId"), ("Monitor", "taskId")] {
+            for recorded in [false, true] {
+                for status in ["completed", "failed", "stopped", "killed", "unlisted"] {
+                    let (events, mut received) = mpsc::unbounded_channel();
+                    let mut transcript = Transcript::new(events, Path::new("/project"));
+                    let feed = |transcript: &mut Transcript, message: &Value| {
+                        if recorded { transcript.recorded(&entry(message.to_string().as_bytes()).unwrap()); } else { transcript.read(message); }
+                    };
+                    let list = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks });
+                    feed(&mut transcript, &json!({ "type": "assistant", "timestamp": "2026-11-05T14:00:00Z", "message": { "content": [{
+                        "type": "tool_use", "id": "shell", "name": tool, "input": { "command": "pnpm dev" },
+                    }] } }));
+                    let mut result = json!({ "type": "user", "message": { "content": [{
+                        "type": "tool_result", "tool_use_id": "shell", "content": "Server starting",
+                    }] } });
+                    result[if recorded { "toolUseResult" } else { "tool_use_result" }] = json!({ key: "task" });
+                    feed(&mut transcript, &result);
+                    transcript.read(&list(json!([{ "task_id": "task" }])));
+                    feed(&mut transcript, &json!({ "type": "user", "promptSource": "system", "message": { "content":
+                        "<task-notification><task-id>task</task-id><event>Ready</event></task-notification>"
+                    } }));
+                    let mut items = BTreeMap::new();
+                    while let Ok(event) = received.try_recv() {
+                        if let Event::Item(index, item) = event { items.insert(index, item); }
+                    }
+                    assert!(matches!(items.get(&0), Some(Item::Command { status: CommandStatus::Running, output, started_at, .. }) if output == "Server starting" && *started_at == Some(1_793_887_200_000)));
+                    if status == "unlisted" {
+                        transcript.read(&list(json!([])));
+                    } else {
+                        feed(&mut transcript, &json!({ "type": "user", "promptSource": "system", "message": { "content": format!(
+                            "<task-notification><task-id>task</task-id><status>{status}</status></task-notification>"
+                        ) } }));
+                    }
+                    while let Ok(event) = received.try_recv() {
+                        if let Event::Item(index, item) = event { items.insert(index, item); }
+                    }
+                    let expected = if status == "completed" { CommandStatus::Ok } else { CommandStatus::Failed };
+                    assert!(matches!(items.get(&0), Some(Item::Command { status, output, started_at, .. }) if *status == expected && output == "Server starting" && started_at.is_none()));
+                    assert_eq!(items.len(), 1);
+                    assert!(transcript.commands.is_empty());
                 }
-                let mut items = BTreeMap::new();
-                while let Ok(event) = received.try_recv() {
-                    if let Event::Item(index, item) = event { items.insert(index, item); }
-                }
-                assert!(matches!(items.get(&0), Some(Item::Command { status: CommandStatus::Running, output, started_at, .. }) if output == "Server starting" && *started_at == Some(1_793_887_200_000)));
-                let notification = json!({ "type": "user", "promptSource": "system", "message": { "content": format!(
-                    "<task-notification><task-id>task</task-id><status>{status}</status></task-notification>"
-                ) } });
-                if recorded { transcript.recorded(&notification); } else { transcript.read(&notification); }
-                while let Ok(event) = received.try_recv() {
-                    if let Event::Item(index, item) = event { items.insert(index, item); }
-                }
-                let expected = if status == "completed" { CommandStatus::Ok } else { CommandStatus::Failed };
-                assert!(matches!(items.get(&0), Some(Item::Command { status, output, started_at, .. }) if *status == expected && output == "Server starting" && started_at.is_none()));
-                assert_eq!(items.len(), 1);
-                assert!(transcript.commands.is_empty());
             }
         }
     }
