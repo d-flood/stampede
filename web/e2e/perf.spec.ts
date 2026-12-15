@@ -246,6 +246,29 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 	}
 	check('Long Chat switch', switches, 150);
 
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	const transcript = page.locator('.panel:not([hidden]) .transcript');
+	const jump = page.locator('.panel:not([hidden]) button[aria-label="Jump to latest"]');
+	const jumps = [];
+	for (let run = 0; run < runs; run++) {
+		await transcript.evaluate((node) => { node.scrollTop = 0; });
+		await expect(jump).toBeVisible();
+		await transcript.evaluate((node) => {
+			window.shown = new Promise((resolve) => {
+				node.addEventListener('scrollend', () => {
+					requestAnimationFrame(() => setTimeout(() => resolve(performance.now())));
+				}, { once: true });
+			});
+		});
+		const start = await startClick(page, jump);
+		jumps.push((await page.evaluate(() => window.shown!)) - start);
+		await expect(jump).toBeHidden();
+		expect(await transcript.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+	}
+	check('Jump to latest', jumps, 100);
+	await expect(transcript.locator('.turn:last-child .block:last-child > .text')).toBeInViewport();
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+
 	const count = loaded.count;
 	const additions = [];
 	for (let run = 0; run < runs; run++) {

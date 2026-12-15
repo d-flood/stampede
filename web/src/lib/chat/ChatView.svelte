@@ -347,6 +347,15 @@
 		};
 	}
 
+	function jumpToLatest() {
+		if (!scroller) return;
+		const { scrollTop, scrollHeight, clientHeight } = scroller;
+		const nearby = scrollHeight - scrollTop - clientHeight <= clientHeight;
+		// Pin before skipped turns lay out and move the bottom.
+		pinMain?.(true);
+		scroller.scrollTo({ top: scrollHeight, behavior: nearby && !prefersReducedMotion.current ? 'smooth' : 'instant' });
+	}
+
 	function follow(scroller: HTMLElement, onpin?: (bottom: boolean) => void) {
 		let pinned = true;
 		let top = 0;
@@ -425,7 +434,7 @@
 	<div class="foot">
 		{#if !ended && !selected}
 			<div class="latest" transition:fade={{ duration: 150 }}>
-				<Button round aria-label="Jump to latest" tip="Jump to latest" onclick={() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: prefersReducedMotion.current ? 'auto' : 'smooth' })}><ArrowDown /></Button>
+				<Button round aria-label="Jump to latest" tip="Jump to latest" onclick={jumpToLatest}><ArrowDown /></Button>
 			</div>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
