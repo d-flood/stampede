@@ -21,7 +21,7 @@ test('waking replaces a silent socket and reconnects until a Host answers', { ta
 	await page.clock.fastForward(1_500);
 	await expect(reconnecting).toBeVisible();
 	await expect.poll(() => connections).toBe(2);
-	await page.clock.fastForward(3_000);
+	await page.clock.fastForward(10_000);
 	await expect(reconnecting).toBeHidden();
 	expect(connections).toBe(3);
 });

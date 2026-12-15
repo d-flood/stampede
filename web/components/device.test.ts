@@ -36,10 +36,10 @@ class FakeSocket {
 	}
 }
 
-test('a reconnecting Device waits only for hello and starts afresh on wake', () => {
-	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+test('a reconnecting Device redials what hangs and keeps what is getting through', () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 	vi.stubGlobal('WebSocket', FakeSocket);
-	const device = establish('cloud');
+	const device = establish();
 	const dials = () => FakeSocket.dialed.length;
 	const latest = () => FakeSocket.dialed.at(-1)!;
 	const wake = () => window.dispatchEvent(new Event('online'));
@@ -47,17 +47,24 @@ test('a reconnecting Device waits only for hello and starts afresh on wake', () 
 		device.open();
 		latest().accept();
 		latest().say({ type: 'chat.status', chatId: 'c', status: 'working' });
-		vi.advanceTimersByTime(3000);
+		vi.advanceTimersByTime(10000);
 		expect(dials()).toBe(2);
 
-		vi.advanceTimersByTime(6000 + 12000);
+		vi.advanceTimersByTime(6000 + 6000);
 		expect(dials()).toBe(4);
-		latest().accept();
+		vi.advanceTimersByTime(2900);
 		wake();
+		expect(dials()).toBe(4);
+		vi.advanceTimersByTime(200);
+		wake();
+		expect(dials()).toBe(5);
 		vi.advanceTimersByTime(3000);
 		expect(dials()).toBe(6);
 
+		vi.advanceTimersByTime(5900);
 		latest().accept();
+		vi.advanceTimersByTime(5000);
+		expect(dials()).toBe(6);
 		latest().say({ type: 'hello', terminals: [], chats: [] });
 		expect(device.connection).toBe('connected');
 		wake();
@@ -75,6 +82,22 @@ test('a reconnecting Device waits only for hello and starts afresh on wake', () 
 		expect(device.connection).toBe('reconnecting');
 		vi.advanceTimersByTime(500);
 		expect(dials()).toBe(9);
+	} finally {
+		device.close();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	}
+});
+
+test('a Cloud Host gets longer to open than the Home Host', () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+	vi.stubGlobal('WebSocket', FakeSocket);
+	FakeSocket.dialed = [];
+	const device = establish('cloud');
+	try {
+		device.open();
+		vi.advanceTimersByTime(3000 + 6000 + 12000 + 23900);
+		expect(FakeSocket.dialed.length).toBe(4);
 	} finally {
 		device.close();
 		vi.unstubAllGlobals();

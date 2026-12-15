@@ -385,7 +385,9 @@ const INPUT = 2;
 const FIRST_RETRY = 500;
 const LAST_RETRY = 5000;
 const FIRST_PATIENCE = 3000;
-const LAST_PATIENCE = 24000;
+const LAST_PATIENCE = 6000;
+const CLOUD_PATIENCE = 24000;
+const HELLO_WITHIN = 10000;
 const PONG_WITHIN = 1500;
 
 export function deviceId(): string {
@@ -460,11 +462,14 @@ function home(): Device {
 
 export function establish(host?: string): Device {
 	const id = deviceId();
+	// The Home Host answers a Cloud Host's socket only once it has reached that Host, which can mean starting it.
+	const lastPatience = host ? CLOUD_PATIENCE : LAST_PATIENCE;
 	const listeners = new Set<Listener>();
 	let socket: WebSocket | undefined;
 	let connection = $state<Connection>(host ? 'reconnecting' : 'connected');
 	let delay = FIRST_RETRY;
 	let patience = FIRST_PATIENCE;
+	let dialed = 0;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let greeted = false;
@@ -490,9 +495,13 @@ export function establish(host?: string): Device {
 	function dial() {
 		clearTimeout(retry);
 		greeted = false;
+		dialed = Date.now();
 		socket = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
 		socket.binaryType = 'arraybuffer';
-		socket.onopen = () => send({ type: 'hello', deviceId: id, browserId: browserId() });
+		socket.onopen = () => {
+			send({ type: 'hello', deviceId: id, browserId: browserId() });
+			awaitReply(HELLO_WITHIN);
+		};
 		awaitReply(patience);
 		socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
 			const frame = typeof data === 'string' ? incoming(JSON.parse(data), host) : data;
@@ -529,7 +538,7 @@ export function establish(host?: string): Device {
 	function awaitReply(within: number) {
 		clearTimeout(deadline);
 		deadline = setTimeout(() => {
-			if (!greeted) patience = Math.min(patience * 2, LAST_PATIENCE);
+			if (!greeted) patience = Math.min(patience * 2, lastPatience);
 			connection = 'reconnecting';
 			reopen();
 		}, within);
@@ -557,6 +566,9 @@ export function establish(host?: string): Device {
 	}
 
 	function wake() {
+		// Waking fires several events, and redialing on each would discard a handshake already under way.
+		const dialing = !greeted && socket && socket.readyState <= WebSocket.OPEN;
+		if (dialing && Date.now() - dialed < FIRST_PATIENCE) return;
 		delay = FIRST_RETRY;
 		patience = FIRST_PATIENCE;
 		if (!greeted || socket?.readyState !== WebSocket.OPEN) return reopen();
