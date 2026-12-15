@@ -359,7 +359,9 @@ test('working and waiting marks keep moving in the viewed Chat, its Tab and the 
 		send({ type: 'chat.status', chatId, status: 'working' });
 		send({ type: 'chat.activity', chatId, activity: 'Reading notes.txt' });
 	}
-	const moving = (locator: ReturnType<typeof page.locator>) => locator.evaluateAll((elements) => elements.flatMap((element) => element.getAnimations({ subtree: true })).filter((animation) => animation.playState === 'running').length);
+	const moving = (locator: ReturnType<typeof page.locator>) => locator.evaluateAll((elements) => elements
+		.flatMap((element) => element.getAnimations({ subtree: true }))
+		.filter((animation) => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity).length);
 	const mark = (chatId: string) => page.locator(`[data-tab="${chatId}"] .mark`);
 	const ring = panel.locator('.ring');
 	const label = panel.getByRole('status', { name: 'Current activity' }).locator('.label');
@@ -378,8 +380,13 @@ test('working and waiting marks keep moving in the viewed Chat, its Tab and the 
 	await expect.poll(() => moving(mark(viewed))).toBeGreaterThan(0);
 	await expect.poll(() => moving(ring)).toBeGreaterThan(0);
 	await expect.poll(() => moving(panel.getByRole('status', { name: 'Current activity' }))).toBeGreaterThan(0);
+	await expect.poll(() => moving(label)).toBe(0);
 
+	send({ type: 'chat.status', chatId: viewed, status: 'working' });
+	await expect.poll(() => moving(label)).toBeGreaterThan(0);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await expect.poll(() => moving(label)).toBe(0);
+	await expect.poll(() => moving(ring)).toBe(0);
 	await expect.poll(() => moving(mark(viewed))).toBe(0);
 	await expect.poll(() => moving(mark(background))).toBe(0);
 	await expect.poll(() => moving(rail)).toBe(0);
