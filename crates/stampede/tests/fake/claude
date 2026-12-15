@@ -184,14 +184,6 @@ if (capture := os.environ.get('STAMPEDE_FAKE_ENVIRONMENT')) and os.environ.get('
     with open(capture, 'a') as output:
         json.dump({name: os.environ.get(name) for name in ['TMPDIR', 'CLAUDE_CODE_TMPDIR', 'NODE_COMPILE_CACHE', 'CARGO_TARGET_DIR', 'PATH']}, output)
         output.write('\n')
-if '--no-session-persistence' in args and '--tools' in args:
-    json.loads(input())
-    prompt = json.loads(input())['message']['content']
-    if 'Project name: "alpha"' not in prompt or 'Draw a boat' not in prompt or Path('README.md').exists():
-        fail('unexpected icon prompt or working directory')
-    icon = {'color': 4, 'layers': [[[2, 22], [30, 22], [24, 28], [8, 28]], [[15, 3], [4, 19], [15, 19]], [[17, 2], [28, 19], [17, 19]]]}
-    print(json.dumps({'type': 'result', 'result': json.dumps(icon)}))
-    sys.exit(0)
 if '-p' in args or '--print' in args:
     fail(f'print mode in {args}')
 for flag, value in FLAGS.items():
@@ -242,6 +234,12 @@ for entry in entries[start:]:
     if 'stdin' in entry:
         message = read(entry['stdin'])
         if message is None:
+            sys.exit(0)
+        if '--no-session-persistence' in args and message.get('type') == 'user' and (prompt := message['message']['content']).startswith('Draw a boat'):
+            if 'Project name: "alpha"' not in prompt or Path('README.md').exists():
+                fail('unexpected icon prompt or working directory')
+            icon = {'color': 4, 'layers': [[[2, 22], [30, 22], [24, 28], [8, 28]], [[15, 3], [4, 19], [15, 19]], [[17, 2], [28, 19], [17, 19]]]}
+            print(json.dumps({'type': 'result', 'result': json.dumps(icon)}))
             sys.exit(0)
         if kind(message) != kind(entry['stdin']):
             fail(f'expected {kind(entry["stdin"])} but read {kind(message)}')
