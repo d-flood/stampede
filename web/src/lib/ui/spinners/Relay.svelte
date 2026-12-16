@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { pace } from '#lib/ui/pace.ts';
+
 	let { wide = false }: { wide?: boolean } = $props();
 
 	const compact = [[0, 1, 0], [4, 0, 1], [8, 1, 1]];
@@ -6,7 +8,7 @@
 </script>
 
 <!-- Animates only the transform and opacity of HTML boxes: Chrome lays out and paints moving SVG shapes on every frame. -->
-<span class="relay" class:wide aria-hidden="true">
+<span class="relay" class:wide onanimationstart={pace} aria-hidden="true">
 	<span class="lane">
 		{#each wide ? expanded : compact as [beat, x, y]}
 			<span class="tile" style:--beat={beat} style:--x={x} style:--y={y}></span>

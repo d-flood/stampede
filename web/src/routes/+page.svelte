@@ -2563,13 +2563,19 @@
 
 	@supports (animation-timeline: scroll()) {
 		[role='tablist'] {
-			mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+			--fade: var(--overflowing) linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+			mask-image: var(--fade, none);
 			animation: edges linear both;
 			animation-timeline: scroll(self inline);
 		}
 	}
 
+	/* Enables the mask only while the Tabs overflow, since it redraws the whole strip offscreen for every frame of a Tab's mark: --fade is invalid until --overflowing is set. */
 	@keyframes edges {
+		from,
+		to {
+			--overflowing: ;
+		}
 		from {
 			--fade-end: 1.5rem;
 		}

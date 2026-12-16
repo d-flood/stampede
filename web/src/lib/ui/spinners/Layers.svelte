@@ -1,5 +1,9 @@
+<script lang="ts">
+	import { pace } from '#lib/ui/pace.ts';
+</script>
+
 <!-- Animates each layer as its own SVG element: Chrome lays out and paints moving SVG shapes on every frame. -->
-<span class="layers" aria-hidden="true">
+<span class="layers" onanimationstart={pace} aria-hidden="true">
 	{#each [3, 2, 1, 0] as layer}
 		<svg viewBox="0 0 100 100" style:--layer={layer}>
 			<path d="M5 0 50 -13 95 0 50 15Z" />
@@ -20,7 +24,7 @@
 	.edge { fill: color-mix(in oklab, currentColor 60%, var(--color-bg)); }
 
 	svg {
-		--step: calc(8 * var(--dur-med));
+		--step: calc(5 * var(--dur-relay-step));
 		position: absolute;
 		width: 100%;
 		height: 100%;

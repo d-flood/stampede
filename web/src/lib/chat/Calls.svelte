@@ -18,6 +18,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import { pace } from '#lib/ui/pace.ts';
 
 	const host = chatHost();
 
@@ -59,7 +60,7 @@
 {/snippet}
 
 {#snippet marker(Icon: ReturnType<typeof icon>)}
-	{#if Icon}<span class="marker"><Icon /></span>{/if}
+	{#if Icon}<span class="marker" onanimationstart={pace}><Icon /></span>{/if}
 {/snippet}
 
 <div class="calls">
@@ -315,7 +316,7 @@
 
 	[data-dot='running'] > .marker {
 		color: var(--status-working);
-		animation: fade 1.6s ease-in-out var(--pulse);
+		animation: fade calc(5 * var(--dur-relay-step)) ease-in-out var(--pulse);
 	}
 
 	@keyframes fade {
