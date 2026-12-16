@@ -36,7 +36,7 @@
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
-	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
+	import { selectSidebarWidth, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import type { Change } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import Files from '#lib/shell/Files.svelte';
@@ -44,6 +44,7 @@
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import Resizer from '#lib/ui/Resizer.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import type { Snippet } from 'svelte';
 	import CaretUpDown from '~icons/ph/caret-up-down';
@@ -121,12 +122,10 @@
 	const current = $derived(showing(section, git, project?.host, artifacts).id);
 	const id = $props.id();
 	let viewport = $state(window.innerWidth);
-	let width = $state<number>();
-	let drag = $state<{ x: number; width: number }>();
+	let dragging = $state(false);
 	const maximum = $derived(Math.min(640, viewport * 0.6));
 	const minimum = $derived(Math.min(160, maximum));
-	const size = $derived(Math.min(maximum, Math.max(minimum, width ?? 232)));
-	const direction = $derived(sidebarPosition.side === 'right' ? -1 : 1);
+	const size = $derived(Math.min(maximum, Math.max(minimum, sidebarPosition.width ?? 232)));
 
 	$effect(() =>
 		device.listen({
@@ -149,19 +148,6 @@
 	export function focusSearch() {
 		files?.focusSearch();
 	}
-
-	function resize(value: number) {
-		width = Math.min(maximum, Math.max(minimum, value));
-	}
-
-	function resizeKey(event: KeyboardEvent) {
-		if (event.key === 'ArrowLeft') resize(size - 16 * direction);
-		else if (event.key === 'ArrowRight') resize(size + 16 * direction);
-		else if (event.key === 'Home') resize(minimum);
-		else if (event.key === 'End') resize(maximum);
-		else return;
-		event.preventDefault();
-	}
 </script>
 
 <svelte:window bind:innerWidth={viewport} />
@@ -172,7 +158,7 @@
 	class:closed={!open}
 	class:phone={form() === 'phone'}
 	class:right={form() === 'desktop' && sidebarPosition.side === 'right'}
-	class:dragging={!!drag}
+	class:dragging
 	style:width={form() === 'desktop' ? `${open ? size : 0}px` : undefined}
 >
 	<div class="clip">
@@ -247,31 +233,7 @@
 		</div>
 	</div>
 	{#if form() === 'desktop'}
-		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable separators support keyboard resizing.) -->
-		<div
-			class="resizer"
-			class:dragging={!!drag}
-			role="separator"
-			aria-label="Resize sidebar"
-			aria-controls={id}
-			aria-orientation="vertical"
-			aria-valuemin={Math.round(minimum)}
-			aria-valuemax={Math.round(maximum)}
-			aria-valuenow={Math.round(size)}
-			tabindex="0"
-			onkeydown={resizeKey}
-			onpointerdown={(event) => {
-				if (event.button !== 0) return;
-				event.preventDefault();
-				drag = { x: event.clientX, width: size };
-				event.currentTarget.setPointerCapture(event.pointerId);
-			}}
-			onpointermove={(event) => {
-				if (drag && event.currentTarget.hasPointerCapture(event.pointerId)) resize(drag.width + (event.clientX - drag.x) * direction);
-			}}
-			onpointerup={(event) => event.currentTarget.releasePointerCapture(event.pointerId)}
-			onlostpointercapture={() => (drag = undefined)}
-		></div>
+		<Resizer label="Resize sidebar" controls={id} {size} {minimum} {maximum} edge={sidebarPosition.side === 'right' ? 'left' : 'right'} bind:dragging onresize={selectSidebarWidth} />
 	{/if}
 </aside>
 
@@ -314,39 +276,8 @@
 		min-height: 0;
 	}
 
-	.resizer {
-		position: absolute;
-		z-index: 1;
-		inset: var(--radius-xl) calc(-1 * var(--gutter) - var(--space-1)) var(--radius-xl) auto;
-		width: calc(var(--gutter) + var(--space-2));
-		cursor: col-resize;
-		touch-action: none;
-		user-select: none;
-	}
-
-	.resizer::after {
-		content: '';
-		position: absolute;
-		inset: 0 calc(50% - 1px);
-		border-radius: 1px;
-	}
-
-	.resizer:hover::after,
-	.resizer:focus-visible::after,
-	.resizer.dragging::after {
-		background: var(--border-strong);
-	}
-
-	.resizer:focus-visible {
-		outline: none;
-	}
-
 	.right {
 		order: 1;
-	}
-
-	.right .resizer {
-		inset: var(--radius-xl) auto var(--radius-xl) calc(-1 * var(--gutter) - var(--space-1));
 	}
 
 	.phone {

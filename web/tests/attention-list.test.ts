@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 const chat = (id: string, projectId: string, status: Status, rest: Partial<Chat> = {}) => ({ id, owner: { project: projectId }, rig: 'Fake Claude', agent: 'claude-code', status, ...rest }) as Chat;
 const epic = (slug: string, rest: Partial<Epic> = {}) => ({ slug, archived: false, tickets: [], run: {}, ...rest }) as Epic;
 
-test('the Attention list groups the feed by root Project with the most urgent first and keeps worktrees together, then lists live Runs and every other Chat newest first', () => {
+test('the Attention list groups the feed by root Project and keeps all open Chats under their Projects and worktrees', () => {
 	const projects: Project[] = [{ id: 'b', path: '/b' }, { id: 'a', path: '/a' }];
 	const tiles = new Map<string, Tile[]>([['a', [{ id: 'a1', mark: '1' }, { id: 'a2', mark: '2' }]]]);
 	const items: Attention[] = [
@@ -43,7 +43,7 @@ test('the Attention list groups the feed by root Project with the most urgent fi
 		['b', ['epic:b:search']]
 	]);
 	expect(zones.attention[0].rows.find(({ tab }) => tab === 'setup')).toMatchObject({ root: 'a', tile: { id: 'a2', mark: '2' } });
-	expect(zones.others.map(({ tab }) => tab)).toEqual(['epic:a:tiles', 'c2', 'c5', 'c1', 'c4', 'c6', 'c3', 'c7']);
+	expect(zones.others.map(({ tab }) => tab)).toEqual(['epic:a:tiles', 'c2', 'c5', 'c1', 'c4', 'c6', 'c3', 'c7', 'c8', 'c10']);
 	expect(zones.others.find(({ tab }) => tab === 'c2')).toMatchObject({ root: 'a', tile: { id: 'a2', mark: '2' } });
 });
 
@@ -57,6 +57,6 @@ test('a held Attention list keeps its rows in place and still shows Chats it lac
 		chats: [chat('c1', 'a', 'done'), chat('c2', 'a', 'done'), chat('c3', 'b', 'done'), chat('c4', 'a', 'working')]
 	});
 	const zones = steady(held, live);
-	expect(zones.attention.map((group) => [group.projectId, group.rows.map(({ tab }) => tab)])).toEqual([['b', ['c3']]]);
-	expect(zones.others.map(({ tab }) => tab)).toEqual(['c1', 'c2', 'c4']);
+	expect(zones.attention.map((group) => [group.projectId, group.rows.map(({ tab }) => tab)])).toEqual([['a', ['c1']], ['b', ['c3']]]);
+	expect(zones.others.map(({ tab }) => tab)).toEqual(['c1', 'c2', 'c4', 'c3']);
 });

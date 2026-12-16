@@ -1,8 +1,11 @@
 import ProjectRow from '#lib/shell/ProjectRow.svelte';
 import type { Project } from '#lib/device.svelte.ts';
 import { labels, worktrees } from '#lib/projects.ts';
+import Rail from '#lib/shell/Rail.svelte';
+import { loadSidebarPreferences, projectRail } from '#lib/sidebar.svelte.ts';
 import { expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { userEvent } from 'vitest/browser';
 
 type Cloud = NonNullable<Project['cloud']>;
 
@@ -55,4 +58,23 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 		await expect.element(mark!).toBeVisible();
 		expect(mark!.classList.contains('hollow'), branch).toBe(hollow);
 	}
+});
+
+test('the expanded Project rail reopens at the width it was given', async () => {
+	const props = { projects: [parent], labels: labels([parent]), worktrees: new Map(), epics: {}, roots: new Set<string>(), working: new Set<string>(), background: new Set<string>(), needs: new Map(), trunks: {}, onfocus: vi.fn(), onreorder: vi.fn(), onclose: vi.fn(), ondelete: vi.fn(), onsetup: vi.fn(), onworktree: vi.fn(), onmenu: vi.fn(), onpick: vi.fn(), onicon: vi.fn() };
+	const first = await render(Rail, { ...props, open: true });
+	const rail = first.getByRole('navigation', { name: 'Projects' });
+	const initial = rail.element().clientWidth;
+	(first.getByRole('separator', { name: 'Resize project rail' }).element() as HTMLElement).focus();
+	await userEvent.keyboard('{ArrowRight}{ArrowRight}');
+	await expect.poll(() => rail.element().clientWidth).toBe(initial + 32);
+	await first.getByRole('button', { name: 'Collapse project rail' }).click();
+	await expect.poll(() => rail.element().clientWidth).toBeLessThan(100);
+	await first.unmount();
+
+	projectRail.width = undefined;
+	loadSidebarPreferences();
+	const second = await render(Rail, props);
+	await second.getByRole('button', { name: 'Expand project rail' }).click();
+	await expect.poll(() => second.getByRole('navigation', { name: 'Projects' }).element().clientWidth).toBe(initial + 32);
 });

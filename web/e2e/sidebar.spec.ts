@@ -90,6 +90,10 @@ test('desktop Sidebar resizes within its limits and keeps width and focus when t
 	await page.setViewportSize({ width: 800, height: 800 });
 	await expect(resizer).toHaveAttribute('aria-valuemax', '480');
 	await expect(resizer).toHaveAttribute('aria-valuenow', '480');
+	await page.reload();
+	await expect(resizer).toHaveAttribute('aria-valuenow', '480');
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect(resizer).toHaveAttribute('aria-valuenow', '640');
 });
 
 test('a saved Changes section reopens as Git', { tag: '@desktop' }, async ({ page }) => {
