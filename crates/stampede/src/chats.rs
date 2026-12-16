@@ -16,6 +16,7 @@ mod websites;
 pub(crate) mod sessions;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
@@ -48,6 +49,7 @@ pub use delegation::{bind as bind_delegations, listen as listen_delegations};
 
 const SIDE_CONTEXT_CHARS: usize = 100_000;
 const SIDE_TOOL_OUTPUT_CHARS: usize = 2_000;
+const BRIEF_OUTPUT: usize = 2 << 10;
 
 const CLOSING: Duration = Duration::from_secs(5);
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
@@ -250,6 +252,28 @@ fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
 }
 
 impl Item {
+    /// Keep nested Subagents visible, but leave their histories and long command output for expansion.
+    pub fn brief(&self) -> Cow<'_, Self> {
+        match self {
+            Self::Command { command, status, output, started_at, powershell, elided: _ }
+                if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Command {
+                    command: command.clone(), status: *status, output: String::new(), started_at: *started_at, powershell: *powershell, elided: true,
+                }),
+            Self::Shell { command, status, output, pending, started_at, elided: _ }
+                if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Shell {
+                    command: command.clone(), status: *status, output: String::new(), pending: *pending, started_at: *started_at, elided: true,
+                }),
+            Self::Subagent { id, origin, name, role, agent, task, status, outcome, prompt, report, model, started_at, totals, activity, items, elided: _ }
+                if *status != Status::Done || !items.is_empty() => Cow::Owned(Self::Subagent {
+                    id: id.clone(), origin: *origin, name: name.clone(), role: role.clone(), agent: *agent, task: task.clone(),
+                    status: *status, outcome: *outcome, prompt: prompt.clone(), report: report.clone(), model: model.clone(),
+                    started_at: *started_at, totals: *totals, activity: activity.clone(), elided: true,
+                    items: items.iter().filter(|item| matches!(item, Self::Subagent { .. })).map(|item| item.brief().into_owned()).collect(),
+                }),
+            _ => Cow::Borrowed(self),
+        }
+    }
+
     fn trim_snapshot(&mut self) {
         match self {
             Self::Edit { diff, elided, .. } => { diff.clear(); *elided = true; }
@@ -1170,7 +1194,7 @@ pub enum Change {
     Activity(String, Option<String>),
     Queued(String, Vec<String>, u64),
     Truncated(String),
-    Item { chat_id: String, seq: u64, index: usize, item: Item },
+    Item { chat_id: String, seq: u64, index: usize, item: Arc<Item> },
     Appended { chat_id: String, seq: u64, index: usize, text: String },
     Meters { chat_id: String, context: Option<Context>, tokens: Option<Tokens> },
     Request { chat_id: String, seq: u64, request: Request },
@@ -1788,7 +1812,7 @@ impl Chats {
             let item = Item::Notice { notice: Notice::Error, text: format!("Couldn't resume this Session: {error}") };
             transcript.items.push(item.clone());
             transcript.seq += 1;
-            let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item });
+            let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item: Arc::new(item) });
         });
     }
 
@@ -2414,22 +2438,21 @@ impl Chats {
                     let user = matches!(&item, Item::User { .. });
                     if user { transcript.recoverable = false; }
                     let shells = matches!(&item, Item::Command { .. } | Item::Subagent { .. });
-                    let appended = transcript.items.get(index).and_then(|existing| appended(existing, &item));
+                    transcript.seq += 1;
+                    let seq = transcript.seq;
+                    let change = match transcript.items.get(index).and_then(|existing| appended(existing, &item)) {
+                        Some(text) => Change::Appended { chat_id: id.clone(), seq, index, text },
+                        None => Change::Item { chat_id: id.clone(), seq, index, item: Arc::new(item.clone()) },
+                    };
                     match transcript.items.get_mut(index) {
-                        Some(existing) => *existing = item.clone(),
+                        Some(existing) => *existing = item,
                         None => {
                             if let Item::Notice { notice: notice @ (Notice::Interrupted | Notice::Limit), .. } = &item {
                                 let _ = self.lifecycle.send(Lifecycle::Notice(id.clone(), *notice));
                             }
-                            transcript.items.push(item.clone())
+                            transcript.items.push(item)
                         }
                     }
-                    transcript.seq += 1;
-                    let seq = transcript.seq;
-                    let change = match appended {
-                        Some(text) => Change::Appended { chat_id: id.clone(), seq, index, text },
-                        None => Change::Item { chat_id: id.clone(), seq, index, item },
-                    };
                     let _ = self.changed.send(change);
                     if shells { self.background(&entry, &transcript); }
                     if user { self.reoffer(&entry, &transcript); }
@@ -2614,7 +2637,8 @@ impl Chats {
     pub fn attach(&self, id: &str) -> Option<(u64, Vec<Item>, Vec<Request>)> {
         let transcript = self.get(id)?;
         let transcript = transcript.transcript.lock().unwrap();
-        Some((transcript.seq, transcript.items.clone(), transcript.requests.clone()))
+        let items = transcript.items.iter().map(|item| item.brief().into_owned()).collect();
+        Some((transcript.seq, items, transcript.requests.clone()))
     }
 
     pub fn cut_off(&self, id: &str) -> Option<String> {

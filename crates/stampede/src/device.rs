@@ -57,7 +57,6 @@ const INPUT: u8 = 2;
 const QUEUED_BYTES: u32 = 64 << 20;
 const QUEUED_OUTPUT: u32 = 1 << 20;
 const BATCHED_OUTPUT: usize = 64 << 10;
-const BRIEF_OUTPUT: usize = 2 << 10;
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(20);
 pub(crate) const SILENT_FOR: Duration = Duration::from_secs(60);
 
@@ -457,12 +456,10 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 Ok(chats::Change::SideQuestions { chat_id, thread, progress }) => send(&device.outgoing, side_questions(&chat_id, &thread, progress)),
                 Ok(chats::Change::Item { chat_id, seq, index, item }) => {
                     if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
-                        let item = match device.expanded.get(&(chat_id.clone(), index)) {
-                            Some(&expanded) => (seq > expanded).then(|| json!(item)),
-                            None => Some(brief(item)),
-                        };
-                        if let Some(item) = item {
-                            send(&device.outgoing, json!({ "type": "chat.item", "chatId": chat_id, "index": index, "item": item }));
+                        match device.expanded.get(&(chat_id.clone(), index)) {
+                            Some(&expanded) if seq <= expanded => (),
+                            Some(_) => device.send_chat_item(&chat_id, index, &item),
+                            None => device.send_chat_item(&chat_id, index, &item.brief()),
                         }
                     }
                 }
@@ -795,7 +792,7 @@ impl Device {
                         eprintln!("cannot preview Session: {error}");
                         (Vec::new(), 0)
                     });
-                    let items: Vec<Value> = items.into_iter().map(brief).collect();
+                    let items: Vec<_> = items.iter().map(chats::Item::brief).collect();
                     send(&outgoing, json!({ "type": "sessions.preview", "previewId": preview_id, "key": key, "items": items, "focus": focus }));
                 });
             }
@@ -821,7 +818,7 @@ impl Device {
             Control::Ping {} => send(&self.outgoing, json!({ "type": "pong" })),
             Control::ExpandChat { chat_id, index } => {
                 if self.attached.contains_key(&chat_id) && let Some((seq, item)) = self.chats.item(&chat_id, index) {
-                    send(&self.outgoing, json!({ "type": "chat.item", "chatId": chat_id, "index": index, "item": item }));
+                    self.send_chat_item(&chat_id, index, &item);
                     self.expanded.insert((chat_id, index), seq);
                 }
             }
@@ -1180,6 +1177,17 @@ impl Device {
         send(&self.outgoing, changed);
     }
 
+    fn send_chat_item(&self, chat_id: &str, index: usize, item: &chats::Item) {
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "chat.item", rename_all = "camelCase")]
+        struct ChatItem<'a> {
+            chat_id: &'a str,
+            index: usize,
+            item: &'a chats::Item,
+        }
+        send(&self.outgoing, ChatItem { chat_id, index, item });
+    }
+
     fn attach_chat(&mut self, chat_id: String) {
         #[derive(Serialize)]
         #[serde(tag = "type", rename = "chat.items", rename_all = "camelCase")]
@@ -1188,9 +1196,8 @@ impl Device {
             items: Vec<chats::Item>,
         }
 
-        let Some((seq, mut items, requests)) = self.chats.attach(&chat_id) else { return };
+        let Some((seq, items, requests)) = self.chats.attach(&chat_id) else { return };
         self.expanded.retain(|(expanded, _), _| *expanded != chat_id);
-        for item in &mut items { trim_brief(item); }
         send(&self.outgoing, ChatItems { chat_id: &chat_id, items });
         for request in requests {
             send(&self.outgoing, json!({ "type": "chat.request", "chatId": chat_id, "request": request }));
@@ -1347,29 +1354,6 @@ fn side_questions(chat_id: &str, thread: &[chats::SideQuestion], progress: Optio
     let mut message = json!({ "type": "chat.sideQuestions", "chatId": chat_id, "thread": thread });
     if let Some(progress) = progress { message["progress"] = json!(progress); }
     message
-}
-
-/// A subagent's items other than its own subagents, and a long finished command's output, stay on the server until a
-/// Device expands the item.
-fn brief(mut item: chats::Item) -> Value {
-    trim_brief(&mut item);
-    json!(item)
-}
-
-fn trim_brief(item: &mut chats::Item) {
-    match item {
-        chats::Item::Subagent { status, items, elided, .. } if *status != chats::Status::Done || !items.is_empty() => {
-            items.retain(|item| matches!(item, chats::Item::Subagent { .. }));
-            for item in items.iter_mut() { trim_brief(item); }
-            *elided = true;
-        }
-        chats::Item::Command { status, output, elided, .. } | chats::Item::Shell { status, output, elided, .. }
-            if *status != chats::CommandStatus::Running && output.len() > BRIEF_OUTPUT => {
-            output.clear();
-            *elided = true;
-        }
-        _ => (),
-    }
 }
 
 /// Each queued message holds its share of a byte budget until it is written, so a Device that stops
