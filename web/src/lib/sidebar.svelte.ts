@@ -3,17 +3,19 @@ import { MediaQuery } from 'svelte/reactivity';
 export type SidebarSide = 'left' | 'right';
 
 const key = 'stampede.sidebar-side';
+const widthKey = 'stampede.sidebar-width';
 const compactKey = 'stampede.compact-lists';
 const railKey = 'stampede.rail-width';
 export const finePointer = new MediaQuery('(pointer: fine)');
 export const listDensity = $state({ compact: false });
-export const sidebarPosition = $state<{ side: SidebarSide }>({ side: 'left' });
+export const sidebarPosition = $state<{ side: SidebarSide; width?: number }>({ side: 'left' });
 export const projectRail = $state<{ width?: number }>({});
 
 export function loadSidebarPreferences() {
 	try {
 		listDensity.compact = localStorage.getItem(compactKey) === 'true';
 		sidebarPosition.side = localStorage.getItem(key) === 'right' ? 'right' : 'left';
+		sidebarPosition.width = Number(localStorage.getItem(widthKey)) || undefined;
 		projectRail.width = Number(localStorage.getItem(railKey)) || undefined;
 	} catch {
 		sidebarPosition.side = 'left';
@@ -32,6 +34,13 @@ export function selectSidebarSide(side: SidebarSide) {
 	sidebarPosition.side = side;
 	try {
 		localStorage.setItem(key, side);
+	} catch {}
+}
+
+export function selectSidebarWidth(width: number) {
+	sidebarPosition.width = width;
+	try {
+		localStorage.setItem(widthKey, String(width));
 	} catch {}
 }
 

@@ -36,7 +36,7 @@
 	import type { Against, Cursor, OpenDiff, Reviewing, Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { progress } from '#lib/git-busy.svelte.ts';
-	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
+	import { selectSidebarWidth, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import type { Change } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import Artifacts from '#lib/shell/Artifacts.svelte';
@@ -126,11 +126,10 @@
 	const current = $derived(showing(section, git, project?.host, artifacts).id);
 	const id = $props.id();
 	let viewport = $state(window.innerWidth);
-	let width = $state<number>();
 	let dragging = $state(false);
 	const maximum = $derived(Math.min(640, viewport * 0.6));
 	const minimum = $derived(Math.min(160, maximum));
-	const size = $derived(Math.min(maximum, Math.max(minimum, width ?? 232)));
+	const size = $derived(Math.min(maximum, Math.max(minimum, sidebarPosition.width ?? 232)));
 
 	$effect(() =>
 		device.listen({
@@ -228,7 +227,7 @@
 		</div>
 	</div>
 	{#if form() === 'desktop'}
-		<Resizer label="Resize sidebar" controls={id} {size} {minimum} {maximum} edge={sidebarPosition.side === 'right' ? 'left' : 'right'} bind:dragging onresize={(value) => (width = value)} />
+		<Resizer label="Resize sidebar" controls={id} {size} {minimum} {maximum} edge={sidebarPosition.side === 'right' ? 'left' : 'right'} bind:dragging onresize={selectSidebarWidth} />
 	{/if}
 </aside>
 
