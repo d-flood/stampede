@@ -46,17 +46,33 @@ fn turn(events: impl Iterator<Item = Value>) -> NamedTempFile {
     written(&entries)
 }
 
-/// The simple turn, with a Bash call before its result whose output is `output`.
-fn command_turn(output: &str) -> NamedTempFile {
+/// The simple turn, with one Bash call per entry in `outputs` before its result.
+fn commands_turn(outputs: &[&str]) -> NamedTempFile {
     let approval = recorded("approval");
     let call = approval.iter().find(|entry| entry["stdout"]["type"] == "assistant" && entry["stdout"]["message"]["content"][0]["name"] == "Bash").unwrap();
-    let mut result = approval.iter().find(|entry| entry["stdout"]["type"] == "user" && entry["stdout"]["message"]["content"][0]["type"] == "tool_result").unwrap().clone();
-    result["stdout"]["message"]["content"][0]["content"] = json!(output);
-    result["stdout"]["tool_use_result"]["stdout"] = json!(output);
+    let result = approval.iter().find(|entry| entry["stdout"]["type"] == "user" && entry["stdout"]["message"]["content"][0]["type"] == "tool_result").unwrap();
     let mut entries = recorded("simple-turn");
     let at = entries.iter().position(|entry| entry["stdout"]["type"] == "result").unwrap();
-    entries.splice(at..at, [call.clone(), result]);
+    let mut extra = Vec::with_capacity(outputs.len() * 2);
+    for (i, output) in outputs.iter().enumerate() {
+        let id = format!("toolu_mem_{i}");
+        let mut c = call.clone();
+        c["stdout"]["message"]["id"] = json!(format!("msg_mem_{i}"));
+        c["stdout"]["message"]["content"][0]["id"] = json!(id);
+        let mut r = result.clone();
+        r["stdout"]["message"]["content"][0]["tool_use_id"] = json!(id);
+        r["stdout"]["message"]["content"][0]["content"] = json!(output);
+        r["stdout"]["tool_use_result"]["stdout"] = json!(output);
+        extra.push(c);
+        extra.push(r);
+    }
+    entries.splice(at..at, extra);
     written(&entries)
+}
+
+/// The simple turn, with a Bash call before its result whose output is `output`.
+fn command_turn(output: &str) -> NamedTempFile {
+    commands_turn(&[output])
 }
 
 /// The simple turn, with a subagent that runs a subagent of its own before its result.
@@ -315,6 +331,35 @@ async fn a_long_command_output_reaches_a_device_once_it_expands_the_command() {
     let expanded = expand(&mut other, chat_id.as_str().unwrap(), index).await;
     assert_eq!(expanded["output"], output);
     assert_eq!(expanded.get("elided"), None);
+}
+
+#[tokio::test]
+#[ignore = "performance"]
+async fn large_command_outputs_stay_out_of_resident_memory_until_expanded() {
+    let output = "0123456789abcdef".repeat(256 << 10);
+    let outputs = [output.as_str(); 6];
+    let fixture = commands_turn(&outputs);
+    let server = launch(fixture.path().to_str().unwrap()).await;
+    let mut socket = device(server.port, "device").await;
+    let chat_id = attached_chat(&mut socket).await;
+    let baseline = resident_bytes(server.pid());
+    finish_turn(&mut socket, &chat_id).await;
+
+    let deadline = Instant::now() + Duration::from_secs(35);
+    loop {
+        let grown = resident_bytes(server.pid()).saturating_sub(baseline);
+        println!("after 24 MiB of command outputs: +{:.1} MiB", grown as f64 / (1 << 20) as f64);
+        if grown < 10 << 20 { break; }
+        assert!(Instant::now() < deadline, "24 MiB of command outputs grew the server by {} MiB", grown >> 20);
+        sleep(Duration::from_millis(250)).await;
+    }
+
+    let mut other = device(server.port, "other").await;
+    control(&mut other, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let items = next_control(&mut other, "chat.items").await["items"].as_array().unwrap().clone();
+    let index = items.iter().position(|item| item["kind"] == "command").unwrap();
+    let expanded = expand(&mut other, chat_id.as_str().unwrap(), index).await;
+    assert_eq!(expanded["output"].as_str().unwrap().len(), output.len());
 }
 
 #[tokio::test]

@@ -393,6 +393,8 @@ fn run(
     let mut closing = DescendantShutdown::with_job(job);
     let mut exited = false;
     let mut printed: Option<Instant> = None;
+    let mut trimmed = Instant::now();
+    let mut trim_pending = false;
     for event in received {
         match event {
             Event::Output(bytes) => {
@@ -499,6 +501,12 @@ fn run(
                     if let Ok(bytes) = snapshot(&mut terminal) {
                         let _ = files.write_scrollback(&bytes);
                     }
+                    trim_pending = true;
+                }
+                if trim_pending && trimmed.elapsed() >= Duration::from_secs(30) {
+                    trim_pending = false;
+                    trimmed = Instant::now();
+                    crate::memory::trim();
                 }
                 #[cfg(unix)]
                 if let Some(leader) = processes::foreground(&*master) {

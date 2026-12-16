@@ -276,7 +276,7 @@ impl Chats {
                     Item::Tools { calls } => calls.iter().filter(|call| call.kind != ToolKind::Approval).count(), Item::Command { .. } | Item::Edit { .. } | Item::Canvas { .. } => 1, _ => 0,
                 }).sum();
                 let begun = transcript.items.iter().any(|item| matches!(item, Item::User { .. } | Item::Notice { notice: Notice::Error, .. }));
-                (chat.status, chat.activity.clone(), transcript.items.clone(), begun && transcript.reported == Status::Done)
+                (chat.status, chat.activity.clone(), transcript.full_items(), begun && transcript.reported == Status::Done)
             };
             self.delegation_requests(&parent, &entry, &child.id);
             if finished {
@@ -316,7 +316,7 @@ impl Chats {
             if stopped {
                 report.outcome = Some(Outcome::Stopped);
                 report.report = Some("Delegation stopped before the agent finished.".to_owned());
-                let items = entry.transcript.lock().unwrap().items.clone();
+                let items = entry.transcript.lock().unwrap().full_items();
                 parent.driver().delegated(report.item(Status::Done, None, items));
                 break;
             }

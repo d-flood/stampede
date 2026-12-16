@@ -12,8 +12,11 @@ mod questions;
 mod project_search;
 mod shell;
 mod side_run;
+mod spill;
 mod websites;
 pub(crate) mod sessions;
+
+pub use spill::Stored;
 
 use std::{
     borrow::Cow,
@@ -366,6 +369,7 @@ struct Subagent {
     activity: Option<String>,
     events: UnboundedReceiver<Event>,
     items: Vec<Item>,
+    spill: spill::Spill,
 }
 
 impl Subagent {
@@ -390,6 +394,7 @@ impl Subagent {
             activity: None,
             events,
             items: Vec::new(),
+            spill: spill::Spill::default(),
         };
         (subagent, sender)
     }
@@ -398,11 +403,16 @@ impl Subagent {
         let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Item(index, item) => {
+                Event::Item(index, mut item) => {
+                    self.spill.put(index, &mut item);
                     match self.items.get_mut(index) {
                         Some(existing) => *existing = item,
                         None => self.items.push(item),
                     }
+                }
+                Event::Truncate(len) => {
+                    self.items.truncate(len);
+                    self.spill.truncate(len);
                 }
                 Event::Activity(activity) => self.activity = activity,
                 Event::Status(Status::Done) => self.finish(None),
@@ -437,7 +447,7 @@ impl Subagent {
         let done = self.status == Status::Done;
         let last = self.items.iter().rposition(|item| matches!(item, Item::Text { phase: Phase::Final, .. })).filter(|_| done);
         let report = last.and_then(|index| match &self.items[index] { Item::Text { text, .. } => Some(text.clone()), _ => None });
-        let items: Vec<Item> = self.items.iter().enumerate().filter(|(index, _)| Some(*index) != last).map(|(_, item)| item.clone()).collect();
+        let items: Vec<Item> = self.items.iter().enumerate().filter(|(index, _)| Some(*index) != last).map(|(index, item)| self.spill.full(index, item)).collect();
         let totals = done.then(|| Totals {
             duration_ms: self.duration.unwrap_or(self.finished_at.saturating_sub(self.started_at)),
             tools: self.tools.unwrap_or_else(|| items.iter().map(|item| match item {
@@ -471,9 +481,9 @@ impl Subagent {
 fn appended(existing: &Item, item: &Item) -> Option<String> {
     let (before, after) = match (existing, item) {
         (Item::Text { text: before, streaming: true, phase }, Item::Text { text: after, streaming: true, phase: same }) if phase == same => (before, after),
-        (Item::Command { command, status, output: before, started_at, .. }, Item::Command { command: same, status: unchanged, output: after, started_at: same_start, .. })
+        (Item::Command { command, status, output: before, started_at, elided: false, .. }, Item::Command { command: same, status: unchanged, output: after, started_at: same_start, elided: false, .. })
             if command == same && status == unchanged && started_at == same_start => (before, after),
-        (Item::Shell { command, status, output: before, pending, started_at, .. }, Item::Shell { command: same, status: unchanged, output: after, pending: still, started_at: same_start, .. })
+        (Item::Shell { command, status, output: before, pending, started_at, elided: false, .. }, Item::Shell { command: same, status: unchanged, output: after, pending: still, started_at: same_start, elided: false, .. })
             if command == same && status == unchanged && pending == still && started_at == same_start => (before, after),
         _ => return None,
     };
@@ -1194,7 +1204,7 @@ pub enum Change {
     Activity(String, Option<String>),
     Queued(String, Vec<String>, u64),
     Truncated(String),
-    Item { chat_id: String, seq: u64, index: usize, item: Arc<Item> },
+    Item { chat_id: String, seq: u64, index: usize, item: Arc<Item>, stored: Stored },
     Appended { chat_id: String, seq: u64, index: usize, text: String },
     Meters { chat_id: String, context: Option<Context>, tokens: Option<Tokens> },
     Request { chat_id: String, seq: u64, request: Request },
@@ -1326,6 +1336,7 @@ struct Transcript {
     recoverable: bool,
     seq: u64,
     items: Vec<Item>,
+    spill: spill::Spill,
     requests: Vec<Request>,
     reported: Status,
     /// How many turns have started, so a delayed alert can tell whether the Agent resumed.
@@ -1341,6 +1352,55 @@ struct Transcript {
 }
 
 impl Transcript {
+    fn put(&mut self, index: usize, mut item: Item) -> Stored {
+        let stored = self.spill.put(index, &mut item);
+        match self.items.get_mut(index) {
+            Some(existing) => *existing = item,
+            None => self.items.push(item),
+        }
+        stored
+    }
+
+    fn replace_all(&mut self, items: Vec<Item>) {
+        self.items.clear();
+        self.spill.clear();
+        self.items.reserve(items.len());
+        for (index, mut item) in items.into_iter().enumerate() {
+            self.spill.put(index, &mut item);
+            self.items.push(item);
+        }
+        self.items.shrink_to_fit();
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+        self.spill.truncate(len);
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.spill.clear();
+    }
+
+    fn brief_item(&self, index: usize) -> Option<Item> {
+        Some(self.spill.brief(index, self.items.get(index)?))
+    }
+
+    fn brief_items(&self) -> Vec<Item> {
+        self.items.iter().enumerate().map(|(index, item)| self.spill.brief(index, item)).collect()
+    }
+
+    fn full_item(&self, index: usize) -> Option<Item> {
+        Some(self.spill.full(index, self.items.get(index)?))
+    }
+
+    pub(super) fn full_items(&self) -> Vec<Item> {
+        self.items.iter().enumerate().map(|(index, item)| self.spill.full(index, item)).collect()
+    }
+
+    pub(super) fn full_slice(&self, start: usize) -> Vec<Item> {
+        self.items[start..].iter().enumerate().map(|(offset, item)| self.spill.full(start + offset, item)).collect()
+    }
     fn attention_reason(&self, status: Status, chat: &Chat, usage: &Usage, since: u64) -> (Option<Why>, bool) {
         let text = |text: &str| {
             let text = plain_line(text);
@@ -1473,7 +1533,7 @@ impl Chats {
         let entry = self.get(id)?;
         let transcript = entry.transcript.lock().unwrap();
         let chat = entry.chat.lock().unwrap();
-        chat.dormant.then(|| (chat.clone(), transcript.items.clone()))
+        chat.dormant.then(|| (chat.clone(), transcript.full_items()))
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -1569,7 +1629,7 @@ impl Chats {
         let (source, items) = {
             let transcript = entry.transcript.lock().unwrap();
             let chat = entry.chat.lock().unwrap();
-            (chat.clone(), transcript.items.clone())
+            (chat.clone(), transcript.full_items())
         };
         let gone = source.gone || !tokio::fs::metadata(&source.cwd).await.is_ok_and(|metadata| metadata.is_dir());
         if !source.dormant || source.closing || (source.ended.is_none() && !gone) {
@@ -1686,7 +1746,8 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let transcript = Transcript { recoverable: false, seq: 0, items, requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let mut transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        transcript.replace_all(items);
         let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
             chat: Mutex::new(chat),
@@ -1714,7 +1775,7 @@ impl Chats {
                 let Some(items) = sessions.stored(&key, current).await else { continue };
                 let mut transcript = entry.transcript.lock().unwrap();
                 if transcript.starting || !entry.chat.lock().unwrap().dormant { return; }
-                transcript.items = items;
+                transcript.replace_all(items);
                 chats.reoffer(&entry, &transcript);
                 transcript.seq += 1;
                 let _ = chats.changed.send(Change::Truncated(id));
@@ -1812,7 +1873,7 @@ impl Chats {
             let item = Item::Notice { notice: Notice::Error, text: format!("Couldn't resume this Session: {error}") };
             transcript.items.push(item.clone());
             transcript.seq += 1;
-            let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item: Arc::new(item) });
+            let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item: Arc::new(item), stored: Stored::InMemory });
         });
     }
 
@@ -1892,7 +1953,7 @@ impl Chats {
         let _ = fs::create_dir_all(folder(&self.data_dir, &source.id));
         {
             let mut transcript = entry.transcript.lock().unwrap();
-            transcript.items.clear();
+            transcript.clear();
             transcript.requests.clear();
             transcript.starting = false;
             transcript.seq += 1;
@@ -2007,6 +2068,7 @@ impl Chats {
             }
         }
         self.refresh();
+        crate::memory::trim();
         Ok(())
     }
 
@@ -2229,7 +2291,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -2440,19 +2502,23 @@ impl Chats {
                     let shells = matches!(&item, Item::Command { .. } | Item::Subagent { .. });
                     transcript.seq += 1;
                     let seq = transcript.seq;
-                    let change = match transcript.items.get(index).and_then(|existing| appended(existing, &item)) {
-                        Some(text) => Change::Appended { chat_id: id.clone(), seq, index, text },
-                        None => Change::Item { chat_id: id.clone(), seq, index, item: Arc::new(item.clone()) },
-                    };
-                    match transcript.items.get_mut(index) {
-                        Some(existing) => *existing = item,
-                        None => {
-                            if let Item::Notice { notice: notice @ (Notice::Interrupted | Notice::Limit), .. } = &item {
-                                let _ = self.lifecycle.send(Lifecycle::Notice(id.clone(), *notice));
-                            }
-                            transcript.items.push(item)
+                    let appended_text = transcript.items.get(index).and_then(|existing| appended(existing, &item));
+                    let new_notice = if index >= transcript.items.len() {
+                        match &item {
+                            Item::Notice { notice: notice @ (Notice::Interrupted | Notice::Limit), .. } => Some(*notice),
+                            _ => None,
                         }
+                    } else {
+                        None
+                    };
+                    let stored = transcript.put(index, item);
+                    if let Some(notice) = new_notice {
+                        let _ = self.lifecycle.send(Lifecycle::Notice(id.clone(), notice));
                     }
+                    let change = match appended_text {
+                        Some(text) => Change::Appended { chat_id: id.clone(), seq, index, text },
+                        None => Change::Item { chat_id: id.clone(), seq, index, item: Arc::new(transcript.items[index].clone()), stored },
+                    };
                     let _ = self.changed.send(change);
                     if shells { self.background(&entry, &transcript); }
                     if user { self.reoffer(&entry, &transcript); }
@@ -2464,7 +2530,7 @@ impl Chats {
                     chat.create_epic = None;
                     self.save(&entry, chat);
                     transcript.recoverable = false;
-                    transcript.items.truncate(len);
+                    transcript.truncate(len);
                     transcript.settled = transcript.settled.map(|settled| settled.min(len));
                     transcript.requests.clear();
                     transcript.seq += 1;
@@ -2631,13 +2697,19 @@ impl Chats {
         let entry = self.get(id)?;
         if entry.chat.lock().unwrap().dormant { return None; }
         let transcript = entry.transcript.lock().unwrap();
-        Some((transcript.seq, transcript.items.get(index)?.clone()))
+        Some((transcript.seq, transcript.full_item(index)?))
+    }
+
+    pub fn brief_item(&self, id: &str, index: usize) -> Option<Item> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        transcript.brief_item(index)
     }
 
     pub fn attach(&self, id: &str) -> Option<(u64, Vec<Item>, Vec<Request>)> {
         let transcript = self.get(id)?;
         let transcript = transcript.transcript.lock().unwrap();
-        let items = transcript.items.iter().map(|item| item.brief().into_owned()).collect();
+        let items = transcript.brief_items();
         Some((transcript.seq, items, transcript.requests.clone()))
     }
 
@@ -2761,10 +2833,10 @@ impl Chats {
         let mut chat = entry.chat.lock().unwrap();
         if chat.pending_render_errors.len() >= 5 { return; }
         let (render, title) = match render {
-            Render::Card { index } => match transcript.items.get(index) {
+            Render::Card { index } => match transcript.full_item(index) {
                 Some(Item::Html { title, html, elided: false }) => {
-                    let digest = Base64::encode_string(&Sha256::digest(serde_json::to_vec(&(title, html)).unwrap()));
-                    (ReportedRender::Card { index, digest: Some(digest) }, title.clone())
+                    let digest = Base64::encode_string(&Sha256::digest(serde_json::to_vec(&(title.as_str(), html.as_str())).unwrap()));
+                    (ReportedRender::Card { index, digest: Some(digest) }, title)
                 }
                 _ => return,
             },
@@ -2981,7 +3053,7 @@ impl Chats {
                 Some(start) => {
                     let (reply, answer) = oneshot::channel();
                     entry.driver().checkpoint(start, reply);
-                    (Some(side_run::running(source.agent, &transcript.items[start..], &self.data_dir)), Some(answer))
+                    (Some(side_run::running(source.agent, &transcript.full_slice(start), &self.data_dir)), Some(answer))
                 }
                 None => (None, None),
             },
@@ -3970,7 +4042,7 @@ mod tests {
             Reading::new(chat.agent, Window::FiveHour, 1.0, Some(97_200_000)),
             Reading::new(chat.agent, Window::Weekly, 0.91, Some(345_600_000)),
         ]);
-        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let summary = |transcript: &Transcript| transcript.attention_reason(Status::Done, &chat, &usage, since).0.unwrap().text;
         assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
         transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };

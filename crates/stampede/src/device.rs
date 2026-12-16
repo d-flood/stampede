@@ -454,12 +454,23 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                     send(&device.outgoing, json!({ "type": "chat.queued", "chatId": chat_id, "queued": queued, "revision": revision }));
                 }
                 Ok(chats::Change::SideQuestions { chat_id, thread, progress }) => send(&device.outgoing, side_questions(&chat_id, &thread, progress)),
-                Ok(chats::Change::Item { chat_id, seq, index, item }) => {
+                Ok(chats::Change::Item { chat_id, seq, index, item, stored }) => {
                     if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
                         match device.expanded.get(&(chat_id.clone(), index)) {
                             Some(&expanded) if seq <= expanded => (),
-                            Some(_) => device.send_chat_item(&chat_id, index, &item),
-                            None => device.send_chat_item(&chat_id, index, &item.brief()),
+                            Some(_) => match stored {
+                                chats::Stored::InMemory => device.send_chat_item(&chat_id, index, &item),
+                                _ => if let Some((_, full)) = device.chats.item(&chat_id, index) {
+                                    device.send_chat_item(&chat_id, index, &full);
+                                },
+                            },
+                            None => match stored {
+                                chats::Stored::NeedsBrief => if let Some(brief) = device.chats.brief_item(&chat_id, index) {
+                                    device.send_chat_item(&chat_id, index, &brief);
+                                },
+                                chats::Stored::ElidedOnly => device.send_chat_item(&chat_id, index, &item),
+                                chats::Stored::InMemory => device.send_chat_item(&chat_id, index, &item.brief()),
+                            },
                         }
                     }
                 }

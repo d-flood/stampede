@@ -2,19 +2,38 @@ use std::{
     collections::{BTreeSet, HashSet},
     io,
     path::{Component, Path, PathBuf},
-    sync::mpsc,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
+    time::Instant,
 };
 
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
-use super::{Changed, Ignores, Signal, debounce, directories, git_dirs, relative};
+use super::{Changed, DEBOUNCE, Ignores, directories, git_dirs, relative};
 use crate::projects::Project;
 
-pub type Event = notify::Event;
+type Event = notify::Event;
 
-pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Result<mpsc::Sender<Signal>> {
+enum Signal {
+    Events(Vec<Event>),
+    Open(PathBuf),
+    Stop,
+}
+
+pub struct Handle(mpsc::Sender<Signal>);
+
+impl Handle {
+    pub fn open(&self, path: PathBuf) {
+        let _ = self.0.send(Signal::Open(path));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.0.send(Signal::Stop);
+    }
+}
+
+pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Result<Handle> {
     let (signals, pending) = mpsc::channel();
     let events = signals.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
@@ -33,10 +52,34 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
         }
         debounce(&project.id, &changes, &pending, &mut tree);
     });
-    Ok(signals)
+    Ok(Handle(signals))
 }
 
-pub struct Tree {
+fn debounce(project_id: &str, changes: &broadcast::Sender<Changed>, pending: &mpsc::Receiver<Signal>, tree: &mut Tree) {
+    'signals: while let Ok(signal) = pending.recv() {
+        let mut batch = match signal {
+            Signal::Events(events) => events,
+            Signal::Open(path) => { tree.open(path); continue; }
+            Signal::Stop => break,
+        };
+        let deadline = Instant::now() + DEBOUNCE;
+        loop {
+            match pending.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Signal::Events(events)) => batch.extend(events),
+                Ok(Signal::Open(path)) => tree.open(path),
+                Err(RecvTimeoutError::Timeout) => break,
+                Ok(Signal::Stop) | Err(RecvTimeoutError::Disconnected) => break 'signals,
+            }
+        }
+        let (paths, git) = tree.absorb(batch);
+        if !paths.is_empty() || git {
+            let paths = paths.into_iter().collect();
+            let _ = changes.send(Changed { project_id: project_id.to_owned(), paths, git });
+        }
+    }
+}
+
+struct Tree {
     root: PathBuf,
     /// `root` with its symlinks resolved, as notify reports paths.
     real: PathBuf,
@@ -47,15 +90,13 @@ pub struct Tree {
 
 impl Tree {
     fn new(root: PathBuf) -> Self {
-        let mut tree = Self {
+        Self {
             real: crate::paths::canonicalize(&root).unwrap_or_else(|_| root.clone()),
             git: git_dirs(&root),
             opened: HashSet::new(),
             ignores: Ignores::new(&root),
             root,
-        };
-        tree.scan(&tree.root.clone(), None);
-        tree
+        }
     }
 
     pub fn absorb(&mut self, batch: Vec<Event>) -> (BTreeSet<String>, bool) {
@@ -91,7 +132,6 @@ impl Tree {
         }
         if rescan {
             self.ignores.dirs.clear();
-            self.scan(&self.root.clone(), None);
         }
         (paths, git)
     }
@@ -101,9 +141,7 @@ impl Tree {
     }
 
     fn scan(&mut self, dir: &Path, files: Option<&mut BTreeSet<String>>) {
-        for entry in directories(&self.root, dir, files) {
-            self.ignores.read(entry.path());
-        }
+        for _ in directories(&self.root, dir, files) {}
     }
 }
 

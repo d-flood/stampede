@@ -118,16 +118,43 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
 
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
-    let mut buffer = Vec::new();
+    let mut buffer: Vec<(Vec<u8>, DeltaKind)> = Vec::new();
     let mut exited = false;
+    let mut dirty = false;
+    let mut ticks: u32 = 0;
     for event in received {
         match event {
             Event::Line(line) => {
+                let kind = classify_line(&line);
                 let frame = protocol::encode(&Message::Line(line));
                 for conn in conns.values() {
                     let _ = conn.send(frame.clone());
                 }
-                buffer.push(frame);
+                match kind {
+                    LineKind::TopAssistant => {
+                        buffer.retain(|(_, delta)| *delta != DeltaKind::Top);
+                        buffer.push((frame, DeltaKind::Keep));
+                    }
+                    LineKind::TurnResult => {
+                        buffer.retain(|(_, delta)| *delta == DeltaKind::Keep);
+                        buffer.push((frame, DeltaKind::Keep));
+                        buffer.shrink_to_fit();
+                        crate::memory::trim();
+                        dirty = false;
+                    }
+                    LineKind::TopDelta => {
+                        buffer.push((frame, DeltaKind::Top));
+                        dirty = true;
+                    }
+                    LineKind::SubDelta => {
+                        buffer.push((frame, DeltaKind::Sub));
+                        dirty = true;
+                    }
+                    LineKind::Other => {
+                        buffer.push((frame, DeltaKind::Keep));
+                        dirty = true;
+                    }
+                }
             }
             Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
@@ -140,6 +167,11 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 {
                     break;
                 }
+                ticks = ticks.wrapping_add(1);
+                if dirty && ticks.is_multiple_of(120) {
+                    crate::memory::trim();
+                    dirty = false;
+                }
             }
             Event::Connected(stream) => {
                 next_id += 1;
@@ -148,10 +180,16 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 }
             }
             Event::Received(Message::Input(line)) => {
-                buffer.push(protocol::encode(&Message::Input(line.clone())));
+                buffer.push((protocol::encode(&Message::Input(line.clone())), DeltaKind::Keep));
                 if let Some(input) = &input { let _ = input.send(line); }
+                dirty = true;
             }
-            Event::Received(Message::Forget) => buffer.clear(),
+            Event::Received(Message::Forget) => {
+                buffer.clear();
+                buffer.shrink_to_fit();
+                crate::memory::trim();
+                dirty = false;
+            }
             Event::Received(Message::Hangup) => close(&mut closing, &mut input),
             Event::Received(_) => {}
             Event::Closed(id) => {
@@ -162,13 +200,57 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeltaKind {
+    Keep,
+    Top,
+    Sub,
+}
+
+#[derive(Clone, Copy)]
+enum LineKind {
+    TopAssistant,
+    TurnResult,
+    TopDelta,
+    SubDelta,
+    Other,
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Identifies disposable streaming deltas superseded by complete assistant/result messages.
+fn classify_line(line: &[u8]) -> LineKind {
+    if contains(line, b"\"type\":\"stream_event\"") {
+        // Keep `message_start` because it carries cache usage and TTFT metadata.
+        if contains(line, b"\"type\":\"message_start\"") {
+            return LineKind::Other;
+        }
+        return if contains(line, b"\"parent_tool_use_id\":null") || !contains(line, b"\"parent_tool_use_id\":\"") {
+            LineKind::TopDelta
+        } else {
+            LineKind::SubDelta
+        };
+    }
+    if contains(line, b"\"type\":\"result\"") && !contains(line, b"\"parent_tool_use_id\":\"") {
+        return LineKind::TurnResult;
+    }
+    if contains(line, b"\"type\":\"assistant\"")
+        && (contains(line, b"\"parent_tool_use_id\":null") || !contains(line, b"\"parent_tool_use_id\":\""))
+    {
+        return LineKind::TopAssistant;
+    }
+    LineKind::Other
+}
+
 fn close(closing: &mut DescendantShutdown, input: &mut Option<Sender<Vec<u8>>>) {
     closing.begin(DescendantKind::Agent, CLOSING);
     // Windows has no signal to ask a process to exit, so closing its input asks Claude Code instead.
     if cfg!(windows) { input.take(); }
 }
 
-fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[Vec<u8>]) -> io::Result<Sender<Vec<u8>>> {
+fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[(Vec<u8>, DeltaKind)]) -> io::Result<Sender<Vec<u8>>> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
@@ -195,7 +277,7 @@ fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[Vec<
         buffered: buffer.len(),
     };
     let _ = frames.send(protocol::encode(&Message::Hello(hello)));
-    for frame in buffer {
+    for (frame, _) in buffer {
         let _ = frames.send(frame.clone());
     }
     Ok(frames)

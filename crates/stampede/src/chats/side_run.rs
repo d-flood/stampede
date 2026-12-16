@@ -13,7 +13,8 @@ pub(super) struct Input {
 }
 
 pub(super) fn context(chat: &Chat, transcript: &Transcript, data_dir: &Path) -> String {
-    render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &transcript.items, data_dir, Some(SIDE_CONTEXT_CHARS))
+    let items = transcript.full_items();
+    render_context(chat.title.as_deref().unwrap_or("Conversation"), chat.agent, &items, data_dir, Some(SIDE_CONTEXT_CHARS))
 }
 
 /// The running turn's items, which a fork cut before them lacks, keeping the newest within the budget.

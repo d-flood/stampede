@@ -27,7 +27,7 @@ mod language_servers;
 mod converter;
 mod layouts;
 mod media;
-mod memory;
+pub mod memory;
 mod origin;
 pub mod paths;
 mod pr_reviews;

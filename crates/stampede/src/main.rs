@@ -48,6 +48,7 @@ enum Command {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    stampede::memory::configure();
     match Cli::parse().command {
         Command::Serve(args) => {
             Ok(tokio::runtime::Runtime::new()?.block_on(stampede::serve(args))?)

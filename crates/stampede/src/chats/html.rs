@@ -241,11 +241,13 @@ pub fn serve(args: ChatToolsArgs) -> io::Result<()> {
             Ok(request) => reply(&request, &args),
             Err(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })),
         };
+        drop(line);
         if let Some(response) = response {
             serde_json::to_writer(&mut output, &response)?;
             writeln!(output)?;
             output.flush()?;
         }
+        crate::memory::trim();
     }
     Ok(())
 }

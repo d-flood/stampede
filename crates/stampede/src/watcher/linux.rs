@@ -1,16 +1,23 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString, c_int},
     fs, io,
+    os::unix::{
+        ffi::OsStrExt,
+        io::{AsRawFd, RawFd},
+    },
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
+    sync::LazyLock,
 };
 
-use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask, Watches};
-use tokio::sync::broadcast;
+use inotify::{EventMask, Inotify, WatchMask, Watches};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    sync::{Semaphore, broadcast, mpsc},
+    time::{Instant, sleep_until},
+};
 
-use super::{Changed, Ignores, Signal, debounce, directories, git_dirs};
+use super::{Changed, DEBOUNCE, Ignores, directories, git_dirs};
 use crate::projects::Project;
 
 const CHANGES: WatchMask = WatchMask::ATTRIB
@@ -22,57 +29,280 @@ const CHANGES: WatchMask = WatchMask::ATTRIB
     .union(WatchMask::DELETE_SELF)
     .union(WatchMask::MOVE_SELF);
 
-pub struct Event {
-    wd: WatchDescriptor,
+const ROOT_PARENT: i32 = 0;
+const MAX_DEPTH: usize = 256;
+
+/// Serialize initial directory walks across open Projects so startup doesn't peak memory across all of them at once.
+static SCAN_LIMIT: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
+
+unsafe extern "C" {
+    fn inotify_rm_watch(fd: c_int, wd: c_int) -> c_int;
+}
+
+pub struct Handle(mpsc::UnboundedSender<PathBuf>);
+
+impl Handle {
+    pub fn open(&self, path: PathBuf) {
+        let _ = self.0.send(path);
+    }
+
+    pub fn stop(&self) {}
+}
+
+struct Event {
+    wd: i32,
     mask: EventMask,
     name: Option<OsString>,
 }
 
-pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Result<mpsc::Sender<Signal>> {
-    let (signals, pending) = mpsc::channel();
-    let mut inotify = Inotify::init()?;
-    let watches = inotify.watches();
-    let events = signals.clone();
-    thread::spawn(move || {
-        let mut buffer = [0; 4096];
+pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Result<Handle> {
+    let inotify = Inotify::init()?;
+    let (opened, mut openings) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut pending_opens = Vec::new();
+        let _permit = loop {
+            tokio::select! {
+                permit = SCAN_LIMIT.acquire() => match permit {
+                    Ok(permit) => break permit,
+                    Err(_) => return,
+                },
+                cmd = openings.recv() => match cmd {
+                    Some(path) => pending_opens.push(path),
+                    None => return,
+                },
+            }
+        };
+        if openings.is_closed() {
+            return;
+        }
+        let watches = inotify.watches();
+        let fd = inotify.as_raw_fd();
+        let root = PathBuf::from(&project.path);
+        let Ok(mut tree) = tokio::task::spawn_blocking(move || {
+            let mut tree = Tree::new(root, watches, fd);
+            for path in pending_opens {
+                tree.open(path);
+            }
+            tree.shrink_to_fit();
+            crate::memory::trim();
+            tree
+        }).await else { return };
+        drop(_permit);
+
+        // SAFETY: `Inotify` owns its fd via `FdGuard` and does not close it while `AsyncFd` is registered.
+        let Ok(mut async_fd) = (unsafe { AsyncFd::register_with_interest(inotify, Interest::READABLE) }) else { return };
+        let mut buffer = [0u8; 4096];
+
         loop {
-            let read = match inotify.read_events_blocking(&mut buffer) {
-                Ok(read) => read.map(|event| Event { wd: event.wd, mask: event.mask, name: event.name.map(OsString::from) }).collect(),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            };
-            if events.send(Signal::Events(read)).is_err() {
+            while let Ok(path) = openings.try_recv() {
+                tree.open(path);
+            }
+            if openings.is_closed() {
                 break;
+            }
+            let mut batch = Vec::new();
+            tokio::select! {
+                cmd = openings.recv() => match cmd {
+                    Some(path) => { tree.open(path); continue; }
+                    None => break,
+                },
+                readable = async_fd.readable_mut() => match readable {
+                    Ok(mut guard) => {
+                        if !drain_events(&mut guard, &mut buffer, &mut batch) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                },
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let deadline = Instant::now() + DEBOUNCE;
+            loop {
+                tokio::select! {
+                    _ = sleep_until(deadline) => break,
+                    cmd = openings.recv() => match cmd {
+                        Some(path) => tree.open(path),
+                        None => return,
+                    },
+                    readable = async_fd.readable_mut() => match readable {
+                        Ok(mut guard) => {
+                            if !drain_events(&mut guard, &mut buffer, &mut batch) {
+                                return;
+                            }
+                        }
+                        Err(_) => return,
+                    },
+                }
+            }
+            let Ok((returned, paths, git)) = tokio::task::spawn_blocking(move || {
+                let (paths, git) = tree.absorb(batch);
+                (tree, paths, git)
+            }).await else { break };
+            tree = returned;
+            if !paths.is_empty() || git {
+                let paths = paths.into_iter().collect();
+                let _ = changes.send(Changed { project_id: project.id.clone(), paths, git });
             }
         }
     });
-    thread::spawn(move || {
-        let mut tree = Tree::new(PathBuf::from(&project.path), watches);
-        debounce(&project.id, &changes, &pending, &mut tree);
-        // Removing the watches wakes the reader, which then stops on the closed channel.
-        drop(pending);
-        tree.close();
-    });
-    Ok(signals)
+    Ok(Handle(opened))
 }
 
-pub struct Tree {
+fn drain_events(guard: &mut tokio::io::unix::AsyncFdReadyMutGuard<'_, Inotify>, buffer: &mut [u8], batch: &mut Vec<Event>) -> bool {
+    loop {
+        match guard.get_inner_mut().read_events(buffer) {
+            Ok(events) => {
+                for event in events {
+                    batch.push(Event {
+                        wd: event.wd.get_watch_descriptor_id(),
+                        mask: event.mask,
+                        name: event.name.map(OsString::from),
+                    });
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                guard.clear_ready();
+                return true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DirNode {
+    parent: i32,
+    start: u32,
+    len: u16,
+}
+
+#[derive(Default)]
+struct DirTable {
+    nodes: HashMap<i32, DirNode>,
+    names: Vec<u8>,
+}
+
+impl DirTable {
+    fn name(&self, node: DirNode) -> &[u8] {
+        let start = node.start as usize;
+        &self.names[start..start + node.len as usize]
+    }
+
+    fn insert(&mut self, wd: i32, parent: i32, name: &[u8]) -> bool {
+        if let Some(&existing) = self.nodes.get(&wd)
+            && existing.parent == parent
+            && self.name(existing) == name
+        {
+            return false;
+        }
+        let Ok(len) = u16::try_from(name.len()) else { return false };
+        let start = if len == 0 {
+            0
+        } else {
+            let Ok(start) = u32::try_from(self.names.len()) else { return false };
+            self.names.extend_from_slice(name);
+            start
+        };
+        self.nodes.insert(wd, DirNode { parent, start, len });
+        true
+    }
+
+    fn remove(&mut self, wd: i32) {
+        self.nodes.remove(&wd);
+    }
+
+    fn path(&self, wd: i32, leaf: Option<&OsStr>) -> Option<String> {
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut current = wd;
+        for _ in 0..MAX_DEPTH {
+            let node = *self.nodes.get(&current)?;
+            if node.len > 0 {
+                parts.push(self.name(node));
+            }
+            if node.parent == ROOT_PARENT {
+                break;
+            }
+            current = node.parent;
+        }
+        parts.reverse();
+        if let Some(leaf) = leaf {
+            parts.push(leaf.as_bytes());
+        }
+        let total: usize = parts.iter().map(|part| part.len()).sum::<usize>() + parts.len().saturating_sub(1);
+        let mut bytes = Vec::with_capacity(total);
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 0 {
+                bytes.push(b'/');
+            }
+            bytes.extend_from_slice(part);
+        }
+        String::from_utf8(bytes).ok()
+    }
+
+    fn find_child(&self, parent: i32, name: &[u8]) -> Option<i32> {
+        self.nodes.iter().find_map(|(&wd, &node)| {
+            (node.parent == parent && self.name(node) == name).then_some(wd)
+        })
+    }
+
+    fn forget_subtree(&mut self, target: i32, fd: RawFd) {
+        let mut removed = Vec::new();
+        for &wd in self.nodes.keys() {
+            let mut current = wd;
+            for _ in 0..MAX_DEPTH {
+                if current == target {
+                    removed.push(wd);
+                    break;
+                }
+                let Some(&node) = self.nodes.get(&current) else { break };
+                if node.parent == ROOT_PARENT {
+                    break;
+                }
+                current = node.parent;
+            }
+        }
+        for wd in removed {
+            self.nodes.remove(&wd);
+            unsafe { inotify_rm_watch(fd, wd) };
+        }
+    }
+
+    fn clear(&mut self, fd: RawFd) {
+        for wd in self.nodes.drain().map(|(wd, _)| wd) {
+            unsafe { inotify_rm_watch(fd, wd) };
+        }
+        self.names.clear();
+        self.names.shrink_to_fit();
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+}
+
+struct Tree {
     root: PathBuf,
-    git: HashMap<WatchDescriptor, (PathBuf, bool)>,
+    git: HashMap<i32, (PathBuf, bool)>,
     watches: Watches,
-    relative_dirs: HashMap<WatchDescriptor, Box<Path>>,
+    fd: RawFd,
+    dirs: DirTable,
     opened: HashSet<PathBuf>,
     ignores: Ignores,
 }
 
 impl Tree {
-    fn new(root: PathBuf, watches: Watches) -> Self {
+    fn new(root: PathBuf, watches: Watches, fd: RawFd) -> Self {
         let mut tree = Self {
             ignores: Ignores::new(&root),
             root,
             git: HashMap::new(),
             watches,
-            relative_dirs: HashMap::new(),
+            fd,
+            dirs: DirTable::default(),
             opened: HashSet::new(),
         };
         tree.watch_git_dirs();
@@ -81,13 +311,18 @@ impl Tree {
         tree
     }
 
-    pub fn absorb(&mut self, batch: Vec<Event>) -> (BTreeSet<String>, bool) {
+    fn shrink_to_fit(&mut self) {
+        self.dirs.shrink_to_fit();
+        self.git.shrink_to_fit();
+    }
+
+    fn absorb(&mut self, batch: Vec<Event>) -> (BTreeSet<String>, bool) {
         let mut paths = BTreeSet::new();
         let mut git = false;
         let mut rescan = false;
         for Event { wd, mask, name } in batch {
             if mask.contains(EventMask::IGNORED) {
-                self.relative_dirs.remove(&wd);
+                self.dirs.remove(wd);
                 self.git.remove(&wd);
                 continue;
             }
@@ -109,12 +344,7 @@ impl Tree {
                 }
                 continue;
             }
-            let Some(parent) = self.relative_dirs.get(&wd) else { continue };
-            let rel = match name {
-                Some(name) => parent.join(name),
-                None => parent.to_path_buf(),
-            };
-            let Ok(rel) = rel.into_os_string().into_string() else { continue };
+            let Some(rel) = self.dirs.path(wd, name.as_deref()) else { continue };
             if rel == ".git" {
                 self.watch_git_dirs();
                 git = true;
@@ -129,57 +359,98 @@ impl Tree {
                 || mask.contains(EventMask::ISDIR) && mask.intersects(EventMask::DELETE | EventMask::MOVED_FROM);
             if self.ignores.ignored(&path, dir) && !self.opened.iter().any(|opened| opened.starts_with(&path)) {
                 if self.ignores.artifacts.starts_with(&path) {
-                    if gone { self.forget(&path, &rel); } else if dir { self.reach_artifacts(Some(&mut paths)); }
+                    if gone {
+                        self.forget(wd, name.as_deref(), &path);
+                    } else if dir {
+                        self.reach_artifacts(Some(&mut paths));
+                    }
                 }
                 continue;
             }
             rescan |= path.file_name().is_some_and(|name| name == ".gitignore");
             if gone {
-                self.forget(&path, &rel);
+                self.forget(wd, name.as_deref(), &path);
             } else if dir {
                 self.scan(&path, Some(&mut paths));
             }
             paths.insert(rel);
         }
         if rescan {
-            for (wd, _) in self.relative_dirs.drain() {
-                let _ = self.watches.remove(wd);
-            }
+            self.dirs.clear(self.fd);
             self.ignores.dirs.clear();
             self.scan(&self.root.clone(), None);
             self.reach_artifacts(None);
-            for path in self.opened.clone() { self.open(path); }
+            for path in self.opened.clone() {
+                self.open(path);
+            }
+            self.shrink_to_fit();
+            crate::memory::trim();
         }
         (paths, git)
     }
 
-    pub fn open(&mut self, path: PathBuf) {
+    fn open(&mut self, path: PathBuf) {
         self.opened.insert(path.clone());
-        for parent in path.ancestors().skip(1) {
-            if !parent.starts_with(&self.root) { break; }
-            if let Err(error) = self.watch_dir(parent, CHANGES) {
-                eprintln!("cannot watch {}: {error}", parent.display());
-            }
+        if let Some(parent) = path.parent()
+            && parent.starts_with(&self.root)
+            && let Err(error) = self.watch_chain(parent, CHANGES)
+        {
+            eprintln!("cannot watch {}: {error}", parent.display());
         }
     }
 
-    fn watch_dir(&mut self, path: &Path, mask: WatchMask) -> io::Result<bool> {
-        let relative = path.strip_prefix(&self.root).map_err(io::Error::other)?;
-        let wd = self.watches.add(path, mask)?;
-        Ok(self.relative_dirs.insert(wd, relative.into()).is_none())
+    fn watch_with_parent(&mut self, path: &Path, parent: i32, mask: WatchMask) -> io::Result<(i32, bool)> {
+        let name = if parent == ROOT_PARENT {
+            &b""[..]
+        } else {
+            path.file_name().ok_or_else(|| io::Error::other("directory has no name"))?.as_bytes()
+        };
+        let wd = self.watches.add(path, mask)?.get_watch_descriptor_id();
+        let added = self.dirs.insert(wd, parent, name);
+        Ok((wd, added))
+    }
+
+    /// Watches every directory from `self.root` down to `dir`, returning `dir`'s watch descriptor and whether it was new.
+    fn watch_chain(&mut self, dir: &Path, mask: WatchMask) -> io::Result<(i32, bool)> {
+        let mut chain = Vec::new();
+        let mut current = dir;
+        loop {
+            chain.push(current);
+            if current == self.root {
+                break;
+            }
+            current = current.parent().ok_or_else(|| io::Error::other("path outside root"))?;
+        }
+        chain.reverse();
+        let mut parent = ROOT_PARENT;
+        let mut added = false;
+        for step in chain {
+            let (wd, step_added) = self.watch_with_parent(step, parent, mask)?;
+            parent = wd;
+            added = step_added;
+        }
+        Ok((parent, added))
     }
 
     fn scan(&mut self, dir: &Path, files: Option<&mut BTreeSet<String>>) {
         let mut failure = None;
         let root = self.root.clone();
+        let mut stack: Vec<(PathBuf, i32)> = Vec::new();
         for entry in directories(&root, dir, files) {
             let path = entry.path();
-            match self.watch_dir(path, CHANGES) {
-                Ok(false) if path == dir => return,
-                Ok(_) => (),
+            while stack.last().is_some_and(|(parent, _)| path.parent() != Some(parent.as_path())) {
+                stack.pop();
+            }
+            let result = if let Some(&(_, parent_wd)) = stack.last() {
+                self.watch_with_parent(path, parent_wd, CHANGES)
+            } else {
+                self.watch_chain(path, CHANGES)
+            };
+            match result {
+                Ok((_, false)) if path == dir => return,
+                Ok((wd, _)) => stack.push((path.to_owned(), wd)),
                 Err(error) => failure = Some(error),
             }
-            self.ignores.read(path);
         }
         if let Some(error) = failure {
             eprintln!("cannot watch all of {}: {error}", dir.display());
@@ -189,28 +460,23 @@ impl Tree {
     /// Watches the directories holding the Artifacts folder even when ignored, to see it appear.
     fn reach_artifacts(&mut self, files: Option<&mut BTreeSet<String>>) {
         let artifacts = self.ignores.artifacts.clone();
-        for dir in artifacts.ancestors().skip(1) {
-            if dir == self.root { break; }
-            let _ = self.watch_dir(dir, CHANGES | WatchMask::DONT_FOLLOW | WatchMask::ONLYDIR);
+        if let Some(parent) = artifacts.parent()
+            && parent.starts_with(&self.root)
+        {
+            let _ = self.watch_chain(parent, CHANGES | WatchMask::DONT_FOLLOW | WatchMask::ONLYDIR);
         }
         self.scan(&artifacts, files);
     }
 
-    fn forget(&mut self, path: &Path, rel: &str) {
-        self.relative_dirs.retain(|wd, dir| {
-            let gone = dir.starts_with(rel);
-            if gone {
-                let _ = self.watches.remove(wd.clone());
-            }
-            !gone
-        });
-        self.ignores.dirs.retain(|dir, _| !dir.starts_with(path));
-    }
-
-    fn close(mut self) {
-        for wd in self.relative_dirs.into_keys().chain(self.git.into_keys()) {
-            let _ = self.watches.remove(wd);
+    fn forget(&mut self, wd: i32, name: Option<&OsStr>, path: &Path) {
+        let target = match name {
+            Some(name) => self.dirs.find_child(wd, name.as_bytes()),
+            None => Some(wd),
+        };
+        if let Some(target) = target {
+            self.dirs.forget_subtree(target, self.fd);
         }
+        self.ignores.dirs.retain(|dir, _| !dir.starts_with(path));
     }
 
     fn watch_git_dirs(&mut self) {
@@ -222,7 +488,7 @@ impl Tree {
 
     fn watch_git(&mut self, dir: &Path, metadata: bool) {
         match self.watches.add(dir, CHANGES) {
-            Ok(wd) => { self.git.insert(wd, (dir.to_owned(), metadata)); }
+            Ok(wd) => { self.git.insert(wd.get_watch_descriptor_id(), (dir.to_owned(), metadata)); }
             Err(error) => eprintln!("cannot watch {}: {error}", dir.display()),
         }
     }

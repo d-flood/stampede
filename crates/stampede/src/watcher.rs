@@ -2,8 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::{self, RecvTimeoutError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ignore::{DirEntry, WalkBuilder, gitignore::{Gitignore, GitignoreBuilder}};
@@ -16,8 +15,7 @@ use crate::projects::List;
 #[cfg_attr(any(target_os = "macos", windows), path = "watcher/notify.rs")]
 mod platform;
 
-use platform::{Event, start};
-use platform::Tree;
+use platform::{Handle, start};
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -30,12 +28,6 @@ pub struct Changed {
     pub git: bool,
 }
 
-enum Signal {
-    Events(Vec<Event>),
-    Open(PathBuf),
-    Stop,
-}
-
 pub type Opened = tokio::sync::mpsc::UnboundedSender<(String, PathBuf)>;
 
 pub fn spawn(mut projects: watch::Receiver<List>) -> (broadcast::Sender<Changed>, Opened) {
@@ -43,13 +35,13 @@ pub fn spawn(mut projects: watch::Receiver<List>) -> (broadcast::Sender<Changed>
     let sender = changes.clone();
     let (opened, mut openings) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let mut watching = HashMap::<String, mpsc::Sender<Signal>>::new();
+        let mut watching = HashMap::<String, Handle>::new();
         loop {
             let list = projects.borrow_and_update().clone();
-            watching.retain(|id, stop| {
+            watching.retain(|id, handle| {
                 let open = list.iter().any(|project| project.id == *id);
                 if !open {
-                    let _ = stop.send(Signal::Stop);
+                    handle.stop();
                 }
                 open
             });
@@ -58,8 +50,8 @@ pub fn spawn(mut projects: watch::Receiver<List>) -> (broadcast::Sender<Changed>
                     continue;
                 }
                 match start(project.clone(), sender.clone()) {
-                    Ok(stop) => {
-                        watching.insert(project.id.clone(), stop);
+                    Ok(handle) => {
+                        watching.insert(project.id.clone(), handle);
                     }
                     Err(error) => eprintln!("cannot watch {}: {error}", project.path),
                 }
@@ -68,79 +60,72 @@ pub fn spawn(mut projects: watch::Receiver<List>) -> (broadcast::Sender<Changed>
                 changed = projects.changed() => if changed.is_err() { break; },
                 Some((project, path)) = openings.recv() => {
                     if let Some(watcher) = watching.get(&project) {
-                        let _ = watcher.send(Signal::Open(path));
+                        watcher.open(path);
                     }
                 }
             }
+        }
+        for (_, handle) in watching {
+            handle.stop();
         }
     });
     (changes, opened)
 }
 
-/// Sends what `tree` makes of each burst of events until stopped.
-fn debounce(project_id: &str, changes: &broadcast::Sender<Changed>, pending: &mpsc::Receiver<Signal>, tree: &mut Tree) {
-    'signals: while let Ok(signal) = pending.recv() {
-        let mut batch = match signal {
-            Signal::Events(events) => events,
-            Signal::Open(path) => { tree.open(path); continue; }
-            Signal::Stop => break,
-        };
-        let deadline = Instant::now() + DEBOUNCE;
-        loop {
-            match pending.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Signal::Events(events)) => batch.extend(events),
-                Ok(Signal::Open(path)) => tree.open(path),
-                Err(RecvTimeoutError::Timeout) => break,
-                Ok(Signal::Stop) | Err(RecvTimeoutError::Disconnected) => break 'signals,
-            }
-        }
-        let (paths, git) = tree.absorb(batch);
-        if !paths.is_empty() || git {
-            let paths = paths.into_iter().collect();
-            let _ = changes.send(Changed { project_id: project_id.to_owned(), paths, git });
-        }
-    }
-}
-
 struct Ignores {
     root: PathBuf,
     artifacts: PathBuf,
-    dirs: HashMap<PathBuf, Gitignore>,
-    excludes: [Gitignore; 2],
+    /// Lazily loaded `.gitignore` per directory; `None` remembers that none existed.
+    dirs: HashMap<PathBuf, Option<Gitignore>>,
+    excludes: Option<[Gitignore; 2]>,
 }
 
 impl Ignores {
     fn new(root: &Path) -> Self {
-        let mut exclude = GitignoreBuilder::new(root);
-        exclude.add(root.join(".git/info/exclude"));
-        let exclude = exclude.build().unwrap_or_else(|_| Gitignore::empty());
-        let global = GitignoreBuilder::new(root).build_global().0;
-        Self { root: root.to_owned(), artifacts: crate::artifacts::location(root), dirs: HashMap::new(), excludes: [exclude, global] }
-    }
-
-    fn read(&mut self, dir: &Path) {
-        let gitignore = dir.join(".gitignore");
-        if gitignore.is_file() {
-            self.dirs.insert(dir.to_owned(), Gitignore::new(gitignore).0);
+        Self {
+            root: root.to_owned(),
+            artifacts: crate::artifacts::location(root),
+            dirs: HashMap::new(),
+            excludes: None,
         }
     }
 
-    /// Whether `path` or a directory holding it is ignored, though nothing in the Artifacts folder is.
-    fn ignored(&self, path: &Path, dir: bool) -> bool {
-        if path.starts_with(&self.artifacts) { return false; }
-        path.ancestors()
-            .take_while(|ancestor| *ancestor != self.root)
-            .enumerate()
-            .any(|(depth, ancestor)| self.matched(ancestor, dir || depth > 0))
+    fn excludes(&mut self) -> &[Gitignore; 2] {
+        let root = &self.root;
+        self.excludes.get_or_insert_with(|| {
+            let mut exclude = GitignoreBuilder::new(root);
+            exclude.add(root.join(".git/info/exclude"));
+            let exclude = exclude.build().unwrap_or_else(|_| Gitignore::empty());
+            let global = GitignoreBuilder::new(root).build_global().0;
+            [exclude, global]
+        })
     }
 
-    fn matched(&self, path: &Path, dir: bool) -> bool {
-        let local = path
-            .ancestors()
-            .skip(1)
-            .take_while(|ancestor| ancestor.starts_with(&self.root))
-            .filter_map(|ancestor| self.dirs.get(ancestor));
-        for matcher in local.chain(&self.excludes) {
+    /// Whether `path` or a directory holding it is ignored, though nothing in the Artifacts folder is.
+    fn ignored(&mut self, path: &Path, dir: bool) -> bool {
+        if path.starts_with(&self.artifacts) { return false; }
+        let ancestors: Vec<&Path> = path.ancestors().take_while(|ancestor| *ancestor != self.root).collect();
+        ancestors.into_iter().enumerate().any(|(depth, ancestor)| self.matched(ancestor, dir || depth > 0))
+    }
+
+    fn matched(&mut self, path: &Path, dir: bool) -> bool {
+        let root = self.root.clone();
+        for ancestor in path.ancestors().skip(1).take_while(|ancestor| ancestor.starts_with(&root)) {
+            let matcher = if let Some(cached) = self.dirs.get(ancestor) {
+                cached.as_ref()
+            } else {
+                let gitignore = ancestor.join(".gitignore");
+                let loaded = gitignore.is_file().then(|| Gitignore::new(gitignore).0);
+                self.dirs.entry(ancestor.to_owned()).or_insert(loaded).as_ref()
+            };
+            if let Some(matcher) = matcher {
+                let matched = matcher.matched(path, dir);
+                if !matched.is_none() {
+                    return matched.is_ignore();
+                }
+            }
+        }
+        for matcher in self.excludes() {
             let matched = matcher.matched(path, dir);
             if !matched.is_none() {
                 return matched.is_ignore();
