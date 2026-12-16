@@ -157,7 +157,6 @@
 	--tree-row: calc(var(--space-10) + var(--space-1));
 	--file-row: var(--tree-row);
 	--tile: var(--tree-row);
-	--attention-list: 14rem;
 	--peek: 24rem;
 	--peek-message: 16rem;
 }

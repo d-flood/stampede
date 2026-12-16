@@ -334,6 +334,7 @@
 			}));
 		});
 	});
+	const adjacent = $derived(rail && sidebar && !!focused && sidebarPosition.side === 'left');
 	const focusedGit = $derived(focused && git.get(focused.id));
 	const deviceLayout = $derived(
 		capture({
@@ -1961,9 +1962,10 @@
 	{/if}
 {:else}
 	<div class="desktop" class:compact-lists={finePointer.current && listDensity.compact}>
-		<div class="shell" class:adjacent={rail && sidebar && focused && sidebarPosition.side === 'left'}>
+		<div class="shell" class:adjacent>
 			<Rail
 				{meters}
+				{adjacent}
 				bind:open={rail}
 				bind:folded
 				projects={ownProjects}

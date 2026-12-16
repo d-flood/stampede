@@ -4,8 +4,10 @@
 	import type { Trunk } from '#lib/git.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import ProjectRow from '#lib/shell/ProjectRow.svelte';
+	import { projectRail, selectRailWidth } from '#lib/sidebar.svelte.ts';
 	import Counted from '#lib/ui/Counted.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import Resizer from '#lib/ui/Resizer.svelte';
 	import { sortable } from '#lib/ui/sortable.ts';
 	import type { Snippet } from 'svelte';
 	import CaretDoubleLeft from '~icons/ph/caret-double-left';
@@ -41,11 +43,20 @@
 		folded?: string[];
 		/** Fills the phone's Projects sheet, always expanded and never reordering. */
 		phone?: boolean;
+		/** Whether the Sidebar sits directly beside it, with no gutter between. */
+		adjacent?: boolean;
 	};
 
-	let { open = $bindable(false), folded = $bindable([]), phone = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, meters, attention, list }: Props = $props();
+	let { open = $bindable(false), folded = $bindable([]), phone = false, adjacent = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, meters, attention, list }: Props = $props();
 
 	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
+
+	const id = $props.id();
+	let viewport = $state(window.innerWidth);
+	let dragging = $state(false);
+	const maximum = $derived(Math.min(560, viewport * 0.4));
+	const minimum = $derived(Math.min(200, maximum));
+	const size = $derived(Math.min(maximum, Math.max(minimum, projectRail.width ?? 288)));
 
 	function fold(id: string, unfolded: boolean) {
 		folded = [...folded.filter((other) => other !== id && projects.some((project) => project.id === other)), ...(unfolded ? [] : [id])];
@@ -84,8 +95,10 @@
 	{@render row(project, true, rows, owned)}
 {/snippet}
 
+<svelte:window bind:innerWidth={viewport} />
+
 <div class="rail" class:open class:phone>
-	<nav aria-label="Projects">
+	<nav {id} aria-label="Projects" class:dragging style:width={open && !phone ? `${size}px` : undefined}>
 		{#if open || phone}
 			{#if !phone}
 				<header>
@@ -118,10 +131,14 @@
 			<div class="foot">{@render attention()}</div>
 		{/if}
 	</nav>
+	{#if open && !phone}
+		<Resizer label="Resize project rail" controls={id} {size} {minimum} {maximum} flush={adjacent} bind:dragging onresize={selectRailWidth} />
+	{/if}
 </div>
 
 <style>
 	.rail {
+		position: relative;
 		display: flex;
 		flex: none;
 	}
@@ -140,6 +157,10 @@
 		transition: width var(--dur-med) var(--ease-out);
 	}
 
+	.dragging {
+		transition: none;
+	}
+
 	.rail:not(.phone) {
 		background: var(--canvas);
 	}
@@ -150,7 +171,6 @@
 
 	.open:not(.phone) nav {
 		padding-inline: var(--space-6) var(--space-4);
-		width: calc(var(--tile) + var(--space-6) + var(--space-4) + var(--attention-list));
 	}
 
 	.phone {
