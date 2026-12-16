@@ -4,7 +4,7 @@
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { chatMarks } from '#lib/attention.ts';
-	import { clock, same, subagents } from '#lib/chat/agents.ts';
+	import { clock, same, subagents, unfinished } from '#lib/chat/agents.ts';
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
@@ -30,6 +30,7 @@
 		type ResetCredits,
 		type ServerMessage,
 		type Session,
+		type Status,
 		type Terminal,
 		type CloudSetup
 	} from '#lib/device.svelte.ts';
@@ -124,6 +125,18 @@
 	let chats = $state<Record<string, Chat[]>>({});
 	let cloudChats = $state<Record<string, ChatSummary[]>>({});
 	let chatItems = $state.raw<Record<string, Item[]>>({});
+	let lastSubagentStatuses: Partial<Record<string, Status>> = {};
+	// Returns the same object until a status changes, so text streaming into one Chat doesn't rebuild the rail.
+	const subagentStatuses = $derived.by(() => {
+		const next: typeof lastSubagentStatuses = {};
+		for (const chatId in chatItems) {
+			const status = unfinished(chatItems[chatId]);
+			if (status) next[chatId] = status;
+		}
+		const ids = Object.keys(next);
+		const unchanged = ids.length === Object.keys(lastSubagentStatuses).length && ids.every((id) => next[id] === lastSubagentStatuses[id]);
+		return unchanged ? lastSubagentStatuses : (lastSubagentStatuses = next);
+	});
 	let transcripts = $state<Record<string, HTMLElement | null>>({});
 	const chatViews: Record<string, ChatViewInstance> = {};
 	let htmlPreview = $state<{ item: HtmlItem; onerror?: (message: string) => void }>();
@@ -820,7 +833,7 @@
 	function chatStatus(chat: ChatSummary) {
 		if (chat.dormant) return 'done';
 		if (chat.status !== 'done') return chat.status;
-		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (chat.background ? 'background' : 'done');
+		return subagentStatuses[chat.id] ?? (chat.background ? 'background' : 'done');
 	}
 
 	function next() {
@@ -2301,9 +2314,15 @@
 	}
 
 	.shell {
+		isolation: isolate;
 		display: flex;
 		flex: 1;
 		min-height: 0;
+	}
+
+	/* Paints the rail last: Chrome checks everything painted after a moving status mark for overlap, on every hover. */
+	.shell > :global(.rail) {
+		z-index: 1;
 	}
 
 	.shell.adjacent {

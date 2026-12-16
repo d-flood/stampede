@@ -5,38 +5,56 @@
 	const expanded = [[0, 1, 0], [3, 0, 1], [6, 1, 1], [9, 2, 0]];
 </script>
 
-<svg class:wide viewBox={wide ? '0 0 144 100' : '0 0 100 100'} aria-hidden="true">
-	<g transform="translate(12 8) skewX(-5)">
+<!-- Animates only the transform and opacity of HTML boxes: Chrome lays out and paints moving SVG shapes on every frame. -->
+<span class="relay" class:wide aria-hidden="true">
+	<span class="lane">
 		{#each wide ? expanded : compact as [beat, x, y]}
-			<rect transform="translate({45 * x} {45 * y})" width="38" height="38" rx="4" style:--beat={beat} />
+			<span class="tile" style:--beat={beat} style:--x={x} style:--y={y}></span>
 		{/each}
-	</g>
-</svg>
+	</span>
+</span>
 
 <style>
-	svg {
+	.relay {
 		--step: var(--dur-relay-step);
-		--lit: color-mix(in oklab, currentColor 68%, var(--color-fg));
-		--dim: color-mix(in oklab, currentColor 60%, var(--color-bg));
-		width: 1.2em;
-		height: 1.2em;
+		--unit: 0.012em;
+		position: relative;
+		display: block;
 		flex: none;
-		fill: currentColor;
+		width: calc(100 * var(--unit));
+		height: calc(100 * var(--unit));
 	}
 
 	.wide {
-		width: 2.16em;
-		height: 1.5em;
+		--unit: 0.015em;
+		width: calc(144 * var(--unit));
+	}
+
+	.lane {
+		position: absolute;
+		top: calc(8 * var(--unit));
+		left: calc(12 * var(--unit));
+		transform: skewX(-5deg);
+		transform-origin: 0 0;
+	}
+
+	.tile {
+		position: absolute;
+		width: calc(38 * var(--unit));
+		height: calc(38 * var(--unit));
+		border-radius: calc(4 * var(--unit));
+		background: color-mix(in oklab, currentColor 84%, var(--color-fg));
+		opacity: 0.9;
+		transform: translate(calc(118% * var(--x)), calc(118% * var(--y)));
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
-		rect {
-			transform-box: fill-box;
+		.tile {
 			animation: compact calc(12 * var(--step)) ease-in-out infinite, light calc(3 * var(--step)) ease-in-out infinite;
 			animation-delay: calc(-1 * var(--beat) * var(--step));
 		}
 
-		.wide rect {
+		.wide .tile {
 			animation-name: expanded, light;
 			animation-duration: calc(12 * var(--step)), calc(2 * var(--step));
 		}
@@ -60,8 +78,8 @@
 	}
 
 	@keyframes light {
-		0%, 100% { fill: currentColor; }
-		20% { fill: var(--lit); }
-		50% { fill: var(--dim); }
+		0%, 100% { opacity: 0.9; }
+		20% { opacity: 1; }
+		50% { opacity: 0.6; }
 	}
 </style>

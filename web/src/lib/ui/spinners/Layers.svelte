@@ -1,24 +1,32 @@
-<svg viewBox="0 0 100 100" aria-hidden="true">
+<!-- Animates each layer as its own SVG element: Chrome lays out and paints moving SVG shapes on every frame. -->
+<span class="layers" aria-hidden="true">
 	{#each [3, 2, 1, 0] as layer}
-		<g transform="translate(0 {14 + layer * 16})" style:--layer={layer}>
+		<svg viewBox="0 0 100 100" style:--layer={layer}>
 			<path d="M5 0 50 -13 95 0 50 15Z" />
 			<path class="edge" d="M5 0 50 15 95 0V7L50 22 5 7Z" />
-		</g>
+		</svg>
 	{/each}
-</svg>
+</span>
 
 <style>
-	svg {
+	.layers {
+		position: relative;
+		display: block;
 		flex: none;
 		width: 1.2em;
 		height: 1.2em;
-		fill: currentColor;
 	}
 
 	.edge { fill: color-mix(in oklab, currentColor 60%, var(--color-bg)); }
 
-	g {
+	svg {
 		--step: calc(8 * var(--dur-med));
+		position: absolute;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+		fill: currentColor;
+		transform: translateY(calc(14% + 16% * var(--layer)));
 		animation: stack calc(4 * var(--step)) linear calc(-1 * var(--layer) * var(--step)) var(--pulse);
 	}
 

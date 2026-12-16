@@ -71,7 +71,7 @@
 	let card = $state<Peek>();
 
 	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
-	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status, shown });
+	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
