@@ -165,6 +165,7 @@ test('turns are spaced further apart than the entries within them', async () => 
 test('a long Chat renders its newest turns first, then every older turn in order', async () => {
 	const items = Array.from({ length: 40 }, (_, index): Item[] => [
 		{ kind: 'user', text: `Prompt ${index + 1}`, images: 0 },
+		{ kind: 'command', command: `echo ${index}`, status: 'ok', output: 'ok' },
 		{ kind: 'text', text: `Reply ${index + 1}`, phase: 'final', streaming: false }
 	]).flat();
 	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
@@ -172,6 +173,13 @@ test('a long Chat renders its newest turns first, then every older turn in order
 	expect(prompts().length).toBeLessThan(40);
 	expect(prompts().at(-1)).toBe('User message 40');
 	await expect.poll(prompts).toEqual(Array.from({ length: 40 }, (_, index) => `User message ${index + 1}`));
+	const first = view.container.querySelector<HTMLElement>('.turn')!;
+	await expect.poll(() => summaries(first).length).toBe(1);
+	await page.elementLocator(summaries(first)[0]).click();
+	view.container.querySelector('.turn:last-child')!.scrollIntoView();
+	await expect.poll(() => view.container.querySelector('.turn:nth-child(2) .summary')).toBeNull();
+	first.scrollIntoView();
+	await expect.element(view.getByRole('button', { name: 'Ran 1 command' }).first()).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('jumping to an unrendered turn renders it, then scrolls it into view', async () => {

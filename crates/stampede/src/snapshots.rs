@@ -740,81 +740,58 @@ impl<'a> NewCopies<'a> {
         } else {
             1
         };
-        if workers <= 1 {
-            let mut writer = CopyWorker::new(contents);
-            for (path, size, modified) in changed {
-                let source = root.join(paths::from_wire(&path));
-                match writer.keep(&source, size) {
-                    Ok((hash, created)) => {
-                        if let Some(kept) = created {
-                            self.created.push(kept);
-                            self.added += size.next_multiple_of(4096);
-                        }
-                        head.insert(path, FileState::Content { hash, size, modified });
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        head.insert(path, FileState::Skipped { reason: Reason::Unreadable, size, modified });
-                    }
-                    Err(error) => return Err(error),
+        if workers == 1 {
+            self.keep_chunk(contents, root, changed, |path, state| { head.insert(path, state); })?;
+        } else {
+            let snapshots = self.snapshots;
+            std::thread::scope(|scope| -> io::Result<()> {
+                let mut handles = Vec::new();
+                for chunk in changed.chunks(changed.len().div_ceil(workers)) {
+                    handles.push(scope.spawn(move || {
+                        let mut copies = NewCopies { snapshots, remaining: 0, created: Vec::new(), added: 0 };
+                        let mut states = Vec::with_capacity(chunk.len());
+                        copies.keep_chunk(contents, root, chunk.iter().cloned(), |path, state| states.push((path, state)))?;
+                        Ok::<_, io::Error>((copies, states))
+                    }));
                 }
-            }
-            let release = self.remaining;
-            self.remaining = 0;
-            *self.snapshots.reserved.lock().unwrap() -= release;
-            return Ok(());
+                for handle in handles {
+                    let (mut copies, states) = handle.join().unwrap()?;
+                    self.created.append(&mut copies.created);
+                    self.added += copies.added;
+                    head.extend(states);
+                }
+                Ok(())
+            })?;
         }
-        let chunk_size = changed.len().div_ceil(workers);
-        let chunks: Vec<_> = changed.chunks(chunk_size).collect();
-        let results: Vec<io::Result<(Vec<(String, FileState)>, Vec<PathBuf>, u64)>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunks.into_iter().map(|chunk| {
-                scope.spawn(move || {
-                    let mut writer = CopyWorker::new(contents);
-                    let mut states = Vec::with_capacity(chunk.len());
-                    let mut created = Vec::new();
-                    let mut added = 0u64;
-                    for (path, size, modified) in chunk {
-                        let source = root.join(paths::from_wire(path));
-                        match writer.keep(&source, *size) {
-                            Ok((hash, kept)) => {
-                                if let Some(kept) = kept {
-                                    created.push(kept);
-                                    added += size.next_multiple_of(4096);
-                                }
-                                states.push((path.clone(), FileState::Content { hash, size: *size, modified: *modified }));
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                                states.push((path.clone(), FileState::Skipped { reason: Reason::Unreadable, size: *size, modified: *modified }));
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Ok((states, created, added))
-                })
-            }).collect();
-            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
-        });
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((states, created, added)) => {
-                    self.created.extend(created);
-                    self.added += added;
-                    if first_error.is_none() {
-                        head.extend(states);
-                    }
-                }
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                }
-            }
-        }
-        let release = self.remaining;
+        *self.snapshots.reserved.lock().unwrap() -= self.remaining;
         self.remaining = 0;
-        *self.snapshots.reserved.lock().unwrap() -= release;
-        if let Some(error) = first_error {
-            return Err(error);
+        Ok(())
+    }
+
+    fn keep_chunk(
+        &mut self,
+        contents: &Path,
+        root: &Path,
+        changed: impl IntoIterator<Item = (String, u64, u64)>,
+        mut record: impl FnMut(String, FileState),
+    ) -> io::Result<()> {
+        let mut writer = CopyWorker::new(contents);
+        for (path, size, modified) in changed {
+            let source = root.join(paths::from_wire(&path));
+            match writer.keep(&source, size) {
+                Ok((hash, created)) => {
+                    if let Some(kept) = created {
+                        self.created.push(kept);
+                        self.added += size.next_multiple_of(4096);
+                    }
+                    record(path, FileState::Content { hash, size, modified });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    record(path, FileState::Skipped { reason: Reason::Unreadable, size, modified });
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }

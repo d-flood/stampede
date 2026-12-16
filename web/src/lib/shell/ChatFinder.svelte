@@ -76,6 +76,10 @@
 	function find<T>(items: T[], key: (item: T) => string): T[] {
 		return query ? fuzzysort.go(query, items, { key, limit: 0, threshold: 0 }).map((result) => result.obj) : items;
 	}
+
+	function focusDialogField(node: HTMLInputElement) {
+		if (node.closest('[role="dialog"]') === document.activeElement) node.focus();
+	}
 </script>
 
 {#snippet heading(text: string)}
@@ -108,7 +112,7 @@
 	<Command.Root bind:this={command} {label} shouldFilter={false} loop bind:value={highlighted}>
 		<Command.Input value={query} placeholder={label} autocomplete="off" spellcheck={false} enterkeyhint="go">
 			{#snippet child({ props })}
-				<TextField {...props} bind:value={() => query, (value) => ((query = value), host.set(value))} search bare={flush} />
+				<TextField {...props} {@attach focusDialogField} bind:value={() => query, (value) => ((query = value), host.set(value))} search bare={flush} />
 			{/snippet}
 		</Command.Input>
 		{#if reading}<div class="loading"><Loading label="Reading sessions…" /></div>{/if}

@@ -20,7 +20,7 @@
 	import { Sync } from '#lib/editor/sync.svelte.ts';
 	import { theme } from '#lib/editor/theme.ts';
 	import { indentedWrap } from '#lib/editor/wrap.ts';
-	import { imageSource, OpenConfig, type OpenFile } from '#lib/files.svelte.ts';
+	import { imageSource, OpenConfig, RequestError, type OpenFile } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostOf, hostUrl, projectUrl } from '#lib/host.ts';
@@ -148,6 +148,7 @@
 		Promise.all([file.read(), language(loaded)]).then(
 			([contents, highlighting]) => {
 				if (disposed) return;
+				file.deleted = false;
 				if (contents.binary) {
 					note = 'binary file';
 					return;
@@ -181,7 +182,11 @@
 				});
 				sync.start(contents, view.state.doc);
 			},
-			(error: Error) => (note = error.message)
+			(error: Error) => {
+				if (disposed) return;
+				if (error instanceof RequestError && error.status === 404) file.deleted = true;
+				note = error.message;
+			}
 		);
 		const unlisten = sync.listen(device);
 		return () => {

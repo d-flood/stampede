@@ -5,6 +5,7 @@
 	import { copy, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
+	import { fileVisibility, selectIgnoredFiles } from '#lib/sidebar.svelte.ts';
 	import { loadEditor } from '#lib/shell/FileView.svelte';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Restore from '#lib/shell/Restore.svelte';
@@ -52,7 +53,7 @@
 	let { projectId, device, changes, hidden, activePath, plain, chats, onchat, onopen, onrename, onartifact }: Props = $props();
 
 	let query = $state('');
-	let includeIgnored = $state(false);
+	const includeIgnored = $derived(fileVisibility.includeIgnored);
 	let listings = $state.raw<Record<string, Entry[]>>({});
 	let limits = $state.raw<Record<string, number>>({});
 	const INITIAL_DIR_ROWS = 36;
@@ -133,18 +134,20 @@
 	}
 
 	async function load(path: string) {
-		const entries = await list(projectId, path, includeIgnored).catch((error) => {
+		const ignored = includeIgnored;
+		const entries = await list(projectId, path, ignored).catch((error) => {
 			if (error instanceof RequestError && error.status === 404) return [];
 			throw error;
 		});
+		if (ignored !== includeIgnored || (path && !expanded.has(path))) return;
+		const first = !Object.hasOwn(listings, path);
 		listings = { ...listings, [path]: entries };
-		if (entries.length > INITIAL_DIR_ROWS && (limits[path] ?? 0) < entries.length) {
+		if (first && entries.length > INITIAL_DIR_ROWS) {
 			limits = { ...limits, [path]: INITIAL_DIR_ROWS };
 			const grow = () => {
 				const current = listings[path];
-				if (!current || (path !== '' && !expanded.has(path))) return;
 				const next = (limits[path] ?? INITIAL_DIR_ROWS) + DIR_BATCH;
-				if (next >= current.length) {
+				if (!current || (path && !expanded.has(path)) || next >= current.length) {
 					const rest = { ...limits };
 					delete rest[path];
 					limits = rest;
@@ -172,7 +175,7 @@
 	}
 
 	function showIgnored() {
-		includeIgnored = !includeIgnored;
+		selectIgnoredFiles(!includeIgnored);
 		reload();
 	}
 

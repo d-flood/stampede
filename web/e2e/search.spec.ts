@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { openProject, showSidebar } from './shell.ts';
+import { openProject, showProjects, showSidebar } from './shell.ts';
 
 test.use({ reducedMotion: 'reduce' });
 
@@ -32,7 +32,7 @@ test('late Search replies stay with the Project that requested them', { tag: '@d
 	await expect(sidebar.locator('.results')).toBeEmpty();
 });
 
-test('Search keeps the query and results across Sidebar switches until cleared', async ({ page }, { project }) => {
+test('Search keeps the query and results across Sidebar switches and remembers ignored files after reopening', async ({ page, context }, { project }) => {
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
 	mkdirSync(`${root}/docs`, { recursive: true });
 	writeFileSync(`${root}/docs/${project.name}-guide.txt`, 'a needle here\n');
@@ -80,6 +80,17 @@ test('Search keeps the query and results across Sidebar switches until cleared',
 	await expect(box).toBeFocused();
 	await expect(guide).toBeVisible();
 	await expect(tree.getByRole('button', { name: 'ignored', exact: true })).toBeVisible();
-	await sidebar.getByRole('button', { name: 'Hide ignored files' }).click();
-	await expect(tree.getByRole('button', { name: 'ignored', exact: true })).toHaveCount(0);
+
+	await page.close();
+	const fresh = await context.newPage();
+	await fresh.goto('/');
+	await (await showProjects(fresh)).getByRole('button', { name: 'alpha', exact: true }).click();
+	const reopened = await showSidebar(fresh);
+	const ignored = reopened.getByRole('button', { name: 'ignored', exact: true });
+	await expect(ignored).toBeVisible();
+	await reopened.getByRole('button', { name: 'Hide ignored files' }).click();
+	await expect(ignored).toHaveCount(0);
+	await fresh.reload();
+	await expect(reopened.getByRole('button', { name: 'Show ignored files' })).toBeVisible();
+	await expect(ignored).toHaveCount(0);
 });

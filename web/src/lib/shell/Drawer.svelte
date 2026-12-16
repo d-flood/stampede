@@ -277,10 +277,10 @@
 				</div>
 			</div>
 		{/if}
+		{#each chats as chat (chat.id)}
+			{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
+		{/each}
 		{#if open || visited}
-			{#each chats as chat (chat.id)}
-				{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
-			{/each}
 			{#each visibleTerminals as terminal (terminal.id)}
 				{#await loadTerminalView() then { default: TerminalView }}
 					<TerminalView

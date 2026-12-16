@@ -2,6 +2,7 @@ import { projectHost } from '#lib/host-info.svelte.ts';
 import { isAbsolute, splitPath } from '#lib/paths.ts';
 import { projectUrl } from '#lib/host.ts';
 import { form } from '#lib/form.ts';
+import type { Device } from '#lib/device.svelte.ts';
 import type { Commit } from '#lib/git.ts';
 import fuzzysort, { type Snapshot } from 'fuzzysort';
 
@@ -73,6 +74,32 @@ export class OpenFile {
 
 	get name() {
 		return this.path.split('/').at(-1) ?? this.path;
+	}
+
+	watchPresence(device: Device) {
+		if (this instanceof OpenConfig || this instanceof OpenChanges || this instanceof OpenDiff) return;
+		const path = this.path;
+		let request: AbortController | undefined;
+		const check = () => {
+			request?.abort();
+			request = new AbortController();
+			const { signal } = request;
+			fetch(projectUrl(this.projectId, `file?${new URLSearchParams({ path })}`), { method: 'HEAD', signal }).then((response) => {
+				if (!signal.aborted && (response.ok || response.status === 404)) this.deleted = !response.ok;
+			}, () => {});
+		};
+		check();
+		const stop = device.listen({
+			message: (message) => {
+				if (message.type === 'hello') return check();
+				if (message.type !== 'fs.changed' || message.projectId !== this.projectId) return;
+				if (message.overflow || message.paths.some((changed) => path === changed || path.startsWith(`${changed}/`))) check();
+			}
+		});
+		return () => {
+			stop();
+			request?.abort();
+		};
 	}
 
 	prefetch() {

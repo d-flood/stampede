@@ -89,7 +89,7 @@ pub async fn tree(
     let include_ignored = query.include_ignored.as_deref() == Some("1");
     blocking(move || {
         let dir = resolve(&root, &query.path)?;
-        let entries = list(&root, &dir, &query.path, include_ignored).map_err(failure)?;
+        let entries = list(&dir, &query.path, include_ignored).map_err(failure)?;
         Ok(Json(entries).into_response())
     })
     .await
@@ -765,8 +765,8 @@ fn has_ignore_file(dir: &Path) -> bool {
     dir.ancestors().any(|current| current.join(".ignore").exists() || current.join(".rgignore").exists())
 }
 
-fn list(root: &Path, dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> {
-    let plain = !crate::git::in_repository(root);
+fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> {
+    let plain = !crate::git::in_repository(dir);
     let hide_stampede = rel.is_empty() && plain;
     let prefix = if rel.is_empty() { String::new() } else { format!("{rel}/") };
     let mut entries = Vec::new();

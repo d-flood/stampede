@@ -471,8 +471,10 @@ let layout: Promise<unknown> | undefined;
 let layoutForId: string | undefined;
 let queuedPrefetch: string[] = [];
 
-function fetchLayoutJson(id: string): Promise<unknown> {
-	return fetch(`/api/devices/${id}/layout`).then((response) => (response.ok ? response.json() : null), () => null);
+async function fetchLayoutJson(id: string): Promise<unknown> {
+	const response = await fetch(`/api/devices/${id}/layout`);
+	if (!response.ok) throw new Error('Could not load layout');
+	return response.json();
 }
 
 /** Opens the connection and requests the saved layout while the page code is still loading; connect() and earlyLayout() then adopt them. */
@@ -482,7 +484,7 @@ export function preconnect(onLayout?: (saved: unknown) => void) {
 	// Speculatively start the WebSocket handshake and layout GET immediately in parallel with Web Locks so reloads pay 0 ms lock wait.
 	if (existing && !layout) {
 		layoutForId = existing;
-		layout = fetchLayoutJson(existing);
+		layout = fetchLayoutJson(existing).catch(() => undefined);
 	}
 	if (!early) {
 		early = establish(undefined, claim);
@@ -493,7 +495,7 @@ export function preconnect(onLayout?: (saved: unknown) => void) {
 		const id = deviceId();
 		if (layoutForId !== id) {
 			layoutForId = id;
-			layout = fetchLayoutJson(id);
+			layout = fetchLayoutJson(id).catch(() => undefined);
 		}
 		if (onLayout && layout) void layout.then((saved) => saved && onLayout(saved));
 		for (const chatId of queuedPrefetch.splice(0)) prefetchers.get(early!)?.prefetch(chatId);
@@ -510,10 +512,11 @@ export function claimPrefetchedChat(device: Device, chatId: string) {
 	return prefetchers.get(device)?.claim(chatId);
 }
 
-export function earlyLayout() {
+export async function earlyLayout() {
 	const parsed = layout;
 	layout = undefined;
-	return parsed;
+	const saved = await parsed;
+	return saved === undefined ? fetchLayoutJson(deviceId()) : saved;
 }
 
 export function connect(): Device {

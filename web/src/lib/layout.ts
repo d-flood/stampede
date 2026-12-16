@@ -63,13 +63,7 @@ function url(path: string) {
 
 export async function loadLayout() {
 	await claimDeviceId();
-	const preloaded = earlyLayout();
-	if (preloaded) {
-		saved = (await preloaded) as Layout | null;
-		return saved;
-	}
-	const response = await fetch(url('layout'));
-	saved = response.ok ? await response.json() : null;
+	saved = (await earlyLayout()) as Layout | null;
 	return saved;
 }
 

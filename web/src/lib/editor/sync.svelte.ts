@@ -41,7 +41,7 @@ export class Sync {
 				if (message.type === 'hello') return this.#resync();
 				if (message.type === 'config.changed' && file instanceof OpenConfig) return this.refresh();
 				if (message.type !== 'fs.changed' || message.projectId !== file.projectId || file instanceof OpenConfig) return;
-				if (message.paths.some((path) => file.path === path || file.path.startsWith(`${path}/`))) this.refresh();
+				if (message.overflow || message.paths.some((path) => file.path === path || file.path.startsWith(`${path}/`))) this.refresh();
 			}
 		});
 	}

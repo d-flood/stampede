@@ -330,6 +330,42 @@ test('Editor markers and Agent file changes preserve explicit edits', async ({ p
 	}).toContain('with unsaved edits');
 });
 
+test('inactive Editor Tabs keep Undo history and track deleted files after reopening', { tag: '@desktop' }, async ({ page }) => {
+	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/edits`;
+	mkdirSync(root);
+	for (let i = 0; i < 5; i++) writeFileSync(`${root}/file${i}.txt`, `original ${i}`);
+	await openProject(page, 'edits');
+	const sidebar = await showSidebar(page);
+	const doc = page.locator('.editor:visible .cm-content');
+	async function visit(index: number) {
+		await sidebar.getByRole('button', { name: `file${index}.txt`, exact: true }).click();
+		await expect(doc).toContainText(`original ${index}`);
+	}
+	await visit(0);
+	await doc.click();
+	await page.keyboard.press('ControlOrMeta+End');
+	await page.keyboard.type(' changed');
+	await page.keyboard.press('ControlOrMeta+s');
+	await expect.poll(() => readFileSync(`${root}/file0.txt`, 'utf8')).toContain('changed');
+	for (let i = 1; i < 5; i++) await visit(i);
+	await visit(0);
+	await doc.click();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(doc).toHaveText('original 0');
+	await page.keyboard.press('ControlOrMeta+s');
+	await expect.poll(() => readFileSync(`${root}/file0.txt`, 'utf8')).toBe('original 0');
+	await expect.poll(() => page.evaluate(async () => {
+		const layout = await (await fetch(`/api/devices/${sessionStorage.getItem('deviceId')}/layout`)).json();
+		const project = layout?.projects[layout.focusedProject];
+		return [project?.tabs.length, project?.active?.path];
+	})).toEqual([5, 'file0.txt']);
+	await page.route('**/api/devices/*/layout', (route) => route.abort('connectionreset'), { times: 1 });
+	await page.reload();
+	await expect(doc).toHaveText('original 0');
+	unlinkSync(`${root}/file1.txt`);
+	await expect(page.getByRole('tab', { name: 'file1.txt' })).toHaveClass(/deleted/);
+});
+
 test('find panel searches, steps, replaces and closes, and Ctrl+Shift+K still deletes a line', { tag: '@desktop' }, async ({ page }, { project }) => {
 	const name = `find-${project.name}`;
 	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`;

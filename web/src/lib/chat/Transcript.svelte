@@ -177,6 +177,7 @@
 	let root = $state<HTMLElement>();
 	const near = new SvelteSet<number>();
 	const pinned = new SvelteSet<number>();
+	const interacted = new SvelteSet<number>();
 	const heights = new Map<number, number>();
 	let observer: IntersectionObserver | undefined;
 	const observed = new Map<Element, number>();
@@ -243,7 +244,7 @@
 	function isHydrated(turn: Block[], shownIndex: number, key: number): boolean {
 		if (turns.length <= hydrateAllUnder) return true;
 		if (shownIndex >= shown.length - keepRecent) return true;
-		if (near.has(key) || pinned.has(key)) return true;
+		if (near.has(key) || pinned.has(key) || interacted.has(key)) return true;
 		if (turnHasOutlined(turn) || turnHasLive(turn)) return true;
 		return false;
 	}
@@ -303,10 +304,15 @@
 	}
 
 	function attachRoot(node: HTMLElement) {
-		const offCopy = on(node, 'click', copyFromClick);
+		const offClick = on(node, 'click', (event) => {
+			copyFromClick(event);
+			const turn = (event.target as Element).closest('[aria-expanded], summary')?.closest('.turn');
+			const key = turn && observed.get(turn);
+			if (key != null) interacted.add(key);
+		});
 		const offObserver = setupObserver(node);
 		return () => {
-			offCopy();
+			offClick();
 			offObserver?.();
 		};
 	}

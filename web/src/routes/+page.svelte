@@ -60,6 +60,7 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
+	import LazyTab from '#lib/shell/LazyTab.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
 	import {
@@ -102,7 +103,7 @@
 	import Sheet from '#lib/ui/Sheet.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
 	import Plus from '~icons/ph/plus';
@@ -160,19 +161,6 @@
 	const staleGit = new SvelteSet<string>();
 	let chosen = $state(restored.chosen);
 	let chosenTabs = $state<Record<string, string>>(restored.chosenTabs);
-	const KEEP_TERMINALS = 4;
-	const KEEP_FILES = 4;
-	const KEEP_OTHER = 2;
-	let visitedTerminals = $state.raw<string[]>([]);
-	let visitedFiles = $state.raw<string[]>([]);
-	let visitedBrowsers = $state.raw<string[]>([]);
-	let visitedArtifacts = $state.raw<string[]>([]);
-	let visitedEpics = $state.raw<string[]>([]);
-
-	function rememberTab(list: string[], id: string, limit: number): string[] {
-		if (list[0] === id) return list;
-		return [id, ...list.filter((other) => other !== id)].slice(0, limit);
-	}
 	let setups = $state<Record<string, CloudSetup>>({});
 	/** A closed worktree's selected Chat, which its parent selects once it lists it. */
 	let adopting: { projectId: string; tabId: string } | undefined;
@@ -385,25 +373,6 @@
 	$effect(() => saveLayout(deviceLayout));
 	$effect(() => {
 		if (window.stampedeWork && runningVersion && updateCheck()) return scheduleDesktopChecks();
-	});
-	$effect(() => {
-		if (!focused) return;
-		const projectId = focused.id;
-		const visibleIds = split
-			? [split.left.active, split.right.active].filter((id): id is string => !!id)
-			: activeTab
-				? [activeTab]
-				: [];
-		if (!visibleIds.length) return;
-		untrack(() => {
-			for (const id of visibleIds) {
-				if (terminals[projectId]?.some((t) => t.id === id)) visitedTerminals = rememberTab(visitedTerminals, id, KEEP_TERMINALS);
-				else if (files[projectId]?.some((f) => f.id === id)) visitedFiles = rememberTab(visitedFiles, id, KEEP_FILES);
-				else if (browsers[projectId]?.some((b) => b.id === id)) visitedBrowsers = rememberTab(visitedBrowsers, id, KEEP_OTHER);
-				else if (openArtifacts[projectId]?.some((a) => a.id === id)) visitedArtifacts = rememberTab(visitedArtifacts, id, KEEP_OTHER);
-				else if (epicTabs[projectId]?.some((e) => e.id === id)) visitedEpics = rememberTab(visitedEpics, id, KEEP_OTHER);
-			}
-		});
 	});
 	$effect(() => {
 		if (!visible) return;
@@ -1776,26 +1745,26 @@
 			{#each Object.values(browsers).flat() as browser (browser.id)}
 				{#if supports(projectHost(browser.projectId), 'dev-browser')}
 					<div class="view" hidden={!showing(browser.id)} style:grid-column={column(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
-						{#if showing(browser.id) || visitedBrowsers.includes(browser.id)}
+						<LazyTab active={showing(browser.id)}>
 							{#await loadBrowser() then { default: Browser }}
 								<Browser {browser} focused={browser.id === activeTab} />
 							{/await}
-						{/if}
+						</LazyTab>
 					</div>
 				{/if}
 			{/each}
 			{#each Object.values(openArtifacts).flat() as artifact (artifact.id)}
 				<div class="view" hidden={!showing(artifact.id)} style:grid-column={column(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
-					{#if showing(artifact.id) || visitedArtifacts.includes(artifact.id)}
+					<LazyTab active={showing(artifact.id)}>
 						{#await loadArtifactView() then { default: ArtifactView }}
 							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
 						{/await}
-					{/if}
+					</LazyTab>
 				</div>
 			{/each}
 			{#each Object.values(epicTabs).flat() as epic (epic.id)}
 				<div class="view" hidden={!showing(epic.id)} style:grid-column={column(epic.id)} onfocusin={() => choose(epic.projectId, epic.id)}>
-					{#if showing(epic.id) || visitedEpics.includes(epic.id)}
+					<LazyTab active={showing(epic.id)}>
 						{#await loadEpicView() then { default: EpicView }}
 							<EpicView
 								open={epic}
@@ -1811,7 +1780,7 @@
 								}}
 							/>
 						{/await}
-					{/if}
+					</LazyTab>
 				</div>
 			{/each}
 			{#each Object.keys(terminals) as projectId (projectId)}
@@ -1825,7 +1794,7 @@
 						style:grid-column={column(terminal.id)}
 						onfocusin={() => choose(projectId, terminal.id)}
 					>
-						{#if showing(terminal.id) || visitedTerminals.includes(terminal.id)}
+						<LazyTab active={showing(terminal.id)}>
 							{#await loadTerminalView() then { default: TerminalView }}
 								<TerminalView
 									device={devices.of(projectId)}
@@ -1860,7 +1829,7 @@
 									{/if}
 								</TerminalView>
 							{/await}
-						{/if}
+						</LazyTab>
 					</div>
 				{/each}
 			{/each}
@@ -1902,7 +1871,7 @@
 					</div>
 				{/each}
 			{/each}
-			{#each Object.values(files) as open}
+			{#each Object.entries(files) as [projectId, open] (projectId)}
 				{#each open as file (file)}
 					{@const onshowdiff = (disk: string, buffer: string) => showDiff(file, disk, buffer)}
 					{@const active = showing(file.id)}
@@ -1913,7 +1882,7 @@
 						style:grid-column={column(file.id)}
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
-						{#if active || file.dirty || (known(file.projectId) && visitedFiles.includes(file.id))}
+						<LazyTab {active} pending={() => warm() && known(projectId) ? file.watchPresence(device) : undefined}>
 							<FileView
 								{file}
 								{device}
@@ -1928,7 +1897,7 @@
 								{onshowdiff}
 								onopen={(path) => openFile(file.projectId, path)}
 							/>
-						{/if}
+						</LazyTab>
 					</div>
 				{/each}
 			{/each}

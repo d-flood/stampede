@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 use common::{Server, chat_turn, control, git, next_control};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{net::TcpStream, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -212,6 +213,11 @@ async fn cleanup_expires_closed_projects_and_reclaims_history_across_projects() 
 
 #[tokio::test]
 async fn a_failed_snapshot_discards_new_copies_but_keeps_shared_ones() {
+    check_rollback(false).await;
+    check_rollback(true).await;
+}
+
+async fn check_rollback(fail_worker: bool) {
     let server = Server::with_config("snapshot-rollback", CONFIG).await;
     let project = server.root.path().join("project");
     fs::create_dir(&project).unwrap();
@@ -227,17 +233,27 @@ async fn a_failed_snapshot_discards_new_copies_but_keeps_shared_ones() {
     };
     let before = copies();
     fs::write(project.join("shared.csv"), "original\n").unwrap();
-    fs::write(project.join("new.csv"), "unique\n").unwrap();
-    let blocked = store.join("00000003.json");
-    fs::create_dir(&blocked).unwrap();
+    let manifest = store.join("00000003.json");
+    let last = "block this content";
+    let shard = store.join("contents").join(format!("{:02x}", Sha256::digest(last)[0]));
+    if fail_worker {
+        for i in 0..64 {
+            fs::write(project.join(format!("{i}.csv")), i.to_string()).unwrap();
+        }
+        fs::write(project.join("last.csv"), last).unwrap();
+        fs::write(&shard, "").unwrap();
+    } else {
+        fs::write(project.join("new.csv"), "unique\n").unwrap();
+        fs::create_dir(&manifest).unwrap();
+    }
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Add notes." })).await;
     timeout(Duration::from_secs(10), async {
         while next_control(&mut socket, "chat.status").await["status"] != "working" {}
         while next_control(&mut socket, "chat.status").await["status"] != "done" {}
     }).await.unwrap();
     assert!(protection(&server, &id).await["error"].is_string());
+    if fail_worker { fs::remove_file(shard).unwrap(); } else { fs::remove_dir(manifest).unwrap(); }
     assert_eq!(copies(), before);
-    fs::remove_dir(blocked).unwrap();
     restore(&server, &id, &listed[1], Some("budget.csv"), 204).await;
     assert_eq!(fs::read_to_string(project.join("budget.csv")).unwrap(), "original\n");
 }
