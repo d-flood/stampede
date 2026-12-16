@@ -789,8 +789,10 @@ test('allowing a command from a Peek resolves it and leaves the Tab as it was', 
 	if (phone) await showProjects(page);
 	else await page.getByRole('button', { name: 'Expand project rail' }).click();
 	const list = page.getByRole('region', { name: 'Attention list' });
-	const asking = list.getByRole('button', { name: `in ${name} · waiting` });
-	const finished = list.getByRole('group', { name: 'Needs attention' }).getByRole('listitem').filter({ hasText: 'Hello and welcome!' });
+	const attention = list.getByRole('group', { name: 'Needs attention' });
+	const asking = attention.getByRole('button', { name: `in ${name} · waiting` });
+	const finished = attention.getByRole('listitem').filter({ hasText: 'Hello and welcome!' });
+	await expect(list.getByRole('list', { name: `Chats in ${name}` }).getByRole('listitem')).toHaveCount(2);
 	const welcomed = finished.getByRole('button', { name: `in ${name} · done` });
 	const peek = page.getByRole('dialog', { name: 'Peek' });
 	const focused = page.locator(`nav[aria-label="Projects"] button[aria-label="${other}"]`);

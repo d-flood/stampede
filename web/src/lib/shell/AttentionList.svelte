@@ -169,7 +169,7 @@
 		restoreKeyboard = fromKeyboard;
 		outside = false;
 		hold();
-		anchor = region?.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.tab)}"]`) ?? undefined;
+		anchor = region?.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.key)}"]`) ?? undefined;
 		showing = peeking = row.tab;
 	}
 
@@ -241,7 +241,7 @@
 	function keydown(event: KeyboardEvent) {
 		const target = event.target as HTMLElement;
 		if (event.key === ' ' && target.matches('[data-row] button:not([tabindex="-1"])')) {
-			const row = rows.find(({ tab }) => tab === target.closest<HTMLElement>('[data-row]')!.dataset.row);
+			const row = rows.find(({ key }) => key === target.closest<HTMLElement>('[data-row]')!.dataset.row);
 			if (!row?.chat) return;
 			event.preventDefault();
 			peek(row, true);
@@ -275,6 +275,7 @@
 {#snippet entry(row: Row, rows: Row[], index: number, nested = false)}
 	{@const chat = row.chat}
 	{@const mark = markOf(row)}
+	{@const why = nested ? undefined : row.item?.why}
 	{@const peekable = !!chat}
 	{@const isEpic = row.item && 'epic' in row.item}
 	{@const title = chat ? (chat.title ?? chat.rig) : row.item && 'terminalId' in row.item ? (labels.get(row.projectId) ?? row.item.label) : row.item!.label}
@@ -291,7 +292,7 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
-	<li data-row={row.tab} {@attach variant === 'sheet' && peekable && press(() => peek(row))}>
+	<li data-row={row.key} {@attach variant === 'sheet' && peekable && press(() => peek(row))}>
 		<ChatItem
 			plain
 			value={row.tab}
@@ -299,8 +300,8 @@
 			lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
 			{title}
 			project={nested ? undefined : named(row.root)}
-			detail={row.item?.why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
-			code={row.item?.why?.code}
+			detail={why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
+			code={why?.code}
 			failed={row.item?.failed}
 			age={ageOf(row)}
 			status={mark}
@@ -318,7 +319,7 @@
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	<li data-row={row.tab}>
+	<li data-row={row.key}>
 		<ListItem element="button" aria-current={row.tab === shown || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
 			<span class="slot"><Article /></span>
 			<span class="run">

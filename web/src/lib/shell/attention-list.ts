@@ -6,13 +6,13 @@ import type { Tile } from '#lib/projects.ts';
 export type Status = 'working' | 'waiting' | 'background' | 'done';
 
 export type Row = {
+	key: string;
 	tab: string;
 	/** The Project that owns the Tab, a root Project or one of its worktrees, or else `DRAWER`. */
 	projectId: string;
 	/** The root Project the row is named for. */
 	root: string;
 	chat?: ChatSummary;
-	/** The feed item, for a row in Needs attention. */
 	item?: Attention;
 	/** The worktree the Tab belongs to. */
 	tile?: Tile;
@@ -23,7 +23,6 @@ export type Row = {
 /** One root Project's rows in Needs attention, or the Drawer's. */
 export type Group = { projectId: string; rows: Row[] };
 
-/** `others` leads with live Runs, then every other Chat. */
 export type Zones = { attention: Group[]; others: Row[] };
 
 export type Sources = {
@@ -60,7 +59,9 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 		const projectId = item.projectId ?? DRAWER;
 		const { root, tile } = place(projectId);
 		const chat = 'chatId' in item ? byId.get(item.chatId) : undefined;
-		groups.set(root, [...(groups.get(root) ?? []), { tab: tabOf(item), projectId, root, chat, item, tile }]);
+		const tab = tabOf(item);
+		const key = 'chatId' in item && projectId !== DRAWER ? `attention:${tab}` : tab;
+		groups.set(root, [...(groups.get(root) ?? []), { key, tab, projectId, root, chat, item, tile }]);
 	}
 	const attention = [...groups]
 		.map(([projectId, rows]) => ({
@@ -71,27 +72,38 @@ export function arrange({ items, chats, projects, tiles, epics = {}, status }: S
 		.sort((a, b) => Number(a.projectId === DRAWER) - Number(b.projectId === DRAWER) || urgency(a.first, b.first) || (rail.get(a.projectId) ?? rail.size) - (rail.get(b.projectId) ?? rail.size))
 		.map(({ projectId, rows }) => ({ projectId, rows }));
 
-	const listed = new Set(items.map(tabOf));
+	const listed = new Map(items.map((item) => [tabOf(item), item]));
 	const runs = projects.flatMap(({ id }) =>
 		(epics[id] ?? [])
 			.filter((epic) => epic.run && !epic.archived)
-			.map((run) => ({ tab: `epic:${id}:${run.slug}`, projectId: id, root: id, run }))
+			.map((run) => {
+				const tab = `epic:${id}:${run.slug}`;
+				return { key: tab, tab, projectId: id, root: id, run };
+			})
 			.filter(({ tab }) => !listed.has(tab))
 	);
 	const order = { working: 0, background: 1, waiting: 2, done: 2 };
 	const others = chats
-		.filter(({ id }) => !listed.has(id))
+		.filter(({ id, owner }) => owner !== DRAWER || !listed.has(id))
 		.map((chat) => ({ tab: chat.id, projectId: ownerKey(chat), chat, ...place(ownerKey(chat)) }))
 		.sort((a, b) => order[status(a.chat)] - order[status(b.chat)] || (b.chat.statusSince ?? 0) - (a.chat.statusSince ?? 0))
-		.map(({ tab, projectId, root, chat, tile }) => ({ tab, projectId, root, chat, tile }));
+		.map(({ tab, projectId, root, chat, tile }) => ({ key: tab, tab, projectId, root, chat, tile, item: listed.get(tab) }));
 	return { attention, others: [...runs, ...others] };
 }
 
-/** Keeps `held`'s placement of every row, with `live`'s data where it still lists the row, and adds rows `held` lacks after them. */
 export function steady(held: Zones, live: Zones): Zones {
-	const rows = new Map([...live.attention.flatMap((group) => group.rows), ...live.others].map((row) => [row.tab, row]));
-	const placed = new Set([...held.attention.flatMap((group) => group.rows), ...held.others].map(({ tab }) => tab));
-	const keep = (list: Row[] = [], fresh: Row[] = []) => [...list.map((row) => rows.get(row.tab) ?? row), ...fresh.filter(({ tab }) => !placed.has(tab))];
+	const rows = new Map([...live.attention.flatMap((group) => group.rows), ...live.others].map((row) => [row.key, row]));
+	const placed = new Set([...held.attention.flatMap((group) => group.rows), ...held.others].map(({ key }) => key));
+	const keep = (list: Row[] = [], fresh: Row[] = []) => [
+		...list.flatMap(({ key, tab }) => {
+			const row = rows.get(key);
+			if (row) return row;
+			// Opening a Peek can clear attention. Keep its anchor until release.
+			const nested = rows.get(tab);
+			return nested ? { ...nested, key } : [];
+		}),
+		...fresh.filter(({ key }) => !placed.has(key))
+	];
 	const before = new Map(held.attention.map((group) => [group.projectId, group.rows]));
 	const after = new Map(live.attention.map((group) => [group.projectId, group.rows]));
 	const attention = [...new Set([...before.keys(), ...after.keys()])]
