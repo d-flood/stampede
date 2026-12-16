@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { brief } from '#lib/chat/brief.ts';
 	import { chatHost } from '#lib/chat/host-context.ts';
+	import { waits } from '#lib/chat/shells.ts';
 	import type { Status } from '#lib/device.svelte.ts';
 	import { BackgroundMark, WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import { fade } from 'svelte/transition';
@@ -14,8 +15,8 @@
 	} = $props();
 
 	const host = chatHost();
-	const background = $derived(status === 'done' && !!shell);
-	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background ? `Running ${shell}` : activity || 'Working…');
+	const background = $derived(status === 'done' ? !!shell : status === 'working' && waits(activity));
+	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : activity || 'Working…');
 
 	function finish(_: Element) {
 		return {

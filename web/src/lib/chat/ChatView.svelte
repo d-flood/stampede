@@ -12,7 +12,7 @@
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import SideQuestions from '#lib/chat/SideQuestions.svelte';
-	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
+	import { commands, isWait, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
 	import Handoff from '#lib/chat/Handoff.svelte';
@@ -118,7 +118,7 @@
 	});
 
 	const subagents = $derived(summary.subagents);
-	const allCommands = $derived(summary.allCommands);
+	const allCommands = $derived(summary.allCommands.filter(({ owner, item }) => owner !== 'Main' || !isWait(item, chat.activity)));
 	const shell = $derived(chat.background ? allCommands.findLast(({ item }) => item.status === 'running')?.item.command : undefined);
 	const selected = $derived(subagents.find(({ path }) => same(path, opened))?.subagent);
 	const trail = $derived(subagents.filter(({ path }) => path.length < opened.length && same(path, opened.slice(0, path.length))));

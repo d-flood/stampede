@@ -1,7 +1,7 @@
 import { brief } from '#lib/chat/brief.ts';
 import { count } from '#lib/chat/count.ts';
 import { formatCommand } from '#lib/chat/format-command.ts';
-import { commands } from '#lib/chat/shells.ts';
+import { commands, waits } from '#lib/chat/shells.ts';
 import type { Item } from '#lib/device.svelte.ts';
 import { expect, test } from 'vitest';
 
@@ -25,6 +25,23 @@ test('running-shell sources retain nested ownership and stable item paths', () =
 	const items: Item[] = [{ kind: 'text', text: 'Working', streaming: false, phase: 'commentary' }, command,
 		{ kind: 'subagent', id: 'child', name: 'Builder', task: 'Build', status: 'done', items: [command] }];
 	expect(commands(items)).toEqual([{ id: '/1', owner: 'Main', item: command }, { id: '/2/0', owner: 'Builder', item: command }]);
+});
+
+test('only commands that begin by sleeping or polling count as waits', () => {
+	for (const command of [
+		`S=~/scratch; timeout 580 bash -c "until grep -q 'passed\\|failed' $S/run.txt; do sleep 3; done"; tail -60 $S/run.txt`,
+		`cd ~/app && T=$(dirname "$S")\nfor i in $(seq 1 118); do rg -q 'all-done' $T/log && break; sleep 5; done; cat $T/log`,
+		'while pgrep -f check_run; do\n  sleep 10\ndone',
+		'sleep 60; gh run view 42'
+	]) expect(waits(`Running ${command}`), command).toBe(true);
+	for (const activity of [
+		null,
+		'Thinking…',
+		'Running pnpm build && until curl -s localhost; do sleep 1; done',
+		'Running sleep 2; ./check components',
+		'Running for spec in a b; do ./check e2e $spec; done',
+		`Running cat > wait.sh <<'E'\nuntil test -f ready; do sleep 5; done\nE`
+	]) expect(waits(activity), String(activity)).toBe(false);
 });
 
 test('command formatting breaks shell operators while preserving arguments and uncertain syntax', () => {

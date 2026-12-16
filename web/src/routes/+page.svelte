@@ -8,6 +8,7 @@
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
+	import { waits } from '#lib/chat/shells.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
 	import { scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
@@ -819,8 +820,9 @@
 
 	function chatStatus(chat: ChatSummary) {
 		if (chat.dormant) return 'done';
-		if (chat.status !== 'done') return chat.status;
-		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (chat.background ? 'background' : 'done');
+		const polling = chat.status === 'working' && waits(chat.activity);
+		if (chat.status !== 'done' && !polling) return chat.status;
+		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (polling || chat.background ? 'background' : 'done');
 	}
 
 	function next() {
