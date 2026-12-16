@@ -571,11 +571,15 @@ impl Device {
         }
     }
 
-    fn projects_changed(&self) {
+    fn projects_json(&self) -> Vec<Value> {
         let list = self.projects.list();
         let mut projects: Vec<Value> = list.iter().map(|project| json!(project)).collect();
         projects.extend(self.cloud_hosts.projects(&list));
-        send(&self.outgoing, json!({ "type": "projects.changed", "projects": projects }));
+        projects
+    }
+
+    fn projects_changed(&self) {
+        send(&self.outgoing, json!({ "type": "projects.changed", "projects": self.projects_json() }));
     }
 
     fn host_info(&self, edition: Edition) -> Value {
@@ -600,6 +604,7 @@ impl Device {
                     "released": crate::released(),
                     "bundled": crate::release::bundled(),
                     "host": self.host_info(self.config.borrow().edition),
+                    "projects": self.projects_json(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                 });
@@ -1200,16 +1205,9 @@ impl Device {
     }
 
     fn attach_chat(&mut self, chat_id: String) {
-        #[derive(Serialize)]
-        #[serde(tag = "type", rename = "chat.items", rename_all = "camelCase")]
-        struct ChatItems<'a> {
-            chat_id: &'a str,
-            items: Vec<chats::Item>,
-        }
-
-        let Some((seq, items, requests)) = self.chats.attach(&chat_id) else { return };
+        let Some((seq, items_json, requests)) = self.chats.attach_serialized(&chat_id) else { return };
         self.expanded.retain(|(expanded, _), _| *expanded != chat_id);
-        send(&self.outgoing, ChatItems { chat_id: &chat_id, items });
+        self.outgoing.queue(items_json.len(), Message::Text(items_json.into()));
         for request in requests {
             send(&self.outgoing, json!({ "type": "chat.request", "chatId": chat_id, "request": request }));
         }

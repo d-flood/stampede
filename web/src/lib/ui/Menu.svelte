@@ -8,13 +8,21 @@
 	import type BitsMenu from '#lib/ui/BitsMenu.svelte';
 	import type { ComponentProps } from 'svelte';
 
-	type Props = Omit<ComponentProps<typeof BitsMenu>, 'open'> & { onopen?: () => void };
+	type Props = Omit<ComponentProps<typeof BitsMenu>, 'open'> & { open?: boolean; onopen?: () => void };
 
-	let { items, context = false, trigger, onopen, ...rest }: Props = $props();
+	let { items, context = false, trigger, open = $bindable(false), onopen, ...rest }: Props = $props();
 
-	let open = $state(false);
 	let engaged = $state(false);
 	const Popup = $derived(bits());
+
+	$effect(() => {
+		if (!open) return;
+		if (!engaged) {
+			engaged = true;
+			warmUp();
+			onopen?.();
+		}
+	});
 
 	function toggle(value: boolean) {
 		open = value;

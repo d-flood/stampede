@@ -2,7 +2,7 @@
 	import type { Marks } from '#lib/attention.ts';
 	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import ChatFinder from '#lib/shell/ChatFinder.svelte';
+	import { loadChatFinder } from '#lib/shell/lazy.ts';
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -64,21 +64,25 @@
 {/snippet}
 
 {#snippet finder()}
-	<ChatFinder
-		label="Find a Chat or session"
-		{chats}
-		{status}
-		{waiting}
-		{marks}
-		{sessions}
-		{reading}
-		{search}
-		{labels}
-		{selectable}
-		flush
-		onchat={(chat) => pick(() => onchat(chat))}
-		onsession={(session, query) => pick(() => onsession(session, query))}
-	/>
+	{#if open}
+		{#await loadChatFinder() then { default: ChatFinder }}
+			<ChatFinder
+				label="Find a Chat or session"
+				{chats}
+				{status}
+				{waiting}
+				{marks}
+				{sessions}
+				{reading}
+				{search}
+				{labels}
+				{selectable}
+				flush
+				onchat={(chat) => pick(() => onchat(chat))}
+				onsession={(session, query) => pick(() => onsession(session, query))}
+			/>
+		{/await}
+	{/if}
 {/snippet}
 
 {#if form() === 'phone'}

@@ -1,5 +1,5 @@
 import { clearDraft } from '#lib/chat/questions.ts';
-import type { Capabilities, Device, Request, ServerMessage, SideProgress, SideQuestion } from '#lib/device.svelte.ts';
+import { claimPrefetchedChat, type Capabilities, type Device, type Request, type ServerMessage, type SideProgress, type SideQuestion } from '#lib/device.svelte.ts';
 
 /** What attaching a Chat delivers, shared by every holder of that Chat on one Device. */
 export class Attachment {
@@ -10,36 +10,36 @@ export class Attachment {
 	holders = 0;
 	readonly close: () => void;
 
-	constructor(device: Device, chatId: string) {
-		this.close = device.listen({
-			message: (message: ServerMessage) => {
-				switch (message.type) {
-					case 'hello':
-						this.attached = false;
-						device.send({ type: 'chat.attach', chatId });
-						break;
-					case 'chat.items':
-						if (message.chatId !== chatId) break;
-						this.attached = true;
-						this.requests = [];
-						break;
-					case 'chat.request':
-						if (message.chatId === chatId) this.requests = [...this.requests.filter(({ id }) => id !== message.request.id), message.request];
-						break;
-					case 'chat.resolved':
-						if (message.chatId !== chatId) break;
-						clearDraft(message.requestId);
-						this.requests = this.requests.filter(({ id }) => id !== message.requestId);
-						break;
-					case 'chat.capabilities':
-						if (message.chatId === chatId) this.capabilities = message.capabilities;
-						break;
-					case 'chat.sideQuestions':
-						if (message.chatId === chatId) this.side = { thread: message.thread, progress: message.progress };
-						break;
-				}
+	constructor(device: Device, chatId: string, buffered?: ServerMessage[]) {
+		const handle = (message: ServerMessage) => {
+			switch (message.type) {
+				case 'hello':
+					this.attached = false;
+					device.send({ type: 'chat.attach', chatId });
+					break;
+				case 'chat.items':
+					if (message.chatId !== chatId) break;
+					this.attached = true;
+					this.requests = [];
+					break;
+				case 'chat.request':
+					if (message.chatId === chatId) this.requests = [...this.requests.filter(({ id }) => id !== message.request.id), message.request];
+					break;
+				case 'chat.resolved':
+					if (message.chatId !== chatId) break;
+					clearDraft(message.requestId);
+					this.requests = this.requests.filter(({ id }) => id !== message.requestId);
+					break;
+				case 'chat.capabilities':
+					if (message.chatId === chatId) this.capabilities = message.capabilities;
+					break;
+				case 'chat.sideQuestions':
+					if (message.chatId === chatId) this.side = { thread: message.thread, progress: message.progress };
+					break;
 			}
-		});
+		};
+		if (buffered) for (const message of buffered) handle(message);
+		this.close = device.listen({ message: handle });
 	}
 }
 
@@ -51,9 +51,10 @@ export function attach(device: Device, chatId: string): Attachment {
 	if (!chats) held.set(device, (chats = new Map()));
 	let attachment = chats.get(chatId);
 	if (!attachment) {
-		attachment = new Attachment(device, chatId);
+		const prefetched = claimPrefetchedChat(device, chatId);
+		attachment = new Attachment(device, chatId, prefetched?.buffered);
 		chats.set(chatId, attachment);
-		device.send({ type: 'chat.attach', chatId });
+		if (!prefetched?.sent) device.send({ type: 'chat.attach', chatId });
 	}
 	attachment.holders++;
 	return attachment;

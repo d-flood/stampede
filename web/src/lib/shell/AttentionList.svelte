@@ -9,7 +9,8 @@
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { arrange, steady, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
-	import Peek from '#lib/shell/Peek.svelte';
+	import { loadPeek } from '#lib/shell/lazy.ts';
+	import type Peek from '#lib/shell/Peek.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -394,6 +395,7 @@
 		{@const row = peeked}
 		{#snippet worktree()}<span class="mark squircle">{row.tile!.mark}</span>{/snippet}
 		{#key peekedChat.id}
+		{#await loadPeek() then { default: Peek }}
 		<Peek
 			bind:this={card}
 			device={device(ownerKey(peekedChat))}
@@ -410,6 +412,7 @@
 				if (onfile?.(row.projectId, path, cursor)) peeking = undefined;
 			}}
 		/>
+		{/await}
 		{/key}
 	{/if}
 {/snippet}

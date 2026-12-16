@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, mpsc::{self, Sender}},
     thread,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -59,13 +60,19 @@ fn prepare(args: HoldChatArgs) -> Result<(BlockingListener, Socket, HoldChatArgs
     Ok((listener, Socket(path), args))
 }
 
+const TICK: Duration = Duration::from_millis(250);
+const HELPER_STACK: usize = 256 << 10;
+
+fn spawn_helper<F: FnOnce() + Send + 'static>(f: F) {
+    let _ = thread::Builder::new().stack_size(HELPER_STACK).spawn(f);
+}
+
 enum Event {
     Line(Vec<u8>),
     Exited,
     Connected(BlockingStream),
     Received(Message),
     Closed(u64),
-    Tick,
 }
 
 fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path) -> Result<(), Box<dyn Error>> {
@@ -83,11 +90,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
 
     let (events, received) = mpsc::channel();
     let tx = events.clone();
-    thread::spawn(move || {
-        while tx.send(Event::Tick).is_ok() { thread::sleep(std::time::Duration::from_millis(250)); }
-    });
-    let tx = events.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         for line in BufReader::new(stdout).split(b'\n') {
             let Ok(line) = line else { break };
             if tx.send(Event::Line(line)).is_err() {
@@ -98,7 +101,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         let _ = tx.send(Event::Exited);
     });
     let tx = events.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         for stream in listener.incoming().flatten() {
             if tx.send(Event::Connected(stream)).is_err() {
                 break;
@@ -107,7 +110,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
     let mut input = Some(input);
-    thread::spawn(move || {
+    spawn_helper(move || {
         for mut line in pending {
             line.push(b'\n');
             if stdin.write_all(&line).is_err() {
@@ -122,9 +125,11 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     let mut exited = false;
     let mut dirty = false;
     let mut ticks: u32 = 0;
-    for event in received {
-        match event {
-            Event::Line(line) => {
+    let mut next_tick = Instant::now() + TICK;
+    loop {
+        let timeout = next_tick.saturating_duration_since(Instant::now());
+        match received.recv_timeout(timeout) {
+            Ok(Event::Line(line)) => {
                 let frame = protocol::encode(&Message::Line(line));
                 for conn in conns.values() {
                     let _ = conn.send(frame.clone());
@@ -132,43 +137,45 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 buffer.push(frame);
                 dirty = true;
             }
-            Event::Exited if !closing.closing() || !closing.alive() => break,
-            Event::Exited => exited = true,
-            Event::Tick => {
-                processes::reap(Some(agent));
-                if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
-                    close(&mut closing, &mut input);
-                }
-                if closing.closing() && !closing.remaining() && exited
-                {
-                    break;
-                }
-                ticks = ticks.wrapping_add(1);
-                if dirty && ticks.is_multiple_of(120) {
-                    crate::memory::trim();
-                    dirty = false;
-                }
-            }
-            Event::Connected(stream) => {
+            Ok(Event::Exited) if !closing.closing() || !closing.alive() => break,
+            Ok(Event::Exited) => exited = true,
+            Ok(Event::Connected(stream)) => {
                 next_id += 1;
                 if let Ok(conn) = accept(next_id, stream, events.clone(), &buffer) {
                     conns.insert(next_id, conn);
                 }
             }
-            Event::Received(Message::Input(line)) => {
+            Ok(Event::Received(Message::Input(line))) => {
                 buffer.push(protocol::encode(&Message::Input(line.clone())));
                 if let Some(input) = &input { let _ = input.send(line); }
                 dirty = true;
             }
-            Event::Received(Message::Forget) => {
+            Ok(Event::Received(Message::Forget)) => {
                 buffer = Replay::default();
                 crate::memory::trim();
                 dirty = false;
             }
-            Event::Received(Message::Hangup) => close(&mut closing, &mut input),
-            Event::Received(_) => {}
-            Event::Closed(id) => {
+            Ok(Event::Received(Message::Hangup)) => close(&mut closing, &mut input),
+            Ok(Event::Received(_)) => {}
+            Ok(Event::Closed(id)) => {
                 conns.remove(&id);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if Instant::now() >= next_tick {
+            next_tick = Instant::now() + TICK;
+            processes::reap(Some(agent));
+            if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
+                close(&mut closing, &mut input);
+            }
+            if closing.closing() && !closing.remaining() && exited {
+                break;
+            }
+            ticks = ticks.wrapping_add(1);
+            if dirty && ticks.is_multiple_of(120) {
+                crate::memory::trim();
+                dirty = false;
             }
         }
     }
@@ -230,7 +237,7 @@ fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &Repla
     // Leaves closing the socket to the reader or to process exit, so the server sees EOF only once this holder's
     // environment and leases no longer pin the Chat's scratch.
     let replay = buffer.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         if replay.send(&mut writer).is_err() {
             let _ = writer.shutdown(std::net::Shutdown::Both);
             return;
@@ -241,7 +248,7 @@ fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &Repla
             }
         }
     });
-    thread::spawn(move || {
+    spawn_helper(move || {
         while let Ok(Some(message)) = protocol::read(&mut reader) {
             if events.send(Event::Received(message)).is_err() {
                 return;

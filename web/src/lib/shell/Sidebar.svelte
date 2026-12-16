@@ -39,12 +39,8 @@
 	import { sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import type { Change } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
-	import Artifacts from '#lib/shell/Artifacts.svelte';
-	import Changes from '#lib/shell/Changes.svelte';
-	import Compare from '#lib/shell/Compare.svelte';
-	import Epics from '#lib/shell/Epics.svelte';
 	import Files from '#lib/shell/Files.svelte';
-	import History from '#lib/shell/History.svelte';
+	import { loadArtifacts, loadChanges, loadCompare, loadEpics, loadHistory } from '#lib/shell/lazy.ts';
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -218,23 +214,33 @@
 					<Files bind:this={files} {activePath} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onartifact} />
 				{/key}
 				{#if current === 'artifacts'}
-					{#key project.id}
-						<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onartifact} {onchat} {onresume} {onrename} onremove={onremoveartifact} />
-					{/key}
+					{#await loadArtifacts() then { default: Artifacts }}
+						{#key project.id}
+							<Artifacts projectId={project.id} {device} visible={visible} {chats} onopen={onartifact} {onchat} {onresume} {onrename} onremove={onremoveartifact} />
+						{/key}
+					{/await}
 				{:else if current === 'git'}
-					{#key project.id}
-						{#if git}
-							<Changes projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>
-								{#snippet children(repo, shown)}<History projectId={project.id} {repo} git={shown} {device} onopen={ondiff} />{/snippet}
-							</Changes>
-						{/if}
-					{/key}
+					{#if git}
+						{#await Promise.all([loadChanges(), loadHistory()]) then [{ default: Changes }, { default: History }]}
+							{#key project.id}
+								<Changes projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>
+									{#snippet children(repo, shown)}<History projectId={project.id} {repo} git={shown} {device} onopen={ondiff} />{/snippet}
+								</Changes>
+							{/key}
+						{/await}
+					{/if}
 				{:else if current === 'compare'}
-					{#key project.id}
-						{#if git}<Compare projectId={project.id} {git} {device} selection={comparison} {reviews} {activeDiff} onselect={oncompare} onopen={ondiff} {onfocus} />{/if}
-					{/key}
+					{#if git}
+						{#await loadCompare() then { default: Compare }}
+							{#key project.id}
+								<Compare projectId={project.id} {git} {device} selection={comparison} {reviews} {activeDiff} onselect={oncompare} onopen={ondiff} {onfocus} />
+							{/key}
+						{/await}
+					{/if}
 				{:else if current === 'epics'}
-					<Epics epics={epics ?? []} onopen={onepic} />
+					{#await loadEpics() then { default: Epics }}
+						<Epics epics={epics ?? []} onopen={onepic} />
+					{/await}
 				{/if}
 			{/if}
 			{#if form() === 'desktop'}{@render meters?.()}{/if}

@@ -12,7 +12,42 @@
 	import CaretUp from '~icons/ph/caret-up';
 
 	let { items, scroller, reveal }: { items: Item[]; scroller?: HTMLElement | null; reveal(item: number, land: (node: HTMLElement) => void): void } = $props();
-	const messages = $derived(items.flatMap((item, index) => item.kind === 'user' ? [{ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` }] : []));
+	type Entry = { index: number; text: string };
+	let prevItems: Item[] = [];
+	let prevMessages: Entry[] = [];
+	const messages = $derived.by(() => {
+		const list = items;
+		// Fast path: tail append or last-item streaming update.
+		if (prevItems.length > 0 && list.length >= prevItems.length && list[0] === prevItems[0]) {
+			const sameBeforeLast = prevItems.length === 1 || list[prevItems.length - 2] === prevItems[prevItems.length - 2];
+			const tailStart = list[prevItems.length - 1] === prevItems[prevItems.length - 1] ? prevItems.length : prevItems.length - 1;
+			if (sameBeforeLast && (tailStart === prevItems.length || (prevItems.length > 1 && prevItems[prevItems.length - 1].kind !== 'user'))) {
+				let changed = false;
+				let next = prevMessages;
+				for (let index = tailStart; index < list.length; index++) {
+					const item = list[index];
+					if (item.kind === 'user') {
+						if (!changed) {
+							next = prevMessages.slice();
+							changed = true;
+						}
+						next.push({ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` });
+					}
+				}
+				prevItems = list.slice();
+				prevMessages = next;
+				return next;
+			}
+		}
+		const next: Entry[] = [];
+		for (let index = 0; index < list.length; index++) {
+			const item = list[index];
+			if (item.kind === 'user') next.push({ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` });
+		}
+		prevItems = list.slice();
+		prevMessages = next;
+		return next;
+	});
 	let nav = $state<HTMLElement>();
 	let current = $state<number>();
 	let above = $state(false);
@@ -37,43 +72,107 @@
 		return phone ? (nav?.offsetParent ?? scroller!).getBoundingClientRect().top + bottom() : scroller!.getBoundingClientRect().top + inset;
 	}
 
-	function entries() {
-		return [...scroller!.querySelectorAll<HTMLElement>('[data-user-message]')].map((node) => ({ node, top: node.getBoundingClientRect().top }));
+	/** Binary searches monotonically ordered user-message nodes for the last node with `top <= threshold` (or `<` when strict). */
+	function findLastBefore(nodes: NodeListOf<HTMLElement>, threshold: number, strict = false): HTMLElement | undefined {
+		let lo = 0;
+		let hi = nodes.length - 1;
+		let best = -1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const top = nodes[mid].getBoundingClientRect().top;
+			if (strict ? top < threshold : top <= threshold) {
+				best = mid;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return best >= 0 ? nodes[best] : undefined;
+	}
+
+	function findFirstAfter(nodes: NodeListOf<HTMLElement>, threshold: number): HTMLElement | undefined {
+		let lo = 0;
+		let hi = nodes.length - 1;
+		let best = -1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			if (nodes[mid].getBoundingClientRect().top > threshold) {
+				best = mid;
+				hi = mid - 1;
+			} else {
+				lo = mid + 1;
+			}
+		}
+		return best >= 0 ? nodes[best] : undefined;
+	}
+
+	function hasUnrendered(nodes: NodeListOf<HTMLElement>) {
+		const first = nodes.length ? Number(nodes[0].dataset.userMessage) : Infinity;
+		return messages.length > 0 && messages[0].index < first;
+	}
+
+	function lastUnrendered(nodes: NodeListOf<HTMLElement>) {
+		const first = nodes.length ? Number(nodes[0].dataset.userMessage) : Infinity;
+		let lo = 0;
+		let hi = messages.length - 1;
+		let best = -1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			if (messages[mid].index < first) {
+				best = mid;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return best >= 0 ? messages[best] : undefined;
 	}
 
 	function update() {
+		if (!scroller) return;
 		const line = edge();
-		const list = entries();
-		const at = list.findLast(({ top }) => top <= line + 2);
-		current = at && Number(at.node.dataset.userMessage);
-		above = (list.some(({ top }) => top < line - 2) && scroller!.scrollTop > 0) || unrendered(list).length > 0;
-		below = list.some(({ top }) => top > line + 2) && scroller!.scrollTop < scroller!.scrollHeight - scroller!.clientHeight - 1;
-		gutter = scroller!.offsetWidth - scroller!.clientWidth;
+		const nodes = scroller.querySelectorAll<HTMLElement>('[data-user-message]');
+		const at = findLastBefore(nodes, line + 2);
+		current = at ? Number(at.dataset.userMessage) : undefined;
+		const firstTop = nodes.length ? nodes[0].getBoundingClientRect().top : Infinity;
+		const lastTop = nodes.length ? nodes[nodes.length - 1].getBoundingClientRect().top : -Infinity;
+		above = (firstTop < line - 2 && scroller.scrollTop > 0) || hasUnrendered(nodes);
+		below = lastTop > line + 2 && scroller.scrollTop < scroller.scrollHeight - scroller.clientHeight - 1;
+		gutter = scroller.offsetWidth - scroller.clientWidth;
 	}
 
 	function watch(element: HTMLElement) {
 		inset = parseFloat(getComputedStyle(element).paddingTop);
-		const observer = new ResizeObserver(update);
-		observer.observe(element);
-		if (element.firstElementChild) observer.observe(element.firstElementChild);
+		let frame = 0;
 		const measure = () => {
 			away = element.scrollTop < element.scrollHeight - element.clientHeight - 2;
 			atTop = element.scrollTop < bottom();
 		};
+		const schedule = () => {
+			if (frame) return;
+			frame = requestAnimationFrame(() => {
+				frame = 0;
+				measure();
+				update();
+			});
+		};
+		const observer = new ResizeObserver(schedule);
+		observer.observe(element);
+		if (element.firstElementChild) observer.observe(element.firstElementChild);
 		const off = on(element, 'scroll', () => {
 			measure();
-			update();
+			schedule();
 		});
 		untrack(() => {
 			measure();
 			update();
 		});
-		return () => { observer.disconnect(); off(); away = false; };
-	}
-
-	function unrendered(list: { node: HTMLElement }[]) {
-		const first = list.length ? Number(list[0].node.dataset.userMessage) : Infinity;
-		return messages.filter(({ index }) => index < first);
+		return () => {
+			cancelAnimationFrame(frame);
+			observer.disconnect();
+			off();
+			away = false;
+		};
 	}
 
 	function jump(node: HTMLElement, query = '') {
@@ -95,10 +194,11 @@
 	}
 
 	function step(direction: -1 | 1) {
+		if (!scroller) return;
 		const line = edge();
-		const list = entries();
-		const target = direction < 0 ? list.findLast(({ top }) => top < line - 2) : list.find(({ top }) => top > line + 2);
-		const index = target ? Number(target.node.dataset.userMessage) : direction < 0 ? unrendered(list).at(-1)?.index : undefined;
+		const nodes = scroller.querySelectorAll<HTMLElement>('[data-user-message]');
+		const target = direction < 0 ? findLastBefore(nodes, line - 2, true) : findFirstAfter(nodes, line + 2);
+		const index = target ? Number(target.dataset.userMessage) : direction < 0 ? lastUnrendered(nodes)?.index : undefined;
 		if (index !== undefined) reveal(index, jump);
 	}
 </script>

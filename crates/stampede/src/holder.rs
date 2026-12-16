@@ -30,12 +30,17 @@ use serde::{Deserialize, Serialize};
 use crate::{ipc::{self, BlockingListener, BlockingStream}, processes::{self, DescendantKind, DescendantShutdown}, protocol::{self, Hello, Message, Size, Title}};
 
 const MAX_CONTINUATION: usize = 1 << 20;
-const FOREGROUND_POLL: Duration = Duration::from_millis(100);
+const FOREGROUND_POLL: Duration = Duration::from_millis(150);
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 const CLOSING: Duration = Duration::from_secs(5);
 const QUEUED_EVENTS: usize = 16;
 const QUEUED_BYTES: usize = 4 << 20;
+const HELPER_STACK: usize = 256 << 10;
 pub const PRINTED_EVERY: Duration = Duration::from_secs(30);
+
+fn spawn_helper<F: FnOnce() + Send + 'static>(f: F) {
+    let _ = thread::Builder::new().stack_size(HELPER_STACK).spawn(f);
+}
 
 #[derive(clap::Args)]
 pub struct HoldArgs {
@@ -212,7 +217,6 @@ enum Event {
     Connected(BlockingStream),
     Received(u64, Message),
     Closed(u64),
-    Tick,
 }
 
 struct Conn {
@@ -308,7 +312,7 @@ fn run(
     let (events, received) = mpsc::sync_channel(QUEUED_EVENTS);
     let mut reader = master.try_clone_reader()?;
     let tx = events.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         let mut buf = vec![0; 1 << 16];
         while let Ok(n @ 1..) = reader.read(&mut buf) {
             if tx.send(Event::Output(buf[..n].to_vec())).is_err() {
@@ -317,18 +321,12 @@ fn run(
         }
     });
     let tx = events.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         let _ = child.wait();
         let _ = tx.send(Event::Exited);
     });
     let tx = events.clone();
-    thread::spawn(move || {
-        while tx.send(Event::Tick).is_ok() {
-            thread::sleep(FOREGROUND_POLL);
-        }
-    });
-    let tx = events.clone();
-    thread::spawn(move || {
+    spawn_helper(move || {
         for stream in listener.incoming().flatten() {
             if tx.send(Event::Connected(stream)).is_err() {
                 break;
@@ -337,7 +335,7 @@ fn run(
     });
     let (input, pending) = mpsc::channel::<Vec<u8>>();
     let mut writer = master.take_writer()?;
-    thread::spawn(move || {
+    spawn_helper(move || {
         for bytes in pending {
             if writer.write_all(&bytes).is_err() {
                 break;
@@ -349,7 +347,7 @@ fn run(
     #[cfg(windows)]
     let (resizes, sizes) = mpsc::channel::<Option<Size>>();
     #[cfg(windows)]
-    thread::spawn(move || {
+    spawn_helper(move || {
         for size in sizes {
             let Some(size) = size else { break };
             let _ = master.resize(pty_size(size));
@@ -395,9 +393,11 @@ fn run(
     let mut printed: Option<Instant> = None;
     let mut trimmed = Instant::now();
     let mut trim_pending = false;
-    for event in received {
-        match event {
-            Event::Output(bytes) => {
+    let mut next_tick = Instant::now() + FOREGROUND_POLL;
+    loop {
+        let timeout = next_tick.saturating_duration_since(Instant::now());
+        match received.recv_timeout(timeout) {
+            Ok(Event::Output(bytes)) => {
                 #[cfg(windows)]
                 let bytes = queries.write(&mut terminal, bytes);
                 #[cfg(unix)]
@@ -428,32 +428,36 @@ fn run(
                     conns.retain(|_, conn| conn.attached || conn.send(frame.clone()));
                 }
             }
-            Event::Exited if !closing.closing() || !closing.alive() => break,
-            Event::Exited => exited = true,
-            Event::Connected(stream) => {
+            Ok(Event::Exited) if !closing.closing() || !closing.alive() => break,
+            Ok(Event::Exited) => exited = true,
+            Ok(Event::Connected(stream)) => {
                 next_id += 1;
                 if let Ok(conn) = connect(next_id, stream, events.clone()) {
                     conn.send(protocol::encode(&Message::TitleChanged(reported.clone())));
                     conns.insert(next_id, conn);
                 }
             }
-            Event::Received(id, Message::Attach) => match snapshot(&mut terminal) {
+            Ok(Event::Received(id, Message::Attach)) => match snapshot(&mut terminal) {
                 Ok(bytes) => {
+                    let len = bytes.len();
                     if let Some(conn) = conns.get_mut(&id) {
                         // However long the scrollback, output queued behind it keeps its whole share.
-                        conn.limit = QUEUED_BYTES + bytes.len();
+                        conn.limit = QUEUED_BYTES + len;
                         conn.send(protocol::encode(&Message::Snapshot(bytes)));
                         conn.attached = true;
+                    }
+                    if len >= 64 << 10 {
+                        trim_pending = true;
                     }
                 }
                 Err(_) => {
                     conns.remove(&id);
                 }
             },
-            Event::Received(_, Message::Input(bytes)) => {
+            Ok(Event::Received(_, Message::Input(bytes))) => {
                 let _ = input.send(bytes);
             }
-            Event::Received(_, Message::Resize(size)) => {
+            Ok(Event::Received(_, Message::Resize(size))) => {
                 #[cfg(unix)]
                 let resized = resize(&mut terminal, &*master, size).is_ok();
                 #[cfg(windows)]
@@ -464,11 +468,11 @@ fn run(
                     let _ = files.write_record(record);
                 }
             }
-            Event::Received(_, Message::Scrollback(lines)) => {
+            Ok(Event::Received(_, Message::Scrollback(lines))) => {
                 terminal.set_scrollback_max_lines(Some(lines))?;
                 changed = true;
             }
-            Event::Received(_, Message::Hangup) => {
+            Ok(Event::Received(_, Message::Hangup)) => {
                 let started = closing.closing();
                 closing.begin(DescendantKind::Terminal, CLOSING);
                 if !started {
@@ -478,45 +482,47 @@ fn run(
                     let _ = files.write_record(record);
                 }
             }
-            Event::Received(..) => {}
-            Event::Closed(id) => {
+            Ok(Event::Received(..)) => {}
+            Ok(Event::Closed(id)) => {
                 conns.remove(&id);
             }
-            Event::Tick => {
-                processes::reap(pid);
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if Instant::now() >= next_tick {
+            next_tick = Instant::now() + FOREGROUND_POLL;
+            processes::reap(pid);
+            #[cfg(windows)]
+            if !test_owner_alive() { break; }
+            if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
+                closing.begin(DescendantKind::Terminal, CLOSING);
                 #[cfg(windows)]
-                if !test_owner_alive() { break; }
-                if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
-                    closing.begin(DescendantKind::Terminal, CLOSING);
-                    #[cfg(windows)]
-                    let _ = resizes.send(None);
-                }
-                if closing.closing() && !closing.remaining() && exited
-                {
-                    break;
-                }
-                if changed && saved.elapsed() >= SAVE_INTERVAL {
-                    changed = false;
-                    saved = Instant::now();
-                    if let Ok(bytes) = snapshot(&mut terminal) {
-                        let _ = files.write_scrollback(&bytes);
-                    }
-                    trim_pending = true;
-                }
-                if trim_pending && trimmed.elapsed() >= Duration::from_secs(30) {
-                    trim_pending = false;
-                    trimmed = Instant::now();
-                    crate::memory::trim();
-                }
-                #[cfg(unix)]
-                if let Some(leader) = processes::foreground(&*master) {
-                    titles.foreground(leader);
-                }
-                #[cfg(unix)]
-                { titles.current.running = running(pid); }
-                #[cfg(windows)]
-                titles.windows_foreground(pid);
+                let _ = resizes.send(None);
             }
+            if closing.closing() && !closing.remaining() && exited {
+                break;
+            }
+            if changed && saved.elapsed() >= SAVE_INTERVAL {
+                changed = false;
+                saved = Instant::now();
+                if let Ok(bytes) = snapshot(&mut terminal) {
+                    let _ = files.write_scrollback(&bytes);
+                }
+                trim_pending = true;
+            }
+            if trim_pending && trimmed.elapsed() >= Duration::from_secs(30) {
+                trim_pending = false;
+                trimmed = Instant::now();
+                crate::memory::trim();
+            }
+            #[cfg(unix)]
+            if let Some(leader) = processes::foreground(&*master) {
+                titles.foreground(leader);
+            }
+            #[cfg(unix)]
+            { titles.current.running = running(pid); }
+            #[cfg(windows)]
+            titles.windows_foreground(pid);
         }
         if titles.current != reported {
             reported = titles.current.clone();
@@ -634,7 +640,7 @@ fn connect(id: u64, stream: BlockingStream, events: SyncSender<Event>) -> io::Re
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
     let queued = Arc::new(AtomicUsize::new(0));
     let written = Arc::clone(&queued);
-    thread::spawn(move || {
+    spawn_helper(move || {
         for frame in pending {
             if writer.write_all(&frame).is_err() {
                 break;
@@ -643,7 +649,7 @@ fn connect(id: u64, stream: BlockingStream, events: SyncSender<Event>) -> io::Re
         }
         let _ = writer.shutdown(Shutdown::Both);
     });
-    thread::spawn(move || {
+    spawn_helper(move || {
         while let Ok(Some(message)) = protocol::read(&mut reader) {
             if events.send(Event::Received(id, message)).is_err() {
                 return;

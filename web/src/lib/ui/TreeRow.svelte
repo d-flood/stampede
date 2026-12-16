@@ -1,9 +1,9 @@
 <script lang="ts">
+	import { fileIcon } from '#lib/editor/file-icon.ts';
 	import type { Kind } from '#lib/git.ts';
 	import Folder from '~icons/ph/folder';
 	import FolderOpen from '~icons/ph/folder-open';
 	import Caret from '#lib/ui/Caret.svelte';
-	import FileIcon from '#lib/ui/FileIcon.svelte';
 	import type { Component, Snippet } from 'svelte';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
@@ -25,7 +25,7 @@
 	aria-expanded={open}
 	{...rest}
 >
-	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<FileIcon path={name} />{/if}</span>{:else}
+	{#if open === undefined}<span class="icon" aria-hidden="true">{#if Icon}<Icon />{:else}<span class="file-icon">{@html fileIcon(name)}</span>{/if}</span>{:else}
 		<Caret /><span class="icon" aria-hidden="true">{#if open}<FolderOpen />{:else}<Folder />{/if}</span>
 	{/if}
 	<span class="name" class:faded>{name}</span>
@@ -63,6 +63,16 @@
 		justify-content: center;
 		width: 1em;
 		color: var(--muted-fg);
+	}
+
+	.file-icon {
+		display: inline-flex;
+		flex: none;
+	}
+
+	.file-icon > :global(svg) {
+		width: 1em;
+		height: 1em;
 	}
 
 	.muted {

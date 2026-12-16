@@ -63,8 +63,28 @@ function url(path: string) {
 
 export async function loadLayout() {
 	await claimDeviceId();
-	const response = await (earlyLayout() ?? fetch(url('layout')));
+	const preloaded = earlyLayout();
+	if (preloaded) {
+		saved = (await preloaded) as Layout | null;
+		return saved;
+	}
+	const response = await fetch(url('layout'));
 	saved = response.ok ? await response.json() : null;
+	return saved;
+}
+
+export function savedActiveTabs(): { projectId: string | null; tabs: TabRef[] } {
+	const projectId = saved?.focusedProject ?? null;
+	const project = projectId ? saved?.projects?.[projectId] : undefined;
+	if (!project) return { projectId, tabs: [] };
+	const tabs: TabRef[] = [];
+	if (project.split) {
+		if (project.split.left.active) tabs.push(project.split.left.active);
+		if (project.split.right.active) tabs.push(project.split.right.active);
+	} else if (project.active) {
+		tabs.push(project.active);
+	}
+	return { projectId, tabs };
 }
 
 export function saveLayout(layout: Layout) {

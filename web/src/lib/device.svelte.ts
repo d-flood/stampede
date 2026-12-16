@@ -254,7 +254,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; terminals: Terminal[]; chats: Chat[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -403,8 +403,33 @@ export function deviceId(): string {
 
 let claimed: Promise<void> | undefined;
 
+function holdDeviceLock(id: string) {
+	void navigator.locks.request(`stampede-device-${id}`, () => new Promise<void>(() => {}));
+}
+
 export function claimDeviceId(): Promise<void> {
 	return (claimed ??= new Promise((resolve) => {
+		const existing = sessionStorage.getItem('deviceId');
+		if (typeof navigator !== 'undefined' && navigator.locks) {
+			if (!existing) {
+				const id = crypto.randomUUID();
+				sessionStorage.setItem('deviceId', id);
+				holdDeviceLock(id);
+				resolve();
+				return;
+			}
+			void navigator.locks.request(`stampede-device-${existing}`, { ifAvailable: true }, (lock) => {
+				if (lock) {
+					resolve();
+					return new Promise<void>(() => {});
+				}
+				const fresh = crypto.randomUUID();
+				sessionStorage.setItem('deviceId', fresh);
+				holdDeviceLock(fresh);
+				resolve();
+			});
+			return;
+		}
 		const channel = new BroadcastChannel('stampede-windows');
 		const token = crypto.randomUUID();
 		let ready = false;
@@ -433,25 +458,67 @@ export function browserId(): string {
 	return id;
 }
 
+type Prefetched = { sent: boolean; buffered: ServerMessage[]; timer?: ReturnType<typeof setTimeout> };
+type PrefetchController = {
+	prefetch(chatId: string): void;
+	claim(chatId: string): { sent: boolean; buffered: ServerMessage[] } | undefined;
+};
+
+const prefetchers = new WeakMap<Device, PrefetchController>();
 let early: Device | undefined;
-let layout: Promise<Response> | undefined;
+let homeDevice: Device | undefined;
+let layout: Promise<unknown> | undefined;
+let layoutForId: string | undefined;
+let queuedPrefetch: string[] = [];
+
+function fetchLayoutJson(id: string): Promise<unknown> {
+	return fetch(`/api/devices/${id}/layout`).then((response) => (response.ok ? response.json() : null), () => null);
+}
 
 /** Opens the connection and requests the saved layout while the page code is still loading; connect() and earlyLayout() then adopt them. */
-export function preconnect() {
-	claimDeviceId().then(() => {
-		early ??= home();
-		layout ??= fetch(`/api/devices/${deviceId()}/layout`);
+export function preconnect(onLayout?: (saved: unknown) => void) {
+	const existing = sessionStorage.getItem('deviceId');
+	const claim = claimDeviceId();
+	// Speculatively start the WebSocket handshake and layout GET immediately in parallel with Web Locks so reloads pay 0 ms lock wait.
+	if (existing && !layout) {
+		layoutForId = existing;
+		layout = fetchLayoutJson(existing);
+	}
+	if (!early) {
+		early = establish(undefined, claim);
+		early.open();
+		homeDevice = early;
+	}
+	claim.then(() => {
+		const id = deviceId();
+		if (layoutForId !== id) {
+			layoutForId = id;
+			layout = fetchLayoutJson(id);
+		}
+		if (onLayout && layout) void layout.then((saved) => saved && onLayout(saved));
+		for (const chatId of queuedPrefetch.splice(0)) prefetchers.get(early!)?.prefetch(chatId);
 	});
 }
 
+export function prefetchChat(chatId: string) {
+	const target = early ?? homeDevice;
+	if (target) prefetchers.get(target)?.prefetch(chatId);
+	else if (!queuedPrefetch.includes(chatId)) queuedPrefetch.push(chatId);
+}
+
+export function claimPrefetchedChat(device: Device, chatId: string) {
+	return prefetchers.get(device)?.claim(chatId);
+}
+
 export function earlyLayout() {
-	const response = layout;
+	const parsed = layout;
 	layout = undefined;
-	return response;
+	return parsed;
 }
 
 export function connect(): Device {
 	const device = early ?? home();
+	homeDevice = device;
 	early = undefined;
 	return device;
 }
@@ -462,8 +529,7 @@ function home(): Device {
 	return device;
 }
 
-export function establish(host?: string): Device {
-	const id = deviceId();
+export function establish(host?: string, ready?: Promise<void>): Device {
 	// The Home Host answers a Cloud Host's socket only once it has reached that Host, which can mean starting it.
 	const lastPatience = host ? CLOUD_PATIENCE : LAST_PATIENCE;
 	const listeners = new Set<Listener>();
@@ -477,7 +543,9 @@ export function establish(host?: string): Device {
 	let greeted = false;
 	const renderErrors: Extract<ClientMessage, { type: 'chat.render.error' }>[] = [];
 	let backlog: (ServerMessage | ArrayBuffer)[] | undefined = [];
-	let flushing: ReturnType<typeof setTimeout> | undefined;
+	let flushing = false;
+	let knownChats: Set<string> | undefined;
+	const prefetched = new Map<string, Prefetched>();
 	let off: (() => void)[] = [];
 
 	function open() {
@@ -498,29 +566,52 @@ export function establish(host?: string): Device {
 		clearTimeout(retry);
 		greeted = false;
 		dialed = Date.now();
-		socket = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
-		socket.binaryType = 'arraybuffer';
-		socket.onopen = () => {
-			send({ type: 'hello', deviceId: id, browserId: browserId() });
-			awaitReply(HELLO_WITHIN);
+		const ws = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
+		socket = ws;
+		ws.binaryType = 'arraybuffer';
+		ws.onopen = () => {
+			const greet = () => {
+				if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+				send({ type: 'hello', deviceId: deviceId(), browserId: browserId() });
+				awaitReply(HELLO_WITHIN);
+			};
+			if (ready) void ready.then(greet);
+			else greet();
 		};
 		awaitReply(patience);
-		socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+		ws.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
 			const frame = typeof data === 'string' ? incoming(JSON.parse(data), host) : data;
 			if (frame && 'type' in frame && frame.type === 'hello') {
 				greeted = true;
+				knownChats = new Set(frame.chats.map((chat) => chat.id));
 				flushRenderErrors();
 				connection = 'connected';
 				delay = FIRST_RETRY;
 				patience = FIRST_PATIENCE;
+				for (const [chatId, entry] of prefetched) {
+					if (knownChats.has(chatId)) {
+						entry.buffered = [];
+						entry.sent = true;
+						send({ type: 'chat.attach', chatId });
+					} else {
+						clearTimeout(entry.timer);
+						prefetched.delete(chatId);
+					}
+				}
 			}
 			// The Host broadcasts before it answers hello, so only hello shows a new socket works.
 			if (greeted) clearTimeout(deadline);
 			if (!frame) return;
+			if (prefetched.size && !(frame instanceof ArrayBuffer) && 'chatId' in frame && typeof frame.chatId === 'string') {
+				const entry = prefetched.get(frame.chatId);
+				if (entry && (frame.type === 'chat.items' || frame.type === 'chat.request' || frame.type === 'chat.resolved' || frame.type === 'chat.capabilities' || frame.type === 'chat.sideQuestions')) {
+					entry.buffered.push(frame);
+				}
+			}
 			if (backlog) backlog.push(frame);
 			else deliver(frame);
 		};
-		socket.onclose = drop;
+		ws.onclose = drop;
 	}
 
 	function deliver(frame: ServerMessage | ArrayBuffer) {
@@ -610,24 +701,29 @@ export function establish(host?: string): Device {
 	// Messages that arrive before anyone listens wait until the listeners registered in the same mount have all subscribed.
 	function listen(listener: Listener) {
 		listeners.add(listener);
-		flushing ??= setTimeout(() => {
-			const queued = backlog ?? [];
-			backlog = undefined;
-			queued.forEach(deliver);
-		});
+		if (!flushing) {
+			flushing = true;
+			queueMicrotask(() => {
+				const queued = backlog ?? [];
+				backlog = undefined;
+				queued.forEach(deliver);
+			});
+		}
 		return () => listeners.delete(listener);
 	}
 
 	function close() {
 		off.forEach((listener) => listener());
 		off = [];
+		for (const entry of prefetched.values()) clearTimeout(entry.timer);
+		prefetched.clear();
 		clearTimeout(retry);
 		clearTimeout(deadline);
 		hangUp();
 		connection = 'reconnecting';
 	}
 
-	return {
+	const api: Device = {
 		get connection() {
 			return connection;
 		},
@@ -637,4 +733,35 @@ export function establish(host?: string): Device {
 		open,
 		close
 	};
+
+	prefetchers.set(api, {
+		prefetch(chatId) {
+			if (prefetched.has(chatId)) return;
+			if (greeted) {
+				if (!knownChats?.has(chatId)) return;
+				const entry: Prefetched = { sent: true, buffered: [] };
+				entry.timer = setTimeout(() => {
+					if (prefetched.delete(chatId)) send({ type: 'chat.detach', chatId });
+				}, 3000);
+				prefetched.set(chatId, entry);
+				send({ type: 'chat.attach', chatId });
+			} else {
+				const entry: Prefetched = { sent: false, buffered: [] };
+				entry.timer = setTimeout(() => {
+					const stale = prefetched.get(chatId);
+					if (stale && prefetched.delete(chatId) && stale.sent) send({ type: 'chat.detach', chatId });
+				}, 3000);
+				prefetched.set(chatId, entry);
+			}
+		},
+		claim(chatId) {
+			const entry = prefetched.get(chatId);
+			if (!entry) return undefined;
+			clearTimeout(entry.timer);
+			prefetched.delete(chatId);
+			return { sent: entry.sent, buffered: entry.buffered };
+		}
+	});
+
+	return api;
 }

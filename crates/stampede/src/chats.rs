@@ -1385,11 +1385,30 @@ impl Transcript {
     }
 
     fn brief_item(&self, index: usize) -> Option<Item> {
-        Some(self.spill.brief(index, self.items.get(index)?))
+        Some(self.spill.brief(index, self.items.get(index)?).into_owned())
     }
 
-    fn brief_items(&self) -> Vec<Item> {
-        self.items.iter().enumerate().map(|(index, item)| self.spill.brief(index, item)).collect()
+    fn serialize_chat_items(&self, chat_id: &str) -> String {
+        struct BriefItems<'a>(&'a Transcript);
+        impl Serialize for BriefItems<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                let mut seq = serializer.serialize_seq(Some(self.0.items.len()))?;
+                for (index, item) in self.0.items.iter().enumerate() {
+                    seq.serialize_element(self.0.spill.brief(index, item).as_ref())?;
+                }
+                seq.end()
+            }
+        }
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "chat.items", rename_all = "camelCase")]
+        struct ChatItems<'a> {
+            chat_id: &'a str,
+            items: BriefItems<'a>,
+        }
+        let mut buf = Vec::with_capacity(64 + self.items.len().saturating_mul(256));
+        serde_json::to_writer(&mut buf, &ChatItems { chat_id, items: BriefItems(self) }).expect("chat.items serializes to JSON");
+        String::from_utf8(buf).expect("serde_json produces valid UTF-8")
     }
 
     fn full_item(&self, index: usize) -> Option<Item> {
@@ -2621,6 +2640,16 @@ impl Chats {
             }
             chat.clone()
         };
+        let released = {
+            let mut transcript = entry.transcript.lock().unwrap();
+            let count = transcript.items.len();
+            transcript.clear();
+            transcript.items.shrink_to_fit();
+            count
+        };
+        if released >= 64 {
+            crate::memory::trim();
+        }
         let _ = fs::remove_dir(folder(&self.data_dir, &chat.id));
         let _ = self.changed.send(Change::Chats(chat.owner.clone()));
         self.refresh();
@@ -2711,11 +2740,11 @@ impl Chats {
         transcript.brief_item(index)
     }
 
-    pub fn attach(&self, id: &str) -> Option<(u64, Vec<Item>, Vec<Request>)> {
-        let transcript = self.get(id)?;
-        let transcript = transcript.transcript.lock().unwrap();
-        let items = transcript.brief_items();
-        Some((transcript.seq, items, transcript.requests.clone()))
+    pub fn attach_serialized(&self, id: &str) -> Option<(u64, String, Vec<Request>)> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        let json = transcript.serialize_chat_items(id);
+        Some((transcript.seq, json, transcript.requests.clone()))
     }
 
     pub fn cut_off(&self, id: &str) -> Option<String> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { copyFromClick, hasCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import { chatHost } from '#lib/chat/host-context.ts';
 	import { renderCopyable } from '#lib/chat/markdown.ts';
 	import type { Item } from '#lib/device.svelte.ts';
@@ -23,20 +24,16 @@
 	});
 
 	const host = chatHost();
+	const delegated = hasCopyDelegate();
 	const html = $derived(renderCopyable(framed.text, !framed.streaming, host()));
 
-	function copy(event: MouseEvent) {
-		const button = (event.target as Element).closest<HTMLElement>('.copy');
-		const code = button?.parentElement!.querySelector('code');
-		if (!button || !code) return;
-		navigator.clipboard.writeText(code.textContent.trimEnd()).then(() => {
-			button.dataset.copied = '';
-			setTimeout(() => delete button.dataset.copied, 1500);
-		});
+	function attachCopy(node: HTMLElement) {
+		if (delegated) return;
+		return on(node, 'click', copyFromClick);
 	}
 </script>
 
-<div class="text" class:streaming={item.streaming} class:commentary={item.phase === 'commentary'} {@attach (text) => on(text, 'click', copy)}>{@html html}</div>
+<div class="text" class:streaming={item.streaming} class:commentary={item.phase === 'commentary'} {@attach attachCopy}>{@html html}</div>
 
 <style>
 	.text {

@@ -8,9 +8,9 @@
 	import type { Git } from '#lib/git.ts';
 	import { form } from '#lib/form.ts';
 	import { loadToolkit, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
-	import ChatFinder from '#lib/shell/ChatFinder.svelte';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
+	import { loadChatFinder } from '#lib/shell/lazy.ts';
 	import type { TabItems } from '#lib/shell/new-tab.ts';
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
 	import { untrack } from 'svelte';
@@ -74,7 +74,9 @@
 		{#if reading || sessions.length || searchable}
 			<section class="recent" aria-labelledby="{id}-recent">
 				<h3 id="{id}-recent">Recent sessions</h3>
-				<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} steady {onsession} />
+				{#await loadChatFinder() then { default: ChatFinder }}
+					<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} steady {onsession} />
+				{/await}
 			</section>
 		{/if}
 	</div>

@@ -1,17 +1,8 @@
-import { image, mediaKind } from '#lib/files.svelte.ts';
 import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
-import File from '~icons/ph/file?raw';
-import FileCode from '~icons/ph/file-code?raw';
-import FileImage from '~icons/ph/file-image?raw';
-import FileAudio from '~icons/ph/file-audio?raw';
-import FileVideo from '~icons/ph/file-video?raw';
-import FilePdf from '~icons/ph/file-pdf?raw';
-import FileText from '~icons/ph/file-text?raw';
-import GitDiff from '~icons/ph/git-diff?raw';
 
 type Load = () => Promise<LanguageSupport>;
-type Language = { extensions: string[]; filenames?: string[]; icon: string; load: Load; servers?: string[] };
+type Language = { extensions: string[]; filenames?: string[]; load: Load; servers?: string[] };
 
 const stream = <T>(parser: StreamParser<T>) => new LanguageSupport(StreamLanguage.define(parser));
 
@@ -46,31 +37,30 @@ const shell: Load = async () => {
 
 // Keys double as LSP language IDs for entries with servers.
 const languages: Record<string, Language> = {
-	typescript: { extensions: ['ts', 'mts', 'cts'], icon: FileCode, load: javascript({ typescript: true }), servers: ['typescript', 'eslint'] },
-	typescriptreact: { extensions: ['tsx'], icon: FileCode, load: javascript({ typescript: true, jsx: true }), servers: ['typescript', 'eslint'] },
-	javascript: { extensions: ['js', 'mjs', 'cjs'], icon: FileCode, load: javascript({}), servers: ['typescript', 'eslint'] },
-	javascriptreact: { extensions: ['jsx'], icon: FileCode, load: javascript({ jsx: true }), servers: ['typescript', 'eslint'] },
-	python: { extensions: ['py', 'pyi'], icon: FileCode, load: async () => (await import('@codemirror/lang-python')).python(), servers: ['python', 'ruff'] },
-	css: { extensions: ['css'], icon: FileCode, load: async () => (await import('@codemirror/lang-css')).css() },
-	html: { extensions: ['html'], icon: FileCode, load: async () => (await import('@codemirror/lang-html')).html() },
-	svg: { extensions: ['svg'], icon: FileImage, load: xml },
-	xml: { extensions: ['xml'], icon: FileCode, load: xml },
-	json: { extensions: ['json', 'jsonc', 'jsonl', 'jsonld', 'webmanifest'], icon: FileCode, load: async () => (await import('@codemirror/lang-json')).json() },
-	markdown: { extensions: ['md', 'markdown'], icon: FileText, load: markdown },
-	rust: { extensions: ['rs'], icon: FileCode, load: async () => (await import('@codemirror/lang-rust')).rust() },
-	yaml: { extensions: ['yaml', 'yml'], icon: FileCode, load: async () => (await import('@codemirror/lang-yaml')).yaml() },
-	shell: { extensions: ['sh', 'bash', 'zsh'], icon: FileCode, load: shell },
-	toml: { extensions: ['toml'], icon: FileCode, load: async () => stream((await import('@codemirror/legacy-modes/mode/toml')).toml) },
+	typescript: { extensions: ['ts', 'mts', 'cts'], load: javascript({ typescript: true }), servers: ['typescript', 'eslint'] },
+	typescriptreact: { extensions: ['tsx'], load: javascript({ typescript: true, jsx: true }), servers: ['typescript', 'eslint'] },
+	javascript: { extensions: ['js', 'mjs', 'cjs'], load: javascript({}), servers: ['typescript', 'eslint'] },
+	javascriptreact: { extensions: ['jsx'], load: javascript({ jsx: true }), servers: ['typescript', 'eslint'] },
+	python: { extensions: ['py', 'pyi'], load: async () => (await import('@codemirror/lang-python')).python(), servers: ['python', 'ruff'] },
+	css: { extensions: ['css'], load: async () => (await import('@codemirror/lang-css')).css() },
+	html: { extensions: ['html'], load: async () => (await import('@codemirror/lang-html')).html() },
+	svg: { extensions: ['svg'], load: xml },
+	xml: { extensions: ['xml'], load: xml },
+	json: { extensions: ['json', 'jsonc', 'jsonl', 'jsonld', 'webmanifest'], load: async () => (await import('@codemirror/lang-json')).json() },
+	markdown: { extensions: ['md', 'markdown'], load: markdown },
+	rust: { extensions: ['rs'], load: async () => (await import('@codemirror/lang-rust')).rust() },
+	yaml: { extensions: ['yaml', 'yml'], load: async () => (await import('@codemirror/lang-yaml')).yaml() },
+	shell: { extensions: ['sh', 'bash', 'zsh'], load: shell },
+	toml: { extensions: ['toml'], load: async () => stream((await import('@codemirror/legacy-modes/mode/toml')).toml) },
 	dockerfile: {
 		extensions: ['dockerfile'],
 		filenames: ['Dockerfile'],
-		icon: FileCode,
 		load: async () => stream((await import('@codemirror/legacy-modes/mode/dockerfile')).dockerFile)
 	},
-	diff: { extensions: ['diff', 'patch'], icon: GitDiff, load: async () => stream((await import('@codemirror/legacy-modes/mode/diff')).diff) },
-	svelte: { extensions: ['svelte'], icon: FileCode, load: async () => (await import('@replit/codemirror-lang-svelte')).svelte(), servers: ['svelte', 'eslint'] },
-	astro: { extensions: ['astro'], icon: FileCode, load: async () => (await import('./astro.ts')).astro(), servers: ['astro', 'eslint'] },
-	vue: { extensions: ['vue'], icon: FileCode, load: async () => (await import('@codemirror/lang-vue')).vue() }
+	diff: { extensions: ['diff', 'patch'], load: async () => stream((await import('@codemirror/legacy-modes/mode/diff')).diff) },
+	svelte: { extensions: ['svelte'], load: async () => (await import('@replit/codemirror-lang-svelte')).svelte(), servers: ['svelte', 'eslint'] },
+	astro: { extensions: ['astro'], load: async () => (await import('./astro.ts')).astro(), servers: ['astro', 'eslint'] },
+	vue: { extensions: ['vue'], load: async () => (await import('@codemirror/lang-vue')).vue() }
 };
 
 const lookup = new Map(
@@ -105,9 +95,4 @@ export function languageServers(path: string): [servers: string[], languageId: s
 	return name && servers ? [servers, name] : undefined;
 }
 
-export function fileIcon(path: string): string {
-	const name = languageOf(path);
-	if (name) return languages[name].icon;
-	const media = mediaKind(path);
-	return image(path) ? FileImage : media === 'audio' ? FileAudio : media === 'video' ? FileVideo : /\.pdf$/i.test(path) ? FilePdf : File;
-}
+export { fileIcon } from '#lib/editor/file-icon.ts';

@@ -70,29 +70,31 @@ async function get<T>(path: string): Promise<T> {
 	return response.json();
 }
 
+type ConfigBundle = {
+	hostName: string | null;
+	projectLocations: ProjectLocation[];
+	theme: ThemeResponse;
+	font: Font;
+	fonts: Record<FontRole, Font | null>;
+	editor: EditorSettings;
+	leader: string;
+	keybar: Keybar;
+	scrollback: number;
+	templates: Template[];
+	commitRig: string | null;
+	commitInstructions: string;
+	modes: Record<Agent, Mode[]>;
+	clips: Clip[];
+	autoFetch: boolean;
+	updateCheck: boolean;
+	iconSettings: IconSettings;
+};
+
 function fetchConfig() {
 	return Promise.all([
-		get<string | null>('/api/host-name'),
+		get<ConfigBundle>('/api/config'),
 		get<Edition>('/api/edition'),
-		get<ProjectLocation[]>('/api/project-locations'),
-		get<ThemeResponse>('/api/theme'),
-		get<Font>('/api/font'),
-		get<Font | null>('/api/font-choice/ui'),
-		get<Font | null>('/api/font-choice/chat'),
-		get<Font | null>('/api/font-choice/code'),
-		get<Rig[]>('/api/rigs'),
-		get<EditorSettings>('/api/editor'),
-		get<string>('/api/leader'),
-		get<Keybar>('/api/keybar'),
-		get<number>('/api/scrollback'),
-		get<Template[]>('/api/templates'),
-		get<string | null>('/api/commit-rig'),
-		get<string>('/api/commit-instructions'),
-		get<Record<Agent, Mode[]>>('/api/modes'),
-		get<Clip[]>('/api/clips'),
-		get<boolean>('/api/auto-fetch'),
-		get<boolean>('/api/update-check'),
-		get<IconSettings>('/api/icon-settings')
+		get<Rig[]>('/api/rigs')
 	]);
 }
 
@@ -106,29 +108,29 @@ export async function loadConfig() {
 	loadSidebarPreferences();
 	const responses = startup ?? fetchConfig();
 	startup = undefined;
-	const [name, savedEdition, places, theme, font, ui, chat, code, rigs, settings, leaderKey, keys, lines, listed, commitRigName, commitText, agentModes, saved, autoFetching, updateChecking, iconSettings] = await responses;
-	named = name;
+	const [bundle, savedEdition, rigs] = await responses;
+	named = bundle.hostName;
 	chosenEdition = savedEdition;
-	locations = places;
-	fetching = autoFetching;
-	checking = updateChecking;
-	committer = commitRigName;
-	instructions = commitText;
-	icons = iconSettings;
-	offeredModes = agentModes;
-	editor.keymap = settings.keymap;
-	chord = leaderKey;
-	extras = keys.extra;
-	scrollback = lines;
-	keepTheme(theme);
-	faces = register(faces, font);
-	defaultFonts.code = font.family;
-	keepFont('ui', ui);
-	keepFont('chat', chat);
-	keepFont('code', code);
+	locations = bundle.projectLocations;
+	fetching = bundle.autoFetch;
+	checking = bundle.updateCheck;
+	committer = bundle.commitRig;
+	instructions = bundle.commitInstructions;
+	icons = bundle.iconSettings;
+	offeredModes = bundle.modes;
+	editor.keymap = bundle.editor.keymap;
+	chord = bundle.leader;
+	extras = bundle.keybar.extra;
+	scrollback = bundle.scrollback;
+	keepTheme(bundle.theme);
+	faces = register(faces, bundle.font);
+	defaultFonts.code = bundle.font.family;
+	keepFont('ui', bundle.fonts.ui);
+	keepFont('chat', bundle.fonts.chat);
+	keepFont('code', bundle.fonts.code);
 	configured = rigs;
-	offered = listed;
-	kept = saved;
+	offered = bundle.templates;
+	kept = bundle.clips;
 	revision++;
 }
 
@@ -607,14 +609,19 @@ export function keybarExtras(): string[] {
 	return extras;
 }
 
+let cachedAppearance: { key: string; value: Appearance } | undefined;
+
 export function appearance(): Appearance {
 	// Reading these re-runs the caller when the config or the color scheme changes.
-	void revision;
-	void isDark();
+	const rev = revision;
+	const dark = isDark();
+	const fontSize = textSize('code');
+	const key = `${rev}:${dark}:${fontSize}:${scrollback}`;
+	if (cachedAppearance?.key === key) return cachedAppearance.value;
 	const style = getComputedStyle(document.documentElement);
 	const token = (name: string) => style.getPropertyValue(name).trim();
 	const ansi = (n: number) => token(`--ansi-${n}`);
-	return {
+	const value: Appearance = {
 		theme: {
 			background: token('--color-bg'),
 			foreground: token('--color-fg'),
@@ -639,7 +646,9 @@ export function appearance(): Appearance {
 			brightWhite: ansi(15)
 		},
 		fontFamily: token('--font-mono'),
-		fontSize: textSize('code'),
+		fontSize,
 		scrollback
 	};
+	cachedAppearance = { key, value };
+	return value;
 }

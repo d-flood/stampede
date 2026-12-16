@@ -18,7 +18,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn from_config(config: &config::Config) -> Self {
+    pub(crate) fn from_config(config: &config::Config) -> Self {
         Self {
             rig: config.icon_rig.clone(),
             instructions: config.icon_instructions.as_deref().map(str::trim).filter(|s| !s.is_empty())

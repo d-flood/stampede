@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
+	import { copyFromClick, setCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import Made from '#lib/chat/Made.svelte';
 	import Media from '#lib/chat/Media.svelte';
@@ -14,9 +15,14 @@
 	import type { AnsweredQuestions, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
 	import type { Made as Artifact } from '#lib/snapshots.ts';
 	import { tick } from 'svelte';
+	import { on } from 'svelte/events';
+	import { SvelteSet } from 'svelte/reactivity';
+
+	setCopyDelegate();
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange };
 	let { host, onrendererror, items, continued, main, active = true, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+
 	const annotations = $derived.by(() => {
 		const byIndex = new Map<number, Entry[]>();
 		function add(entry: Exclude<Entry, Item>) {
@@ -29,17 +35,6 @@
 		for (const record of changes) add({ kind: 'setting', record });
 		return byIndex;
 	});
-	const entries = $derived.by(() => {
-		if (!annotations.size) return items;
-		const entries: Entry[] = [];
-		items.forEach((item, index) => {
-			entries.push(...(annotations.get(index) ?? []), item);
-		});
-		for (const [after, records] of annotations) {
-			if (after >= items.length) entries.push(...records);
-		}
-		return entries;
-	});
 
 	const names = { model: 'Model', effort: 'Effort', speed: 'Speed', ultracode: 'Ultracode', mode: 'Permission mode' };
 	function label(setting: Setting, value: string | null) {
@@ -50,36 +45,29 @@
 		return text.replace(/^./, (first) => first.toUpperCase());
 	}
 
-	const positions = $derived(new Map(items.map((item, index) => [item, index])));
-
-	const prompts = $derived.by(() => {
-		const prompts = new Map<Item, { index: number; number: number }>();
-		items.forEach((item, index) => item.kind === 'user' && prompts.set(item, { index, number: prompts.size + 1 }));
-		return prompts;
-	});
-
 	function interim(item: Entry) {
 		return !['user', 'shell', 'text', 'html', 'media', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
-	let previous: Block[][] = [];
-	// Reuse unchanged turns so a new item re-renders only the turn it lands in.
-	const turns = $derived.by(() => {
-		const built = entries.reduce<Block[][]>((turns, item, index) => {
-			const kind = item.kind === 'subagent' ? 'spawn' : interim(item) ? 'rail' : 'plain';
-			if (!turns.length || (item.kind === 'user' && turns.at(-1)!.length)) turns.push([]);
-			const turn = turns.at(-1)!;
-			const last = turn.at(-1);
-			if (kind !== 'plain' && last?.kind === kind) {
-				last.indices.push(index);
-				last.entries.push(item);
-			} else turn.push({ kind, indices: [index], entries: [item] });
-			return turns;
-		}, []);
-		previous = built.map((turn, index) => (same(turn, previous[index]) ? previous[index] : turn));
-		return previous;
-	});
+	type Layout = {
+		positions: Map<Item, number>;
+		prompts: Map<Item, { index: number; number: number }>;
+		turns: Block[][];
+	};
+
+	function pushEntry(turns: Block[][], item: Entry, index: number) {
+		const kind = item.kind === 'subagent' ? 'spawn' : interim(item) ? 'rail' : 'plain';
+		if (!turns.length || (item.kind === 'user' && turns.at(-1)!.length)) turns.push([]);
+		const turn = turns.at(-1)!;
+		const last = turn.at(-1);
+		if (kind !== 'plain' && last?.kind === kind) {
+			last.indices.push(index);
+			last.entries.push(item);
+		} else {
+			turn.push({ kind, indices: [index], entries: [item] });
+		}
+	}
 
 	function same(turn: Block[], before: Block[] | undefined) {
 		return turn.length === before?.length && turn.every((block, index) => {
@@ -88,9 +76,88 @@
 		});
 	}
 
+	let prevItems: Item[] = [];
+	let prevAnnotated = false;
+	let prevLayout: Layout = { positions: new Map(), prompts: new Map(), turns: [] };
+
+	// Reuse unchanged turns and incrementally extend positions/prompts/turns on tail updates.
+	const layout = $derived.by((): Layout => {
+		const list = items;
+		const hasAnnotations = annotations.size > 0;
+		if (!hasAnnotations && !prevAnnotated && prevItems.length > 0 && list.length >= prevItems.length && prevLayout.turns.length > 0) {
+			let samePrefix = 0;
+			const minLen = prevItems.length;
+			while (samePrefix < minLen && list[samePrefix] === prevItems[samePrefix]) samePrefix++;
+			if (samePrefix === minLen && list.length === minLen) {
+				prevItems = list;
+				return prevLayout;
+			}
+			const lastTurnStart = prevLayout.turns.at(-1)![0].indices[0];
+			if (samePrefix >= lastTurnStart) {
+				const positions = prevLayout.positions;
+				const prompts = prevLayout.prompts;
+				for (let index = samePrefix; index < prevItems.length; index++) {
+					const old = prevItems[index];
+					positions.delete(old);
+					if (old.kind === 'user') prompts.delete(old);
+				}
+				for (let index = samePrefix; index < list.length; index++) {
+					const item = list[index];
+					positions.set(item, index);
+					if (item.kind === 'user') prompts.set(item, { index, number: prompts.size + 1 });
+				}
+				const nextTurns = prevLayout.turns.slice(0, -1);
+				for (let index = lastTurnStart; index < list.length; index++) {
+					pushEntry(nextTurns, list[index], index);
+				}
+				prevItems = list.slice();
+				prevAnnotated = false;
+				prevLayout = { positions, prompts, turns: nextTurns };
+				return prevLayout;
+			}
+		}
+
+		const positions = new Map<Item, number>();
+		const prompts = new Map<Item, { index: number; number: number }>();
+		for (let index = 0; index < list.length; index++) {
+			const item = list[index];
+			positions.set(item, index);
+			if (item.kind === 'user') prompts.set(item, { index, number: prompts.size + 1 });
+		}
+		const entries: Entry[] = hasAnnotations
+			? (() => {
+					const built: Entry[] = [];
+					for (let index = 0; index < list.length; index++) {
+						const group = annotations.get(index);
+						if (group) built.push(...group);
+						built.push(list[index]);
+					}
+					for (const [after, records] of annotations) {
+						if (after >= list.length) built.push(...records);
+					}
+					return built;
+				})()
+			: list;
+		const built: Block[][] = [];
+		for (let index = 0; index < entries.length; index++) pushEntry(built, entries[index], index);
+		const prevTurns = prevLayout.turns;
+		const reused = built.map((turn, index) => (same(turn, prevTurns[index]) ? prevTurns[index] : turn));
+		prevItems = list.slice();
+		prevAnnotated = hasAnnotations;
+		prevLayout = { positions, prompts, turns: reused };
+		return prevLayout;
+	});
+
+	const positions = $derived(layout.positions);
+	const prompts = $derived(layout.prompts);
+	const turns = $derived(layout.turns);
+
 	// Render the newest turns first and older ones in idle time, so a long Chat paints without a long freeze.
-	const batch = 10;
-	let limit = $state(batch);
+	const initialBatch = 8;
+	const idleBatch = 50;
+	const keepRecent = 8;
+	const hydrateAllUnder = 20;
+	let limit = $state(initialBatch);
 	const shown = $derived(turns.length > limit ? turns.slice(-limit) : turns);
 
 	$effect(() => {
@@ -100,19 +167,113 @@
 			return;
 		}
 		if (typeof requestIdleCallback !== 'function') {
-			const timer = setTimeout(() => (limit += batch));
+			const timer = setTimeout(() => (limit += idleBatch));
 			return () => clearTimeout(timer);
 		}
-		const idle = requestIdleCallback(() => (limit += batch));
+		const idle = requestIdleCallback(() => (limit += idleBatch));
 		return () => cancelIdleCallback(idle);
 	});
 
 	let root = $state<HTMLElement>();
+	const near = new SvelteSet<number>();
+	const pinned = new SvelteSet<number>();
+	const heights = new Map<number, number>();
+	let observer: IntersectionObserver | undefined;
+	const observed = new Map<Element, number>();
+
+	function setupObserver(container: HTMLElement) {
+		if (typeof IntersectionObserver !== 'function') return;
+		const scroller = container.closest<HTMLElement>('.transcript') ?? (container.parentElement && getComputedStyle(container.parentElement).overflowY !== 'visible' ? container.parentElement : null);
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (!active || !container.getClientRects().length) return;
+				for (const entry of entries) {
+					const key = observed.get(entry.target);
+					if (key === undefined) continue;
+					if (entry.isIntersecting) {
+						near.add(key);
+					} else {
+						const h = (entry.target as HTMLElement).offsetHeight;
+						if (h > 0) heights.set(key, h);
+						near.delete(key);
+					}
+				}
+			},
+			{ root: scroller, rootMargin: '1200px 0px' }
+		);
+		observer = io;
+		for (const el of observed.keys()) io.observe(el);
+		return () => {
+			io.disconnect();
+			if (observer === io) observer = undefined;
+		};
+	}
+
+	function observeTurn(key: number) {
+		return (node: HTMLElement) => {
+			observed.set(node, key);
+			observer?.observe(node);
+			return () => {
+				observer?.unobserve(node);
+				observed.delete(node);
+			};
+		};
+	}
+
+	function turnHasLive(turn: Block[]): boolean {
+		for (const block of turn) {
+			for (const entry of block.entries) {
+				if (entry.kind === 'text' && entry.streaming) return true;
+				if (entry.kind === 'html') return true;
+				if ((entry.kind === 'command' || entry.kind === 'shell') && entry.status === 'running') return true;
+				if (entry.kind === 'subagent' && (entry.status !== 'done' || path.includes(entry.id))) return true;
+			}
+		}
+		return false;
+	}
+
+	function turnHasOutlined(turn: Block[]): boolean {
+		if (outlined === undefined) return false;
+		for (const block of turn) {
+			if (positions.get(block.entries[0] as Item) === outlined) return true;
+		}
+		return false;
+	}
+
+	function isHydrated(turn: Block[], shownIndex: number, key: number): boolean {
+		if (turns.length <= hydrateAllUnder) return true;
+		if (shownIndex >= shown.length - keepRecent) return true;
+		if (near.has(key) || pinned.has(key)) return true;
+		if (turnHasOutlined(turn) || turnHasLive(turn)) return true;
+		return false;
+	}
+
+	function turnPreview(turn: Block[]): string {
+		let text = '';
+		for (const block of turn) {
+			for (const entry of block.entries) {
+				if (entry.kind === 'text' && entry.text) {
+					if (text) text += '\n';
+					text += entry.text;
+				}
+			}
+		}
+		return text;
+	}
 
 	export async function reveal(item: number, land: (node: HTMLElement) => void) {
 		const target = items[item];
 		const at = turns.findIndex((turn) => turn.some((block) => block.entries.includes(target)));
 		if (at < 0) return;
+		if (pinned.size > 24) {
+			const keep = [...pinned].slice(-12);
+			pinned.clear();
+			for (const k of keep) pinned.add(k);
+		}
+		for (let offset = -1; offset <= 1; offset++) {
+			const neighbor = turns[at + offset];
+			if (neighbor) pinned.add(neighbor[0].indices[0]);
+		}
 		// A turn above keeps the target off scroll offset 0, where browsers stop anchoring as older turns render in.
 		limit = Math.max(limit, turns.length - at + 1);
 		await tick();
@@ -140,6 +301,15 @@
 		if (quiet.includes(previous) && quiet.includes(current)) return '8px';
 		return 'var(--space-4)';
 	}
+
+	function attachRoot(node: HTMLElement) {
+		const offCopy = on(node, 'click', copyFromClick);
+		const offObserver = setupObserver(node);
+		return () => {
+			offCopy();
+			offObserver?.();
+		};
+	}
 </script>
 
 {#snippet entry(item: Entry)}
@@ -156,7 +326,7 @@
 	{:else if item.kind === 'canvas'}
 		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}
-		<Shell {item} onexpand={onexpand && (() => onexpand(items.indexOf(item)))} />
+		<Shell {item} onexpand={onexpand && (() => onexpand(positions.get(item) ?? items.indexOf(item)))} />
 	{:else if item.kind === 'notice'}
 		<Notice {item} {agent} {resets} {onhandoff} />
 	{:else if item.kind === 'setting'}
@@ -169,25 +339,44 @@
 	{/if}
 {/snippet}
 
-<div class="turns" bind:this={root}>
-	{#each shown as turn (turn[0].indices[0])}
+<div class="turns" bind:this={root} {@attach attachRoot}>
+	{#each shown as turn, shownIndex (turn[0].indices[0])}
+		{@const key = turn[0].indices[0]}
 		{@const first = turn[0].entries[0]}
-		<div class="turn" data-user-message={first.kind === 'user' ? prompts.get(first)!.index : undefined}>
-			{#each turn as block, index (block.indices[0])}
-				{@const at = positions.get(block.entries[0] as Item)}
-				<div class="block" class:outlined={at !== undefined && at === outlined} data-item={at} style:margin-top={space(turn, index)}>
-					{#if block.kind === 'spawn'}
-						<Spawn subagents={block.entries.filter((item): item is Subagent => item.kind === 'subagent')} {path} main={main ?? items} {onopen} {onattend} />
-					{:else if block.kind === 'rail'}
-						<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions' && item.kind !== 'setting')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {onkeep} onexpand={onexpand && ((item) => onexpand(items.indexOf(item)))} />
-					{:else}
-						{@render entry(block.entries[0])}
-					{/if}
-				</div>
-			{/each}
-			{#if first.kind === 'user' && onartifact}
-				{@const artifacts = made?.get(prompts.get(first)!.index)}
-				{#if artifacts?.length}<div class="block" style:margin-top="var(--space-4)"><Made {artifacts} {onartifact} /></div>{/if}
+		{@const hydrated = isHydrated(turn, shownIndex, key)}
+		{@const height = heights.get(key)}
+		<div
+			class="turn"
+			class:dehydrated={!hydrated}
+			data-user-message={first.kind === 'user' ? prompts.get(first)!.index : undefined}
+			style:contain-intrinsic-block-size={height ? `auto ${height}px` : undefined}
+			style:min-height={!hydrated && height ? `${height}px` : undefined}
+			{@attach observeTurn(key)}
+		>
+			{#if hydrated}
+				{#each turn as block, index (block.indices[0])}
+					{@const at = positions.get(block.entries[0] as Item)}
+					<div class="block" class:outlined={at !== undefined && at === outlined} data-item={at} style:margin-top={space(turn, index)}>
+						{#if block.kind === 'spawn'}
+							<Spawn subagents={block.entries.filter((item): item is Subagent => item.kind === 'subagent')} {path} main={main ?? items} {onopen} {onattend} />
+						{:else if block.kind === 'rail'}
+							<Calls items={block.entries.filter((item): item is Item => item.kind !== 'questions' && item.kind !== 'setting')} activity={block === turns.at(-1)!.at(-1) ? activity : null} open={path.length > 0} {ondiff} {onkeep} onexpand={onexpand && ((item) => onexpand(positions.get(item) ?? items.indexOf(item)))} />
+						{:else}
+							{@render entry(block.entries[0])}
+						{/if}
+					</div>
+				{/each}
+				{#if first.kind === 'user' && onartifact}
+					{@const artifacts = made?.get(prompts.get(first)!.index)}
+					{#if artifacts?.length}<div class="block" style:margin-top="var(--space-4)"><Made {artifacts} {onartifact} /></div>{/if}
+				{/if}
+			{:else}
+				{#if first.kind === 'user'}
+					{@const prompt = prompts.get(first)!}
+					<section class="shell-user" aria-label="User message {prompt.number}">{first.text}</section>
+				{/if}
+				{@const preview = turnPreview(turn)}
+				{#if preview}<div class="shell-body">{preview}</div>{/if}
 			{/if}
 		</div>
 	{/each}
@@ -205,6 +394,26 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+	}
+
+	.shell-user {
+		align-self: flex-end;
+		max-width: 70%;
+		padding: var(--space-3) var(--space-4);
+		border-radius: var(--radius-lg);
+		background: var(--surface-1);
+		font-family: var(--font-ui);
+		font-size: var(--font-size-chat);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.shell-body {
+		margin-top: 20px;
+		font-family: var(--font-chat);
+		font-size: var(--font-size-chat);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 
 	.change {

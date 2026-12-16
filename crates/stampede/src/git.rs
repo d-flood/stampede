@@ -618,7 +618,63 @@ fn sha(text: &str) -> Option<&str> {
     (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(text)
 }
 
+fn fast_common_dir(dir: &Path) -> Option<Option<PathBuf>> {
+    if std::env::var_os("GIT_DIR").is_some()
+        || std::env::var_os("GIT_WORK_TREE").is_some()
+        || std::env::var_os("GIT_CEILING_DIRECTORIES").is_some()
+        || dir.components().any(|component| component.as_os_str() == ".git")
+    {
+        return None;
+    }
+    for ancestor in dir.ancestors() {
+        let dot = ancestor.join(".git");
+        let Ok(metadata) = std::fs::metadata(&dot) else { continue };
+        if metadata.is_dir() {
+            if dot.join("HEAD").is_file() {
+                return Some(crate::paths::canonicalize(dot).ok());
+            }
+            continue;
+        }
+        if metadata.is_file() {
+            let Ok(text) = std::fs::read_to_string(&dot) else { return None };
+            let Some(rest) = text.trim().strip_prefix("gitdir:") else { return None };
+            let raw = Path::new(rest.trim());
+            let git_dir = if raw.is_absolute() { raw.to_path_buf() } else { ancestor.join(raw) };
+            let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+                Ok(rel) => {
+                    let rel = Path::new(rel.trim());
+                    if rel.is_absolute() { rel.to_path_buf() } else { git_dir.join(rel) }
+                }
+                Err(_) => git_dir,
+            };
+            return Some(crate::paths::canonicalize(common).ok());
+        }
+    }
+    if dir.join("HEAD").is_file() && dir.join("objects").is_dir() {
+        return Some(crate::paths::canonicalize(dir).ok());
+    }
+    Some(None)
+}
+
+pub(crate) fn common_dir_sync(dir: &Path) -> Option<PathBuf> {
+    if let Some(found) = fast_common_dir(dir) {
+        return found;
+    }
+    let output = command()
+        .current_dir(dir)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let common = String::from_utf8(output.stdout).ok()?;
+    crate::paths::canonicalize(common.trim_end_matches('\n')).ok()
+}
+
 pub async fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let probe = dir.to_path_buf();
+    if let Ok(Some(found)) = tokio::task::spawn_blocking(move || fast_common_dir(&probe)).await {
+        return found;
+    }
     let output = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
     let common = PathBuf::from(String::from_utf8(output).ok()?.trim_end_matches('\n'));
     tokio::task::spawn_blocking(move || crate::paths::canonicalize(common)).await.ok()?.ok()
@@ -626,6 +682,10 @@ pub async fn common_dir(dir: &Path) -> Option<PathBuf> {
 
 /// The toplevel, the git directory, and the config file, which linked worktrees share with their main repository.
 async fn locate(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let probe = dir.to_path_buf();
+    if let Ok(Some(None)) = tokio::task::spawn_blocking(move || fast_common_dir(&probe)).await {
+        return None;
+    }
     let args = ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"];
     let output = String::from_utf8(git(dir, &args).await?).ok()?;
     let mut lines = output.trim_end_matches('\n').split('\n');
@@ -648,6 +708,26 @@ fn real() -> bool {
 }
 
 pub(crate) fn in_repository(dir: &Path) -> bool {
+    if std::env::var_os("GIT_DIR").is_none()
+        && std::env::var_os("GIT_WORK_TREE").is_none()
+        && std::env::var_os("GIT_CEILING_DIRECTORIES").is_none()
+        && !dir.components().any(|component| component.as_os_str() == ".git")
+    {
+        for ancestor in dir.ancestors() {
+            let dot = ancestor.join(".git");
+            if let Ok(metadata) = std::fs::metadata(&dot) {
+                if metadata.is_dir() && dot.join("HEAD").is_file() {
+                    return true;
+                }
+                if metadata.is_file()
+                    && std::fs::read_to_string(&dot).is_ok_and(|text| text.trim_start().starts_with("gitdir:"))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     command().current_dir(dir).args(["rev-parse", "--show-toplevel"])
         .output().is_ok_and(|output| output.status.success())
 }

@@ -202,6 +202,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .merge(cloud_only)
         .route("/api/browser", post(browser::open).layer(middleware::from_fn_with_state((state.config.clone(), Tool::DevBrowser), require_tool)))
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
+        .route("/api/config", get(config_bundle))
         .route("/api/version", get(version))
         .route("/api/toolkit", get(toolkit_report).post(toolkit::work::run))
         .route("/api/artifacts", post(artifacts::serve::open))
@@ -457,6 +458,47 @@ pub use release::released;
 
 pub fn release_info() -> String {
     release::info()
+}
+
+async fn config_bundle(State(state): State<AppState>) -> Result<Json<Value>, files::Failure> {
+    let config = state.config.borrow().clone();
+    let roots = config.roots.clone();
+    let ui_choice = config.chosen_font(FontRole::Ui);
+    let chat_choice = config.chosen_font(FontRole::Chat);
+    let code_choice = config.chosen_font(FontRole::Code);
+    let (project_locations, ui_font, chat_font, code_font) = tokio::task::spawn_blocking(move || -> Result<_, config::Error> {
+        let locations = config::project_locations(&roots);
+        let ui = ui_choice.map(|family| fonts::resolve(&family)).transpose()?;
+        let chat = chat_choice.map(|family| fonts::resolve(&family)).transpose()?;
+        let code = code_choice.map(|family| fonts::resolve(&family)).transpose()?;
+        Ok((locations, ui, chat, code))
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({
+        "hostName": config.name,
+        "projectLocations": project_locations,
+        "theme": config.theme,
+        "font": config.font,
+        "fonts": {
+            "ui": ui_font,
+            "chat": chat_font,
+            "code": code_font,
+        },
+        "editor": config.editor,
+        "leader": config.leader,
+        "keybar": config.keybar,
+        "scrollback": config.scrollback,
+        "templates": templates::TEMPLATES,
+        "commitRig": config.commit_rig().map(|rig| rig.name.as_str()),
+        "commitInstructions": config.commit_instructions(),
+        "modes": mode_choices(&config),
+        "clips": config.clips,
+        "autoFetch": config.auto_fetch,
+        "updateCheck": config.update_check,
+        "iconSettings": project_icons::Settings::from_config(&config),
+    })))
 }
 
 async fn version() -> Json<Value> {

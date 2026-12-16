@@ -343,10 +343,10 @@ impl Snapshots {
             let entry = entry.map_err(io::Error::other)?;
             if !entry.file_type().is_some_and(|kind| kind.is_file()) { continue; }
             let Some(path) = entry.path().strip_prefix(root).ok().and_then(paths::wire) else { continue };
-            let metadata = match fs::symlink_metadata(entry.path()) {
+            let metadata = match entry.metadata() {
                 Ok(metadata) if metadata.is_file() => metadata,
                 Ok(_) => continue,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.io_error().is_some_and(|inner| inner.kind() == io::ErrorKind::NotFound) => continue,
                 Err(_) => {
                     head.insert(path, FileState::Skipped { reason: Reason::Unreadable, size: 0, modified: 0 });
                     continue;
@@ -399,16 +399,9 @@ impl Snapshots {
         }
         fs::create_dir_all(&self.root)?;
         let mut copies = NewCopies::reserve(self, needed, limits.min_free_gib)?;
-        if !changed.is_empty() { fs::create_dir_all(&contents)?; }
-        let mut buffer = vec![0; 64 * 1024];
-        for (path, size, modified) in changed {
-            let state = match copies.keep(&contents, &root.join(paths::from_wire(&path)), size, &mut buffer) {
-                Ok(hash) => FileState::Content { hash, size, modified },
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => FileState::Skipped { reason: Reason::Unreadable, size, modified },
-                Err(error) => return Err(error),
-            };
-            head.insert(path, state);
+        if !changed.is_empty() {
+            fs::create_dir_all(&contents)?;
+            copies.keep_all(&contents, root, changed, &mut head)?;
         }
         let mut files = Vec::new();
         for (path, state) in &head {
@@ -735,33 +728,216 @@ impl<'a> NewCopies<'a> {
         Ok(Self { snapshots, remaining: bytes, created: Vec::new(), added: 0 })
     }
 
-    fn keep(&mut self, contents: &Path, path: &Path, size: u64, buffer: &mut [u8]) -> io::Result<String> {
+    fn keep_all(
+        &mut self,
+        contents: &Path,
+        root: &Path,
+        changed: Vec<(String, u64, u64)>,
+        head: &mut HashMap<String, FileState>,
+    ) -> io::Result<()> {
+        let workers = if changed.len() >= 64 {
+            std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(1)
+        } else {
+            1
+        };
+        if workers <= 1 {
+            let mut writer = CopyWorker::new(contents);
+            for (path, size, modified) in changed {
+                let source = root.join(paths::from_wire(&path));
+                match writer.keep(&source, size) {
+                    Ok((hash, created)) => {
+                        if let Some(kept) = created {
+                            self.created.push(kept);
+                            self.added += size.next_multiple_of(4096);
+                        }
+                        head.insert(path, FileState::Content { hash, size, modified });
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        head.insert(path, FileState::Skipped { reason: Reason::Unreadable, size, modified });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let release = self.remaining;
+            self.remaining = 0;
+            *self.snapshots.reserved.lock().unwrap() -= release;
+            return Ok(());
+        }
+        let chunk_size = changed.len().div_ceil(workers);
+        let chunks: Vec<_> = changed.chunks(chunk_size).collect();
+        let results: Vec<io::Result<(Vec<(String, FileState)>, Vec<PathBuf>, u64)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks.into_iter().map(|chunk| {
+                scope.spawn(move || {
+                    let mut writer = CopyWorker::new(contents);
+                    let mut states = Vec::with_capacity(chunk.len());
+                    let mut created = Vec::new();
+                    let mut added = 0u64;
+                    for (path, size, modified) in chunk {
+                        let source = root.join(paths::from_wire(path));
+                        match writer.keep(&source, *size) {
+                            Ok((hash, kept)) => {
+                                if let Some(kept) = kept {
+                                    created.push(kept);
+                                    added += size.next_multiple_of(4096);
+                                }
+                                states.push((path.clone(), FileState::Content { hash, size: *size, modified: *modified }));
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                                states.push((path.clone(), FileState::Skipped { reason: Reason::Unreadable, size: *size, modified: *modified }));
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok((states, created, added))
+                })
+            }).collect();
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+        });
+        let mut first_error = None;
+        for result in results {
+            match result {
+                Ok((states, created, added)) => {
+                    self.created.extend(created);
+                    self.added += added;
+                    if first_error.is_none() {
+                        head.extend(states);
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        let release = self.remaining;
+        self.remaining = 0;
+        *self.snapshots.reserved.lock().unwrap() -= release;
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+struct CopyWorker<'a> {
+    contents: &'a Path,
+    buffer: Vec<u8>,
+    shards: [bool; 256],
+    #[cfg(target_os = "linux")]
+    tmpfile_ok: bool,
+}
+
+impl<'a> CopyWorker<'a> {
+    fn new(contents: &'a Path) -> Self {
+        Self {
+            contents,
+            buffer: vec![0; 64 * 1024 + 1],
+            shards: [false; 256],
+            #[cfg(target_os = "linux")]
+            tmpfile_ok: true,
+        }
+    }
+
+    fn ensure_shard(&mut self, prefix: &str, shard_byte: u8) -> io::Result<PathBuf> {
+        let dir = self.contents.join(prefix);
+        if !self.shards[shard_byte as usize] {
+            fs::create_dir_all(&dir)?;
+            self.shards[shard_byte as usize] = true;
+        }
+        Ok(dir)
+    }
+
+    fn keep(&mut self, path: &Path, size: u64) -> io::Result<(String, Option<PathBuf>)> {
         let mut source = fs::File::open(path)?.take(size + 1);
-        let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(contents)?;
+        if size <= 64 * 1024 {
+            let mut total = 0usize;
+            while total < self.buffer.len() {
+                let n = source.read(&mut self.buffer[total..])?;
+                if n == 0 { break; }
+                total += n;
+            }
+            if total as u64 != size {
+                return Err(io::Error::other(format!("{} changed size during the Snapshot.", path.display())));
+            }
+            let digest = Sha256::digest(&self.buffer[..total]);
+            let shard_byte = digest[0];
+            let hash = hex_bytes(&digest);
+            let dir = self.ensure_shard(&hash[..2], shard_byte)?;
+            let kept = dir.join(&hash);
+            if kept.try_exists()? {
+                return Ok((hash, None));
+            }
+            if self.write_atomic(&dir, &kept, total)? {
+                return Ok((hash, Some(kept)));
+            }
+            return Ok((hash, None));
+        }
+        let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(self.contents)?;
         let mut hasher = Sha256::new();
         loop {
-            let read = source.read(buffer)?;
+            let read = source.read(&mut self.buffer[..64 * 1024])?;
             if read == 0 { break; }
-            hasher.update(&buffer[..read]);
-            copy.write_all(&buffer[..read])?;
+            hasher.update(&self.buffer[..read]);
+            copy.write_all(&self.buffer[..read])?;
         }
         if source.limit() != 1 {
             return Err(io::Error::other(format!("{} changed size during the Snapshot.", path.display())));
         }
-        let hash: String = hex(hasher);
-        let kept = contents.join(&hash[..2]).join(&hash);
+        let digest = hasher.finalize();
+        let shard_byte = digest[0];
+        let hash = hex_bytes(&digest);
+        let dir = self.ensure_shard(&hash[..2], shard_byte)?;
+        let kept = dir.join(&hash);
         if !kept.try_exists()? {
-            fs::create_dir_all(kept.parent().unwrap())?;
-            copy.persist_noclobber(&kept).map_err(|error| error.error)?;
-            self.created.push(kept);
-            self.added += size.next_multiple_of(4096);
+            match copy.persist_noclobber(&kept) {
+                Ok(_) => return Ok((hash, Some(kept))),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => return Ok((hash, None)),
+                Err(error) => return Err(error.error),
+            }
         }
-        // Other Projects can now see the allocated blocks in the filesystem's free space.
-        let allocated = size.next_multiple_of(4096);
-        self.remaining -= allocated;
-        *self.snapshots.reserved.lock().unwrap() -= allocated;
-        Ok(hash)
+        Ok((hash, None))
     }
+
+    fn write_atomic(&mut self, dir: &Path, kept: &Path, len: usize) -> io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        if self.tmpfile_ok {
+            use nix::{errno::Errno, fcntl::{AT_FDCWD, AtFlags, OFlag, openat}, sys::stat::Mode, unistd::linkat};
+            use std::os::fd::AsRawFd;
+            let parent = fs::File::open(dir)?;
+            match openat(&parent, ".", OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC, Mode::from_bits_truncate(0o644)) {
+                Ok(fd) => {
+                    let mut file = fs::File::from(fd);
+                    file.write_all(&self.buffer[..len])?;
+                    let name = kept.file_name().unwrap();
+                    return match linkat(AT_FDCWD, format!("/proc/self/fd/{}", file.as_raw_fd()).as_str(), &parent, name, AtFlags::AT_SYMLINK_FOLLOW) {
+                        Ok(()) => Ok(true),
+                        Err(Errno::EEXIST) => Ok(false),
+                        Err(error) => Err(error.into()),
+                    };
+                }
+                Err(Errno::EOPNOTSUPP | Errno::EISDIR) => self.tmpfile_ok = false,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut copy = tempfile::Builder::new().prefix(".partial-").tempfile_in(dir)?;
+        copy.write_all(&self.buffer[..len])?;
+        match copy.persist_noclobber(kept) {
+            Ok(_) => Ok(true),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error.error),
+        }
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {

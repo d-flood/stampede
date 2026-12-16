@@ -10,13 +10,23 @@ type Token = { text: string; classes: string };
 type Line = { kind: string; prefix: string; tokens: Token[] };
 
 const parsers = new Map<string | undefined, Promise<Parser | undefined>>();
+const ready = new Map<string | undefined, Parser | undefined>();
 const loaded = new SvelteMap<string | undefined, Parser | undefined>();
 
 function load(name: string | undefined): Promise<Parser | undefined> {
 	let found = parsers.get(name);
 	if (!found) {
 		found = syntax(name).then((extensions) => EditorState.create({ extensions }).facet(language)?.parser);
-		found.then((parser) => loaded.set(name, parser), () => loaded.set(name, undefined));
+		found.then(
+			(parser) => {
+				ready.set(name, parser);
+				loaded.set(name, parser);
+			},
+			() => {
+				ready.set(name, undefined);
+				loaded.set(name, undefined);
+			}
+		);
 		parsers.set(name, found);
 	}
 	return found;
@@ -29,6 +39,7 @@ export function parser(path: string): Promise<Parser | undefined> {
 export function fenceParser(info: string): Parser | undefined | 'loading' {
 	const name = fenceLanguage(info);
 	if (!name) return undefined;
+	if (ready.has(name)) return ready.get(name);
 	load(name);
 	return loaded.has(name) ? loaded.get(name) : 'loading';
 }
@@ -62,16 +73,35 @@ function paint(classes: string[], code: string, parser: Parser, offset = 0) {
 
 export function codeLines(code: string, parser?: Parser, python?: Parser): Token[][] {
 	if (!parser) return code.split('\n').map((text) => [{ text, classes: '' }]);
+	const inlineScripts = python ? scripts(code) : [];
+	if (!inlineScripts.length) {
+		const lines: Token[][] = [[]];
+		highlightCode(
+			code,
+			parser.parse(code),
+			highlight,
+			(text, classes) => {
+				const line = lines[lines.length - 1];
+				const last = line[line.length - 1];
+				if (last?.classes === classes) last.text += text;
+				else line.push({ text, classes });
+			},
+			() => lines.push([])
+		);
+		return lines;
+	}
 	const classes = new Array<string>(code.length).fill('');
 	paint(classes, code, parser);
-	if (python) for (const [start, end] of scripts(code)) paint(classes, code.slice(start, end), python, start);
+	for (const [start, end] of inlineScripts) paint(classes, code.slice(start, end), python!, start);
 	const lines: Token[][] = [[]];
-	for (let at = 0; at < code.length; at++) {
-		const line = lines[lines.length - 1];
-		const last = line[line.length - 1];
-		if (code[at] === '\n') lines.push([]);
-		else if (last?.classes === classes[at]) last.text += code[at];
-		else line.push({ text: code[at], classes: classes[at] });
+	let start = 0;
+	for (let at = 0; at <= code.length; at++) {
+		const nl = at < code.length && code[at] === '\n';
+		if (at === code.length || nl || (at > start && classes[at] !== classes[start])) {
+			if (at > start) lines[lines.length - 1].push({ text: code.slice(start, at), classes: classes[start] });
+			if (nl) lines.push([]);
+			start = nl ? at + 1 : at;
+		}
 	}
 	return lines;
 }

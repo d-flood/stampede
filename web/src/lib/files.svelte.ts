@@ -60,6 +60,7 @@ export class OpenFile {
 	dirty = $state(false);
 	deleted = $state(false);
 	cursor = $state<Cursor>();
+	#prefetched: Promise<Contents> | undefined;
 
 	constructor(projectId: string, path: string) {
 		this.projectId = projectId;
@@ -74,7 +75,20 @@ export class OpenFile {
 		return this.path.split('/').at(-1) ?? this.path;
 	}
 
+	prefetch() {
+		if (!this.#prefetched) {
+			this.#prefetched = read(this.projectId, this.path);
+			// Prevent unhandled rejection if the tab closes before Editor consumes it.
+			this.#prefetched.catch(() => {});
+		}
+	}
+
 	read(): Promise<Contents> {
+		if (this.#prefetched) {
+			const pending = this.#prefetched;
+			this.#prefetched = undefined;
+			return pending;
+		}
 		return read(this.projectId, this.path);
 	}
 

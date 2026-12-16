@@ -1,3 +1,12 @@
+<script module lang="ts">
+	import { cached } from '#lib/paint.svelte.ts';
+
+	const loadHtmlPreview = cached(() => import('#lib/shell/HtmlPreview.svelte'));
+	const loadImagePreview = cached(() => import('#lib/shell/ImagePreview.svelte'));
+	const loadMarkdownToolbar = cached(() => import('#lib/shell/MarkdownToolbar.svelte'));
+	const loadMarkdownPreview = cached(() => import('#lib/shell/MarkdownPreview.svelte'));
+</script>
+
 <script lang="ts">
 	import { edition, editor as settings } from '#lib/config.svelte.ts';
 	import type { Device } from '#lib/device.svelte.ts';
@@ -21,10 +30,6 @@
 	import type { MarkdownMode } from '#lib/layout.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import Conflict from '#lib/shell/Conflict.svelte';
-	import HtmlPreview from '#lib/shell/HtmlPreview.svelte';
-	import ImagePreview from '#lib/shell/ImagePreview.svelte';
-	import MarkdownToolbar from '#lib/shell/MarkdownToolbar.svelte';
-	import MarkdownPreview from '#lib/shell/MarkdownPreview.svelte';
 	import ServerSwitch from '#lib/shell/ServerSwitch.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -73,7 +78,9 @@
 	const wrapped = $derived(wrapOverride ?? (markdown || narrow));
 	const wrapKind = $derived<'none' | 'plain' | 'indented'>(!wrapped ? 'none' : markdown ? 'plain' : 'indented');
 	let appliedWrap: 'none' | 'plain' | 'indented' = 'none';
-	const original = $derived(git?.isRepo ? (git.changes.find((change) => change.path === file.path)?.from ?? file.path) : undefined);
+	const changeEntry = $derived(git?.isRepo ? git.changes.find((change) => change.path === file.path) : undefined);
+	const original = $derived(git?.isRepo ? (changeEntry?.from ?? file.path) : undefined);
+	const untracked = $derived(changeEntry?.kind === 'untracked' || changeEntry?.kind === 'added');
 	const head = $derived(git && headOf(git, file.path));
 	let renderedOverride = $state<boolean>();
 	const rendered = $derived(renderedOverride ?? ((svg || (html && git?.isRepo === false)) && !file.cursor));
@@ -100,6 +107,8 @@
 	const writing = new Compartment();
 	const lsp = $derived(supports(projectHost(file.projectId), 'language-servers'));
 	let serverEnabled = false;
+	let appliedKeymap: 'standard' | 'vim' = 'standard';
+	let hasBaseline = false;
 	let loaded: string;
 
 	const wrapExtension = (kind: 'none' | 'plain' | 'indented') => (kind === 'plain' ? EditorView.lineWrapping : kind === 'indented' ? indentedWrap : []);
@@ -126,7 +135,15 @@
 
 	onMount(() => {
 		let disposed = false;
-		if (markdown) show(file.cursor && markdownMode === 'preview' ? 'live' : markdownMode);
+		if (markdown) {
+			void loadMarkdownToolbar();
+			if (rendered) void loadMarkdownPreview();
+			show(file.cursor && markdownMode === 'preview' ? 'live' : markdownMode);
+		} else if (html && rendered) {
+			void loadHtmlPreview();
+		} else if (svg && rendered) {
+			void loadImagePreview();
+		}
 		loaded = file.path;
 		Promise.all([file.read(), language(loaded)]).then(
 			([contents, highlighting]) => {
@@ -271,9 +288,11 @@
 
 	$effect(() => {
 		const current = view;
-		if (!current) return;
+		const next = settings.keymap;
+		if (!current || next === appliedKeymap) return;
+		appliedKeymap = next;
 		let stale = false;
-		keybindings(settings.keymap).then((extension) => {
+		keybindings(next).then((extension) => {
 			if (!stale) current.dispatch({ effects: keys.reconfigure(extension) });
 		});
 		return () => {
@@ -282,11 +301,26 @@
 	});
 
 	$effect(() => {
-		const [current, path, commit] = [view, original, head];
+		const [current, path, commit, added] = [view, original, head, untracked];
 		if (!current || file instanceof OpenConfig) return;
+		if (path === undefined) {
+			if (hasBaseline) {
+				hasBaseline = false;
+				current.dispatch({ effects: setBaseline.of(null) });
+			}
+			return;
+		}
+		if (added || !commit) {
+			hasBaseline = true;
+			current.dispatch({ effects: setBaseline.of(current.state.toText('')) });
+			return;
+		}
 		let stale = false;
-		(path === undefined ? Promise.resolve(null) : baseline(file.projectId, commit, path)).then((content) => {
-			if (!stale) current.dispatch({ effects: setBaseline.of(content === null ? null : current.state.toText(content)) });
+		baseline(file.projectId, commit, path).then((content) => {
+			if (!stale) {
+				hasBaseline = true;
+				current.dispatch({ effects: setBaseline.of(current.state.toText(content)) });
+			}
 		});
 		return () => {
 			stale = true;
@@ -369,7 +403,11 @@
 		{#if (form() === 'phone' || rendered || mode === 'write') && view && !(markdown && rendered)}
 			<IconButton label="Save" title="Save" onclick={() => sync.write()} disabled={!file.dirty}><FloppyDisk /></IconButton>
 		{/if}
-		{#if markdown && view && !rendered && form() === 'desktop'}<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} />{/if}
+		{#if markdown && view && !rendered && form() === 'desktop'}
+			{#await loadMarkdownToolbar() then { default: MarkdownToolbar }}
+				<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} />
+			{/await}
+		{/if}
 	</Toolbar>
 	{#if exported}<div class="export-notice" role="status">Exported {exported}</div>
 	{:else if exporting && !exportDialog}<div class="export-notice" role="status">Exporting to Word…</div>
@@ -393,14 +431,28 @@
 	<div class="content" hidden={rendered} bind:this={container}>
 		{#if note}<p>{note}</p>{/if}
 	</div>
-	{#if markdown && view && !rendered && form() === 'phone'}<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} docked />{/if}
+	{#if markdown && view && !rendered && form() === 'phone'}
+		{#await loadMarkdownToolbar() then { default: MarkdownToolbar }}
+			<MarkdownToolbar {view} {inTable} write={mode === 'write'} {formats} docked />
+		{/await}
+	{/if}
 	{#if rendered}
 		<div class="content">
 			{#if note}<p role="alert">{note}</p>
 			{:else if content !== undefined}
-				{#if markdown}<MarkdownPreview text={content} theme={documentTheme} {printing} image={(src) => imageSource(file.projectId, file.path, src)} />
-				{:else if html}<HtmlPreview text={content} title={file.name} />
-				{:else}<ImagePreview {file} {device} {active} {content} />{/if}
+				{#if markdown}
+					{#await loadMarkdownPreview() then { default: MarkdownPreview }}
+						<MarkdownPreview text={content} theme={documentTheme} {printing} image={(src) => imageSource(file.projectId, file.path, src)} />
+					{/await}
+				{:else if html}
+					{#await loadHtmlPreview() then { default: HtmlPreview }}
+						<HtmlPreview text={content} title={file.name} />
+					{/await}
+				{:else}
+					{#await loadImagePreview() then { default: ImagePreview }}
+						<ImagePreview {file} {device} {active} {content} />
+					{/await}
+				{/if}
 			{/if}
 		</div>
 	{/if}

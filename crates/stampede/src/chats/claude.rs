@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
     fs::{self, File},
@@ -755,28 +756,143 @@ pub(super) fn catalogue_title(path: &Path) -> io::Result<Option<String>> {
     read_title(path, &["customTitle", "aiTitle", "lastPrompt", "summary"])
 }
 
+fn raw_json_field_before_message<'a>(line: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let prefix = match find_bytes(line, b"\"message\"") {
+        Some(pos) => &line[..pos],
+        None => line,
+    };
+    let start = find_bytes(prefix, key)? + key.len();
+    let mut rest = &prefix[start..];
+    while let Some((&b, tail)) = rest.split_first() {
+        if b.is_ascii_whitespace() { rest = tail; } else { break; }
+    }
+    let rest = rest.strip_prefix(b":")?;
+    let mut rest = rest;
+    while let Some((&b, tail)) = rest.split_first() {
+        if b.is_ascii_whitespace() { rest = tail; } else { break; }
+    }
+    Some(rest)
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
+    let mut pos = 0;
+    while pos + needle.len() <= haystack.len() {
+        let rel = haystack[pos..=haystack.len() - needle.len()].iter().position(|&byte| byte == first)?;
+        let at = pos + rel;
+        if haystack[at + 1..].starts_with(rest) {
+            return Some(at);
+        }
+        pos = at + 1;
+    }
+    None
+}
+
+fn parse_simple_json_str(rest: &[u8]) -> Option<&[u8]> {
+    let bytes = rest.strip_prefix(b"\"")?;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\\' { return None; }
+        if b == b'"' { return Some(&bytes[..i]); }
+    }
+    None
+}
+
+/// True when every non-empty line in `data` forms a single unbranched parent->child chain without
+/// compactions or sidechains, allowing history replay in one JSON pass instead of two.
+fn is_linear_chain(data: &[u8]) -> bool {
+    let mut prev_uuid: Option<&[u8]> = None;
+    let mut count = 0usize;
+    for line in data.strip_suffix(b"\n").unwrap_or(data).split(|&b| b == b'\n') {
+        if line.is_empty() { continue; }
+        if contains_bytes(line, b"\"isSidechain\"") || contains_bytes(line, b"\"compact_boundary\"") {
+            return false;
+        }
+        let Some(uuid_rest) = raw_json_field_before_message(line, b"\"uuid\"") else { return false };
+        let Some(uuid) = parse_simple_json_str(uuid_rest) else { return false };
+        let Some(parent_rest) = raw_json_field_before_message(line, b"\"parentUuid\"") else { return false };
+        if parent_rest.starts_with(b"null") {
+            if count != 0 { return false; }
+        } else {
+            let Some(parent) = parse_simple_json_str(parent_rest) else { return false };
+            if prev_uuid != Some(parent) { return false; }
+        }
+        prev_uuid = Some(uuid);
+        count += 1;
+    }
+    count > 0
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() { return true; }
+    find_bytes(haystack, needle).is_some()
+}
+
+fn file_contains_bytes(path: &Path, needle: &[u8]) -> bool {
+    let Ok(mut file) = File::open(path) else { return false };
+    let mut buf = vec![0u8; 64 << 10];
+    let overlap = needle.len().saturating_sub(1);
+    let mut keep = 0;
+    loop {
+        match file.read(&mut buf[keep..]) {
+            Ok(0) => return false,
+            Ok(read) => {
+                let total = keep + read;
+                if contains_bytes(&buf[..total], needle) {
+                    return true;
+                }
+                if total > overlap {
+                    buf.copy_within(total - overlap..total, 0);
+                    keep = overlap;
+                } else {
+                    keep = total;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
 fn read_title(path: &Path, fields: &[&str]) -> io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
-    let mut head = Vec::new();
+    let mut head = Vec::with_capacity(size.min(HEAD) as usize);
     (&mut file).take(HEAD).read_to_end(&mut head)?;
     let mut tail = Vec::new();
     if size > HEAD {
+        tail.reserve(HEAD as usize);
         file.seek(SeekFrom::Start(size.saturating_sub(HEAD)))?;
         (&mut file).take(HEAD).read_to_end(&mut tail)?;
     }
-    let entries: Vec<Value> = tail.split(|byte| *byte == b'\n').rev().chain(head.split(|byte| *byte == b'\n').rev())
-        .filter_map(|line| serde_json::from_slice(line).ok()).collect();
-    for field in fields {
-        if let Some(title) = entries.iter().find_map(|entry| entry[field].as_str().filter(|title| !title.trim().is_empty())) {
-            return Ok(Some(title.to_owned()));
+    let needles: Vec<Vec<u8>> = fields.iter().map(|field| format!("\"{field}\"").into_bytes()).collect();
+    let mut found: Vec<Option<String>> = vec![None; fields.len()];
+    for line in tail.split(|byte| *byte == b'\n').rev().chain(head.split(|byte| *byte == b'\n').rev()) {
+        if line.is_empty() || !fields.iter().enumerate().any(|(i, _)| found[i].is_none() && contains_bytes(line, &needles[i])) {
+            continue;
         }
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else { continue };
+        for (i, field) in fields.iter().enumerate() {
+            if found[i].is_none()
+                && let Some(title) = entry[field].as_str().filter(|title| !title.trim().is_empty())
+            {
+                found[i] = Some(title.to_owned());
+            }
+        }
+        if found.first().is_some_and(Option::is_some) {
+            break;
+        }
+    }
+    if let Some(title) = found.into_iter().flatten().next() {
+        return Ok(Some(title));
     }
     Ok(first_prompt(&head))
 }
 
 fn first_prompt(head: &[u8]) -> Option<String> {
-    let entries = head.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<Value>(line).ok());
+    let entries = head
+        .split(|byte| *byte == b'\n')
+        .filter(|line| contains_bytes(line, b"\"user\""))
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
     entries.filter(|entry| entry["type"] == "user" && entry["isMeta"] != true && entry["isSidechain"] != true).find_map(|entry| {
         let text = match &entry["message"]["content"] {
             Value::String(text) => text.clone(),
@@ -897,26 +1013,152 @@ fn blocks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Block>, D::E
 /// The fields of a session entry, and of its tool result, that replaying reads. The rest of a long line, such as the
 /// whole file a Read returned, is skipped rather than held, and anything but an object reads as null.
 #[derive(Clone, Copy)]
-struct Only(&'static [&'static str]);
+enum Only {
+    Entry,
+    Result,
+}
 
-const ENTRY: Only = Only(&[
-    "type", "subtype", "uuid", "isSidechain", "isMeta", "isCompactSummary", "promptSource", "renderedRole", "message", "attachment",
-    "toolUseResult", "thinkingDurationMs", "error", "timestamp", "usage", "task_id", "tool_use_id", "status", "patch", "summary",
-    "promptId", "content",
-]);
-
-const RESULT: Only = Only(&[
-    "type", "content", "structuredPatch", "original_file", "updated_file", "filePath", "notebook_path", "answers", "questions",
-    "task_type", "task_id", "task", "agentId", "resolvedModel", "isAsync", "status", "totalDurationMs", "totalToolUseCount",
-    "totalTokens", "backgroundTaskId", "resumedAgentId", "result", "commandName", "background", "transcriptDir", "workflowName", "summary",
-    "taskId",
-]);
+impl Only {
+    fn keeps(self, key: &str) -> bool {
+        match self {
+            Only::Entry => matches!(
+                key,
+                "type" | "subtype" | "uuid" | "isSidechain" | "isMeta" | "isCompactSummary" | "promptSource"
+                    | "renderedRole" | "message" | "attachment" | "toolUseResult" | "thinkingDurationMs" | "error"
+                    | "timestamp" | "usage" | "task_id" | "tool_use_id" | "status" | "patch" | "summary"
+                    | "promptId" | "content"
+            ),
+            Only::Result => matches!(
+                key,
+                "type" | "content" | "structuredPatch" | "original_file" | "updated_file" | "filePath"
+                    | "notebook_path" | "answers" | "questions" | "task_type" | "task_id" | "task" | "agentId"
+                    | "resolvedModel" | "isAsync" | "status" | "totalDurationMs" | "totalToolUseCount"
+                    | "totalTokens" | "backgroundTaskId" | "resumedAgentId" | "result" | "commandName"
+                    | "background" | "transcriptDir" | "workflowName" | "summary" | "taskId"
+            ),
+        }
+    }
+}
 
 fn entry(line: &[u8]) -> Option<Value> {
     let mut deserializer = serde_json::Deserializer::from_slice(line);
-    let entry = ENTRY.deserialize(&mut deserializer).ok()?;
+    let entry = Only::Entry.deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
     Some(entry)
+}
+
+#[derive(Deserialize)]
+struct FastLine<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Cow<'a, str>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "isMeta", default)]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary", default)]
+    is_compact_summary: bool,
+    #[serde(rename = "promptSource", default, borrow)]
+    prompt_source: Option<Cow<'a, str>>,
+    #[serde(rename = "promptId", default)]
+    prompt_id: Option<IgnoredAny>,
+    #[serde(rename = "toolUseResult", default)]
+    tool_use_result: Option<IgnoredAny>,
+    #[serde(rename = "thinkingDurationMs", default)]
+    thinking_duration: Option<IgnoredAny>,
+    #[serde(default)]
+    error: Option<IgnoredAny>,
+    #[serde(default, borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    message: Option<FastMessage<'a>>,
+}
+
+#[derive(Deserialize)]
+struct FastMessage<'a> {
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default)]
+    usage: Option<IgnoredAny>,
+    #[serde(default, deserialize_with = "fast_content")]
+    content: FastContent<'a>,
+}
+
+#[derive(Default)]
+enum FastContent<'a> {
+    #[default]
+    Other,
+    Str(Cow<'a, str>),
+    Blocks(Vec<FastBlock<'a>>),
+}
+
+#[derive(Deserialize)]
+struct FastBlock<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Cow<'a, str>,
+    #[serde(default, borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    input: Option<FastInput<'a>>,
+    #[serde(default, borrow)]
+    tool_use_id: Option<Cow<'a, str>>,
+    #[serde(default)]
+    is_error: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct FastInput<'a> {
+    #[serde(default, borrow)]
+    file_path: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    pattern: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    url: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    query: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    command: Option<Cow<'a, str>>,
+}
+
+fn fast_content<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FastContent<'de>, D::Error> {
+    struct FastContentVisitor;
+
+    impl<'de> Visitor<'de> for FastContentVisitor {
+        type Value = FastContent<'de>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("message content")
+        }
+
+        fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+            Ok(FastContent::Str(Cow::Borrowed(v)))
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(FastContent::Str(Cow::Owned(v.to_owned())))
+        }
+
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(FastContent::Str(Cow::Owned(v)))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut blocks = Vec::new();
+            while let Some(block) = seq.next_element()? {
+                blocks.push(block);
+            }
+            Ok(FastContent::Blocks(blocks))
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(FastContent::Other)
+        }
+    }
+
+    deserializer.deserialize_any(FastContentVisitor)
 }
 
 impl<'de> DeserializeSeed<'de> for Only {
@@ -936,13 +1178,13 @@ impl<'de> Visitor<'de> for Only {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut kept = Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !self.0.contains(&key.as_str()) {
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if !self.keeps(key.as_ref()) {
                 map.next_value::<IgnoredAny>()?;
-            } else if key == "toolUseResult" {
-                kept.insert(key, map.next_value_seed(RESULT)?);
+            } else if key.as_ref() == "toolUseResult" {
+                kept.insert(key.into_owned(), map.next_value_seed(Only::Result)?);
             } else {
-                kept.insert(key, map.next_value()?);
+                kept.insert(key.into_owned(), map.next_value()?);
             }
         }
         Ok(Value::Object(kept))
@@ -979,6 +1221,10 @@ impl<'de> Visitor<'de> for Only {
 }
 
 pub(super) fn snapshot(store: &str, session: &str, cwd: &Path, data: &Path) -> io::Result<Vec<Item>> {
+    snapshot_with_answered(store, session, cwd, data).map(|(_, items, _)| items)
+}
+
+pub(super) fn snapshot_with_answered(store: &str, session: &str, cwd: &Path, data: &Path) -> io::Result<(PathBuf, Vec<Item>, Vec<AnsweredQuestions>)> {
     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.to_owned())]);
     let path = session_file(&env, session).ok_or_else(|| io::Error::other("Session is missing"))?;
     File::open(&path)?;
@@ -986,6 +1232,7 @@ pub(super) fn snapshot(store: &str, session: &str, cwd: &Path, data: &Path) -> i
     let mut transcript = Transcript::new(events, cwd);
     transcript.history(&env, session, None, true, true);
     let mut items = Vec::new();
+    let mut answered: Vec<AnsweredQuestions> = Vec::new();
     while let Ok(event) = received.try_recv() {
         match event {
             Event::Item(index, mut item) => {
@@ -994,16 +1241,24 @@ pub(super) fn snapshot(store: &str, session: &str, cwd: &Path, data: &Path) -> i
                 if let Some(existing) = items.get_mut(index) { *existing = item; } else { items.push(item); }
             }
             Event::Truncate(len) => items.truncate(len),
+            Event::QuestionsRecovered(record) => {
+                answered.retain(|saved| saved.source != record.source);
+                answered.push(record);
+            }
+            Event::QuestionsTruncated(after) => answered.retain(|record| record.after <= after),
             _ => (),
         }
     }
-    Ok(items)
+    Ok((path, items, answered))
 }
 
 /// The questions the Session answered, read from its transcript without starting Claude Code.
 pub(super) fn answered(store: &str, session: &str, cwd: &Path) -> Vec<AnsweredQuestions> {
     let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), store.to_owned())]);
-    if session_file(&env, session).is_none() { return Vec::new(); }
+    let Some(path) = session_file(&env, session) else { return Vec::new() };
+    if !file_contains_bytes(&path, b"\"answers\"") {
+        return Vec::new();
+    }
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let mut transcript = Transcript::new(events, cwd);
     transcript.history(&env, session, None, true, true);
@@ -1778,13 +2033,69 @@ impl Transcript {
     }
 
     /// Translates the session file's entries, up to the one whose uuid is `until`. A first pass keeps only how
-    /// the entries chain, so a long session is never held in memory whole.
+    /// the entries chain, so a very large session is never held in memory whole.
     fn history(&mut self, env: &BTreeMap<String, String>, session: &str, until: Option<&str>, inclusive: bool, skip_subagents: bool) {
+        const BUFFERED_MAX: u64 = 8 << 20;
         self.skip_subagents = skip_subagents;
         let Some(path) = session_file(env, session) else { return };
-        let Ok(file) = File::open(&path) else { return };
+        let Ok(mut file) = File::open(&path) else { return };
         self.history = Some(path.clone());
-        let links: Vec<Option<Link>> = lines(file).map(|line| serde_json::from_slice(&line).ok()).collect();
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX);
+        let buffered = if len <= BUFFERED_MAX {
+            let mut data = Vec::with_capacity(len as usize);
+            file.read_to_end(&mut data).ok().map(|_| data)
+        } else {
+            None
+        };
+        if until.is_none()
+            && let Some(data) = &buffered
+            && is_linear_chain(data)
+        {
+            for line in data.strip_suffix(b"\n").unwrap_or(data).split(|&byte| byte == b'\n') {
+                if line.is_empty() { continue; }
+                if self.skip_subagents && self.try_fast_recorded(line) { continue; }
+                if let Some(entry) = entry(line) {
+                    self.recorded(&entry);
+                }
+            }
+            let should_trim = data.len() >= (1 << 20);
+            drop(buffered);
+            if should_trim {
+                crate::memory::trim();
+            }
+            self.history = None;
+            self.compact();
+            return;
+        }
+        let links: Vec<Option<Link>> = match &buffered {
+            Some(data) => data
+                .strip_suffix(b"\n")
+                .unwrap_or(data)
+                .split(|&byte| byte == b'\n')
+                .map(|line| (!line.is_empty()).then(|| serde_json::from_slice(line).ok()).flatten())
+                .collect(),
+            None => {
+                let mut reader = std::io::BufReader::with_capacity(64 << 10, file);
+                let mut line = Vec::new();
+                let mut links = Vec::new();
+                loop {
+                    line.clear();
+                    match reader.read_until(b'\n', &mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let bytes = line.strip_suffix(b"\n").unwrap_or(&line);
+                            links.push((!bytes.is_empty()).then(|| serde_json::from_slice(bytes).ok()).flatten());
+                            if line.capacity() > (64 << 10) {
+                                line.clear();
+                                line.shrink_to(64 << 10);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                links
+            }
+        };
         let entries = links.iter().enumerate().filter_map(|(index, link)| Some((index, link.as_ref()?)));
         let chained: HashMap<&str, &Link> = entries.clone().filter(|(_, link)| !link.sidechain).filter_map(|(_, link)| Some((link.uuid.as_deref()?, link))).collect();
         let leaf = until.and_then(|id| entries.clone().find(|(_, link)| link.uuid.as_deref() == Some(id)))
@@ -1802,24 +2113,201 @@ impl Transcript {
         let boundary = entries.clone().filter(|(index, _)| *index <= end).rev().find(|(_, link)| link.compact()).map(|(index, _)| index);
         let active_tools: HashSet<&str> = entries.filter(|(_, link)| link.uuid.as_deref().is_some_and(|id| branch.contains(id)))
             .flat_map(|(_, link)| link.tool_uses()).collect();
-        let Ok(file) = File::open(&path) else { return };
-        for (index, line) in lines(file).enumerate().take(links.len()) {
-            let Some(link) = &links[index] else { continue };
+        let mut replay_line = |index: usize, line: &[u8]| -> bool {
+            let Some(link) = &links[index] else { return true };
             if complete && boundary.is_none_or(|boundary| index > boundary) && !branch.is_empty() && link.turn()
                 && link.uuid.as_deref().is_some_and(|id| !branch.contains(id))
-                && !link.tool_results().any(|id| active_tools.contains(id)) { continue; }
+                && !link.tool_results().any(|id| active_tools.contains(id)) { return true; }
             if until.is_some() && link.uuid.as_deref() == until {
                 if inclusive {
-                    if let Some(entry) = entry(&line) { self.recorded(&entry); }
+                    if let Some(entry) = entry(line) { self.recorded(&entry); }
                 } else { self.compacted = false; }
-                break;
+                return false;
             }
-            if !link.replayed() { continue; }
-            let Some(entry) = entry(&line) else { continue };
+            if !link.replayed() { return true; }
+            if self.skip_subagents && self.try_fast_recorded(line) { return true; }
+            let Some(entry) = entry(line) else { return true };
             self.recorded(&entry);
+            true
+        };
+        let mut should_trim = false;
+        if let Some(data) = buffered {
+            should_trim = data.len() >= (1 << 20);
+            for (index, line) in data.strip_suffix(b"\n").unwrap_or(&data).split(|&byte| byte == b'\n').enumerate().take(links.len()) {
+                if !replay_line(index, line) { break; }
+            }
+        } else if let Ok(file) = File::open(&path) {
+            should_trim = true;
+            let mut reader = std::io::BufReader::with_capacity(64 << 10, file);
+            let mut line = Vec::new();
+            for index in 0..links.len() {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let bytes = line.strip_suffix(b"\n").unwrap_or(&line);
+                        if !replay_line(index, bytes) { break; }
+                        if line.capacity() > (64 << 10) {
+                            line.clear();
+                            line.shrink_to(64 << 10);
+                        }
+                    }
+                }
+            }
+        }
+        drop(active_tools);
+        drop(branch);
+        drop(chained);
+        drop(links);
+        if should_trim {
+            crate::memory::trim();
         }
         self.history = None;
         self.compact();
+    }
+
+    /// Zero-`Value` fast path for common `user` and `assistant` history lines in snapshot mode.
+    /// Pre-validates every condition before mutating `self`, returning `false` to fall back to `entry()` + `recorded()`.
+    fn try_fast_recorded(&mut self, line: &[u8]) -> bool {
+        let Ok(parsed) = serde_json::from_slice::<FastLine<'_>>(line) else { return false };
+        match parsed.kind.as_ref() {
+            "user" => {
+                if parsed.tool_use_result.is_some() || parsed.prompt_id.is_some() {
+                    return false;
+                }
+                let Some(message) = parsed.message else { return false };
+                match message.content {
+                    FastContent::Str(content) => {
+                        if content.contains("<task-notification>") { return false; }
+                        if parsed.is_sidechain || parsed.is_meta || parsed.is_compact_summary || parsed.prompt_source.as_deref() == Some("system") {
+                            return true;
+                        }
+                        if content.trim_start().starts_with('<') {
+                            return false;
+                        }
+                        self.push(Item::User { text: content.into_owned(), images: 0, image_urls: Vec::new(), template: None, rewind_from: None });
+                        self.compact();
+                        true
+                    }
+                    FastContent::Blocks(blocks) => {
+                        if parsed.is_sidechain || parsed.is_meta || parsed.is_compact_summary || parsed.prompt_source.as_deref() == Some("system") {
+                            return blocks.iter().all(|block| !block.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
+                        }
+                        for block in &blocks {
+                            if block.kind != "tool_result" || block.text.is_some() {
+                                return false;
+                            }
+                            let Some(id) = block.tool_use_id.as_deref() else { continue };
+                            if self.snippets.contains_key(id)
+                                || self.delegating.contains(id)
+                                || self.media.contains(id)
+                                || self.edits.contains_key(id)
+                                || self.creating.contains(id)
+                                || self.skills.contains_key(id)
+                                || self.subagents.contains_key(id)
+                            {
+                                return false;
+                            }
+                        }
+                        self.compact();
+                        for block in blocks {
+                            let Some(id) = block.tool_use_id.as_deref() else { continue };
+                            if let Some((index, command, _, _, powershell)) = self.commands.remove(id) {
+                                let status = if block.is_error == Some(true) { CommandStatus::Failed } else { CommandStatus::Ok };
+                                let _ = self.events.send(Event::Item(index, Item::Command {
+                                    elided: false,
+                                    command,
+                                    status,
+                                    output: String::new(),
+                                    started_at: None,
+                                    powershell,
+                                }));
+                            }
+                        }
+                        true
+                    }
+                    FastContent::Other => false,
+                }
+            }
+            "assistant" => {
+                if parsed.is_sidechain || parsed.is_meta || parsed.is_compact_summary {
+                    return true;
+                }
+                if parsed.error.is_some() || parsed.thinking_duration.is_some() {
+                    return false;
+                }
+                let Some(message) = parsed.message else { return false };
+                if message.usage.is_some() {
+                    return false;
+                }
+                let FastContent::Blocks(blocks) = message.content else { return false };
+                for block in &blocks {
+                    match block.kind.as_ref() {
+                        "text" => {}
+                        "tool_use" => {
+                            if block.id.is_none() { return false; }
+                            let Some(name) = block.name.as_deref() else { return false };
+                            let supported = match name {
+                                "Read" | "Grep" | "Glob" | "WebFetch" | "WebSearch" => true,
+                                "Bash" => block.input.as_ref().and_then(|input| input.command.as_ref()).is_some(),
+                                _ => false,
+                            };
+                            if !supported { return false; }
+                        }
+                        _ => return false,
+                    }
+                }
+                self.compact();
+                self.begin_id(message.id.as_deref());
+                for block in blocks {
+                    match block.kind.as_ref() {
+                        "text" => {
+                            let text = block.text.map(Cow::into_owned).unwrap_or_default();
+                            let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase });
+                            self.said.push((index, text));
+                        }
+                        "tool_use" => {
+                            let id = block.id.unwrap();
+                            let name = block.name.unwrap();
+                            self.phase = Phase::Commentary;
+                            for (index, text) in self.said.drain(..) {
+                                let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Commentary }));
+                            }
+                            let input = block.input.as_ref();
+                            match name.as_ref() {
+                                "Bash" => {
+                                    let command = input.and_then(|i| i.command.as_deref()).unwrap_or_default().to_owned();
+                                    let started_at = parsed.timestamp.as_deref().and_then(super::epoch_ms).unwrap_or_else(super::now);
+                                    let running = Item::Command { elided: false, command: command.clone(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell: false };
+                                    let index = self.push(running);
+                                    self.commands.insert(id.into_owned(), (index, command, String::new(), started_at, false));
+                                }
+                                "Read" => {
+                                    let path = input.and_then(|i| i.file_path.as_deref()).unwrap_or_default();
+                                    self.call(ToolKind::Read, "Read", self.relative(path));
+                                }
+                                "Grep" | "Glob" => {
+                                    let pattern = input.and_then(|i| i.pattern.as_deref()).unwrap_or_default().to_owned();
+                                    self.call(ToolKind::Search, name.as_ref(), pattern);
+                                }
+                                "WebFetch" => {
+                                    let url = input.and_then(|i| i.url.as_deref()).unwrap_or_default().to_owned();
+                                    self.call(ToolKind::Fetch, "WebFetch", url);
+                                }
+                                "WebSearch" => {
+                                    let query = input.and_then(|i| i.query.as_deref()).unwrap_or_default().to_owned();
+                                    self.call(ToolKind::Web, "WebSearch", query);
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// A compaction is recorded before the prompt that asked for it, so its notice waits for that prompt.
@@ -1848,8 +2336,10 @@ impl Transcript {
                         if let Some(id) = entry["promptId"].as_str().filter(|_| text.starts_with('/')) {
                             self.command = Some((text.clone(), id.to_owned()));
                         }
-                        self.last_input = Some(entry["message"]["content"].clone());
-                        self.checkpoint(entry);
+                        if !self.skip_subagents {
+                            self.last_input = Some(entry["message"]["content"].clone());
+                            self.checkpoint(entry);
+                        }
                         self.push(Item::User { text, images: 0, image_urls: Vec::new(), template: None, rewind_from: None });
                         self.compact();
                     }
@@ -1861,7 +2351,13 @@ impl Transcript {
                     self.shells(parts);
                     let text = typed.to_owned();
                     let images = blocks.filter(|block| block["type"] == "image").count();
-                    if !text.is_empty() || images > 0 { self.last_input = Some(entry["message"]["content"].clone()); self.checkpoint(entry); self.push(Item::User { text, images, image_urls: image_urls(&entry["message"]["content"]), template: None, rewind_from: None }); }
+                    if !text.is_empty() || images > 0 {
+                        if !self.skip_subagents {
+                            self.last_input = Some(entry["message"]["content"].clone());
+                            self.checkpoint(entry);
+                        }
+                        self.push(Item::User { text, images, image_urls: image_urls(&entry["message"]["content"]), template: None, rewind_from: None });
+                    }
                     self.compact();
                     self.results(&entry["message"]["content"], &entry["toolUseResult"]);
                 }
@@ -2577,7 +3073,10 @@ impl Transcript {
 
     /// Only a tool call later in the same message shows that its text was said while working.
     fn begin(&mut self, message: &Value) {
-        let id = message["id"].as_str();
+        self.begin_id(message["id"].as_str());
+    }
+
+    fn begin_id(&mut self, id: Option<&str>) {
         if id.is_none() || self.message.as_deref() != id {
             self.message = id.map(str::to_owned);
             self.streamed_text = false;
@@ -2592,7 +3091,7 @@ impl Transcript {
         let input = &block["input"];
         let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
         let command = || input["command"].as_str().or(input["ws"]["url"].as_str()).unwrap_or_default().to_owned();
-        if !self.replaying && name != super::questions::CLAUDE_TOOL {
+        if !self.replaying && self.history.is_none() && name != super::questions::CLAUDE_TOOL {
             let label = match name {
                 "Bash" | "PowerShell" | "Monitor" => format!("Running {}", command()),
                 "Read" => format!("Reading {}", self.relative(&text("file_path"))),
@@ -4007,5 +4506,45 @@ mod phase_tests {
             let expected = [("Reading.", Phase::Commentary), ("Pick one.", Phase::Final), ("Done.", Phase::Final)].map(|(text, phase)| (text.to_owned(), phase));
             assert_eq!(texts, expected, "recorded: {recorded}, replaying: {replaying}");
         }
+    }
+
+    #[test]
+    fn fast_recorded_matches_full_recorded_in_snapshot_mode() {
+        let lines = [
+            json!({ "type": "user", "uuid": "u0", "parentUuid": null, "message": { "role": "user", "content": "Check `parser.ts` and run tests." } }),
+            json!({ "type": "assistant", "uuid": "a0", "parentUuid": "u0", "message": { "id": "m0", "role": "assistant", "content": [
+                { "type": "text", "text": "Reading first." },
+                { "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "/project/parser.ts" } },
+                { "type": "tool_use", "id": "t2", "name": "Bash", "input": { "command": "pnpm test" } }
+            ] } }),
+            json!({ "type": "user", "uuid": "r0", "parentUuid": "a0", "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "export const x = 1;" },
+                { "type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": "failed" }
+            ] } }),
+            json!({ "type": "assistant", "uuid": "f0", "parentUuid": "r0", "message": { "id": "m1", "role": "assistant", "content": [
+                { "type": "text", "text": "All fixed.\nLine two." }
+            ] } }),
+            json!({ "type": "user", "uuid": "u1", "parentUuid": "f0", "message": { "role": "user", "content": "<bash-input>ls</bash-input>\n<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr><bash-exit-code>0</bash-exit-code>\nDone?" } }),
+        ].map(|v| v.to_string().into_bytes());
+
+        let replay = |fast: bool| {
+            let (events, mut received) = mpsc::unbounded_channel();
+            let mut transcript = Transcript::new(events, Path::new("/project"));
+            transcript.skip_subagents = true;
+            for line in &lines {
+                if fast && transcript.try_fast_recorded(line) { continue; }
+                if let Some(parsed) = entry(line) { transcript.recorded(&parsed); }
+            }
+            let mut items = Vec::new();
+            while let Ok(event) = received.try_recv() {
+                if let Event::Item(index, mut item) = event {
+                    item.trim_snapshot();
+                    if let Some(existing) = items.get_mut(index) { *existing = item; } else { items.push(item); }
+                }
+            }
+            items
+        };
+
+        assert_eq!(serde_json::to_value(replay(true)).unwrap(), serde_json::to_value(replay(false)).unwrap());
     }
 }

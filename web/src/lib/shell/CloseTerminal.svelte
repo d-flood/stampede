@@ -1,12 +1,9 @@
 <script lang="ts" module>
-	import type { Terminal } from '#lib/device.svelte.ts';
-
-	export function running(terminal: Terminal) {
-		return terminal.state === 'live' && !!terminal.running?.length;
-	}
+	export { running } from '#lib/shell/close-terminal.ts';
 </script>
 
 <script lang="ts">
+	import type { Terminal } from '#lib/device.svelte.ts';
 	import Stopping from '#lib/shell/Stopping.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';

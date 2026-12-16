@@ -5,6 +5,7 @@
 	import { copy, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
+	import { loadEditor } from '#lib/shell/FileView.svelte';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Restore from '#lib/shell/Restore.svelte';
 	import Search from '#lib/shell/Search.svelte';
@@ -53,6 +54,15 @@
 	let query = $state('');
 	let includeIgnored = $state(false);
 	let listings = $state.raw<Record<string, Entry[]>>({});
+	let limits = $state.raw<Record<string, number>>({});
+	const INITIAL_DIR_ROWS = 36;
+	const DIR_BATCH = 120;
+	let editorWarmed = false;
+	function warmEditor() {
+		if (editorWarmed) return;
+		editorWarmed = true;
+		void loadEditor();
+	}
 	let target = $state<Entry>();
 	let confirming = $state(false);
 	let deleting = $state(false);
@@ -74,7 +84,14 @@
 	let treeElement = $state<HTMLDivElement>();
 	let focused: Entry | undefined;
 	let context = $state.raw<Entry>();
+	let menuEntry = $state.raw<Entry>();
+	let menuOpen = $state(false);
 	const expanded = new SvelteSet<string>();
+
+	function openRowMenu(entry: Entry) {
+		menuEntry = entry;
+		menuOpen = true;
+	}
 	const kinds = $derived(new Map(changes.map((change) => [change.path, change.kind])));
 	const marked = $derived(new Set(changes.flatMap(({ path, from }) => [...parents(path), ...parents(from ?? '')])));
 	let changers = $state.raw<Map<string, string>>();
@@ -121,6 +138,23 @@
 			throw error;
 		});
 		listings = { ...listings, [path]: entries };
+		if (entries.length > INITIAL_DIR_ROWS && (limits[path] ?? 0) < entries.length) {
+			limits = { ...limits, [path]: INITIAL_DIR_ROWS };
+			const grow = () => {
+				const current = listings[path];
+				if (!current || (path !== '' && !expanded.has(path))) return;
+				const next = (limits[path] ?? INITIAL_DIR_ROWS) + DIR_BATCH;
+				if (next >= current.length) {
+					const rest = { ...limits };
+					delete rest[path];
+					limits = rest;
+				} else {
+					limits = { ...limits, [path]: next };
+					requestAnimationFrame(grow);
+				}
+			};
+			requestAnimationFrame(grow);
+		}
 	}
 
 	export function focusSearch() {
@@ -347,23 +381,17 @@
 
 <svelte:window onkeydown={keydown} />
 
-{#snippet actions(path: string, items: ReturnType<typeof entryItems>)}
-	<Menu {items} onopen={readChangers}>
-		{#snippet trigger(props)}
-			<IconButton {...props} label={`Actions for ${path}`}><DotsThree /></IconButton>
-		{/snippet}
-	</Menu>
-{/snippet}
-
 {#snippet tree(path: string, depth: number)}
-	{@const entries = listings[path] ?? []}
-	{@const label = edition() === 'work' ? documentLabels(entries) : undefined}
+	{@const all = listings[path] ?? []}
+	{@const limit = limits[path]}
+	{@const entries = limit !== undefined && all.length > limit ? all.slice(0, limit) : all}
+	{@const label = edition() === 'work' ? documentLabels(all) : undefined}
 	<ul>
 		{#each entries as entry (entry.path)}
 			{@const open = entry.dir && expanded.has(entry.path)}
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
-			<li>
+			<li class:leaf={!open}>
 				<div class="row" data-entry={entry.path} class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
 					<TreeRow
 						tabindex={0}
@@ -382,7 +410,21 @@
 							}
 						}}
 					/>
-					{@render actions(entry.path, entryItems(entry))}
+					{#if menuEntry?.path === entry.path}
+						<Menu items={entryItems(entry)} bind:open={menuOpen} onopen={readChangers}>
+							{#snippet trigger(props)}
+								<IconButton {...props} label={`Actions for ${entry.path}`}><DotsThree /></IconButton>
+							{/snippet}
+						</Menu>
+					{:else}
+						<IconButton
+							label={`Actions for ${entry.path}`}
+							aria-haspopup="menu"
+							aria-expanded={false}
+							onclick={() => openRowMenu(entry)}
+							onkeydown={(event: KeyboardEvent) => event.key === 'ArrowDown' && (event.preventDefault(), openRowMenu(entry))}
+						><DotsThree /></IconButton>
+					{/if}
 				</div>
 				{#if open}{@render tree(entry.path, depth + 1)}{/if}
 			</li>
@@ -399,6 +441,7 @@
 				<div
 					{...props}
 					bind:this={treeElement}
+					onpointerenter={warmEditor}
 					oncontextmenucapture={contextTarget}
 					onpointerdowncapture={(event) => event.pointerType !== 'mouse' && contextTarget(event)}
 					class="tree"
@@ -481,6 +524,11 @@
 		margin: 0;
 		padding: 0;
 		list-style: none;
+	}
+
+	li.leaf {
+		content-visibility: auto;
+		contain-intrinsic-size: auto var(--tree-row);
 	}
 
 	.row {

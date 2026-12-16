@@ -1,7 +1,8 @@
 import type { HostPath } from '#lib/paths.ts';
 import { codeLines, fenceParser } from '#lib/chat/highlight.ts';
+import { registerMarkdownClearer } from '#lib/chat/markdown-cache.ts';
 import { highlight } from '#lib/editor/theme.ts';
-import { fileIcon } from '#lib/editor/languages.ts';
+import { fileIcon } from '#lib/editor/file-icon.ts';
 import { fileLink } from '#lib/links.ts';
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
@@ -16,8 +17,10 @@ let renderingHost: HostPath = { os: 'linux', home: '' };
 markdown.validateLink = (url) => (/^file:/i.test(url) ? !!fileLink(url, renderingHost) : validate(url));
 const rules = markdown.renderer.rules;
 const copy = `<button class="copy" type="button" aria-label="Copy">${Copy}${Check}</button>`;
-const maxCacheBytes = 2 << 20;
+const maxCacheBytes = 512 << 10;
+const maxEntryBytes = 96 << 10;
 let loading = false;
+const caches: (() => void)[] = [];
 
 if (highlight.module) StyleModule.mount(document, highlight.module);
 
@@ -89,6 +92,10 @@ markdown.core.ruler.push('column_widths', ({ tokens }) => {
 function cached(render: (text: string) => string) {
 	const rendered = new Map<string, string>();
 	let bytes = 0;
+	caches.push(() => {
+		rendered.clear();
+		bytes = 0;
+	});
 	return (text: string, cache = true) => {
 		if (!cache) return render(text);
 		const existing = rendered.get(text);
@@ -100,7 +107,7 @@ function cached(render: (text: string) => string) {
 		loading = false;
 		const html = render(text);
 		const size = 2 * (text.length + html.length);
-		if (loading || size > maxCacheBytes) return html;
+		if (loading || size > maxEntryBytes) return html;
 		rendered.set(text, html);
 		bytes += size;
 		while (rendered.size > 200 || bytes > maxCacheBytes) {
@@ -110,6 +117,39 @@ function cached(render: (text: string) => string) {
 		}
 		return html;
 	};
+}
+
+let streamCache: { os: HostPath['os']; prefix: string; html: string } | undefined;
+
+export function clearMarkdownCache() {
+	for (const clear of caches) clear();
+	streamCache = undefined;
+}
+
+registerMarkdownClearer(clearMarkdownCache);
+
+/** Finds a safe paragraph break outside fenced code blocks so long streaming replies only re-render their tail. */
+function streamingSplit(text: string): number {
+	const cut = text.lastIndexOf('\n\n');
+	if (cut < 512) return -1;
+	let fence: string | undefined;
+	let at = 0;
+	while (at < cut) {
+		const nl = text.indexOf('\n', at);
+		const end = nl < 0 || nl > cut ? cut : nl;
+		const line = text.slice(at, end).trimStart();
+		const match = line.match(/^(`{3,}|~{3,})/);
+		if (match) {
+			if (!fence) fence = match[1];
+			else if (line.startsWith(fence) && line.slice(fence.length).trim() === '') fence = undefined;
+		}
+		if (nl < 0 || nl >= cut) break;
+		at = nl + 1;
+	}
+	if (fence) return -1;
+	// Reference-style links/definitions can refer to targets later in the message; stay conservative if any exist.
+	if (/\n\[[^\]]+\]:/.test(text.slice(cut))) return -1;
+	return cut + 2;
 }
 
 export const renderDocument = cached((text) => {
@@ -132,5 +172,20 @@ const copyable = Object.fromEntries((['linux', 'macos', 'windows'] as const).map
 })]));
 
 export function renderCopyable(text: string, cache: boolean, host: HostPath) {
+	if (!cache) {
+		const split = streamingSplit(text);
+		if (split > 0) {
+			const prefix = text.slice(0, split);
+			const tail = text.slice(split);
+			if (streamCache?.os !== host.os || streamCache.prefix !== prefix) {
+				loading = false;
+				const html = copyable[host.os](prefix, false);
+				streamCache = loading ? undefined : { os: host.os, prefix, html };
+				if (loading) return html + copyable[host.os](tail, false);
+			}
+			return streamCache!.html + copyable[host.os](tail, false);
+		}
+		streamCache = undefined;
+	}
 	return copyable[host.os](text, cache);
 }

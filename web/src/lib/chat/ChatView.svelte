@@ -3,7 +3,7 @@
 	import EmptyChat from '#lib/chat/EmptyChat.svelte';
 	import FilePreview from '#lib/chat/FilePreview.svelte';
 	import Activity from '#lib/chat/Activity.svelte';
-	import { same, subagents as flatten } from '#lib/chat/agents.ts';
+	import { same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -12,7 +12,7 @@
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import SideQuestions from '#lib/chat/SideQuestions.svelte';
-	import { commands } from '#lib/chat/shells.ts';
+	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
 	import Handoff from '#lib/chat/Handoff.svelte';
@@ -35,7 +35,7 @@
 	import { projectHost } from '#lib/host-info.svelte.ts';
 	import { projectRelative } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
-	import { painted } from '#lib/paint.svelte.ts';
+	import { afterPaint, painted, warm } from '#lib/paint.svelte.ts';
 	import { turns, type Made } from '#lib/snapshots.ts';
 	import { keep as keepCanvas } from '#lib/artifacts.ts';
 	import { onMount, tick, untrack } from 'svelte';
@@ -57,8 +57,69 @@
 	const owner = $derived(ownerKey(chat));
 	setChatHost(() => owner);
 	const host = $derived(hostOf(owner));
-	const subagents = $derived(flatten(items));
-	const shell = $derived(chat.background ? commands(items).findLast(({ item }) => item.status === 'running')?.item.command : undefined);
+	function typed(item: Extract<Item, { kind: 'user' }>) {
+		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
+		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
+	}
+
+	type ItemSummary = {
+		subagents: Placed[];
+		allCommands: Tracked[];
+		history: string[];
+		shelling: boolean;
+		prompt: number;
+	};
+	let prevSummaryItems: Item[] = [];
+	let prevSummary: ItemSummary = { subagents: [], allCommands: [], history: [], shelling: false, prompt: -1 };
+	const summary = $derived.by((): ItemSummary => {
+		const list = items;
+		// Fast path: when only trailing non-structural text/thinking/tools/edit/notice items change, reuse summary in O(1).
+		if (prevSummaryItems.length > 0 && list.length >= prevSummaryItems.length && list[0] === prevSummaryItems[0]) {
+			const minLen = prevSummaryItems.length;
+			let samePrefix = 0;
+			while (samePrefix < minLen && list[samePrefix] === prevSummaryItems[samePrefix]) samePrefix++;
+			if (samePrefix === minLen && list.length === minLen) {
+				prevSummaryItems = list;
+				return prevSummary;
+			}
+			const structural = (item: Item) => item.kind === 'user' || item.kind === 'shell' || item.kind === 'command' || item.kind === 'subagent';
+			let touched = false;
+			for (let i = samePrefix; i < minLen; i++) if (structural(prevSummaryItems[i])) { touched = true; break; }
+			if (!touched) for (let i = samePrefix; i < list.length; i++) if (structural(list[i])) { touched = true; break; }
+			if (!touched) {
+				prevSummaryItems = list.slice();
+				return prevSummary;
+			}
+		}
+		const historyRaw: string[] = [];
+		let shelling = false;
+		let prompt = -1;
+		for (let index = 0; index < list.length; index++) {
+			const item = list[index];
+			if (item.kind === 'user') {
+				prompt = index;
+				const text = typed(item);
+				if (text) historyRaw.push(text);
+			} else if (item.kind === 'shell') {
+				if (item.status === 'running') shelling = true;
+				if (item.command) historyRaw.push(`!${item.command}`);
+			}
+		}
+		const next: ItemSummary = {
+			subagents: flatten(list),
+			allCommands: commands(list),
+			history: [...new Set(historyRaw.reverse())].reverse(),
+			shelling,
+			prompt
+		};
+		prevSummaryItems = list.slice();
+		prevSummary = next;
+		return next;
+	});
+
+	const subagents = $derived(summary.subagents);
+	const allCommands = $derived(summary.allCommands);
+	const shell = $derived(chat.background ? allCommands.findLast(({ item }) => item.status === 'running')?.item.command : undefined);
 	const selected = $derived(subagents.find(({ path }) => same(path, opened))?.subagent);
 	const trail = $derived(subagents.filter(({ path }) => path.length < opened.length && same(path, opened.slice(0, path.length))));
 	const source = $derived(chats.find(({ id }) => id === (chat.handoffFrom ?? chat.forkedFrom)));
@@ -131,12 +192,8 @@
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
-	function typed(item: Extract<Item, { kind: 'user' }>) {
-		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
-		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
-	}
-	const history = $derived([...new Set(items.flatMap((item) => (item.kind === 'user' ? [typed(item)] : item.kind === 'shell' ? [`!${item.command}`] : [])).filter(Boolean).reverse())].reverse());
-	const shelling = $derived(items.some((item) => item.kind === 'shell' && item.status === 'running'));
+	const history = $derived(summary.history);
+	const shelling = $derived(summary.shelling);
 	const live = $derived(device.connection === 'connected');
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	let rewinding = $state(false);
@@ -145,12 +202,18 @@
 	let restorable = $state.raw(new Map<number, number>());
 	let made = $state.raw(new Map<number, Made[]>());
 	let snapshotted = $state(0);
-	const prompt = $derived(items.findLastIndex((item) => item.kind === 'user'));
+	const prompt = $derived(summary.prompt);
 	$effect(() => {
 		if (!active || prompt < 0 || chat.owner === 'drawer') return;
 		void snapshotted;
+		const projectId = chat.owner.project;
+		const chatId = chat.id;
 		let current = true;
-		turns(chat.owner.project, chat.id).then((found) => current && ({ restorable, made } = found), () => {});
+		const load = () => {
+			if (current) turns(projectId, chatId).then((found) => current && ({ restorable, made } = found), () => {});
+		};
+		if (warm()) load();
+		else afterPaint(load);
 		return () => (current = false);
 	});
 	const rewindUnavailable = $derived.by(() => {
@@ -438,7 +501,7 @@
 			</div>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
-		<Tray {items} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
+		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}
@@ -477,7 +540,7 @@
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && items.some((item) => item.kind === 'user')} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && prompt >= 0} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>

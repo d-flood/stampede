@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { fileIcon } from '#lib/editor/languages.ts';
+	import { fileIcon } from '#lib/editor/file-icon.ts';
 
 	let { path }: { path: string } = $props();
 

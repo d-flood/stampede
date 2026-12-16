@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs::File,
     io,
@@ -168,28 +169,34 @@ impl Spill {
         }
     }
 
-    pub(super) fn brief(&self, index: usize, item: &Item) -> Item {
+    pub(super) fn brief<'a>(&self, index: usize, item: &'a Item) -> Cow<'a, Item> {
         match self.entries.get(&index) {
-            None if matches!(item, Item::Thinking { .. }) => self.full(index, item),
-            None => item.brief().into_owned(),
+            None if matches!(item, Item::Thinking { .. }) => {
+                if self.thinking.contains_key(&index) {
+                    Cow::Owned(self.full(index, item))
+                } else {
+                    Cow::Borrowed(item)
+                }
+            }
+            None => item.brief(),
             Some(Entry::Subagent(_))
             | Some(Entry::Command { command: None, .. })
-            | Some(Entry::Shell { command: None, .. }) => item.clone(),
+            | Some(Entry::Shell { command: None, .. }) => Cow::Borrowed(item),
             Some(Entry::Command { command: Some(cmd), .. }) => {
                 let mut hydrated = item.clone();
                 if let Item::Command { command, .. } = &mut hydrated {
                     *command = self.read_string(*cmd);
                 }
-                hydrated
+                Cow::Owned(hydrated)
             }
             Some(Entry::Shell { command: Some(cmd), .. }) => {
                 let mut hydrated = item.clone();
                 if let Item::Shell { command, .. } = &mut hydrated {
                     *command = self.read_string(*cmd);
                 }
-                hydrated
+                Cow::Owned(hydrated)
             }
-            Some(Entry::Edit(_) | Entry::Thinking(_) | Entry::Html(_)) => self.full(index, item),
+            Some(Entry::Edit(_) | Entry::Thinking(_) | Entry::Html(_)) => Cow::Owned(self.full(index, item)),
         }
     }
 
@@ -332,7 +339,7 @@ mod tests {
             item = Item::Thinking { elided: false, seconds: 0, text: Some(text.clone()) };
             let expected = item.clone();
             spill.put(0, &mut item);
-            assert_eq!(spill.brief(0, &item), expected);
+            assert_eq!(spill.brief(0, &item).as_ref(), &expected);
         }
         spill.finish_thinking();
         let len = text.len();

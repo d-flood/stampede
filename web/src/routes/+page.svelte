@@ -5,11 +5,10 @@
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { chatMarks } from '#lib/attention.ts';
 	import { clock, same, subagents } from '#lib/chat/agents.ts';
-	import Html from '#lib/chat/Html.svelte';
+	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
-	import MoveToProject from '#lib/chat/MoveToProject.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
 	import { scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
 	import { edition, hostName, rigs, runsOn, updateCheck, type Agent, type Rig } from '#lib/config.svelte.ts';
@@ -37,7 +36,7 @@
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
-	import { comparing, invalidate, listing, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+	import { comparing, documentKind, image, invalidate, listing, mediaKind, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
@@ -49,7 +48,7 @@
 	import { loadToolkit, ready, toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
 	import { documentLabels, projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
-	import { afterPaint, cached, warm, warmUp } from '#lib/paint.svelte.ts';
+	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
 	import { finePointer, listDensity, sidebarPosition } from '#lib/sidebar.svelte.ts';
@@ -57,13 +56,28 @@
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import ChatList from '#lib/shell/ChatList.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
-	import ThemeBar from '#lib/shell/ThemeBar.svelte';
 	import Settings, { openSettings } from '#lib/shell/Settings.svelte';
-	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
-	import Stopping, { type Stopped } from '#lib/shell/Stopping.svelte';
+	import { running } from '#lib/shell/close-terminal.ts';
+	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
+	import {
+		loadArtifactView,
+		loadBrowser,
+		loadChatView,
+		loadCloseTerminal,
+		loadEpicView,
+		loadHtml,
+		loadMoveToProject,
+		loadNewWorktree,
+		loadPalette,
+		loadPicker,
+		loadProjectIconPicker,
+		loadStopping,
+		loadTerminalView,
+		loadThemeBar
+	} from '#lib/shell/lazy.ts';
 	import NewTab from '#lib/shell/NewTab.svelte';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Leader from '#lib/shell/Leader.svelte';
@@ -74,7 +88,6 @@
 	import Rename from '#lib/shell/Rename.svelte';
 	import Sidebar, { savedSection, type Section } from '#lib/shell/Sidebar.svelte';
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
-	import TerminalView from '#lib/shell/TerminalView.svelte';
 	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
@@ -89,7 +102,7 @@
 	import Sheet from '#lib/ui/Sheet.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
 	import Plus from '~icons/ph/plus';
@@ -102,17 +115,6 @@
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
 
-	afterPaint(loadEditor);
-	const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
-	const loadArtifactView = cached(() => import('#lib/shell/ArtifactView.svelte'));
-	const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
-	const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
-	const loadProjectIconPicker = cached(() => import('#lib/shell/ProjectIconPicker.svelte'));
-	const loadNewWorktree = cached(() => import('#lib/shell/NewWorktree.svelte'));
-	const loadPalette = cached(() => import('#lib/shell/Palette.svelte'));
-	const loadPicker = cached(() => import('#lib/shell/Picker.svelte'));
-	afterPaint(loadPalette);
-	afterPaint(loadPicker);
 	const restored = restore();
 	const devices = new Devices(message);
 	const { home } = devices;
@@ -120,7 +122,7 @@
 	let terminals = $state<Record<string, Terminal[]>>({});
 	let chats = $state<Record<string, Chat[]>>({});
 	let cloudChats = $state<Record<string, ChatSummary[]>>({});
-	let chatItems = $state<Record<string, Item[]>>({});
+	let chatItems = $state.raw<Record<string, Item[]>>({});
 	let transcripts = $state<Record<string, HTMLElement | null>>({});
 	const chatViews: Record<string, ChatViewInstance> = {};
 	let htmlPreview = $state<{ item: HtmlItem; onerror?: (message: string) => void }>();
@@ -158,6 +160,19 @@
 	const staleGit = new SvelteSet<string>();
 	let chosen = $state(restored.chosen);
 	let chosenTabs = $state<Record<string, string>>(restored.chosenTabs);
+	const KEEP_TERMINALS = 4;
+	const KEEP_FILES = 4;
+	const KEEP_OTHER = 2;
+	let visitedTerminals = $state.raw<string[]>([]);
+	let visitedFiles = $state.raw<string[]>([]);
+	let visitedBrowsers = $state.raw<string[]>([]);
+	let visitedArtifacts = $state.raw<string[]>([]);
+	let visitedEpics = $state.raw<string[]>([]);
+
+	function rememberTab(list: string[], id: string, limit: number): string[] {
+		if (list[0] === id) return list;
+		return [id, ...list.filter((other) => other !== id)].slice(0, limit);
+	}
 	let setups = $state<Record<string, CloudSetup>>({});
 	/** A closed worktree's selected Chat, which its parent selects once it lists it. */
 	let adopting: { projectId: string; tabId: string } | undefined;
@@ -371,7 +386,34 @@
 		if (window.stampedeWork && runningVersion && updateCheck()) return scheduleDesktopChecks();
 	});
 	$effect(() => {
-		if (visible) for (const projectId of gitShown) freshen(projectId);
+		if (!focused) return;
+		const projectId = focused.id;
+		const visibleIds = split
+			? [split.left.active, split.right.active].filter((id): id is string => !!id)
+			: activeTab
+				? [activeTab]
+				: [];
+		if (!visibleIds.length) return;
+		untrack(() => {
+			for (const id of visibleIds) {
+				if (terminals[projectId]?.some((t) => t.id === id)) visitedTerminals = rememberTab(visitedTerminals, id, KEEP_TERMINALS);
+				else if (files[projectId]?.some((f) => f.id === id)) visitedFiles = rememberTab(visitedFiles, id, KEEP_FILES);
+				else if (browsers[projectId]?.some((b) => b.id === id)) visitedBrowsers = rememberTab(visitedBrowsers, id, KEEP_OTHER);
+				else if (openArtifacts[projectId]?.some((a) => a.id === id)) visitedArtifacts = rememberTab(visitedArtifacts, id, KEEP_OTHER);
+				else if (epicTabs[projectId]?.some((e) => e.id === id)) visitedEpics = rememberTab(visitedEpics, id, KEEP_OTHER);
+			}
+		});
+	});
+	$effect(() => {
+		if (!visible) return;
+		if (!warm() && shownChats.length) {
+			const ids = [...gitShown];
+			afterPaint(() => {
+				for (const projectId of ids) freshen(projectId);
+			});
+			return;
+		}
+		for (const projectId of gitShown) freshen(projectId);
 	});
 
 	const query = new URLSearchParams(location.search);
@@ -420,11 +462,12 @@
 				}
 				view(host);
 				if (host) break;
-				void loadToolkit();
+				afterPaint(() => void loadToolkit());
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();
-				home.send({ type: 'projects.list' });
+				if (message.projects) applyProjects(message.projects);
+				else home.send({ type: 'projects.list' });
 				break;
 			}
 			case 'attention.changed':
@@ -502,11 +545,19 @@
 					if (projectId !== owner && chats[projectId].some(listed)) chats[projectId] = chats[projectId].filter((chat) => !listed(chat));
 				}
 				chats[owner] = message.chats;
+				let dropped = false;
+				let nextItems: Record<string, Item[]> | undefined;
 				for (const chat of gone) {
 					if (Object.values(chats).flat().some(({ id }) => id === chat.id)) continue;
-					delete chatItems[chat.id];
+					if (chat.id in chatItems) {
+						nextItems ??= { ...chatItems };
+						delete nextItems[chat.id];
+						dropped = true;
+					}
 					delete openSubagents[chat.id];
 				}
+				if (nextItems) chatItems = nextItems;
+				if (dropped) clearMarkdownCache();
 				break;
 			}
 			case 'chat.status':
@@ -532,23 +583,33 @@
 				}
 				break;
 			case 'chat.items': {
-				chatItems[message.chatId] = message.items;
+				chatItems = { ...chatItems, [message.chatId]: message.items };
 				const opened = openSubagents[message.chatId];
 				const elided = message.items.some((item) => item.kind === 'subagent' && item.id === opened?.[0] && item.elided);
 				if (opened && !elided && !subagents(message.items).some(({ path }) => same(path, opened))) delete openSubagents[message.chatId];
 				break;
 			}
 			case 'chat.item': {
-				const items = (chatItems[message.chatId] ??= []);
-				const before = items[message.index];
+				const current = chatItems[message.chatId];
+				const before = current?.[message.index];
+				const items = current ? current.slice() : [];
 				items[message.index] = message.item;
+				chatItems = { ...chatItems, [message.chatId]: items };
 				follow(message.chatId, message.index, before, message.item);
 				break;
 			}
 			case 'chat.append': {
-				const item = chatItems[message.chatId]?.[message.index];
-				if (item?.kind === 'text') item.text += message.text;
-				else if (item?.kind === 'command') item.output += message.text;
+				const current = chatItems[message.chatId];
+				const item = current?.[message.index];
+				if (item?.kind === 'text') {
+					const items = current.slice();
+					items[message.index] = { ...item, text: item.text + message.text };
+					chatItems = { ...chatItems, [message.chatId]: items };
+				} else if (item?.kind === 'command') {
+					const items = current.slice();
+					items[message.index] = { ...item, output: item.output + message.text };
+					chatItems = { ...chatItems, [message.chatId]: items };
+				}
 				break;
 			}
 			case 'chat.meters':
@@ -623,74 +684,9 @@
 					if (terminal.id === message.terminalId) terminal.label = message.label;
 				}
 				break;
-			case 'projects.changed': {
-				const left = focused;
-				const selected = activeTab;
-				const opened = message.projects.filter((project) => !projects.some((other) => other.id === project.id));
-				devices.list(new Set(message.projects.flatMap(({ host }) => host ?? [])));
-				projects = message.projects;
-				if (phone && projects.length && !phoneReady) {
-					phoneReady = true;
-					preparingHome = true;
-					void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
-				}
-				listed = true;
-				if (!projects.length) home.send({ type: 'picker.list' });
-				for (const project of opened) {
-					staleGit.add(project.id);
-					if (project.cloud?.setupTerminal) chosenTabs[project.id] ??= project.cloud.setupTerminal;
-				}
-				if (left?.worktree && !projects.some((project) => project.id === left.id)) {
-					const { parent } = left.worktree;
-					if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
-					chosen = parent;
-				}
-				for (const projectId in terminals) {
-					if (!hostOf(projectId) || projects.some((project) => project.id === projectId)) continue;
-					for (const { id } of chats[projectId] ?? []) {
-						delete chatItems[id];
-						delete openSubagents[id];
-					}
-					delete terminals[projectId];
-					delete chats[projectId];
-				}
-				for (const projectId in browsers) {
-					if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
-				}
-				for (const projectId in openArtifacts) {
-					if (!projects.some((project) => project.id === projectId)) delete openArtifacts[projectId];
-				}
-				for (const projectId in files) {
-					if (!projects.some((project) => project.id === projectId)) delete files[projectId];
-				}
-				for (const projectId of git.keys()) {
-					if (!projects.some((project) => project.id === projectId)) git.delete(projectId);
-				}
-				for (const projectId of staleGit) {
-					if (!projects.some((project) => project.id === projectId)) staleGit.delete(projectId);
-				}
-				for (const projectId in splits) {
-					if (!projects.some((project) => project.id === projectId)) delete splits[projectId];
-				}
-				for (const projectId in chosenTabs) {
-					if (!projects.some((project) => project.id === projectId)) delete chosenTabs[projectId];
-				}
-				for (const projectId in epicTabs) {
-					if (!projects.some((project) => project.id === projectId)) delete epicTabs[projectId];
-				}
-				const kept = Object.entries(epics).filter(([projectId]) => projects.some((project) => project.id === projectId));
-				if (kept.length < Object.keys(epics).length) epics = Object.fromEntries(kept);
-				const reviewed = Object.entries(prReviews).filter(([projectId]) => projects.some((project) => project.id === projectId));
-				if (reviewed.length < Object.keys(prReviews).length) prReviews = Object.fromEntries(reviewed);
-				for (const projectId of subscribed) {
-					if (!projects.some((project) => project.id === projectId)) subscribed.delete(projectId);
-				}
-				// Each subscription waits for Git on the same connection that delivers the visible Chat.
-				if (shownChats.length) afterPaint(subscribeProjects);
-				else subscribeProjects();
-				if (!activeTab) warmUp();
+			case 'projects.changed':
+				applyProjects(message.projects);
 				break;
-			}
 			case 'git.changed':
 				staleGit.add(message.projectId);
 				break;
@@ -750,9 +746,80 @@
 		return !hostOf(projectId) || !!terminals[projectId];
 	}
 
-	/** Whether a hidden Tab may mount early; a Cloud Host Project's waits for focus, since mounting wakes its Cloud Host. */
-	function warms(projectId: string) {
-		return warm() && (!hostOf(projectId) || projectId === focused?.id);
+	function applyProjects(next: Project[]) {
+		const left = focused;
+		const selected = activeTab;
+		const opened = next.filter((project) => !projects.some((other) => other.id === project.id));
+		devices.list(new Set(next.flatMap(({ host }) => host ?? [])));
+		projects = next;
+		if (phone && projects.length && !phoneReady) {
+			phoneReady = true;
+			preparingHome = true;
+			void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
+		}
+		listed = true;
+		if (!projects.length) home.send({ type: 'picker.list' });
+		for (const project of opened) {
+			staleGit.add(project.id);
+			if (project.cloud?.setupTerminal) chosenTabs[project.id] ??= project.cloud.setupTerminal;
+		}
+		if (left?.worktree && !projects.some((project) => project.id === left.id)) {
+			const { parent } = left.worktree;
+			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
+			chosen = parent;
+		}
+		let droppedItems: Record<string, Item[]> | undefined;
+		for (const projectId in terminals) {
+			if (!hostOf(projectId) || projects.some((project) => project.id === projectId)) continue;
+			for (const { id } of chats[projectId] ?? []) {
+				if (id in chatItems) {
+					droppedItems ??= { ...chatItems };
+					delete droppedItems[id];
+				}
+				delete openSubagents[id];
+			}
+			delete terminals[projectId];
+			delete chats[projectId];
+		}
+		if (droppedItems) {
+			chatItems = droppedItems;
+			clearMarkdownCache();
+		}
+		for (const projectId in browsers) {
+			if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
+		}
+		for (const projectId in openArtifacts) {
+			if (!projects.some((project) => project.id === projectId)) delete openArtifacts[projectId];
+		}
+		for (const projectId in files) {
+			if (!projects.some((project) => project.id === projectId)) delete files[projectId];
+		}
+		for (const projectId of git.keys()) {
+			if (!projects.some((project) => project.id === projectId)) git.delete(projectId);
+		}
+		for (const projectId of staleGit) {
+			if (!projects.some((project) => project.id === projectId)) staleGit.delete(projectId);
+		}
+		for (const projectId in splits) {
+			if (!projects.some((project) => project.id === projectId)) delete splits[projectId];
+		}
+		for (const projectId in chosenTabs) {
+			if (!projects.some((project) => project.id === projectId)) delete chosenTabs[projectId];
+		}
+		for (const projectId in epicTabs) {
+			if (!projects.some((project) => project.id === projectId)) delete epicTabs[projectId];
+		}
+		const kept = Object.entries(epics).filter(([projectId]) => projects.some((project) => project.id === projectId));
+		if (kept.length < Object.keys(epics).length) epics = Object.fromEntries(kept);
+		const reviewed = Object.entries(prReviews).filter(([projectId]) => projects.some((project) => project.id === projectId));
+		if (reviewed.length < Object.keys(prReviews).length) prReviews = Object.fromEntries(reviewed);
+		for (const projectId of subscribed) {
+			if (!projects.some((project) => project.id === projectId)) subscribed.delete(projectId);
+		}
+		// Each subscription waits for Git on the same connection that delivers the visible Chat.
+		if (shownChats.length) afterPaint(subscribeProjects);
+		else subscribeProjects();
+		if (!activeTab) warmUp();
 	}
 
 	function elsewhere<T>(owned: Record<string, T>, host?: string): Record<string, T> {
@@ -921,7 +988,10 @@
 	function newTab(projectId: string) {
 		return tabItems(rigs(), sessions[projectId] ?? [], {
 			launch: (rig) => launch(rig, projectId),
-			terminal: () => devices.of(projectId).send({ type: 'terminal.create', projectId }),
+			terminal: () => {
+				void Promise.resolve(loadTerminalView()).then((module) => module.ensureGhostty());
+				devices.of(projectId).send({ type: 'terminal.create', projectId });
+			},
 			browser: () => openBrowser(projectId),
 			files: () => openPalette('files'),
 			document: () => creator.start(projectId, '', 'document'),
@@ -931,6 +1001,7 @@
 	}
 
 	function reopen(projectId: string, session: Pick<FoundSession, 'key' | 'item'>, query?: string) {
+		void loadChatView();
 		const item = query && 'item' in session ? session.item : undefined;
 		if (projectId === DRAWER) home.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
 		else devices.of(projectId).send({ type: 'chat.open', projectId, key: session.key, item, query });
@@ -966,6 +1037,7 @@
 	}
 
 	function launch(rig: Rig, projectId = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		void loadChatView();
 		if (projectId === DRAWER) home.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
 		else if (projectId) devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name });
 	}
@@ -1099,6 +1171,7 @@
 		if (drawer?.ownsFocus()) {
 			drawer.newTerminal();
 		} else if (focused && supports(projectHost(focused.id), 'terminals')) {
+			void loadTerminalView();
 			devices.of(focused.id).send({ type: 'terminal.create', projectId: focused.id });
 		}
 	}
@@ -1177,7 +1250,12 @@
 		if (write) markdownModes[edition()] = 'write';
 		const artifact = git.get(projectId)?.isRepo === false && !hostOf(projectId) ? artifactOf(path) : undefined;
 		if (artifact) return openArtifact(projectId, artifact);
-		const file = openTab(new OpenFile(projectId, path));
+		const created = new OpenFile(projectId, path);
+		const file = openTab(created);
+		if (file === created && !mediaKind(path) && !(image(path) && !/\.svg$/i.test(path)) && !documentKind(path)) {
+			void loadEditor();
+			file.prefetch();
+		}
 		if (cursor) file.cursor = cursor;
 	}
 
@@ -1697,7 +1775,7 @@
 			{#each Object.values(browsers).flat() as browser (browser.id)}
 				{#if supports(projectHost(browser.projectId), 'dev-browser')}
 					<div class="view" hidden={!showing(browser.id)} style:grid-column={column(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
-						{#if showing(browser.id) || warms(browser.projectId)}
+						{#if showing(browser.id) || visitedBrowsers.includes(browser.id)}
 							{#await loadBrowser() then { default: Browser }}
 								<Browser {browser} focused={browser.id === activeTab} />
 							{/await}
@@ -1707,7 +1785,7 @@
 			{/each}
 			{#each Object.values(openArtifacts).flat() as artifact (artifact.id)}
 				<div class="view" hidden={!showing(artifact.id)} style:grid-column={column(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
-					{#if showing(artifact.id) || warms(artifact.projectId)}
+					{#if showing(artifact.id) || visitedArtifacts.includes(artifact.id)}
 						{#await loadArtifactView() then { default: ArtifactView }}
 							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
 						{/await}
@@ -1716,7 +1794,7 @@
 			{/each}
 			{#each Object.values(epicTabs).flat() as epic (epic.id)}
 				<div class="view" hidden={!showing(epic.id)} style:grid-column={column(epic.id)} onfocusin={() => choose(epic.projectId, epic.id)}>
-					{#if showing(epic.id) || warm()}
+					{#if showing(epic.id) || visitedEpics.includes(epic.id)}
 						{#await loadEpicView() then { default: EpicView }}
 							<EpicView
 								open={epic}
@@ -1746,39 +1824,41 @@
 						style:grid-column={column(terminal.id)}
 						onfocusin={() => choose(projectId, terminal.id)}
 					>
-						{#if showing(terminal.id) || warm()}
-							<TerminalView
-								device={devices.of(projectId)}
-								terminalId={terminal.id}
-								pending={terminal.pending}
-								active={showing(terminal.id)}
-								displayed={foreground}
-								focused={terminal.id === activeTab && !drawerOpen}
-								{ended}
-								{project}
-								onopen={(path, cursor) => openFile(projectId, path, cursor)}
-								onbrowse={supports(projectHost(projectId), 'dev-browser') ? (url) => openBrowser(projectId, url) : undefined}
-							>
-								{#if ended}
-									<div class="ended" role="status">
-										<span class="message"><Power /> Lost to a Host reboot; showing its last output.</span>
-										<div class="choices">
-											<Button onclick={() => closeTab(projectId, terminal.id)}>Dismiss</Button>
+						{#if showing(terminal.id) || visitedTerminals.includes(terminal.id)}
+							{#await loadTerminalView() then { default: TerminalView }}
+								<TerminalView
+									device={devices.of(projectId)}
+									terminalId={terminal.id}
+									pending={terminal.pending}
+									active={showing(terminal.id)}
+									displayed={foreground}
+									focused={terminal.id === activeTab && !drawerOpen}
+									{ended}
+									{project}
+									onopen={(path, cursor) => openFile(projectId, path, cursor)}
+									onbrowse={supports(projectHost(projectId), 'dev-browser') ? (url) => openBrowser(projectId, url) : undefined}
+								>
+									{#if ended}
+										<div class="ended" role="status">
+											<span class="message"><Power /> Lost to a Host reboot; showing its last output.</span>
+											<div class="choices">
+												<Button onclick={() => closeTab(projectId, terminal.id)}>Dismiss</Button>
+											</div>
 										</div>
-									</div>
-								{:else if setup?.state === 'running'}
-									<div class="ended" role="status">
-										<span class="message"><TabMarks status="working" /> Cloud Setup running · {clock(setup.startedAt)}</span>
-									</div>
-								{:else if setup?.state === 'failed'}
-									<div class="ended failed" role="status">
-										<span class="message"><Warning aria-hidden="true" /> Cloud Setup failed{setup.status != null ? `, exit ${setup.status}` : ''}. Fix it in this Terminal or in a Chat, then run it again.</span>
-										<div class="choices">
-											<Button size="sm" onclick={() => runSetupAgain(projectId)}>Run again</Button>
+									{:else if setup?.state === 'running'}
+										<div class="ended" role="status">
+											<span class="message"><TabMarks status="working" /> Cloud Setup running · {clock(setup.startedAt)}</span>
 										</div>
-									</div>
-								{/if}
-							</TerminalView>
+									{:else if setup?.state === 'failed'}
+										<div class="ended failed" role="status">
+											<span class="message"><Warning aria-hidden="true" /> Cloud Setup failed{setup.status != null ? `, exit ${setup.status}` : ''}. Fix it in this Terminal or in a Chat, then run it again.</span>
+											<div class="choices">
+												<Button size="sm" onclick={() => runSetupAgain(projectId)}>Run again</Button>
+											</div>
+										</div>
+									{/if}
+								</TerminalView>
+							{/await}
 						{/if}
 					</div>
 				{/each}
@@ -1832,7 +1912,7 @@
 						style:grid-column={column(file.id)}
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
-						{#if active || (warm() && known(file.projectId))}
+						{#if active || file.dirty || (known(file.projectId) && visitedFiles.includes(file.id))}
 							<FileView
 								{file}
 								{device}
@@ -1912,7 +1992,7 @@
 		<div class="page" {@attach pullsPanels}>
 			{@render workspace()}
 		</div>
-		{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
+		{#if themeBar.choice}{#await loadThemeBar() then { default: ThemeBar }}<ThemeBar choice={themeBar.choice} />{/await}{/if}
 	</div>
 	<Sheet label="Projects" side="left" open={panel === 'projects'} pull={Math.max(pull, 0)} onclose={closePanel}>
 		{#if panel === 'projects' || pull > 0 || warm()}
@@ -1993,7 +2073,7 @@
 		</div>
 		{#if !rail && !sidebar && focused}<Usage readings={usage} {codexResets} strip />{/if}
 	</div>
-	{#if themeBar.choice}<ThemeBar choice={themeBar.choice} />{/if}
+	{#if themeBar.choice}{#await loadThemeBar() then { default: ThemeBar }}<ThemeBar choice={themeBar.choice} />{/await}{/if}
 {/if}
 
 <NewEntry bind:this={creator} oncreate={(id, _, path) => openFile(id, path, undefined, true)} />
@@ -2034,8 +2114,10 @@
 </Drawer>
 
 {#if movingDrawerChat}
-	<MoveToProject device={home} chatId={movingDrawerChat} chat={drawerChats.find(({ id }) => id === movingDrawerChat)}
-		projects={projects.filter((project) => !project.host)} onclose={() => (movingDrawerChat = undefined)} />
+	{#await loadMoveToProject() then { default: MoveToProject }}
+		<MoveToProject device={home} chatId={movingDrawerChat} chat={drawerChats.find(({ id }) => id === movingDrawerChat)}
+			projects={projects.filter((project) => !project.host)} onclose={() => (movingDrawerChat = undefined)} />
+	{/await}
 {/if}
 
 {#if phone && focused}
@@ -2050,7 +2132,9 @@
 
 {#if htmlPreview}
 	<dialog bind:this={htmlDialog} class="html-preview" aria-label={htmlPreview.item.title} onclose={() => htmlPreview = undefined} {@attach (node) => { node.showModal(); }}>
-		<Html item={htmlPreview.item} onerror={htmlPreview.onerror} full onclose={() => htmlDialog?.close()} />
+		{#await loadHtml() then { default: Html }}
+			<Html item={htmlPreview.item} onerror={htmlPreview.onerror} full onclose={() => htmlDialog?.close()} />
+		{/await}
 	</dialog>
 {/if}
 
@@ -2170,7 +2254,7 @@
 		? `It holds ${closingTicket}. Closing the Chat stops its Agent and gives ${closingTicket} back to not started, keeping its worktree and session.`
 		: `${closingWork}Closing the Chat stops its Agent and everything it started.`}
 >
-	<Stopping items={closingChat?.running ?? []} />
+	{#if closingChat}{#await loadStopping() then { default: Stopping }}<Stopping items={closingChat.running ?? []} />{/await}{/if}
 	{#snippet actions()}
 		<Button onclick={() => (closingChat = undefined)}>Cancel</Button>
 		<Button variant="primary" onclick={() => closingChat && closeChat(closingChat, true)}>Close</Button>
@@ -2182,7 +2266,7 @@
 	title="Close {closingProject && projectLabels.get(closingProject)}?"
 	description="Closing it stops these and everything they started."
 >
-	<Stopping items={closingProject ? stopping(closingProject) : []} />
+	{#if closingProject}{#await loadStopping() then { default: Stopping }}<Stopping items={closingProject ? stopping(closingProject) : []} />{/await}{/if}
 	{#snippet actions()}
 		<Button onclick={() => (closingProject = undefined)}>Cancel</Button>
 		<Button variant="primary" onclick={() => closingProject && closeProject(closingProject, true)}>Close</Button>
@@ -2201,7 +2285,11 @@
 	{/snippet}
 </Dialog>
 
-<CloseTerminal bind:terminal={closingTerminal} onclose={(terminal) => terminal.owner !== 'drawer' && closeTab(terminal.owner.project, terminal.id, true)} />
+{#if closingTerminal}
+	{#await loadCloseTerminal() then { default: CloseTerminal }}
+		<CloseTerminal bind:terminal={closingTerminal} onclose={(terminal) => terminal.owner !== 'drawer' && closeTab(terminal.owner.project, terminal.id, true)} />
+	{/await}
+{/if}
 
 <Dialog
 	bind:open={() => !!deletion, (open) => !open && (deletion = undefined)}

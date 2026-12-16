@@ -1,0 +1,24 @@
+import { cached } from '#lib/paint.svelte.ts';
+
+export const loadTerminalView = cached(() => import('#lib/shell/TerminalView.svelte'));
+export const loadChatView = cached(() => import('#lib/chat/ChatView.svelte'));
+export const loadSettingsDialog = cached(() => import('#lib/shell/SettingsDialog.svelte'));
+export const loadBrowser = cached(() => import('#lib/shell/Browser.svelte'));
+export const loadArtifactView = cached(() => import('#lib/shell/ArtifactView.svelte'));
+export const loadEpicView = cached(() => import('#lib/epics/EpicView.svelte'));
+export const loadProjectIconPicker = cached(() => import('#lib/shell/ProjectIconPicker.svelte'));
+export const loadNewWorktree = cached(() => import('#lib/shell/NewWorktree.svelte'));
+export const loadPalette = cached(() => import('#lib/shell/Palette.svelte'));
+export const loadPicker = cached(() => import('#lib/shell/Picker.svelte'));
+export const loadThemeBar = cached(() => import('#lib/shell/ThemeBar.svelte'));
+export const loadMoveToProject = cached(() => import('#lib/chat/MoveToProject.svelte'));
+export const loadHtml = cached(() => import('#lib/chat/Html.svelte'));
+export const loadCloseTerminal = cached(() => import('#lib/shell/CloseTerminal.svelte'));
+export const loadStopping = cached(() => import('#lib/shell/Stopping.svelte'));
+export const loadPeek = cached(() => import('#lib/shell/Peek.svelte'));
+export const loadChatFinder = cached(() => import('#lib/shell/ChatFinder.svelte'));
+export const loadArtifacts = cached(() => import('#lib/shell/Artifacts.svelte'));
+export const loadChanges = cached(() => import('#lib/shell/Changes.svelte'));
+export const loadHistory = cached(() => import('#lib/shell/History.svelte'));
+export const loadCompare = cached(() => import('#lib/shell/Compare.svelte'));
+export const loadEpics = cached(() => import('#lib/shell/Epics.svelte'));

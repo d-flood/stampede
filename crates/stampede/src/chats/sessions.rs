@@ -26,7 +26,7 @@ const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
 const ARCHIVE_VERSION: i32 = 4;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Selection {
     pub rig: String,
     pub settings: super::Settings,
@@ -163,6 +163,8 @@ pub struct Sessions {
     running: Mutex<BTreeMap<Store, Flight>>,
     stale: Mutex<BTreeSet<Store>>,
     opening: Mutex<HashSet<SessionKey>>,
+    pending_selections: Arc<Mutex<HashMap<SessionKey, (u64, Selection)>>>,
+    selection_seq: std::sync::atomic::AtomicU64,
     // Exclude fork creation and removal from concurrent native catalogue reads.
     side_forks: tokio::sync::Mutex<()>,
     side_runs: Arc<Mutex<HashSet<SessionKey>>>,
@@ -182,8 +184,13 @@ fn read_connection(path: &Path) -> io::Result<Connection> {
 
 fn configure(db: Connection) -> io::Result<Connection> {
     db.pragma_update(None, "foreign_keys", "ON").map_err(io::Error::other)?;
+    db.pragma_update(None, "cache_size", -512).map_err(io::Error::other)?;
     db.busy_timeout(std::time::Duration::from_secs(5)).map_err(io::Error::other)?;
     Ok(db)
+}
+
+fn shrink(db: &Connection) {
+    let _ = db.pragma_update(None, "shrink_memory", "");
 }
 
 fn version(db: &Connection) -> io::Result<i32> {
@@ -369,7 +376,9 @@ impl Sessions {
         })?;
         opened.await.map_err(io::Error::other)??;
         let service = Arc::new(Self {
-            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(), side_forks: Default::default(), side_runs: Default::default(),
+            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
+            pending_selections: Default::default(), selection_seq: Default::default(),
+            side_forks: Default::default(), side_runs: Default::default(),
             projects, epics, config, cloud,
         });
         let writer = service.writer.clone();
@@ -416,12 +425,19 @@ impl Sessions {
         let restore_settings = !chat.dormant || chat.restore_settings;
         if chat.ended.is_some() || chat.gone || !restore_settings && chat.settings.pending.is_empty() { return; }
         let selection = Selection { rig: chat.rig.clone(), settings: chat.settings.clone(), changes: chat.setting_changes.clone(), restore_settings };
+        let seq = self.selection_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let pending = Arc::clone(&self.pending_selections);
+        pending.lock().unwrap().insert(key.clone(), (seq, selection.clone()));
         let _ = self.writer.send(Box::new(move |_, archive| {
             let saved = serde_json::to_vec(&selection).map_err(io::Error::other).and_then(|bytes| {
                 archive.execute("INSERT OR REPLACE INTO selections VALUES (?, ?, ?, ?)",
                     params![key.agent.name(), key.store, key.session_id, bytes]).map_err(io::Error::other)
             });
             if let Err(error) = saved { eprintln!("cannot save Session settings: {error}"); }
+            let mut guard = pending.lock().unwrap();
+            if guard.get(&key).is_some_and(|(recorded, _)| *recorded == seq) {
+                guard.remove(&key);
+            }
         }));
     }
 
@@ -506,6 +522,7 @@ impl Sessions {
 
     /// Deletes an Ended Session and closes any Dormant Chat on it.
     pub async fn dismiss(&self, key: SessionKey, chats: &Chats) -> io::Result<()> {
+        self.pending_selections.lock().unwrap().remove(&key);
         let archived = key.clone();
         let deleted = self.write(move |_, archive| {
             let key = params![archived.agent.name(), archived.store, archived.session_id];
@@ -848,11 +865,7 @@ impl Sessions {
         if let Some(chat) = chats.driving(&key) {
             return if chat.parent.is_none() { Ok(chat) } else { Err(io::Error::other("A delegated Chat is driving that Session.")) };
         }
-        let mut snapshot = self.snapshot(&key).await?;
-        if key.agent == Agent::ClaudeCode && snapshot.ended.is_none() {
-            let (store, session, cwd) = (key.store.clone(), key.session_id.clone(), PathBuf::from(&snapshot.directory));
-            snapshot.answered = tokio::task::spawn_blocking(move || claude::answered(&store, &session, &cwd)).await.map_err(io::Error::other)?;
-        }
+        let snapshot = self.open_snapshot(&key).await?;
         let projects = self.projects.list();
         let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
@@ -860,16 +873,20 @@ impl Sessions {
             return Err(io::Error::other("Session is not in the catalogue."));
         }
         let config = self.config.borrow().clone();
-        let read = key.clone();
-        // Read on the writer so even an immediate reopen sees the preceding close.
-        let selection = self.write(move |_, archive| {
-            let bytes = archive.query_row("SELECT selection FROM selections WHERE agent=? AND store=? AND session_id=?",
-                params![read.agent.name(), read.store, read.session_id], |row| row.get::<_, Vec<u8>>(0)).optional().map_err(io::Error::other)?;
-            Ok(bytes.and_then(|bytes| serde_json::from_slice::<Selection>(&bytes).ok()))
-        }).await?;
-        let preferred = selection.as_ref().map(|saved| saved.rig.clone());
+        let pending_selection = self.pending_selections.lock().unwrap().get(&key).map(|(_, selection)| selection.clone());
+        let (dir, read) = (self.dir.clone(), key.clone());
         let (directory, ended, agent, store) = (snapshot.directory.clone(), snapshot.ended, key.agent, key.store.clone());
-        let (rig, rigs, cwd, owner, gone) = tokio::task::spawn_blocking(move || {
+        let (selection, rig, rigs, cwd, owner, gone) = tokio::task::spawn_blocking(move || {
+            let selection = match pending_selection {
+                Some(selection) => Some(selection),
+                None => {
+                    let archive = read_connection(&dir.join("archive.sqlite"))?;
+                    let bytes = archive.query_row("SELECT selection FROM selections WHERE agent=? AND store=? AND session_id=?",
+                        params![read.agent.name(), read.store, read.session_id], |row| row.get::<_, Vec<u8>>(0)).optional().map_err(io::Error::other)?;
+                    bytes.and_then(|bytes| serde_json::from_slice::<Selection>(&bytes).ok())
+                }
+            };
+            let preferred = selection.as_ref().map(|saved| saved.rig.clone());
             let cwd = PathBuf::from(directory);
             let gone = !cwd.is_dir();
             let resumable = ended.is_none() && !gone;
@@ -884,13 +901,73 @@ impl Sessions {
                     .map(|project| Owner::Project(project.id.clone()))
                     .ok_or_else(|| io::Error::other("The Project is not open."))?,
             };
-            Ok::<_, io::Error>((rig, rigs, cwd, owner, gone))
+            Ok::<_, io::Error>((selection, rig, rigs, cwd, owner, gone))
         }).await.map_err(io::Error::other)??;
         let landing = landing.map(|landing| match (&snapshot.positions, landing.item) {
             (Some(positions), Some(item)) => Landing { item: positions.iter().position(|&at| at >= item), ..landing },
             _ => landing,
         });
         chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self)
+    }
+
+    /// Fast path for opening a Session: for an unindexed Claude Session, replays the transcript once at normal
+    /// priority to produce both items and answered questions immediately, then persists the SQLite snapshot without
+    /// blocking open on FTS5 indexing for large transcripts.
+    async fn open_snapshot(self: &Arc<Self>, key: &SessionKey) -> io::Result<Snapshot> {
+        if key.agent == Agent::ClaudeCode {
+            let (dir, read) = (self.dir.clone(), key.clone());
+            if let Some((mut snapshot, meta)) = tokio::task::spawn_blocking(move || stored_with_meta(&dir, &read, false)).await.map_err(io::Error::other)?? {
+                if snapshot.ended.is_some() {
+                    return Ok(snapshot);
+                }
+                if snapshot.current {
+                    let (store, session, cwd) = (key.store.clone(), key.session_id.clone(), PathBuf::from(&snapshot.directory));
+                    snapshot.answered = tokio::task::spawn_blocking(move || claude::answered(&store, &session, &cwd)).await.map_err(io::Error::other)?;
+                    return Ok(snapshot);
+                }
+                if let Some((id, revision)) = meta {
+                    let data = self.dir.parent().unwrap().to_owned();
+                    let (store, session, directory) = (key.store.clone(), key.session_id.clone(), snapshot.directory.clone());
+                    let expected = revision.clone();
+                    let minimum = self.config.borrow().storage.min_free_gib;
+                    let replayed = tokio::task::spawn_blocking(move || {
+                        let (path, items, answered) = claude::snapshot_with_answered(&store, &session, Path::new(&directory), &data)?;
+                        let stable = fs::metadata(&path).ok().is_some_and(|meta| fingerprint(&path, &meta) == expected)
+                            && crate::storage::Storage::new(&data).pressure(&data, minimum).ok().flatten().is_none();
+                        Ok::<_, io::Error>((path, items, answered, stable))
+                    }).await.map_err(io::Error::other)?;
+                    if let Ok((path, items, answered, stable)) = replayed {
+                        if stable {
+                            if items.len() <= 64 {
+                                let saved = items.clone();
+                                if self.write(move |index, _| save_snapshot(index, id, &revision, Some(&path), &saved)).await.unwrap_or(false) {
+                                    self.notify();
+                                }
+                            } else {
+                                let service = Arc::clone(self);
+                                let saved = items.clone();
+                                tokio::spawn(async move {
+                                    if service.write(move |index, _| save_snapshot(index, id, &revision, Some(&path), &saved)).await.unwrap_or(false) {
+                                        service.notify();
+                                    }
+                                    crate::memory::trim();
+                                });
+                            }
+                        }
+                        snapshot.items = items;
+                        snapshot.answered = answered;
+                        snapshot.current = true;
+                        return Ok(snapshot);
+                    }
+                }
+            }
+        }
+        let mut snapshot = self.snapshot(key).await?;
+        if key.agent == Agent::ClaudeCode && snapshot.ended.is_none() {
+            let (store, session, cwd) = (key.store.clone(), key.session_id.clone(), PathBuf::from(&snapshot.directory));
+            snapshot.answered = tokio::task::spawn_blocking(move || claude::answered(&store, &session, &cwd)).await.map_err(io::Error::other)?;
+        }
+        Ok(snapshot)
     }
 
     /// The Session's snapshot, rebuilt first when it is missing or stale.
@@ -992,21 +1069,26 @@ pub(super) fn matching_rig(rigs: &[Rig], agent: Agent, path: &str, preferred: Op
 }
 
 fn stored(dir: &Path, key: &SessionKey) -> io::Result<Option<Snapshot>> {
+    Ok(stored_with_meta(dir, key, true)?.map(|(snapshot, _)| snapshot))
+}
+
+fn stored_with_meta(dir: &Path, key: &SessionKey, decode_stale: bool) -> io::Result<Option<(Snapshot, Option<(i64, String)>)>> {
     let session = |db: &Connection, archived: bool| {
         let ended = if archived { "ended" } else { "NULL" };
-        db.query_row(&format!("SELECT sessions.id, directory, project, title, {ended}, snapshot_revision IS revision AND version IS ?, version, items
+        db.query_row(&format!("SELECT sessions.id, directory, project, title, {ended}, snapshot_revision IS revision AND version IS ?, version, items, revision
             FROM sessions LEFT JOIN snapshots ON snapshots.session=sessions.id WHERE agent=? AND store=? AND session_id=?"),
             params![SNAPSHOT_VERSION, key.agent.name(), key.store, key.session_id],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?,
-                row.get::<_, bool>(5)?, row.get::<_, Option<i32>>(6)?, row.get::<_, Option<Vec<u8>>>(7)?)))
+                row.get::<_, bool>(5)?, row.get::<_, Option<i32>>(6)?, row.get::<_, Option<Vec<u8>>>(7)?, row.get::<_, String>(8)?)))
             .optional().map_err(io::Error::other)
     };
     let decode = |items: Option<Vec<u8>>| items.and_then(|items| serde_json::from_slice::<Vec<Item>>(&items).ok());
-    if let Some((_, directory, project, title, _, current, _, items)) = session(&read_connection(&dir.join("index.sqlite"))?, false)? {
-        return Ok(Some(Snapshot { title, items: decode(items).unwrap_or_default(), ended: None, answered: Vec::new(), directory, project, current, positions: None }));
+    if let Some((id, directory, project, title, _, current, _, items, revision)) = session(&read_connection(&dir.join("index.sqlite"))?, false)? {
+        let items = if current || decode_stale { decode(items).unwrap_or_default() } else { Vec::new() };
+        return Ok(Some((Snapshot { title, items, ended: None, answered: Vec::new(), directory, project, current, positions: None }, Some((id, revision)))));
     }
     let archive = read_connection(&dir.join("archive.sqlite"))?;
-    let Some((id, directory, project, title, ended, _, version, items)) = session(&archive, true)? else { return Ok(None) };
+    let Some((id, directory, project, title, ended, _, version, items, _)) = session(&archive, true)? else { return Ok(None) };
     let ended = ended.and_then(|ended| serde_json::from_value(serde_json::Value::String(ended)).ok());
     let (items, positions) = match decode(items).filter(|_| version == Some(SNAPSHOT_VERSION)) {
         Some(items) => (items, None),
@@ -1023,7 +1105,7 @@ fn stored(dir: &Path, key: &SessionKey) -> io::Result<Option<Snapshot>> {
             (items, Some(positions))
         }
     };
-    Ok(Some(Snapshot { title, items, ended, answered: Vec::new(), directory, project, current: true, positions }))
+    Ok(Some((Snapshot { title, items, ended, answered: Vec::new(), directory, project, current: true, positions }, None)))
 }
 
 fn prune(archive: &Connection, keep_days: Option<u64>) -> io::Result<bool> {
@@ -1038,11 +1120,7 @@ fn size(dir: &Path, file: &str) -> u64 {
 }
 
 fn remember(archive: &Connection, project: &Project) -> io::Result<()> {
-    let common_dir = crate::git::command().current_dir(&project.path)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|path| crate::paths::canonicalize(path.trim_end_matches('\n')).ok())
+    let common_dir = crate::git::common_dir_sync(Path::new(&project.path))
         .map(|path| path.to_string_lossy().into_owned());
     archive.execute("INSERT INTO projects(id, path, parent, common_dir) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path, parent=excluded.parent, common_dir=coalesce(excluded.common_dir, projects.common_dir)",
         params![project.id, project.path, project.worktree.as_ref().map(|worktree| &worktree.parent), common_dir]).map_err(io::Error::other)?;
@@ -1228,17 +1306,21 @@ fn save_snapshot(index: &mut Connection, id: i64, revision: &str, path: Option<&
     transaction.execute("UPDATE sessions SET snapshot_revision=? WHERE id=?", params![revision, id]).map_err(io::Error::other)?;
     if path.is_some_and(|path| fs::metadata(path).ok().is_none_or(|metadata| fingerprint(&path, &metadata) != revision)) { return Ok(false); }
     transaction.commit().map_err(io::Error::other)?;
+    shrink(index);
     Ok(true)
 }
 
 fn insert_messages(db: &Connection, session: i64, items: &[Item]) -> io::Result<()> {
+    let mut statement = db
+        .prepare("INSERT INTO messages(session, item, role, text) VALUES (?, ?, ?, ?)")
+        .map_err(io::Error::other)?;
     for (item, record) in items.iter().enumerate() {
         let (role, text) = match record {
             Item::User { text, .. } => ("user", text),
             Item::Text { text, .. } => ("agent", text),
             _ => continue,
         };
-        db.execute("INSERT INTO messages(session, item, role, text) VALUES (?, ?, ?, ?)", params![session, item as i64, role, text]).map_err(io::Error::other)?;
+        statement.execute(params![session, item as i64, role, text]).map_err(io::Error::other)?;
     }
     Ok(())
 }
@@ -1284,6 +1366,7 @@ impl Sessions {
 
     async fn index_snapshots(&self, key: &Store, target: Option<&str>) -> io::Result<()> {
         let rows = self.snapshot_rows(key, target).await?;
+        let indexed = !rows.is_empty();
         for (id, session, cwd, revision) in rows {
             let data = self.dir.parent().unwrap().to_owned();
             let store = key.1.clone();
@@ -1312,6 +1395,9 @@ impl Sessions {
                 Err(error) => eprintln!("cannot snapshot Session {id}: {error}"),
             }
             tokio::task::yield_now().await;
+        }
+        if indexed {
+            crate::memory::trim();
         }
         Ok(())
     }

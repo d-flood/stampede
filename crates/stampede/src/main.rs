@@ -47,11 +47,29 @@ enum Command {
     Cli(CliCommand),
 }
 
+fn serve_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let workers = std::env::var("TOKIO_WORKER_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|count| count.get().clamp(2, 4))
+                .unwrap_or(2)
+        });
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(16)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
+        .enable_all()
+        .build()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     stampede::memory::configure();
     match Cli::parse().command {
         Command::Serve(args) => {
-            Ok(tokio::runtime::Runtime::new()?.block_on(stampede::serve(args))?)
+            Ok(serve_runtime()?.block_on(stampede::serve(args))?)
         }
         Command::Hold(args) => stampede::hold(args),
         #[cfg(windows)]
@@ -65,7 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::Start(args) => Ok(stampede::start(args)?),
         Command::Stop(args) => Ok(stampede::stop(args)?),
         Command::Status(args) => {
-            let code = tokio::runtime::Runtime::new()?.block_on(stampede::status(args))?;
+            let code = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(stampede::status(args))?;
             std::process::exit(code);
         }
         Command::Open(args) => Ok(stampede::open(args)?),

@@ -1,7 +1,10 @@
 <script lang="ts" module>
 	import { init } from 'ghostty-web';
 
-	const ghostty = init();
+	let ghostty: Promise<void> | undefined;
+	export function ensureGhostty() {
+		return (ghostty ??= init());
+	}
 </script>
 
 <script lang="ts">
@@ -65,9 +68,10 @@
 	let fallback: ReturnType<typeof setTimeout> | undefined;
 	let resizing = $state(false);
 	const observer = new ResizeObserver(() => {
-		resizing = true;
 		const dimensions = fit?.proposeDimensions();
-		if (dimensions) view?.resize(dimensions.cols, dimensions.rows);
+		if (dimensions && view && dimensions.cols === view.cols && dimensions.rows === view.rows && size && dimensions.cols === size.cols && dimensions.rows === size.rows) return;
+		resizing = true;
+		if (dimensions && view && (dimensions.cols !== view.cols || dimensions.rows !== view.rows)) view.resize(dimensions.cols, dimensions.rows);
 		cancelAnimationFrame(settling);
 		clearTimeout(fallback);
 		// Proposes once the size holds for two frames, so a sliding panel resizes the PTY once.
@@ -103,7 +107,7 @@
 		const key = JSON.stringify(next);
 		if (key === shown) return;
 		let stale = false;
-		Promise.all([ghostty, document.fonts.load(`15px ${next.fontFamily}`)]).then(() => {
+		Promise.all([ensureGhostty(), document.fonts.load(`15px ${next.fontFamily}`)]).then(() => {
 			if (stale) return;
 			shown = key;
 			open(next);

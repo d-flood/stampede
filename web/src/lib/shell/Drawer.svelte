@@ -5,11 +5,11 @@
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { warm } from '#lib/paint.svelte.ts';
-	import CloseTerminal, { running } from '#lib/shell/CloseTerminal.svelte';
+	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
+	import { loadChatView, loadCloseTerminal, loadTerminalView } from '#lib/shell/lazy.ts';
 	import { drawerItems, drawerMenu } from '#lib/shell/new-tab.ts';
-	import TerminalView from '#lib/shell/TerminalView.svelte';
+	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -50,7 +50,11 @@
 	let drag = $state<{ y: number; height: number }>();
 	let viewport = $state(window.innerHeight);
 	let slidOpen = $state(false);
+	let visited = $state(false);
 	const onscreen = $derived(open || slidOpen);
+	$effect(() => {
+		if (open) visited = true;
+	});
 
 	function resize(value: number) {
 		height = Math.min(viewport - 48, Math.max(160, value));
@@ -148,10 +152,12 @@
 
 	export function newTerminal() {
 		if (!canTerminal) return;
+		void loadTerminalView();
 		device.send({ type: 'terminal.create', owner: 'drawer' });
 	}
 
 	function launch(rig: Rig) {
+		void loadChatView();
 		device.send({ type: 'chat.create', owner: 'drawer', rig: rig.name });
 	}
 
@@ -271,29 +277,31 @@
 				</div>
 			</div>
 		{/if}
-		{#if open || warm()}
+		{#if open || visited}
 			{#each chats as chat (chat.id)}
 				{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
 			{/each}
 			{#each visibleTerminals as terminal (terminal.id)}
-				<TerminalView
-					bind:this={views[terminal.id]}
-					{device}
-					terminalId={terminal.id}
-					pending={terminal.pending}
-					active={terminal.id === active?.id}
-					displayed={open}
-					focused={open && terminal.id === active?.id}
-					toolbar={form() === 'phone'}
-					ended={terminal.state === 'ended'}
-				>
-					{#if terminal.state === 'ended'}
-						<div class="ended" role="status">
-							<span>Lost to a Host reboot; showing its last output.</span>
-							<Button onclick={() => closeTab(terminal.id)}>Dismiss</Button>
-						</div>
-					{/if}
-				</TerminalView>
+				{#await loadTerminalView() then { default: TerminalView }}
+					<TerminalView
+						bind:this={views[terminal.id]}
+						{device}
+						terminalId={terminal.id}
+						pending={terminal.pending}
+						active={terminal.id === active?.id}
+						displayed={open}
+						focused={open && terminal.id === active?.id}
+						toolbar={form() === 'phone'}
+						ended={terminal.state === 'ended'}
+					>
+						{#if terminal.state === 'ended'}
+							<div class="ended" role="status">
+								<span>Lost to a Host reboot; showing its last output.</span>
+								<Button onclick={() => closeTab(terminal.id)}>Dismiss</Button>
+							</div>
+						{/if}
+					</TerminalView>
+				{/await}
 			{/each}
 		{/if}
 	</div>
@@ -321,7 +329,11 @@
 	{/if}
 </section>
 
-<CloseTerminal bind:terminal={closing} onclose={(terminal) => closeTab(terminal.id, true)} />
+{#if closing}
+	{#await loadCloseTerminal() then { default: CloseTerminal }}
+		<CloseTerminal bind:terminal={closing} onclose={(terminal) => closeTab(terminal.id, true)} />
+	{/await}
+{/if}
 
 <style>
 	section {

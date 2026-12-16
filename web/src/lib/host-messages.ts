@@ -6,6 +6,9 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 	if (message.type === 'projects.changed') {
 		return host ? undefined : { ...message, projects: message.projects.map((project) => ({ ...project, id: projectId(project.id, project.host) })) };
 	}
+	if (message.type === 'hello' && !host && message.projects) {
+		return { ...message, projects: message.projects.map((project) => ({ ...project, id: projectId(project.id, project.host) })) };
+	}
 	if (message.type === 'attention.changed' && !host) {
 		return { ...message, items: message.items.map((item) => (item.projectId ? { ...item, projectId: projectId(item.projectId, item.host) } : item)) };
 	}

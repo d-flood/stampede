@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { color, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import Shells from '#lib/chat/Shells.svelte';
-	import { commands } from '#lib/chat/shells.ts';
+	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
 	import SubagentRow from '#lib/chat/SubagentRow.svelte';
 	import SubagentSheet from '#lib/chat/SubagentSheet.svelte';
@@ -18,10 +18,10 @@
 	const LINGER = 1000;
 	const DOTS = 3;
 
-	let { items, todos = [], changes = 0, branch, onchanges, onopen, onattend }: { items: Item[]; todos?: Todo[]; changes?: number; branch?: string; onchanges?(): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
+	let { items, subagents: precomputedSubagents, allCommands, todos = [], changes = 0, branch, onchanges, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; changes?: number; branch?: string; onchanges?(): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
 	const completed = $derived(todos.length > 0 && todos.every((todo) => todo.status === 'done'));
 
-	const all = $derived(commands(items));
+	const all = $derived(allCommands ?? commands(items));
 	const times = new SvelteMap<string, { since: number; until?: number }>();
 	let now = $state(Date.now());
 
@@ -45,7 +45,7 @@
 		return () => clearInterval(timer);
 	});
 
-	const subagents = $derived(flatten(items));
+	const subagents = $derived(precomputedSubagents ?? flatten(items));
 	const running = $derived(subagents.filter(({ subagent }) => subagent.status !== 'done'));
 	const finished = $derived(subagents.filter(({ subagent }) => subagent.status === 'done').reverse().sort((a, b) => ended(b) - ended(a)));
 	const waiting = $derived(running.filter(({ subagent }) => subagent.status === 'waiting'));

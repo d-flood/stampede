@@ -492,6 +492,9 @@ impl Index {
         if changed {
             state.bump(false);
         }
+        let _ = db.pragma_update(None, "shrink_memory", "");
+        drop(db);
+        crate::memory::trim();
         Ok(())
     }
 
@@ -589,6 +592,7 @@ impl Index {
         if changed {
             state.bump(false);
         }
+        let _ = db.pragma_update(None, "shrink_memory", "");
         Ok(false)
     }
 }
@@ -617,6 +621,7 @@ struct FileRecord {
 
 fn configure(db: Connection) -> io::Result<Connection> {
     db.pragma_update(None, "foreign_keys", "ON").map_err(io::Error::other)?;
+    db.pragma_update(None, "cache_size", -512).map_err(io::Error::other)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
     Ok(db)
 }

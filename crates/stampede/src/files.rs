@@ -89,7 +89,7 @@ pub async fn tree(
     let include_ignored = query.include_ignored.as_deref() == Some("1");
     blocking(move || {
         let dir = resolve(&root, &query.path)?;
-        let entries = list(&dir, &query.path, include_ignored).map_err(failure)?;
+        let entries = list(&root, &dir, &query.path, include_ignored).map_err(failure)?;
         Ok(Json(entries).into_response())
     })
     .await
@@ -745,31 +745,91 @@ fn new_path(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     Ok(resolve(root, &parent.to_string_lossy())?.join(name))
 }
 
-fn list(dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> {
-    let kept: HashSet<_> = WalkBuilder::new(dir)
-        .max_depth(Some(1))
-        .hidden(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build()
-        .skip(1)
-        .filter_map(|entry| Some(entry.ok()?.file_name().to_owned()))
-        .collect();
-    let plain = rel.is_empty() && !crate::git::in_repository(dir);
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if plain && entry.file_name() == ".stampede" { continue; }
-        let ignored = !kept.contains(&entry.file_name());
-        if ignored && !include_ignored {
-            continue;
-        }
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        let path = paths::wire(&paths::from_wire(rel).join(&name)).unwrap();
-        let dir = entry.path().is_dir();
-        let has_index = dir && entry.path().join("index.html").is_file();
-        entries.push(Entry { dir, name, path, ignored, has_index });
+fn cmp_name(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes().map(|byte| byte.to_ascii_lowercase()).cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
     }
-    entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
+}
+
+fn entry_is_dir(file_type: Option<fs::FileType>, path: &Path) -> bool {
+    match file_type {
+        Some(kind) if kind.is_dir() => true,
+        Some(kind) if kind.is_file() => false,
+        _ => path.is_dir(),
+    }
+}
+
+fn has_ignore_file(dir: &Path) -> bool {
+    dir.ancestors().any(|current| current.join(".ignore").exists() || current.join(".rgignore").exists())
+}
+
+fn list(root: &Path, dir: &Path, rel: &str, include_ignored: bool) -> io::Result<Vec<Entry>> {
+    let plain = !crate::git::in_repository(root);
+    let hide_stampede = rel.is_empty() && plain;
+    let prefix = if rel.is_empty() { String::new() } else { format!("{rel}/") };
+    let mut entries = Vec::new();
+    if !include_ignored && plain && !has_ignore_file(dir) {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if file_name == ".git" || (hide_stampede && file_name == ".stampede") { continue; }
+            let Ok(name) = file_name.into_string() else { continue };
+            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
+            let entry_path = entry.path();
+            let dir = entry_is_dir(entry.file_type().ok(), &entry_path);
+            let has_index = dir && entry_path.join("index.html").is_file();
+            entries.push(Entry { dir, name, path, ignored: false, has_index });
+        }
+    } else if !include_ignored {
+        let mut walk = WalkBuilder::new(dir)
+            .max_depth(Some(1))
+            .hidden(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build();
+        if let Some(Err(error)) = walk.next() {
+            return Err(error.into_io_error().unwrap_or_else(|| io::Error::other("cannot read directory")));
+        }
+        if !dir.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
+        }
+        for entry in walk {
+            let entry = entry.map_err(|error| {
+                let message = error.to_string();
+                error.into_io_error().unwrap_or_else(|| io::Error::other(message))
+            })?;
+            let file_name = entry.file_name();
+            if hide_stampede && file_name == ".stampede" { continue; }
+            let Some(name) = file_name.to_str() else { continue };
+            let path = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}{name}") };
+            let dir = entry_is_dir(entry.file_type(), entry.path());
+            let has_index = dir && entry.path().join("index.html").is_file();
+            entries.push(Entry { dir, name: name.to_owned(), path, ignored: false, has_index });
+        }
+    } else {
+        let kept: HashSet<_> = WalkBuilder::new(dir)
+            .max_depth(Some(1))
+            .hidden(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build()
+            .skip(1)
+            .filter_map(|entry| Some(entry.ok()?.file_name().to_owned()))
+            .collect();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if hide_stampede && file_name == ".stampede" { continue; }
+            let ignored = !kept.contains(&file_name);
+            let Ok(name) = file_name.into_string() else { continue };
+            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
+            let entry_path = entry.path();
+            let dir = entry_is_dir(entry.file_type().ok(), &entry_path);
+            let has_index = dir && entry_path.join("index.html").is_file();
+            entries.push(Entry { dir, name, path, ignored, has_index });
+        }
+    }
+    entries.sort_unstable_by(|a, b| (!a.dir).cmp(&(!b.dir)).then_with(|| cmp_name(&a.name, &b.name)));
     Ok(entries)
 }
 
