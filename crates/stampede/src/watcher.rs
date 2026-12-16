@@ -26,6 +26,8 @@ pub struct Changed {
     pub paths: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub git: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overflow: bool,
 }
 
 pub type Opened = tokio::sync::mpsc::UnboundedSender<(String, PathBuf)>;

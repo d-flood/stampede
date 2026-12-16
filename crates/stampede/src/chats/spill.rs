@@ -21,7 +21,7 @@ pub enum Stored {
 }
 
 #[derive(Clone, Copy)]
-struct Span {
+pub(super) struct Span {
     offset: u64,
     len: u32,
 }
@@ -42,7 +42,7 @@ pub(super) struct SpillStore {
 }
 
 impl SpillStore {
-    fn write(&self, bytes: &[u8]) -> Option<Span> {
+    pub(super) fn write(&self, bytes: &[u8]) -> Option<Span> {
         let len = u32::try_from(bytes.len()).ok()?;
         let (file, offset) = {
             let mut guard = self.inner.lock().unwrap();
@@ -58,7 +58,7 @@ impl SpillStore {
         Some(Span { offset, len })
     }
 
-    fn read_bytes(&self, span: Span) -> Option<Vec<u8>> {
+    pub(super) fn read_bytes(&self, span: Span) -> Option<Vec<u8>> {
         let file = self.inner.lock().unwrap().as_ref().map(|(file, _)| Arc::clone(file))?;
         let mut buf = vec![0u8; span.len as usize];
         read_exact_at(&file, &mut buf, span.offset).ok()?;
@@ -75,11 +75,13 @@ impl SpillStore {
 pub(super) struct Spill {
     store: Option<Arc<SpillStore>>,
     entries: HashMap<usize, Entry>,
+    thinking: HashMap<usize, String>,
 }
 
 impl Spill {
     pub(super) fn put(&mut self, index: usize, item: &mut Item) -> Stored {
         self.entries.remove(&index);
+        self.thinking.remove(&index);
         match item {
             Item::Command { command, status, output, elided, .. } if *status != CommandStatus::Running => {
                 let cmd = if command.len() > SPILL_THRESHOLD { self.write(command.as_bytes()) } else { None };
@@ -124,12 +126,9 @@ impl Spill {
                 }
             }
             Item::Thinking { text: Some(text), elided: false, .. } if text.len() > SPILL_THRESHOLD => {
-                if let Some(span) = self.write(text.as_bytes()) {
-                    text.clear();
-                    text.shrink_to_fit();
-                    self.entries.insert(index, Entry::Thinking(span));
-                    return Stored::NeedsBrief;
-                }
+                // Each delta replaces the entire block. Spill only the final version.
+                self.thinking.insert(index, std::mem::take(text));
+                return Stored::NeedsBrief;
             }
             Item::Html { html, elided: false, .. } if html.len() > SPILL_THRESHOLD => {
                 if let Some(span) = self.write(html.as_bytes()) {
@@ -159,8 +158,19 @@ impl Spill {
         Stored::InMemory
     }
 
+    pub(super) fn finish_thinking(&mut self) {
+        for (index, text) in std::mem::take(&mut self.thinking) {
+            if let Some(span) = self.write(text.as_bytes()) {
+                self.entries.insert(index, Entry::Thinking(span));
+            } else {
+                self.thinking.insert(index, text);
+            }
+        }
+    }
+
     pub(super) fn brief(&self, index: usize, item: &Item) -> Item {
         match self.entries.get(&index) {
+            None if matches!(item, Item::Thinking { .. }) => self.full(index, item),
             None => item.brief().into_owned(),
             Some(Entry::Subagent(_))
             | Some(Entry::Command { command: None, .. })
@@ -179,31 +189,16 @@ impl Spill {
                 }
                 hydrated
             }
-            Some(Entry::Edit(span)) => {
-                let mut hydrated = item.clone();
-                if let Item::Edit { diff, .. } = &mut hydrated {
-                    *diff = self.read_string(*span);
-                }
-                hydrated
-            }
-            Some(Entry::Thinking(span)) => {
-                let mut hydrated = item.clone();
-                if let Item::Thinking { text, .. } = &mut hydrated {
-                    *text = Some(self.read_string(*span));
-                }
-                hydrated
-            }
-            Some(Entry::Html(span)) => {
-                let mut hydrated = item.clone();
-                if let Item::Html { html, .. } = &mut hydrated {
-                    *html = self.read_string(*span);
-                }
-                hydrated
-            }
+            Some(Entry::Edit(_) | Entry::Thinking(_) | Entry::Html(_)) => self.full(index, item),
         }
     }
 
     pub(super) fn full(&self, index: usize, item: &Item) -> Item {
+        if let Item::Thinking { seconds, .. } = item
+            && let Some(text) = self.thinking.get(&index)
+        {
+            return Item::Thinking { elided: false, seconds: *seconds, text: Some(text.clone()) };
+        }
         let Some(entry) = self.entries.get(&index) else {
             return item.clone();
         };
@@ -254,10 +249,12 @@ impl Spill {
             self.clear();
         } else {
             self.entries.retain(|&index, _| index < len);
+            self.thinking.retain(|&index, _| index < len);
         }
     }
 
     pub(super) fn clear(&mut self) {
+        self.thinking.clear();
         self.entries.clear();
         self.entries.shrink_to_fit();
         if let Some(store) = &self.store
@@ -319,4 +316,29 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result
         offset += read as u64;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_thinking_writes_only_the_last_version() {
+        let mut spill = Spill::default();
+        let mut text = "x".repeat(SPILL_THRESHOLD);
+        let mut item = Item::Thinking { elided: false, seconds: 0, text: None };
+        for _ in 0..128 {
+            text.push_str("thinking");
+            item = Item::Thinking { elided: false, seconds: 0, text: Some(text.clone()) };
+            let expected = item.clone();
+            spill.put(0, &mut item);
+            assert_eq!(spill.brief(0, &item), expected);
+        }
+        spill.finish_thinking();
+        let len = text.len();
+        assert_eq!(spill.full(0, &item), Item::Thinking { elided: false, seconds: 0, text: Some(text) });
+        let store = spill.store.as_ref().unwrap().inner.lock().unwrap();
+        let (file, _) = store.as_ref().unwrap();
+        assert_eq!(file.metadata().unwrap().len(), len as u64);
+    }
 }

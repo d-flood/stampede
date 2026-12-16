@@ -216,7 +216,7 @@ async fn streamed_text_reaches_a_device_as_appends() {
     let delta = |i| json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": chunk(i) } });
     let fixture = turn((0..200).map(delta).chain([json!({ "gate": "midway" })]).chain((200..400).map(delta)));
     let config = CONFIG.replace("PATH_TO_FIXTURE", fixture.path().to_str().unwrap());
-    let server = Server::with_env("memory", &config, vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
+    let mut server = Server::with_env("memory", &config, vec![("STAMPEDE_FAKE_GATES", gates.path().into())]).await;
     let mut socket = device(server.port, "reader").await;
     let chat_id = attached_chat(&mut socket).await;
     control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Greet the reader." })).await;
@@ -250,6 +250,12 @@ async fn streamed_text_reaches_a_device_as_appends() {
     assert_eq!(text.matches('x').count(), 400 * 4092);
     assert!(text.contains(&(0..400).map(chunk).collect::<String>()), "lost, reordered or duplicated deltas");
     assert!(received < 4 * text.len(), "the Device received {received} bytes for {} bytes of text", text.len());
+
+    server.restart().await;
+    let mut restored = device(server.port, "reader").await;
+    control(&mut restored, json!({ "type": "chat.attach", "chatId": chat_id })).await;
+    let snapshot = next_control(&mut restored, "chat.items").await;
+    assert!(snapshot["items"] == json!(items), "replaying a long reply changed its content");
 }
 
 #[tokio::test]
@@ -405,5 +411,27 @@ async fn watching_a_project_of_many_directories_stays_small() {
         if grown < 16 << 20 { break; }
         assert!(Instant::now() < deadline, "watching 40,000 directories grew the server by {} MiB", grown >> 20);
         sleep(Duration::from_millis(250)).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut scan = inotify::Inotify::init().unwrap();
+        scan.watches().add(&tree, inotify::WatchMask::OPEN).unwrap();
+        fs::write(tree.join(".gitignore"), "ignored/\n").unwrap();
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(mut events) = scan.read_events(&mut [0; 4096])
+                    && events.any(|event| event.mask.contains(inotify::EventMask::ISDIR) && event.name.is_some())
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+            fs::write(tree.join("during.txt"), "during").unwrap();
+            loop {
+                let change = next_control(&mut socket, "fs.changed").await;
+                if change["paths"].as_array().unwrap().iter().any(|path| path == "during.txt") { break; }
+            }
+        }).await.expect("missed a file created during the .gitignore rescan");
     }
 }

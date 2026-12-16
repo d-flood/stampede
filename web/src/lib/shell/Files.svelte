@@ -91,6 +91,7 @@
 				if (message.type === 'snapshots.changed' && message.projectId === projectId) changers = undefined;
 				if (message.type !== 'fs.changed' || message.projectId !== projectId) return;
 				changers = undefined;
+				if (message.overflow) return reload();
 				// Refresh the parent listing when its folder gains or loses an index page.
 				const dirs = new Set(message.paths.flatMap((path) => (path === 'index.html' || path.endsWith('/index.html') ? [parent(path), parent(parent(path))] : [parent(path)])));
 				for (const dir of dirs) if (dir === '' || expanded.has(dir)) load(dir);

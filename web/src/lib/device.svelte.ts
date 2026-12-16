@@ -297,7 +297,7 @@ export type ServerMessage =
 	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
-	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true }
+	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true; overflow?: true }
 	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
 	| { type: 'usage.changed'; readings: Reading[]; codexResets?: ResetCredits | null }

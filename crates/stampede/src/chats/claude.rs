@@ -285,15 +285,16 @@ pub async fn reattach(
     cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
     let (mut frames, mut writer, buffered) = holder::connect(data_dir, &chat.id).await?;
-    let mut replay = Vec::with_capacity(buffered);
-    for _ in 0..buffered {
+    let mut prefix = Vec::new();
+    let mut turn = None;
+    while turn.is_none() && prefix.len() < buffered {
         let frame = frames.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
-        replay.extend(protocol::decode(&frame)?);
+        let message = protocol::decode(&frame)?;
+        if let Some(Message::Input(line)) = &message {
+            turn = user(line).and_then(|input| input["uuid"].as_str().map(str::to_owned));
+        }
+        prefix.push(message);
     }
-    let turn = replay.iter().find_map(|message| match message {
-        Message::Input(line) => user(line)?["uuid"].as_str().map(str::to_owned),
-        _ => None,
-    });
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(events, &chat.cwd);
     transcript.location = Some(Location::new(data_dir, chat, env, cloud));
@@ -305,26 +306,40 @@ pub async fn reattach(
     if let Some(session) = &chat.agent_session {
         transcript = transcript.replay(env, session, turn.as_deref().or(chat.resume_at.as_deref()), turn.is_none()).await?;
     }
-    for message in replay {
-        match message {
-            Message::Line(line) => {
-                if let Ok(message) = serde_json::from_slice(&line) {
-                    transcript.read(&message);
-                }
+    let mut prefix = prefix.into_iter();
+    let mut pending = Value::Null;
+    for _ in 0..buffered {
+        let message = match prefix.next() {
+            Some(message) => message,
+            None => {
+                let frame = frames.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
+                protocol::decode(&frame)?
             }
-            Message::Input(line) => {
-                let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
-                match message["type"].as_str() {
-                    Some("user") => transcript.sent(&message),
-                    Some("control_response") => {
-                        transcript.resolve(message["response"]["request_id"].as_str().unwrap_or_default())
-                    }
-                    _ => {}
-                }
+        };
+        let (line, input) = match message {
+            Some(Message::Line(line)) => (line, false),
+            Some(Message::Input(line)) => (line, true),
+            _ => continue,
+        };
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
+        let delta = !input && message["type"] == "stream_event" && message["event"]["type"] == "content_block_delta";
+        if !pending.is_null() {
+            if delta && append_delta(&mut pending, &message) { continue; }
+            transcript.read(&pending.take());
+        }
+        if delta {
+            pending = message;
+        } else if !input {
+            transcript.read(&message);
+        } else {
+            match message["type"].as_str() {
+                Some("user") => transcript.sent(&message),
+                Some("control_response") => transcript.resolve(message["response"]["request_id"].as_str().unwrap_or_default()),
+                _ => {}
             }
-            _ => {}
         }
     }
+    if !pending.is_null() { transcript.read(&pending); }
     transcript.replaying = false;
     transcript.retitle();
     transcript.restore_shell_context(&chat.shell_context);
@@ -337,6 +352,23 @@ pub async fn reattach(
     }
     transcript.discover(&mut writer).await?;
     Ok((drive(frames, writer, transcript), received))
+}
+
+// The receiver starts after replay. Queue one update per run of deltas to avoid retaining every prefix.
+fn append_delta(pending: &mut Value, next: &Value) -> bool {
+    if pending["parent_tool_use_id"] != next["parent_tool_use_id"] || pending["event"]["index"] != next["event"]["index"] {
+        return false;
+    }
+    let delta = &next["event"]["delta"];
+    if pending["event"]["delta"]["type"] != delta["type"] { return false; }
+    let field = match delta["type"].as_str() {
+        Some("text_delta") => "text",
+        Some("thinking_delta") => "thinking",
+        _ => return false,
+    };
+    let (Value::String(text), Some(more)) = (&mut pending["event"]["delta"][field], delta[field].as_str()) else { return false };
+    text.push_str(more);
+    true
 }
 
 fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcript) -> Claude {
@@ -1140,6 +1172,7 @@ struct Transcript {
     streaming: HashMap<u64, (usize, String)>,
     thinking: BTreeMap<u64, (usize, String)>,
     message: Option<String>,
+    streamed_text: bool,
     phase: Phase,
     said: Vec<(usize, String)>,
     tools: Option<(usize, Vec<ToolCall>)>,
@@ -1343,6 +1376,7 @@ impl Transcript {
             streaming: HashMap::new(),
             thinking: BTreeMap::new(),
             message: None,
+            streamed_text: false,
             phase: Phase::Final,
             said: Vec::new(),
             tools: None,
@@ -2497,6 +2531,8 @@ impl Transcript {
 
     /// Text blocks of a `streamed` message already arrived as stream events.
     fn assistant(&mut self, message: &Value, thinking: &Value, streamed: bool) {
+        // A holder can replay a message start and final assistant block without its deltas.
+        let missing_text = self.replaying && !self.streamed_text && self.message.as_deref().is_some_and(|id| message["message"]["id"] == id);
         self.begin(&message["message"]);
         let blocks = message["message"]["content"].as_array().into_iter().flatten();
         if let Some(error) = message["error"].as_str() {
@@ -2509,7 +2545,7 @@ impl Transcript {
         }
         for block in blocks {
             match block["type"].as_str() {
-                Some("text") if !streamed => {
+                Some("text") if !streamed || missing_text => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
                     let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase });
                     self.said.push((index, text));
@@ -2544,6 +2580,7 @@ impl Transcript {
         let id = message["id"].as_str();
         if id.is_none() || self.message.as_deref() != id {
             self.message = id.map(str::to_owned);
+            self.streamed_text = false;
             self.phase = Phase::Final;
             self.said.clear();
             self.thinking.clear();
@@ -2842,6 +2879,7 @@ impl Transcript {
                 }
             }
             Some("content_block_start") if event["content_block"]["type"] == "text" => {
+                self.streamed_text = true;
                 let text = event["content_block"]["text"].as_str().unwrap_or_default().to_owned();
                 let index = self.push(Item::Text { text: text.clone(), streaming: true, phase: self.phase });
                 self.streaming.insert(block, (index, text));
@@ -3928,28 +3966,33 @@ mod phase_tests {
         let text = |text: &str| json!({ "type": "text", "text": text });
         let tool = json!({ "type": "tool_use", "id": "read", "name": "Read", "input": { "file_path": "/project/notes.txt" } });
         let ask = json!({ "type": "tool_use", "id": "ask", "name": super::super::questions::CLAUDE_TOOL, "input": { "questions": [] } });
+        let started = |id: &str| json!({ "type": "message_start", "message": { "id": id } });
         let streamed = |id: &str, text: &str| {
             [
-                json!({ "type": "message_start", "message": { "id": id } }),
+                started(id),
                 json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
                 json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
                 json!({ "type": "content_block_stop", "index": 0 }),
             ]
             .map(|event| json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null }))
         };
-        for recorded in [false, true] {
+        for (recorded, replaying) in [(false, false), (true, false), (false, true)] {
             let (events, mut received) = mpsc::unbounded_channel();
             let mut transcript = Transcript::new(events, Path::new("/project"));
-            if recorded {
-                for message in [entry("working", text("Reading.")), entry("working", tool.clone()), entry("asking", text("Pick one.")), entry("asking", ask.clone()), entry("answer", text("Done."))] {
-                    transcript.recorded(&message);
+            transcript.replaying = replaying;
+            for (id, words, call) in [("working", "Reading.", Some(&tool)), ("asking", "Pick one.", Some(&ask)), ("answer", "Done.", None)] {
+                if recorded {
+                    transcript.recorded(&entry(id, text(words)));
+                    if let Some(call) = call { transcript.recorded(&entry(id, call.clone())); }
+                    continue;
                 }
-            } else {
-                let messages = streamed("working", "Reading.").into_iter().chain([entry("working", tool.clone())])
-                    .chain(streamed("asking", "Pick one.")).chain([entry("asking", ask.clone())]).chain(streamed("answer", "Done."));
-                for message in messages {
-                    transcript.read(&message);
+                if replaying {
+                    transcript.read(&json!({ "type": "stream_event", "event": started(id) }));
+                    transcript.read(&entry(id, text(words)));
+                } else {
+                    for message in streamed(id, words) { transcript.read(&message); }
                 }
+                if let Some(call) = call { transcript.read(&entry(id, call.clone())); }
             }
             let mut items = BTreeMap::new();
             while let Ok(event) = received.try_recv() {
@@ -3962,7 +4005,7 @@ mod phase_tests {
                 _ => None,
             }).collect();
             let expected = [("Reading.", Phase::Commentary), ("Pick one.", Phase::Final), ("Done.", Phase::Final)].map(|(text, phase)| (text.to_owned(), phase));
-            assert_eq!(texts, expected, "recorded: {recorded}");
+            assert_eq!(texts, expected, "recorded: {recorded}, replaying: {replaying}");
         }
     }
 }

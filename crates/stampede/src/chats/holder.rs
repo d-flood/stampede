@@ -6,14 +6,14 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Sender},
+    sync::{Arc, mpsc::{self, Sender}},
     thread,
 };
 
 use futures_util::StreamExt;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
-use super::{CLOSING, protocol::{self, Hello, Message}};
+use super::{CLOSING, protocol::{self, Hello, Message}, spill::{Span, SpillStore}};
 use crate::{ipc::{self, BlockingListener, BlockingStream, OwnedReadHalf, OwnedWriteHalf}, processes::{self, DescendantKind, DescendantShutdown}};
 
 pub type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
@@ -118,43 +118,19 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
 
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
-    let mut buffer: Vec<(Vec<u8>, DeltaKind)> = Vec::new();
+    let mut buffer = Replay::default();
     let mut exited = false;
     let mut dirty = false;
     let mut ticks: u32 = 0;
     for event in received {
         match event {
             Event::Line(line) => {
-                let kind = classify_line(&line);
                 let frame = protocol::encode(&Message::Line(line));
                 for conn in conns.values() {
                     let _ = conn.send(frame.clone());
                 }
-                match kind {
-                    LineKind::TopAssistant => {
-                        buffer.retain(|(_, delta)| *delta != DeltaKind::Top);
-                        buffer.push((frame, DeltaKind::Keep));
-                    }
-                    LineKind::TurnResult => {
-                        buffer.retain(|(_, delta)| *delta == DeltaKind::Keep);
-                        buffer.push((frame, DeltaKind::Keep));
-                        buffer.shrink_to_fit();
-                        crate::memory::trim();
-                        dirty = false;
-                    }
-                    LineKind::TopDelta => {
-                        buffer.push((frame, DeltaKind::Top));
-                        dirty = true;
-                    }
-                    LineKind::SubDelta => {
-                        buffer.push((frame, DeltaKind::Sub));
-                        dirty = true;
-                    }
-                    LineKind::Other => {
-                        buffer.push((frame, DeltaKind::Keep));
-                        dirty = true;
-                    }
-                }
+                buffer.push(frame);
+                dirty = true;
             }
             Event::Exited if !closing.closing() || !closing.alive() => break,
             Event::Exited => exited = true,
@@ -180,13 +156,12 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 }
             }
             Event::Received(Message::Input(line)) => {
-                buffer.push((protocol::encode(&Message::Input(line.clone())), DeltaKind::Keep));
+                buffer.push(protocol::encode(&Message::Input(line.clone())));
                 if let Some(input) = &input { let _ = input.send(line); }
                 dirty = true;
             }
             Event::Received(Message::Forget) => {
-                buffer.clear();
-                buffer.shrink_to_fit();
+                buffer = Replay::default();
                 crate::memory::trim();
                 dirty = false;
             }
@@ -200,48 +175,46 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DeltaKind {
-    Keep,
-    Top,
-    Sub,
+#[derive(Clone, Default)]
+struct Replay {
+    frames: usize,
+    store: Arc<SpillStore>,
+    chunks: Vec<Span>,
+    tail: Vec<u8>,
+    failed: bool,
 }
 
-#[derive(Clone, Copy)]
-enum LineKind {
-    TopAssistant,
-    TurnResult,
-    TopDelta,
-    SubDelta,
-    Other,
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
-}
-
-/// Identifies disposable streaming deltas superseded by complete assistant/result messages.
-fn classify_line(line: &[u8]) -> LineKind {
-    if contains(line, b"\"type\":\"stream_event\"") {
-        // Keep `message_start` because it carries cache usage and TTFT metadata.
-        if contains(line, b"\"type\":\"message_start\"") {
-            return LineKind::Other;
-        }
-        return if contains(line, b"\"parent_tool_use_id\":null") || !contains(line, b"\"parent_tool_use_id\":\"") {
-            LineKind::TopDelta
+impl Replay {
+    fn push(&mut self, frame: Vec<u8>) {
+        self.frames += 1;
+        if self.tail.is_empty() {
+            self.tail = frame;
         } else {
-            LineKind::SubDelta
+            self.tail.extend_from_slice(&frame);
+        }
+        if !self.failed && self.tail.len() >= 16 << 10 {
+            if let Some(span) = self.store.write(&self.tail) {
+                self.chunks.push(span);
+                self.tail = Vec::new();
+            } else {
+                self.failed = true;
+            }
+        }
+    }
+
+    fn send(self, writer: &mut impl Write) -> io::Result<()> {
+        let hello = Hello {
+            protocol: protocol::VERSION,
+            holder_version: env!("CARGO_PKG_VERSION").into(),
+            buffered: self.frames,
         };
+        writer.write_all(&protocol::encode(&Message::Hello(hello)))?;
+        for span in self.chunks {
+            let bytes = self.store.read_bytes(span).ok_or_else(|| io::Error::other("cannot read Chat replay"))?;
+            writer.write_all(&bytes)?;
+        }
+        writer.write_all(&self.tail)
     }
-    if contains(line, b"\"type\":\"result\"") && !contains(line, b"\"parent_tool_use_id\":\"") {
-        return LineKind::TurnResult;
-    }
-    if contains(line, b"\"type\":\"assistant\"")
-        && (contains(line, b"\"parent_tool_use_id\":null") || !contains(line, b"\"parent_tool_use_id\":\""))
-    {
-        return LineKind::TopAssistant;
-    }
-    LineKind::Other
 }
 
 fn close(closing: &mut DescendantShutdown, input: &mut Option<Sender<Vec<u8>>>) {
@@ -250,13 +223,18 @@ fn close(closing: &mut DescendantShutdown, input: &mut Option<Sender<Vec<u8>>>) 
     if cfg!(windows) { input.take(); }
 }
 
-fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[(Vec<u8>, DeltaKind)]) -> io::Result<Sender<Vec<u8>>> {
+fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &Replay) -> io::Result<Sender<Vec<u8>>> {
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
     let (frames, pending) = mpsc::channel::<Vec<u8>>();
     // Leaves closing the socket to the reader or to process exit, so the server sees EOF only once this holder's
     // environment and leases no longer pin the Chat's scratch.
+    let replay = buffer.clone();
     thread::spawn(move || {
+        if replay.send(&mut writer).is_err() {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+            return;
+        }
         for frame in pending {
             if writer.write_all(&frame).is_err() {
                 break;
@@ -271,15 +249,6 @@ fn accept(id: u64, stream: BlockingStream, events: Sender<Event>, buffer: &[(Vec
         }
         let _ = events.send(Event::Closed(id));
     });
-    let hello = Hello {
-        protocol: protocol::VERSION,
-        holder_version: env!("CARGO_PKG_VERSION").into(),
-        buffered: buffer.len(),
-    };
-    let _ = frames.send(protocol::encode(&Message::Hello(hello)));
-    for (frame, _) in buffer {
-        let _ = frames.send(frame.clone());
-    }
     Ok(frames)
 }
 

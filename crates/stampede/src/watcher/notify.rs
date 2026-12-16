@@ -74,7 +74,7 @@ fn debounce(project_id: &str, changes: &broadcast::Sender<Changed>, pending: &mp
         let (paths, git) = tree.absorb(batch);
         if !paths.is_empty() || git {
             let paths = paths.into_iter().collect();
-            let _ = changes.send(Changed { project_id: project_id.to_owned(), paths, git });
+            let _ = changes.send(Changed { project_id: project_id.to_owned(), paths, git, overflow: false });
         }
     }
 }

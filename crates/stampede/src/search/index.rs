@@ -168,7 +168,7 @@ impl Index {
     }
 
     fn on_changed(&self, changed: watcher::Changed) {
-        if changed.paths.is_empty() {
+        if !changed.overflow && changed.paths.is_empty() {
             return;
         }
         let state = self.states.lock().unwrap().get(&changed.project_id).cloned();
@@ -179,7 +179,7 @@ impl Index {
             self.states.lock().unwrap().remove(&changed.project_id);
             return;
         }
-        if changed.paths.iter().any(|path| is_ignore_file(path)) {
+        if changed.overflow || changed.paths.iter().any(|path| is_ignore_file(path)) {
             work.full_sync = true;
         } else {
             work.changed_paths.extend(changed.paths);

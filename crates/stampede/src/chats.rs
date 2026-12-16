@@ -426,6 +426,7 @@ impl Subagent {
     }
 
     fn finish(&mut self, outcome: Option<Outcome>) {
+        self.spill.finish_thinking();
         if self.status != Status::Done {
             self.finished_at = now();
         }
@@ -1369,6 +1370,7 @@ impl Transcript {
             self.spill.put(index, &mut item);
             self.items.push(item);
         }
+        self.spill.finish_thinking();
         self.items.shrink_to_fit();
     }
 
@@ -2399,7 +2401,10 @@ impl Chats {
                 Event::Status(status) => {
                     auto_allowed_edit = false;
                     let mut transcript = entry.transcript.lock().unwrap();
-                    if status == Status::Done { transcript.settled = Some(transcript.items.len()); }
+                    if status == Status::Done {
+                        transcript.spill.finish_thinking();
+                        transcript.settled = Some(transcript.items.len());
+                    }
                     let mut chat = entry.chat.lock().unwrap();
                     if status == Status::Done && let Some(after) = chat.create_epic.filter(|after| *after < transcript.items.len()) {
                         chat.create_epic = None;

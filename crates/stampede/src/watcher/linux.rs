@@ -17,7 +17,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{Changed, DEBOUNCE, Ignores, directories, git_dirs};
+use super::{Changed, DEBOUNCE, Ignores, directories, git_dirs, relative};
 use crate::projects::Project;
 
 const CHANGES: WatchMask = WatchMask::ATTRIB
@@ -78,7 +78,10 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
         let watches = inotify.watches();
         let fd = inotify.as_raw_fd();
         let root = PathBuf::from(&project.path);
-        let Ok(mut tree) = tokio::task::spawn_blocking(move || {
+        // SAFETY: Inotify keeps the descriptor open for the lifetime of the registration.
+        let Ok(mut source) = (unsafe { AsyncFd::register_with_interest(inotify, Interest::READABLE) }) else { return };
+        let mut batch = Batch::default();
+        let scan = tokio::task::spawn_blocking(move || {
             let mut tree = Tree::new(root, watches, fd);
             for path in pending_opens {
                 tree.open(path);
@@ -86,12 +89,9 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
             tree.shrink_to_fit();
             crate::memory::trim();
             tree
-        }).await else { return };
+        });
+        let Some(mut tree) = batch.during(&mut source, scan).await else { return };
         drop(_permit);
-
-        // SAFETY: `Inotify` owns its fd via `FdGuard` and does not close it while `AsyncFd` is registered.
-        let Ok(mut async_fd) = (unsafe { AsyncFd::register_with_interest(inotify, Interest::READABLE) }) else { return };
-        let mut buffer = [0u8; 4096];
 
         loop {
             while let Ok(path) = openings.try_recv() {
@@ -100,23 +100,14 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
             if openings.is_closed() {
                 break;
             }
-            let mut batch = Vec::new();
-            tokio::select! {
-                cmd = openings.recv() => match cmd {
-                    Some(path) => { tree.open(path); continue; }
-                    None => break,
-                },
-                readable = async_fd.readable_mut() => match readable {
-                    Ok(mut guard) => {
-                        if !drain_events(&mut guard, &mut buffer, &mut batch) {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                },
-            }
-            if batch.is_empty() {
-                continue;
+            if batch.events.is_empty() && !batch.overflow {
+                tokio::select! {
+                    cmd = openings.recv() => match cmd {
+                        Some(path) => { tree.open(path); continue; }
+                        None => break,
+                    },
+                    read = batch.read(&mut source) => if read.is_err() { break; },
+                }
             }
             let deadline = Instant::now() + DEBOUNCE;
             loop {
@@ -126,48 +117,65 @@ pub fn start(project: Project, changes: broadcast::Sender<Changed>) -> io::Resul
                         Some(path) => tree.open(path),
                         None => return,
                     },
-                    readable = async_fd.readable_mut() => match readable {
-                        Ok(mut guard) => {
-                            if !drain_events(&mut guard, &mut buffer, &mut batch) {
-                                return;
-                            }
-                        }
-                        Err(_) => return,
-                    },
+                    read = batch.read(&mut source) => if read.is_err() { return; },
                 }
             }
-            let Ok((returned, paths, git)) = tokio::task::spawn_blocking(move || {
-                let (paths, git) = tree.absorb(batch);
+            let pending = std::mem::take(&mut batch);
+            let overflow = pending.overflow;
+            let work = tokio::task::spawn_blocking(move || {
+                let (paths, git) = tree.absorb(pending);
                 (tree, paths, git)
-            }).await else { break };
+            });
+            let Some((returned, paths, git)) = batch.during(&mut source, work).await else { break };
             tree = returned;
             if !paths.is_empty() || git {
                 let paths = paths.into_iter().collect();
-                let _ = changes.send(Changed { project_id: project.id.clone(), paths, git });
+                let _ = changes.send(Changed { project_id: project.id.clone(), paths, git, overflow });
             }
         }
     });
     Ok(Handle(opened))
 }
 
-fn drain_events(guard: &mut tokio::io::unix::AsyncFdReadyMutGuard<'_, Inotify>, buffer: &mut [u8], batch: &mut Vec<Event>) -> bool {
-    loop {
-        match guard.get_inner_mut().read_events(buffer) {
-            Ok(events) => {
-                for event in events {
-                    batch.push(Event {
-                        wd: event.wd.get_watch_descriptor_id(),
-                        mask: event.mask,
-                        name: event.name.map(OsString::from),
-                    });
+#[derive(Default)]
+struct Batch {
+    events: Vec<Event>,
+    overflow: bool,
+}
+
+impl Batch {
+    async fn during<T>(&mut self, source: &mut AsyncFd<Inotify>, mut work: tokio::task::JoinHandle<T>) -> Option<T> {
+        loop {
+            tokio::select! {
+                result = &mut work => return result.ok(),
+                read = self.read(source) => if read.is_err() { return None; },
+            }
+        }
+    }
+
+    async fn read(&mut self, source: &mut AsyncFd<Inotify>) -> io::Result<()> {
+        let mut buffer = [0u8; 4096];
+        loop {
+            let mut guard = source.readable_mut().await?;
+            match guard.get_inner_mut().read_events(&mut buffer) {
+                Ok(events) => {
+                    for event in events {
+                        if event.mask.contains(EventMask::Q_OVERFLOW) || self.events.len() >= 65_536 {
+                            self.overflow = true;
+                            break;
+                        }
+                        self.events.push(Event {
+                            wd: event.wd.get_watch_descriptor_id(),
+                            mask: event.mask,
+                            name: event.name.map(OsString::from),
+                        });
+                    }
+                    return Ok(());
                 }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => guard.clear_ready(),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                guard.clear_ready();
-                return true;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
         }
     }
 }
@@ -183,6 +191,7 @@ struct DirNode {
 struct DirTable {
     nodes: HashMap<i32, DirNode>,
     names: Vec<u8>,
+    unused: usize,
 }
 
 impl DirTable {
@@ -206,12 +215,29 @@ impl DirTable {
             self.names.extend_from_slice(name);
             start
         };
-        self.nodes.insert(wd, DirNode { parent, start, len });
+        if let Some(old) = self.nodes.insert(wd, DirNode { parent, start, len }) {
+            self.unused += old.len as usize;
+        }
         true
     }
 
     fn remove(&mut self, wd: i32) {
-        self.nodes.remove(&wd);
+        if let Some(node) = self.nodes.remove(&wd) {
+            self.unused += node.len as usize;
+        }
+    }
+
+    fn compact(&mut self) {
+        if self.unused < 4096 || self.unused < self.names.len() / 2 { return; }
+        let mut names = Vec::with_capacity(self.names.len() - self.unused);
+        for node in self.nodes.values_mut() {
+            let start = node.start as usize;
+            node.start = names.len() as u32;
+            names.extend_from_slice(&self.names[start..start + node.len as usize]);
+        }
+        self.names = names;
+        self.unused = 0;
+        self.nodes.shrink_to_fit();
     }
 
     fn path(&self, wd: i32, leaf: Option<&OsStr>) -> Option<String> {
@@ -265,17 +291,9 @@ impl DirTable {
             }
         }
         for wd in removed {
-            self.nodes.remove(&wd);
+            self.remove(wd);
             unsafe { inotify_rm_watch(fd, wd) };
         }
-    }
-
-    fn clear(&mut self, fd: RawFd) {
-        for wd in self.nodes.drain().map(|(wd, _)| wd) {
-            unsafe { inotify_rm_watch(fd, wd) };
-        }
-        self.names.clear();
-        self.names.shrink_to_fit();
     }
 
     fn shrink_to_fit(&mut self) {
@@ -316,11 +334,11 @@ impl Tree {
         self.git.shrink_to_fit();
     }
 
-    fn absorb(&mut self, batch: Vec<Event>) -> (BTreeSet<String>, bool) {
+    fn absorb(&mut self, batch: Batch) -> (BTreeSet<String>, bool) {
         let mut paths = BTreeSet::new();
-        let mut git = false;
-        let mut rescan = false;
-        for Event { wd, mask, name } in batch {
+        let mut git = batch.overflow;
+        let mut rescan = batch.overflow;
+        for Event { wd, mask, name } in batch.events {
             if mask.contains(EventMask::IGNORED) {
                 self.dirs.remove(wd);
                 self.git.remove(&wd);
@@ -376,15 +394,35 @@ impl Tree {
             paths.insert(rel);
         }
         if rescan {
-            self.dirs.clear(self.fd);
+            // Keep unchanged watches live throughout the walk.
+            let previous = std::mem::take(&mut self.dirs);
             self.ignores.dirs.clear();
             self.scan(&self.root.clone(), None);
             self.reach_artifacts(None);
             for path in self.opened.clone() {
                 self.open(path);
             }
+            for wd in previous.nodes.keys() {
+                if !self.dirs.nodes.contains_key(wd) {
+                    unsafe { inotify_rm_watch(self.fd, *wd) };
+                }
+            }
+            drop(previous);
+            if batch.overflow {
+                let previous = std::mem::take(&mut self.git);
+                self.watch_git_dirs();
+                for wd in previous.keys() {
+                    if !self.git.contains_key(wd) {
+                        unsafe { inotify_rm_watch(self.fd, *wd) };
+                    }
+                }
+                paths.extend(self.opened.iter().filter_map(|path| relative(&self.root, path)));
+                paths.insert(crate::artifacts::FOLDER.to_owned());
+            }
             self.shrink_to_fit();
             crate::memory::trim();
+        } else {
+            self.dirs.compact();
         }
         (paths, git)
     }
@@ -499,5 +537,26 @@ impl Tree {
         for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
             self.watch_refs(&entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_churn_reclaims_names_and_preserves_live_paths() {
+        let mut dirs = DirTable::default();
+        dirs.insert(1, ROOT_PARENT, b"");
+        dirs.insert(2, 1, b"folder");
+        dirs.insert(3, 2, b"nested");
+        for i in 0..2000 {
+            dirs.insert(4, 1, b"temporary");
+            dirs.remove(4);
+            dirs.insert(2, 1, format!("folder-{i}").as_bytes());
+            dirs.compact();
+        }
+        assert!(dirs.names.len() < 8192);
+        assert_eq!(dirs.path(3, None).as_deref(), Some("folder-1999/nested"));
     }
 }
