@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Fly.io's SSH addresses: ORG@sprites.dev controls Sprites and NAME--default--ORG@sprites.dev is inside one."""
+import datetime
+import json
+import os
+import shlex
+import shutil
+import socket
+import socketserver
+import sys
+import threading
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from sprite_common import environment, fail, inject, reach, root, started, stop, stop_descendants
+
+
+def forward(sprite, ports):
+    _, local, _, remote = ports.split(':')
+    local, remote = int(local), int(remote)
+
+    def copy(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                target.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    class Relay(socketserver.BaseRequestHandler):
+        def handle(self):
+            try:
+                with socket.create_connection(('127.0.0.1', remote)) as peer:
+                    thread = threading.Thread(target=copy, args=(self.request, peer))
+                    thread.start()
+                    copy(peer, self.request)
+                    thread.join()
+            except OSError:
+                pass
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    with Server(('127.0.0.1', local), Relay) as server:
+        record = sprite / f'forward-{os.getpid()}.json'
+        record.write_text(json.dumps({'pid': os.getpid(), 'started': started(os.getpid())}))
+        server.serve_forever()
+
+
+def refuse(code, message):
+    print(json.dumps({'type': 'error', 'error': {'code': code, 'message': message}}))
+    sys.exit(1)
+
+
+def control(sprites, line):
+    match shlex.split(line):
+        case ['sprite', 'list']:
+            print(json.dumps({
+                'sprites': [dict(name=p.name, status='running', created_at=(p / 'created').read_text())
+                            for p in sorted(sprites.iterdir()) if (p / 'created').exists()],
+                'has_more': False, 'next_continuation_token': None,
+            }))
+        case ['sprite', 'create', name, '--max-ram-gb', '16']:
+            if (sprites / name).exists():
+                refuse('already_exists', f'Sprite {name} already exists')
+            (sprites / name / 'home').mkdir(parents=True)
+            (sprites / name / 'created').write_text(datetime.datetime.now(datetime.timezone.utc).isoformat())
+            print(json.dumps({'type': 'sprite', 'name': name, 'status': 'running'}))
+        case ['sprite', 'get' | 'delete', name] if not (sprites / name / 'home').is_dir():
+            refuse('not_found', f'Sprite {name} not found')
+        case ['sprite', 'get', name]:
+            print(json.dumps({'type': 'sprite', 'name': name, 'status': 'running'}))
+        case ['sprite', 'delete', name]:
+            sprite = sprites / name
+            for record in sprite.glob('forward-*.json'):
+                stop(json.loads(record.read_text()))
+            for record in (sprite / 'services').glob('*.json'):
+                stop(json.loads(record.read_text()), group=True)
+            stop_descendants(sprite / 'home')
+            shutil.rmtree(sprite)
+            print(json.dumps({'type': 'sprite_deleted', 'name': name, 'status': 'deleting'}))
+        case command:
+            fail(f'fake ssh: unsupported command {command}')
+
+
+def main(args):
+    ports = None
+    flags = set()
+    while args[0].startswith('-'):
+        flag = args.pop(0)
+        if flag == '-o':
+            args.pop(0)
+        elif flag == '-L':
+            ports = args.pop(0)
+        else:
+            flags.add(flag)
+    sprites, name = reach(args[0])
+    line = ' '.join(args[1:])
+    if name is None:
+        verb = line.split()[1]
+        failure = inject(verb)
+        if failure:
+            refuse('internal', failure)
+        return control(sprites, line)
+    failure = inject('forward' if '-N' in flags else 'exec')
+    if failure:
+        fail(failure)
+    sprite = sprites / name
+    home = sprite / 'home'
+    if not home.is_dir():
+        fail(f'Sprite {name} not found')
+    if '-N' in flags:
+        return forward(sprite, ports)
+    arch = root() / 'sprite-arch'
+    if shlex.split(line) == ['uname', '-m'] and arch.exists():
+        print(arch.read_text())
+        return
+    os.chdir(home)
+    os.execvpe('sh', ['sh', '-c', line], environment(home))
+
+
+main(sys.argv[1:])

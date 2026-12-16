@@ -51,6 +51,7 @@ struct Settings {
     #[serde(deserialize_with = "addresses")]
     addresses: Vec<Address>,
     tailnet_users: Vec<String>,
+    fly_organization: Option<String>,
 }
 
 impl Default for Settings {
@@ -84,6 +85,7 @@ impl Default for Settings {
             update_check: true,
             addresses: Vec::new(),
             tailnet_users: Vec::new(),
+            fly_organization: None,
         }
     }
 }
@@ -407,6 +409,7 @@ pub struct Config {
     pub update_check: bool,
     pub addresses: Vec<Address>,
     pub tailnet_users: Vec<String>,
+    pub fly_organization: Option<String>,
 }
 
 impl Default for Config {
@@ -440,6 +443,7 @@ impl Default for Config {
             update_check: Settings::default().update_check,
             addresses: Vec::new(),
             tailnet_users: Vec::new(),
+            fly_organization: None,
         }
     }
 }
@@ -523,9 +527,13 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
+            fly_organization,
         } = toml::from_str(text)?;
         if shell.as_ref().is_some_and(|args| args.first().is_none_or(|program| program.trim().is_empty())) {
             return Err(toml::de::Error::custom("shell must name a program"));
+        }
+        if fly_organization.as_ref().is_some_and(|slug| !slug.starts_with(|ch: char| ch.is_ascii_alphanumeric()) || !slug.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')) {
+            return Err(toml::de::Error::custom("fly_organization must be a Fly.io organization slug, such as my-org"));
         }
         let mut unique = Vec::new();
         for root in roots.map_or_else(|| default_roots(edition), |roots| roots.into_iter().map(expand).collect()) {
@@ -562,6 +570,7 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
+            fly_organization,
         })
     }
 
@@ -666,6 +675,15 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
     let text = with_host_name(text, name)?;
     fs::write(path, text)?;
     Ok(name.map(str::to_owned))
+}
+
+pub fn write_fly_organization(path: &Path, slug: Option<&str>) -> Result<(), Error> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    fs::write(path, with_top_level(text, "fly_organization", slug)?)?;
+    Ok(())
 }
 
 pub fn write_edition(path: &Path, edition: Edition) -> Result<Edition, Error> {

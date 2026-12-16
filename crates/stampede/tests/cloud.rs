@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf, time::Duration};
 use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{Value, json};
-use stampede::cloud::{self, Availability};
+use stampede::cloud::{GIT_SSH, Organization};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, process::Command, time::{sleep, timeout}};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -11,18 +11,23 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::common::{Server, git, init};
 
 #[tokio::test]
-async fn cli_seam() {
+async fn ssh_seam() {
     if env::var_os("STAMPEDE_CLOUD_TEST").is_none() {
         let server = Server::start("cloud-").await;
         let url = format!("http://127.0.0.1:{}/api/cloud", server.port);
         let status = || async { serde_json::from_str::<Value>(&reqwest::get(&url).await.unwrap().text().await.unwrap()).unwrap() };
-        assert_eq!(status().await, json!({"cli": "signed-out", "claudeToken": false}));
+        let choose = |slug: &str| reqwest::Client::new().put(format!("{url}/organization")).header("content-type", "application/json").body(json!(slug).to_string()).send();
+        assert_eq!(status().await, json!({"access": "unset", "claudeToken": false}));
+        assert_eq!(choose("-oProxyCommand=true").await.unwrap().status(), 400);
+        assert_eq!(status().await["access"], "unset");
+        let refused = choose("test-org").await.unwrap().text().await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&refused).unwrap(), json!({"access": "refused", "organization": "test-org", "reason": "Connection to sprites.dev closed by remote host.", "claudeToken": false}));
         fs::write(server.root.path().join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
-        assert_eq!(status().await, json!({"cli": "ready", "organization": "test-org", "claudeToken": false}));
+        assert_eq!(status().await, json!({"access": "ready", "organization": "test-org", "claudeToken": false}));
 
         // Isolate PATH and HOME from the other integration tests running concurrently.
         let result = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "cloud::cli_seam", "--nocapture"])
+            .args(["--exact", "cloud::ssh_seam", "--nocapture"])
             .env("STAMPEDE_CLOUD_TEST", "1")
             .env("STAMPEDE_TEST_ROOT", server.root.path())
             .env("HOME", server.root.path().join("home"))
@@ -34,27 +39,30 @@ async fn cli_seam() {
 
     let root = PathBuf::from(env::var_os("STAMPEDE_TEST_ROOT").unwrap());
     let name = "stampede-test";
-    assert_eq!(cloud::availability().await, Availability::Ready { organization: "test-org".into() });
-    cloud::create(name).await.unwrap();
-    let listed = cloud::list().await.unwrap();
+    let organization = Organization::new("test-org");
+    let sprite = organization.sprite(name);
+    assert!(organization.gone(name).await);
+    organization.create(name).await.unwrap();
+    let listed = organization.list().await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, name);
     assert!(!listed[0].created.is_empty());
+    assert!(!organization.gone(name).await);
 
     let input = vec![0, 255, 128, 10].repeat(1024 * 1024);
-    let output = cloud::exec(name, &["sh", "-c", "cat; printf '%s' \"$TEST_ENV\"; exit 7"], &[("TEST_ENV", "hello")], Some(&input)).await.unwrap();
+    let output = sprite.exec(&["sh", "-c", "cat; printf '%s' \"$1\"; exit 7", "sh", "it's \"quoted\" $HOME"], Some(&input)).await.unwrap();
     assert_eq!(output.status.code(), Some(7));
-    assert_eq!(output.stdout, [input.as_slice(), b"hello"].concat());
+    assert_eq!(output.stdout, [input.as_slice(), b"it's \"quoted\" $HOME"].concat());
 
-    let output = cloud::exec(name, &["sh", "-c", "printf '%s' \"$HOME\""], &[], None).await.unwrap();
+    let output = sprite.exec(&["sh", "-c", "printf '%s' \"$HOME\""], None).await.unwrap();
     let home = String::from_utf8(output.stdout).unwrap();
     let home = PathBuf::from(home);
     assert_eq!(home, root.join("sprites").join(name).join("home"));
     let local = root.join("payload");
     fs::write(&local, b"pushed").unwrap();
-    let remote = home.join("nested/payload");
-    cloud::push(name, &local, &remote).await.unwrap();
-    assert_eq!(cloud::exec(name, &["cat", remote.to_str().unwrap()], &[], None).await.unwrap().stdout, b"pushed");
+    let remote = home.join("payload");
+    sprite.push(&local, remote.to_str().unwrap()).await.unwrap();
+    assert_eq!(sprite.exec(&["cat", remote.to_str().unwrap()], None).await.unwrap().stdout, b"pushed");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let remote_port = listener.local_addr().unwrap().port();
@@ -68,7 +76,7 @@ async fn cli_seam() {
             break;
         }
     });
-    let forward = cloud::forward(name, remote_port).await.unwrap();
+    let forward = sprite.forward(remote_port).await.unwrap();
     let port = forward.port;
     let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     socket.write_all(b"round trip").await.unwrap();
@@ -84,21 +92,27 @@ async fn cli_seam() {
         }
     }).await.unwrap();
 
-    let bare = home.join("bare repo");
+    let worktree = home.join("bare repo");
+    let bare = worktree.join(".git");
     let bare = bare.to_str().unwrap();
-    let output = cloud::exec(name, &["git", "init", "--bare", bare], &[], None).await.unwrap();
+    let output = sprite.exec(&["git", "init", "--bare", bare], None).await.unwrap();
     assert!(output.status.success());
     let repo = init(&root, "repo");
     git(&repo, &["commit", "--allow-empty", "-m", "Initial commit"]);
-    git(&repo, &["-c", "protocol.ext.allow=always", "push", &cloud::git_remote(name, bare), "HEAD:refs/heads/main"]);
-    let output = cloud::exec(name, &["git", "--git-dir", bare, "rev-parse", "refs/heads/main"], &[], None).await.unwrap();
+    git(&repo, &["-c", GIT_SSH, "push", &sprite.git_remote(worktree.to_str().unwrap()), "HEAD:refs/heads/main"]);
+    let output = sprite.exec(&["git", "--git-dir", bare, "rev-parse", "refs/heads/main"], None).await.unwrap();
     assert!(output.status.success());
     let tip = Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "HEAD"]).output().await.unwrap();
     assert_eq!(output.stdout, tip.stdout);
 
-    cloud::destroy(name).await.unwrap();
-    assert!(cloud::list().await.unwrap().is_empty());
+    organization.destroy(name).await.unwrap();
+    assert!(organization.list().await.unwrap().is_empty());
     assert!(!home.exists());
+}
+
+/// Runs a control-plane command as another computer would.
+async fn fly(root: &std::path::Path, line: &str) -> std::process::Output {
+    Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/ssh")).env("STAMPEDE_TEST_ROOT", root).args(["test-org@sprites.dev", line]).output().await.unwrap()
 }
 
 #[tokio::test]
@@ -107,7 +121,7 @@ async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
     use crate::common::{View, chat_turn, control, next_control};
     use tokio_tungstenite::connect_async;
 
-    let rigs = "[[rig]]\nname = 'Claude Code'\nagent = 'claude-code'\nmode = 'auto'\n\n[[rig]]\nname = 'Codex'\nagent = 'codex'\nmode = 'approve-for-me'\n\n[[rig]]\nname = 'OpenCode'\nagent = 'opencode'\n";
+    let rigs = "fly_organization = 'test-org'\n\n[[rig]]\nname = 'Claude Code'\nagent = 'claude-code'\nmode = 'auto'\n\n[[rig]]\nname = 'Codex'\nagent = 'codex'\nmode = 'approve-for-me'\n\n[[rig]]\nname = 'OpenCode'\nagent = 'opencode'\n";
     let mut server = Server::with_env("cloud-worktree-", rigs, vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
     let root = server.root.path().to_owned();
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
@@ -152,18 +166,13 @@ async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
         }
     };
     let create = |branch: &str| create_from(branch, "HEAD");
-    let sprite = |args: &[&str]| {
-        let mut command = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/sprite"));
-        command.env("STAMPEDE_TEST_ROOT", &root).args(args);
-        command
-    };
     let refused = request("bare", "HEAD~1").await.unwrap();
     assert_eq!((refused.status().as_u16(), refused.text().await.unwrap().as_str()), (400, "HEAD~1 has no Cloud Setup. Type /cloud-setup in a Chat to draft one."));
-    let listed: Value = serde_json::from_slice(&sprite(&["list", "--json"]).output().await.unwrap().stdout).unwrap();
+    let listed: Value = serde_json::from_slice(&fly(&root, "sprite list").await.stdout).unwrap();
     assert_eq!(listed["sprites"], json!([]));
     fs::write(root.join("sprite-fail"), "push\nFly refused the upload\n").unwrap();
     assert_eq!(create("refused").await, [json!({"step":"create"}), json!({"step":"install"}), json!({"error":"Fly refused the upload"})]);
-    let listed: Value = serde_json::from_slice(&sprite(&["list", "--json"]).output().await.unwrap().stdout).unwrap();
+    let listed: Value = serde_json::from_slice(&fly(&root, "sprite list").await.stdout).unwrap();
     assert_eq!(listed["sprites"], json!([]));
     control(&mut socket, json!({ "type": "projects.list" })).await;
     assert_eq!(next_control(&mut socket, "projects.changed").await["projects"].as_array().unwrap().len(), 1);
@@ -218,7 +227,7 @@ async fn a_cloud_worktree_is_created_and_served_on_its_own_host() {
     assert_eq!(git_output(&["remote"]).output().await.unwrap().stdout, b"");
 
     // The dev server sees the Host it would locally.
-    let mut page = sprite(&["exec", "-s", host, "--no-port-forward", "--stdin", "--", "python3", "-u", "-c", r#"
+    fs::write(remote_home.join("page.py"), r#"
 import socketserver
 from http.server import HTTPServer, BaseHTTPRequestHandler
 class Server(HTTPServer):
@@ -234,7 +243,9 @@ class Handler(BaseHTTPRequestHandler):
 server = Server(('127.0.0.1', 0), Handler)
 print(server.server_port)
 server.serve_forever()
-"#]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+"#).unwrap();
+    let mut page = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/ssh")).env("STAMPEDE_TEST_ROOT", &root)
+        .args([&format!("{host}--default--test-org@sprites.dev"), "exec python3 -u page.py"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
     let port = timeout(Duration::from_secs(20), BufReader::new(page.stdout.take().unwrap()).lines().next_line()).await.unwrap().unwrap().unwrap();
     let preview: Value = serde_json::from_str(&client.post(format!("{home_http}/api/browser"))
         .header("origin", &home_http).header("content-type", "application/json")
@@ -243,7 +254,7 @@ server.serve_forever()
     assert_eq!(client.get(preview["src"].as_str().unwrap()).send().await.unwrap().text().await.unwrap(), "Cloud page: /page?q=cloud");
     // Fake Hosts share loopback, so only the relay's own record shows the page came through a forward.
     let relayed = fs::read_dir(root.join("sprites").join(host)).unwrap().filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("proxy-"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("forward-"))
         .filter_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).ok()?).ok())
         .filter_map(|record| stampede::processes::arguments(record["pid"].as_u64()? as u32))
         .any(|cmdline| cmdline.split(|byte| *byte == 0).any(|arg| arg.ends_with(format!(":{port}").as_bytes())));
@@ -266,14 +277,14 @@ server.serve_forever()
     control(&mut broken_socket, json!({ "type": "hello", "deviceId": "device" })).await;
     let failed = next_control(&mut broken_socket, "cloud.setup").await;
     assert_eq!((&failed["state"], &failed["status"], &failed["command"]), (&json!("failed"), &json!(3), &json!("test -e fixed || exit 3")));
-    let listed: Value = serde_json::from_slice(&sprite(&["list", "--json"]).output().await.unwrap().stdout).unwrap();
+    let listed: Value = serde_json::from_slice(&fly(&root, "sprite list").await.stdout).unwrap();
     assert!(listed["sprites"].as_array().unwrap().iter().any(|listed| listed["name"] == *broken), "{listed}");
     fs::write(root.join("sprites").join(&broken).join("home/repo with spaces/fixed"), "").unwrap();
     let again = reqwest::Client::new().post(format!("{home_http}/cloud/{broken}/api/cloud-setup/again")).send().await.unwrap();
     assert_eq!(again.status(), 200);
     assert_eq!(setup_reaches(&mut socket, broken_project, "ready").await["cloud"]["setupTerminal"], failed["terminalId"]);
     drop(broken_socket);
-    assert!(sprite(&["destroy", "--force", &broken]).status().await.unwrap().success());
+    assert!(fly(&root, &format!("sprite delete {}", &broken)).await.status.success());
 
     let (mut cloud_socket, _) = connect_async(&cloud_ws).await.unwrap();
     control(&mut cloud_socket, json!({ "type": "projects.list" })).await;
@@ -334,7 +345,7 @@ server.serve_forever()
     drop(view);
     drop(socket);
     // Fail the forward before the restarted Home Host links the Cloud Host and holds one.
-    fs::write(root.join("sprite-fail"), "proxy\nFly refused the forward\n").unwrap();
+    fs::write(root.join("sprite-fail"), "forward\nFly refused the forward\n").unwrap();
     server.restart().await;
     let (mut socket, _) = connect_async(&home_ws).await.unwrap();
     control(&mut socket, json!({ "type": "projects.list" })).await;
@@ -344,7 +355,7 @@ server.serve_forever()
     assert_eq!(failure.text().await.unwrap(), "Fly refused the forward");
     fs::remove_file(root.join("sprite-fail")).unwrap();
     assert_eq!(get().await.status(), 200);
-    assert!(sprite(&["destroy", "--force", host]).status().await.unwrap().success());
+    assert!(fly(&root, &format!("sprite delete {}", host)).await.status.success());
 }
 
 #[tokio::test]
@@ -355,7 +366,7 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
 
     let gates = tempfile::tempdir().unwrap();
     let fixture = format!("{}/tests/fixtures/chats/claude-code/background-shell-idle.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
-    let config = format!("[[rig]]\nname = \"Gated\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = {fixture:?}, STAMPEDE_FAKE_GATES = {:?} }}\n", gates.path());
+    let config = format!("fly_organization = \"test-org\"\n[[rig]]\nname = \"Gated\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = {fixture:?}, STAMPEDE_FAKE_GATES = {:?} }}\n", gates.path());
     let threads = gates.path().join("cloud-threads.json");
     fs::write(&threads, "[]").unwrap();
     let mut server = Server::with_env("cloud-link-", &config, vec![("STAMPEDE_TERMINAL_QUIET_MS", "2000".into()), ("STAMPEDE_FAKE_THREADS", threads.clone().into_os_string())]).await;
@@ -538,7 +549,7 @@ async fn the_home_host_links_each_cloud_host_for_its_settings_attention_and_push
     assert!(failed.text().await.unwrap().contains("Its Sessions can't be kept: Media"));
     assert!(cloud_home.exists());
     fs::write(&asset, &bytes).unwrap();
-    fs::write(root.join("sprite-fail"), "destroy\nFly refused the destruction\n").unwrap();
+    fs::write(root.join("sprite-fail"), "delete\nFly refused the destruction\n").unwrap();
     let failed = client.delete(&deletion).send().await.unwrap();
     assert_eq!(failed.status(), 400);
     assert_eq!(failed.text().await.unwrap(), "Fly refused the destruction");
@@ -585,7 +596,7 @@ async fn a_cloud_branch_mirrors_rewrites_without_overwriting_the_home_hosts_comm
         }).await.unwrap_or_else(|_| panic!("{reference} at {} never reached {expected}", dir.display()));
     }
 
-    let mut server = Server::start("cloud-git-").await;
+    let mut server = Server::with_config("cloud-git-", "fly_organization = \"test-org\"\n").await;
     let root = server.root.path().to_owned();
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
     let repo = init(&root, "repo");
@@ -696,7 +707,7 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
     use crate::common::{control, next_control};
     use tokio_tungstenite::connect_async;
 
-    let server = Server::with_env("cloud-delete-", "", vec![("STAMPEDE_TERMINAL_QUIET_MS", "2000".into())]).await;
+    let server = Server::with_env("cloud-delete-", "fly_organization = \"test-org\"\n", vec![("STAMPEDE_TERMINAL_QUIET_MS", "2000".into())]).await;
     let root = server.root.path().to_owned();
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
     let repo = init(&root, "repo");
@@ -719,11 +730,6 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
         }
     };
     let delete = |host: &str, force: bool| client.delete(format!("{api}/cloud-hosts/{host}?force={force}")).send();
-    let sprite = |args: &[&str]| {
-        let mut command = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/sprite"));
-        command.env("STAMPEDE_TEST_ROOT", &root).args(args);
-        command
-    };
     let list = || async {
         serde_json::from_str::<Value>(&client.get(format!("{api}/cloud-hosts")).send().await.unwrap().text().await.unwrap()).unwrap()
     };
@@ -743,7 +749,7 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
     git(&cloud_repo, &["switch", "-q", "dirty"]);
     let refused = delete(host, false).await.unwrap();
     assert_eq!((refused.status().as_u16(), refused.text().await.unwrap()), (409, "It has 2 commits no other branch has. Deleting it and dirty discards them.".to_owned()));
-    fs::write(root.join("sprite-fail"), "destroy\nFly refused the destruction\n").unwrap();
+    fs::write(root.join("sprite-fail"), "delete\nFly refused the destruction\n").unwrap();
     let refused = delete(host, true).await.unwrap();
     assert_eq!((refused.status().as_u16(), refused.text().await.unwrap()), (400, "Fly refused the destruction".to_owned()));
     assert_eq!(list().await[0]["id"], host);
@@ -789,7 +795,7 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
         }
     }).await.expect("the Cloud Host never finished mirroring its commit");
     assert_eq!(tip(&repo), committed);
-    assert!(sprite(&["destroy", "--force", host]).status().await.unwrap().success());
+    assert!(fly(&root, &format!("sprite delete {}", host)).await.status.success());
     assert_eq!(client.post(format!("{api}/cloud-hosts/{host}/retry")).send().await.unwrap().status(), 204);
     state_reaches(&mut socket, &created["projectId"], "gone").await;
     let refused = delete(host, false).await.unwrap();
@@ -798,7 +804,7 @@ async fn cloud_deletion_checks_work_and_keeps_unreachable_and_gone_records_visib
 
     let home_id = fs::read_to_string(root.join("data/host-id")).unwrap();
     let stray = format!("stampede-{}-stray", &home_id[..8]);
-    assert!(sprite(&["create", "--skip-console", &stray]).status().await.unwrap().success());
+    assert!(fly(&root, &format!("sprite create {} --max-ram-gb 16", &stray)).await.status.success());
     let listed = list().await;
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["id"], stray);
@@ -852,7 +858,7 @@ async fn a_cloud_host_of_another_architecture_gets_the_verified_release_for_it()
     });
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let server = Server::with_env("cloud-release-", "", vec![("STAMPEDE_RELEASES_URL", root.into())]).await;
+    let server = Server::with_env("cloud-release-", "fly_organization = \"test-org\"\n", vec![("STAMPEDE_RELEASES_URL", root.into())]).await;
     let root = server.root.path().to_owned();
     fs::write(root.join("sprite.json"), r#"{"organization":"test-org"}"#).unwrap();
     fs::write(root.join("sprite-arch"), arch).unwrap();

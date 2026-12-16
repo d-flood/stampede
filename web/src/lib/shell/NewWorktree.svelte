@@ -30,12 +30,12 @@
 	let error = $state<string>();
 	let step = $state<CloudStep>();
 	let host = $state<'home' | 'cloud'>('home');
-	let cli = $state<'missing' | 'signed-out' | 'ready'>();
+	let access = $state<'unset' | 'refused' | 'ready'>();
 	let setup = $state<{ from: string; present: boolean; error?: string }>();
 	const cloudSupported = $derived(supports(projectHost(project.id), 'cloud-hosts'));
 	let fresh = $derived(!!branch.trim());
 	let checked = $derived(setup?.from === from);
-	let unavailable = $derived(cli !== 'ready' || (setup && !setup.present));
+	let unavailable = $derived(access !== 'ready' || (setup && !setup.present));
 
 	onMount(() => {
 		refs(project.id).then(
@@ -46,7 +46,7 @@
 			(cause: Error) => (error = cause.message)
 		);
 		if (cloudSupported) fetch('/api/cloud').then(async (response) => {
-			if (response.ok) cli = (await response.json()).cli;
+			if (response.ok) access = (await response.json()).access;
 		});
 	});
 
@@ -117,10 +117,10 @@
 			bind:value={host}
 			disabled={creating}
 		/>
-		{#if cli === 'missing'}
-			<p class="hint" id="worktree-host-hint">Install the sprite CLI and sign in to use Cloud Hosts.</p>
-		{:else if cli === 'signed-out'}
-			<p class="hint" id="worktree-host-hint">The sprite CLI is signed out. Run <code>sprite login</code>.</p>
+		{#if access === 'unset'}
+			<p class="hint" id="worktree-host-hint">Add a Fly.io organization in Settings › Cloud Hosts to use one.</p>
+		{:else if access === 'refused'}
+			<p class="hint" id="worktree-host-hint">This Host can't reach Fly.io. Settings › Cloud Hosts says why.</p>
 		{:else if setup && !setup.present}
 			<p class="hint" id="worktree-host-hint">
 				{#if setup.error?.startsWith(`${setup.from} has no Cloud Setup`)}{setup.from} has no Cloud Setup. Type <code>/cloud-setup</code> in a Chat to draft one.{:else}{setup.error}{/if}

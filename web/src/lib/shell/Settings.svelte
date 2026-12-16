@@ -102,7 +102,7 @@
 	}
 
 	$effect(() => {
-		if (!cloudSupported || !open || current !== 'cloud-hosts' || cloud?.cli !== 'ready') return;
+		if (!cloudSupported || !open || current !== 'cloud-hosts' || cloud?.access !== 'ready') return;
 		const controller = new AbortController();
 		hosts = undefined;
 		void loadHosts(controller.signal);
@@ -148,7 +148,9 @@
 	let confirming = $state(false);
 	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
-	let cloud = $state<{ cli: 'missing' | 'signed-out' | 'ready'; organization?: string; claudeToken: boolean }>();
+	let cloud = $state<{ access: 'unset' | 'refused' | 'ready'; organization?: string; reason?: string; claudeToken: boolean }>();
+	let savingOrganization = $state(false);
+	let organizationRefusal = $state<string | null>(null);
 	let cloudError = $state(false);
 	let claudeToken = $state('');
 	let replacingToken = $state(false);
@@ -421,7 +423,7 @@
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
 		{ id: 'browser', label: 'Browser', icon: Globe, summary: () => browser?.paired ? 'Ready' : 'Not set up' },
-		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.cli === 'ready' ? 'Ready' : 'Not set up' }
+		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.access === 'ready' ? 'Ready' : 'Not set up' }
 	];
 	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || cloudSupported));
 	const page = $derived(pages.find(({ id }) => id === current));
@@ -460,6 +462,7 @@
 			claudeToken = '';
 			replacingToken = false;
 			tokenRefusal = null;
+			organizationRefusal = null;
 			return;
 		}
 		const controller = new AbortController();
@@ -543,6 +546,22 @@
 			window.removeEventListener('focus', refresh);
 		};
 	});
+
+	async function saveOrganization(input: HTMLInputElement) {
+		savingOrganization = true;
+		try {
+			const response = await fetch('/api/cloud/organization', {
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input.value)
+			});
+			if (!response.ok) throw new Error(await response.text());
+			cloud = await response.json();
+			organizationRefusal = null;
+		} catch (error) {
+			organizationRefusal = (error as Error).message;
+		} finally {
+			savingOrganization = false;
+		}
+	}
 
 	async function saveClaudeToken(token: string | null) {
 		savingToken = true;
@@ -1258,20 +1277,25 @@
 					<div class="group">
 						<section class="row" aria-labelledby="fly-label">
 							<div class="text">
-								<span class="label" id="fly-label">Fly.io</span>
-								{#if cloud?.cli === 'ready'}
-									<p>The <code>sprite</code> CLI, signed in to {cloud.organization}.</p>
-								{:else if cloud?.cli === 'signed-out'}
-									<p>The <code>sprite</code> CLI is installed but signed out. Run <code>sprite login</code>.</p>
-								{:else if cloud?.cli === 'missing'}
-									<p>Install the <code>sprite</code> CLI and sign in to use Cloud Hosts.</p>
+								<label id="fly-label" for="fly-organization">Fly.io organization</label>
+								{#if savingOrganization || (!cloud && !cloudError)}
+									<p>Checking Fly.io…</p>
+								{:else if cloud?.access === 'ready'}
+									<p>Sprites are created here, over SSH.</p>
+								{:else if cloud?.access === 'refused'}
+									<p>{cloud.reason}</p>
+									<p>If this Host's SSH key isn't approved yet, run <code>ssh {cloud.organization}@sprites.dev</code> in a Terminal and follow its link.</p>
 								{:else if cloudError}
-									<p>Could not check the <code>sprite</code> CLI.</p>
+									<p>Could not check Fly.io.</p>
 								{:else}
-									<p>Checking the <code>sprite</code> CLI…</p>
+									<p>The slug of an organization that uses Sprites 2, such as <code>my-org</code>.</p>
 								{/if}
+								{#if organizationRefusal}<p role="alert">{organizationRefusal}</p>{/if}
 							</div>
-							{#if cloud?.cli === 'ready'}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
+							{#if cloud?.access === 'ready' && !savingOrganization}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
+							{#if cloud}
+								<div class="control"><TextField id="fly-organization" value={cloud.organization ?? ''} placeholder="my-org" autocomplete="off" autocapitalize="off" spellcheck={false} disabled={savingOrganization} onchange={(event) => saveOrganization(event.currentTarget)} /></div>
+							{/if}
 						</section>
 						<section class="row" aria-labelledby="claude-login-label">
 							<div class="text">
@@ -1300,7 +1324,7 @@
 							<Badge tone="outline">Automatic</Badge>
 						</section>
 					</div>
-					{#if cloud?.cli === 'ready'}
+					{#if cloud?.access === 'ready'}
 						<h4>Cloud Hosts on Fly.io</h4>
 						{#if listError}<p role="alert">{listError}</p>{/if}
 						<div class="group">

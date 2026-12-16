@@ -3,11 +3,11 @@ import { expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
-function answer(cli: string) {
+function answer(access: string) {
 	const original = globalThis.fetch;
 	vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
 		const url = new URL(String(input), location.href);
-		if (url.pathname === '/api/cloud') return Response.json({ cli, claudeToken: false });
+		if (url.pathname === '/api/cloud') return Response.json({ access, claudeToken: false });
 		if (url.pathname === '/api/projects/p/git/refs') return Response.json({ local: ['main', 'bare'], remote: [] });
 		if (url.pathname === '/api/projects/p/cloud-setup') {
 			const from = url.searchParams.get('from');
@@ -19,12 +19,12 @@ function answer(cli: string) {
 
 test('Cloud Host is offered only when usable, and says why not', async () => {
 	const props = { project: { id: 'p', path: '/repos/alpha' }, current: 'main', oncreate: vi.fn(), oncancel: vi.fn() };
-	answer('missing');
-	const missing = await render(NewWorktree, props);
-	const cloud = missing.getByRole('radio', { name: 'Cloud Host' });
-	await expect.element(missing.getByText('Install the sprite CLI and sign in to use Cloud Hosts.')).toBeVisible();
+	answer('unset');
+	const unset = await render(NewWorktree, props);
+	const cloud = unset.getByRole('radio', { name: 'Cloud Host' });
+	await expect.element(unset.getByText('Add a Fly.io organization in Settings › Cloud Hosts to use one.')).toBeVisible();
 	await expect.element(cloud).toBeDisabled();
-	missing.unmount();
+	unset.unmount();
 	vi.restoreAllMocks();
 
 	answer('ready');

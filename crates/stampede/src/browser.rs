@@ -29,7 +29,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    AppState, cloud, cloud_hosts,
+    AppState, cloud, cloud_hosts::{self, CloudHosts},
     device::{PING_EVERY, SILENT_FOR},
 };
 
@@ -156,6 +156,7 @@ impl Browsers {
         target: &Url,
         device: &Url,
         host: Option<String>,
+        cloud_hosts: &CloudHosts,
     ) -> Result<String, Failure> {
         let mut previews = self.previews.lock().await;
         let target_port = target.port_or_known_default().unwrap();
@@ -179,10 +180,11 @@ impl Browsers {
         }
         previews.remove(&key);
         let cloud_forward = if let Some(host) = &key.2 {
-            if cloud_hosts::remote_port(host).await.map_err(upstream)? == target_port {
+            let sprite = cloud_hosts.sprite(host).map_err(upstream)?;
+            if cloud_hosts::remote_port(&sprite).await.map_err(upstream)? == target_port {
                 return Err(bad("Choose a development server port, rather than a Stampede port."));
             }
-            Some(cloud::forward(host, target_port).await.map_err(upstream)?)
+            Some(sprite.forward(target_port).await.map_err(upstream)?)
         } else {
             None
         };
@@ -240,7 +242,7 @@ pub async fn open(
     if input.host.as_ref().is_some_and(|host| !state.cloud_hosts.contains(host)) {
         return Err(bad("Cloud Host not found."));
     }
-    let preview = state.browsers.open(&target, &origin, input.host).await?;
+    let preview = state.browsers.open(&target, &origin, input.host, &state.cloud_hosts).await?;
     let mut src = Url::parse(&preview).unwrap();
     src.set_path(target.path());
     src.set_query(target.query());

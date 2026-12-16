@@ -8,12 +8,12 @@ Inspect this Project's checkout on the Home Host and draft its Cloud Setup for t
 
 ## Know the Cloud Host
 
-The following was verified on a fresh Fly.io Sprite on 2026-11-24:
+It is a Fly.io Sprite:
 
-- Ubuntu 26.04, x86_64, 8 CPUs, 15 GB memory, user `sprite` with passwordless sudo, no systemd.
-- Installed: git, gh, Node 24, npm, Python 3.13, uv, Rust and cargo, Go, and the Claude Code and Codex CLIs.
-- Missing: pnpm and Docker.
-- Docker installs with apt, but the recipe must start its daemon. Containers run and published ports work; `docker exec` fails, so do not depend on it.
+- Ubuntu on x86_64, 8 CPUs, 16 GB memory, 100 GB disk, user `sprite` with passwordless sudo.
+- systemd runs, so a daemon that apt installs, such as `docker.io` or `redis-server`, starts then and again whenever the Cloud Host does.
+- Language runtimes are managed with mise.
+- Don't assume any other tool is there. Have the recipe check for each one it needs and install it if missing.
 - Stampede has already put the repository, the carried files, the Agents and the GitHub login in place before the Cloud Setup runs.
 
 ## Write the Cloud Setup

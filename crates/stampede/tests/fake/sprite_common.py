@@ -80,16 +80,23 @@ def root():
     return Path(os.environ.get('STAMPEDE_TEST_ROOT') or os.environ['STAMPEDE_E2E_ROOT'])
 
 
-def option(args, name, default=None):
-    return args[args.index(name) + 1] if name in args else default
+def reach(address):
+    """The Sprites of the organization `address` names, and the one it enters, if any."""
+    user, _, host = address.partition('@')
+    name, _, organization = user.rpartition('--default--')
+    approved = root() / 'sprite.json'
+    if host != 'sprites.dev' or not approved.exists() or json.loads(approved.read_text())['organization'] != organization:
+        print('Connection to sprites.dev closed by remote host.', file=sys.stderr)
+        sys.exit(255)
+    if name and Path(name).name != name:
+        fail(f'Invalid Sprite name: {name}')
+    sprites = root() / 'sprites'
+    sprites.mkdir(exist_ok=True)
+    return sprites, name or None
 
 
-def environment(home, values=''):
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'), STAMPEDE_FAKE_SPRITE=str(home),
-               STAMPEDE_SPRITE_API=str(home / '.sprite/api.sock'))
-    if values:
-        env.update(pair.split('=', 1) for pair in values.split(','))
-    return env
+def environment(home):
+    return dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'), STAMPEDE_FAKE_SPRITE=str(home))
 
 
 def state_and_started(pid):
@@ -194,9 +201,10 @@ def stop_descendants(home):
             pass
 
 
-def inject(root, *verbs):
-    failure = root / 'sprite-fail'
+def inject(verb):
+    """The failure a test asks `verb` for."""
+    failure = root() / 'sprite-fail'
     if failure.exists():
-        lines = failure.read_text().splitlines()
-        if lines[0] in verbs:
-            fail(lines[1])
+        wanted, message = failure.read_text().splitlines()
+        if wanted == verb:
+            return message

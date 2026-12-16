@@ -44,7 +44,7 @@ for form in forms:
         listed.append(thread)
 write(root / "codex-threads.json", json.dumps(listed, ensure_ascii=False))
 
-config = [f"roots = [{json.dumps(str(root / 'projects'), ensure_ascii=False)}]"]
+config = ['fly_organization = "test-org"', f"roots = [{json.dumps(str(root / 'projects'), ensure_ascii=False)}]"]
 claude = {"CLAUDE_CONFIG_DIR": root / "claude"}
 codex = {"CODEX_HOME": root / "codex"}
 

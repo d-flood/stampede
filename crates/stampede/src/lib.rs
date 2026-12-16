@@ -220,6 +220,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/website-access", get(website_access::list).put(website_access::change))
         .route("/api/projects/{id}/export", post(converter::export))
         .route("/api/cloud", get(cloud::status))
+        .route("/api/cloud/organization", axum::routing::put(cloud::set_organization))
         .route("/api/cloud/claude-token", axum::routing::put(cloud_logins::set_claude))
         .route("/api/themes", get(theme_names))
         .route("/api/themes/{name}", get(preview_theme))
@@ -326,7 +327,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let config = config::watch(&args.config, args.cloud.is_some())?;
     let attention = Arc::new(Feed::default());
     let projects = Arc::new(Projects::load(&args.data_dir)?);
-    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects))?);
+    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects), config.clone())?);
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
@@ -375,7 +376,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     if let Some(cloud::Service::Sprite) = args.cloud {
-        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed())?;
+        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed());
     }
     memory::trim_periodically();
     let runs = Runs::new(

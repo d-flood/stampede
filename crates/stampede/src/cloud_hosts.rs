@@ -8,7 +8,7 @@ use tokio::{io::AsyncBufReadExt, sync::{Mutex, Notify, mpsc, watch}, time::{slee
 use tokio_tungstenite::{connect_async, tungstenite::{Message, client::IntoClientRequest}};
 use uuid::Uuid;
 
-use crate::{attention::{Attention, Feed, Source, Tab, Why}, chats::Status, AppState, Creation, browser, cloud::{self, Forward, Service}, cloud_setup, cloud_link, config, device::Devices, files, git, projects::{Project, Projects}, runs};
+use crate::{attention::{Attention, Feed, Source, Tab, Why}, chats::Status, AppState, Creation, browser, cloud::{self, Forward, GIT_SSH, Organization, Service, Sprite}, cloud_setup, cloud_link, config, device::Devices, files, git, projects::{Project, Projects}, runs};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +42,7 @@ pub struct CloudHost {
 pub struct CloudHosts {
     attention: Arc<Feed>,
     projects: Arc<Projects>,
+    config: watch::Receiver<Arc<config::Config>>,
     chats: watch::Sender<HashMap<String, Vec<cloud_link::ChatSummary>>>,
     pub(crate) home_id: String,
     file: PathBuf,
@@ -82,7 +83,7 @@ pub struct Reach {
 }
 
 impl CloudHosts {
-    pub fn load(data_dir: &FsPath, attention: Arc<Feed>, projects: Arc<Projects>) -> io::Result<Self> {
+    pub fn load(data_dir: &FsPath, attention: Arc<Feed>, projects: Arc<Projects>, config: watch::Receiver<Arc<config::Config>>) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
         let identity = data_dir.join("host-id");
         let home_id = match fs::read_to_string(&identity) {
@@ -103,7 +104,7 @@ impl CloudHosts {
             Err(error) => return Err(error),
         };
         let hosts = Self {
-            attention, projects, chats: watch::Sender::default(), home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
+            attention, projects, config, chats: watch::Sender::default(), home_id, file, records: watch::Sender::new(records), saving: sync::Mutex::default(), creating: Mutex::new(()), reaches: sync::Mutex::default(), held: watch::Sender::default(), failures: watch::Sender::default(),
             client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?,
             programs,
         };
@@ -170,11 +171,9 @@ impl CloudHosts {
 
     pub async fn failed(&self, id: &str, reason: String) {
         if self.gone(id) { return }
-        let failure = if cloud::list().await.is_ok_and(|list| !list.iter().any(|host| host.name == id)) {
-            None
-        } else { Some(reason) };
+        let gone = match self.organization() { Ok(organization) => organization.gone(id).await, Err(_) => false };
+        let failure = (!gone).then_some(reason);
         if self.contains(id) {
-            let gone = failure.is_none();
             self.failures.send_if_modified(|failures| {
                 if failures.get(id) == Some(&failure) { return false }
                 failures.insert(id.to_owned(), failure);
@@ -185,6 +184,18 @@ impl CloudHosts {
                 self.publish_chats(id, vec![]);
             }
         }
+    }
+
+    fn organization(&self) -> Result<Organization, String> {
+        self.config.borrow().fly_organization.as_deref().map(Organization::new).ok_or_else(|| "Add a Fly.io organization in Settings › Cloud Hosts.".to_owned())
+    }
+
+    pub fn sprite(&self, id: &str) -> Result<Sprite, String> {
+        Ok(self.organization()?.sprite(id))
+    }
+
+    pub fn any(&self) -> bool {
+        !self.records.borrow().is_empty()
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -294,9 +305,9 @@ impl CloudHosts {
             return self.set_tip(id, host.tip, false);
         }
         if !fetch && current.as_deref() == Some(tip) { return Ok(()) }
-        let remote = cloud::git_remote(id, &host.path);
+        let remote = self.sprite(id)?.git_remote(&host.path);
         let incoming = format!("refs/stampede/cloud/{id}");
-        git::run_alone(checkout, &["-c", "protocol.ext.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", &remote, &format!("+{branch}:{incoming}")]).await?;
+        git::run_alone(checkout, &["-c", GIT_SSH, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", &remote, &format!("+{branch}:{incoming}")]).await?;
         let fetched = git::run(checkout, &["rev-parse", "--verify", &incoming]).await?;
         let worktrees = git::run_alone(checkout, &["worktree", "list", "--porcelain"]).await?;
         if worktrees.lines().any(|line| line == format!("branch {branch}")) {
@@ -321,8 +332,8 @@ impl CloudHosts {
         let checkout = FsPath::new(&parent.path);
         let refs = git::run(checkout, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]).await?;
         if sent.as_ref() == Some(&refs) { return Ok(()) }
-        let remote = cloud::git_remote(id, &host.path);
-        git::run_alone(checkout, &["-c", "protocol.ext.allow=always", "push", "--prune", &remote, "+refs/heads/*:refs/remotes/home/*"]).await?;
+        let remote = self.sprite(id)?.git_remote(&host.path);
+        git::run_alone(checkout, &["-c", GIT_SSH, "push", "--prune", &remote, "+refs/heads/*:refs/remotes/home/*"]).await?;
         *sent = Some(refs);
         Ok(())
     }
@@ -338,13 +349,14 @@ impl CloudHosts {
         let mut reached = false;
         if !self.gone(id) {
             let checked = async {
-                let tip = remote(id, &["git", "-C", &host.path, "rev-parse", "--verify", &format!("refs/heads/{}", host.branch)], None).await?;
+                let sprite = self.sprite(id)?;
+                let tip = sprite.run(&["git", "-C", &host.path, "rev-parse", "--verify", &format!("refs/heads/{}", host.branch)], None).await?;
                 self.mirror(state, id, &tip, true).await?;
                 self.push_branches(&state.projects, id, &mut None).await?;
-                let status = remote(id, &["git", "-C", &host.path, "status", "--porcelain", "--ignore-submodules=none"], None).await?;
-                let inside = remote(id, &["git", "-C", &host.path, "submodule", "foreach", "--quiet", "git status --porcelain"], None).await?;
+                let status = sprite.run(&["git", "-C", &host.path, "status", "--porcelain", "--ignore-submodules=none"], None).await?;
+                let inside = sprite.run(&["git", "-C", &host.path, "submodule", "foreach", "--quiet", "git status --porcelain"], None).await?;
                 // Only the worktree's branch is mirrored; home/* holds the Home Host's branches there.
-                let others = remote(id, &["git", "-C", &host.path, "rev-list", "--count", &format!("--exclude={}", host.branch), "--branches", "--not", "--remotes"], None).await?;
+                let others = sprite.run(&["git", "-C", &host.path, "rev-list", "--count", &format!("--exclude={}", host.branch), "--branches", "--not", "--remotes"], None).await?;
                 Ok::<_, String>((!status.is_empty() || !inside.is_empty(), others.parse::<usize>().map_err(|error| error.to_string())?))
             }.await;
             match checked {
@@ -389,7 +401,7 @@ impl CloudHosts {
             false
         };
         if !self.gone(id) {
-            cloud::destroy(id).await.map_err(Refused)?;
+            self.organization().map_err(Refused)?.destroy(id).await.map_err(Refused)?;
         }
         {
             let _saving = self.saving.lock().unwrap();
@@ -459,13 +471,13 @@ impl CloudHosts {
             return Ok(forward.port);
         }
         *held = None;
-        let remote_port = remote_port(id).await?;
-        let forward = cloud::forward(id, remote_port).await?;
+        let sprite = self.sprite(id)?;
+        let forward = sprite.forward(remote_port(&sprite).await?).await?;
         Ok(held.insert(forward).port)
     }
-    /// The program Cloud Host `id` runs: this one, or this Release built for its architecture.
-    async fn program(&self, id: &str) -> Result<PathBuf, String> {
-        let os = remote(id, &["uname", "-s"], None).await?;
+    /// The program the Cloud Host on `sprite` runs: this one, or this Release built for its architecture.
+    async fn program(&self, sprite: &Sprite) -> Result<PathBuf, String> {
+        let os = sprite.run(&["uname", "-s"], None).await?;
         let same_os = matches!((std::env::consts::OS, os.as_str()), ("linux", "Linux") | ("macos", "Darwin"));
         if !crate::release::released() {
             if !same_os {
@@ -473,7 +485,7 @@ impl CloudHosts {
             }
             return Ok(crate::program_path().to_owned());
         }
-        let arch = match remote(id, &["uname", "-m"], None).await?.as_str() {
+        let arch = match sprite.run(&["uname", "-m"], None).await?.as_str() {
             "arm64" => "aarch64".to_owned(),
             arch => arch.to_owned(),
         };
@@ -489,42 +501,38 @@ impl CloudHosts {
     pub async fn replace_build(&self, id: &str) -> Result<(), String> {
         let reach = self.reach(id);
         let mut forward = reach.forward.lock().await;
-        let home = remote(id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
+        let sprite = self.sprite(id)?;
+        let home = sprite.run(&["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
         let next = format!("{binary}.next");
-        cloud::push(id, &self.program(id).await?, FsPath::new(&next)).await?;
-        remote(id, &["chmod", "+x", &next], None).await?;
-        remote(id, &["mv", "-f", &next, &binary], None).await?;
-        remote(id, &["rm", "-f", &format!("{home}/.local/share/stampede/port")], None).await?;
+        sprite.push(&self.program(&sprite).await?, &next).await?;
+        sprite.run(&["chmod", "+x", &next], None).await?;
+        sprite.run(&["mv", "-f", &next, &binary], None).await?;
+        sprite.run(&["rm", "-f", &format!("{home}/.local/share/stampede/port")], None).await?;
         forward.take();
-        remote(id, &["sprite-env", "services", "restart", "stampede"], None).await?;
-        started_port(id).await.map(drop)
+        sprite.run(&["sprite-env", "service", "restart", "stampede"], None).await?;
+        started_port(&sprite).await.map(drop)
     }
 }
 
-async fn remote(id: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-    let output = cloud::checked(cloud::exec(id, args, &[], stdin).await?)?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
-}
-
-pub(crate) async fn remote_port(id: &str) -> Result<u16, String> {
-    remote(id, &["sh", "-c", "cat \"$HOME/.local/share/stampede/port\""], None).await?.parse::<u16>().map_err(|error| error.to_string())
+pub(crate) async fn remote_port(sprite: &Sprite) -> Result<u16, String> {
+    sprite.run(&["sh", "-c", "cat \"$HOME/.local/share/stampede/port\""], None).await?.parse::<u16>().map_err(|error| error.to_string())
 }
 
 /// Checks out submodules in the repository at `path` there. The GitHub token travels on stdin to stay out of process lists.
-async fn update_submodules(id: &str, path: &str, token: Option<&str>, args: &[&str]) -> Result<(), String> {
+async fn update_submodules(sprite: &Sprite, path: &str, token: Option<&str>, args: &[&str]) -> Result<(), String> {
     let mut command = vec!["sh", "-c", "IFS= read -r GH_TOKEN; [ -n \"$GH_TOKEN\" ] && export GH_TOKEN; dir=$1; shift; exec git -C \"$dir\" submodule update --init \"$@\"", "sh", path];
     command.extend(args);
     let input = format!("{}\n", token.unwrap_or_default());
-    remote(id, &command, Some(input.as_bytes())).await.map(drop)
+    sprite.run(&command, Some(input.as_bytes())).await.map(drop)
         .map_err(|error| match token { Some(token) => error.replace(token, "[redacted]"), None => error })
 }
 
 /// Waits for a Stampede that was just started there to record its port.
-async fn started_port(id: &str) -> Result<u16, String> {
+async fn started_port(sprite: &Sprite) -> Result<u16, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        match remote_port(id).await {
+        match remote_port(sprite).await {
             Ok(port) => return Ok(port),
             Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
             Err(_) => sleep(Duration::from_millis(100)).await,
@@ -571,56 +579,59 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         return Err(format!("{branch} is already checked out"));
     }
     let id = format!("stampede-{}-{}", &state.cloud_hosts.home_id[..8], &Uuid::new_v4().simple().to_string()[..6]);
+    let organization = state.cloud_hosts.organization()?;
+    let sprite = organization.sprite(&id);
     let step = |step| { let _ = sender.send(json!({ "step": step })); };
     let result = async {
         step("create");
-        cloud::create(&id).await?;
+        organization.create(&id).await?;
         step("install");
-        let home = remote(&id, &["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
+        let home = sprite.run(&["sh", "-c", "printf '%s' \"$HOME\""], None).await?;
         let binary = format!("{home}/.local/bin/stampede");
-        cloud::push(&id, &state.cloud_hosts.program(&id).await?, FsPath::new(&binary)).await?;
-        remote(&id, &["chmod", "+x", &binary], None).await?;
+        sprite.run(&["mkdir", "-p", &format!("{home}/.local/bin")], None).await?;
+        sprite.push(&state.cloud_hosts.program(&sprite).await?, &binary).await?;
+        sprite.run(&["chmod", "+x", &binary], None).await?;
         let shared = config::shared(&state.config_path).map_err(|error| error.to_string())?;
-        remote(&id, &["sh", "-c", "mkdir -p \"$HOME/.config/stampede\" && cat > \"$HOME/.config/stampede/config.toml\""], Some(shared.as_bytes())).await?;
-        remote(&id, &["sprite-env", "services", "create", "stampede", "--cmd", &binary, "--args", "serve,--cloud,sprite,--port,0"], None).await?;
+        sprite.run(&["sh", "-c", "mkdir -p \"$HOME/.config/stampede\" && cat > \"$HOME/.config/stampede/config.toml\""], Some(shared.as_bytes())).await?;
+        sprite.run(&["sprite-env", "service", "register", "stampede", "--", &binary, "serve", "--cloud", "sprite", "--port", "0"], None).await?;
         step("repository");
         let path = format!("{home}/{name}");
         let unborn = format!("stampede-bootstrap-{}", Uuid::new_v4().simple());
-        remote(&id, &["git", "init", "-q", "--initial-branch", &unborn, &path], None).await?;
-        git::run(checkout, &["-c", "protocol.ext.allow=always", "push", &cloud::git_remote(&id, &path), &format!("{tip}:refs/heads/{branch}")]).await?;
-        remote(&id, &["git", "-C", &path, "checkout", "-q", branch], None).await?;
+        sprite.run(&["git", "init", "-q", "--initial-branch", &unborn, &path], None).await?;
+        git::run(checkout, &["-c", GIT_SSH, "push", &sprite.git_remote(&path), &format!("{tip}:refs/heads/{branch}")]).await?;
+        sprite.run(&["git", "-C", &path, "checkout", "-q", branch], None).await?;
         for name in git::run(checkout, &["remote"]).await?.lines() {
             let urls = git::run(checkout, &["config", "--get-all", &format!("remote.{name}.url")]).await?;
             let mut urls = urls.lines();
             if let Some(url) = urls.next() {
-                remote(&id, &["git", "-C", &path, "remote", "add", "--", name, url], None).await?;
+                sprite.run(&["git", "-C", &path, "remote", "add", "--", name, url], None).await?;
                 for url in urls {
-                    remote(&id, &["git", "-C", &path, "remote", "set-url", "--add", "--", name, url], None).await?;
+                    sprite.run(&["git", "-C", &path, "remote", "set-url", "--add", "--", name, url], None).await?;
                 }
             }
             if let Ok(urls) = git::run(checkout, &["config", "--get-all", &format!("remote.{name}.pushurl")]).await {
                 for url in urls.lines() {
-                    remote(&id, &["git", "-C", &path, "remote", "set-url", "--add", "--push", "--", name, url], None).await?;
+                    sprite.run(&["git", "-C", &path, "remote", "set-url", "--add", "--push", "--", name, url], None).await?;
                 }
             }
         }
         if track == "--track" {
-            remote(&id, &["git", "-C", &path, "update-ref", &format!("refs/remotes/{}", creation.from), &tip], None).await?;
-            remote(&id, &["git", "-C", &path, "branch", &format!("--set-upstream-to={}", creation.from), branch], None).await?;
+            sprite.run(&["git", "-C", &path, "update-ref", &format!("refs/remotes/{}", creation.from), &tip], None).await?;
+            sprite.run(&["git", "-C", &path, "branch", &format!("--set-upstream-to={}", creation.from), branch], None).await?;
         } else if existing
             && let Ok(upstream) = git::run(checkout, &["config", "--get", &format!("branch.{branch}.remote")]).await
             && upstream != "."
             && let Ok(merge) = git::run(checkout, &["config", "--get", &format!("branch.{branch}.merge")]).await
         {
-            remote(&id, &["git", "-C", &path, "config", &format!("branch.{branch}.remote"), &upstream], None).await?;
-            remote(&id, &["git", "-C", &path, "config", &format!("branch.{branch}.merge"), &merge], None).await?;
+            sprite.run(&["git", "-C", &path, "config", &format!("branch.{branch}.remote"), &upstream], None).await?;
+            sprite.run(&["git", "-C", &path, "config", &format!("branch.{branch}.merge"), &merge], None).await?;
             if let Ok(tracking) = git::run(checkout, &["rev-parse", "--symbolic-full-name", &format!("{branch}@{{upstream}}")]).await {
-                git::run(checkout, &["-c", "protocol.ext.allow=always", "push", "-q", &cloud::git_remote(&id, &path), &format!("{tracking}:{tracking}")]).await?;
+                git::run(checkout, &["-c", GIT_SSH, "push", "-q", &sprite.git_remote(&path), &format!("{tracking}:{tracking}")]).await?;
             }
         }
         for key in ["user.name", "user.email"] {
             if let Ok(value) = git::run(checkout, &["config", "--get", key]).await {
-                remote(&id, &["git", "-C", &path, "config", key, &value], None).await?;
+                sprite.run(&["git", "-C", &path, "config", key, &value], None).await?;
             }
         }
         step("carry");
@@ -632,21 +643,21 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
             }
             let archive = tokio::process::Command::new("tar").arg("-C").arg(&parent_project.path).args(["-cf", "-", "--", carried]).output().await.map_err(|error| error.to_string())?;
             let archive = cloud::checked(archive)?.stdout;
-            remote(&id, &["tar", "-xf", "-", "-C", &path], Some(&archive)).await?;
+            sprite.run(&["tar", "-xf", "-", "-C", &path], Some(&archive)).await?;
         }
         let home_name = state.config.borrow().name.clone().unwrap_or_else(|| "Stampede".to_owned());
         let label = if projects.iter().any(|other| other.id != *parent && other.worktree.is_none() && FsPath::new(&other.path).file_name() == Some(name.as_ref())) {
             FsPath::new(&parent_project.path).parent().and_then(FsPath::file_name).map_or_else(|| name.to_owned(), |dir| format!("{}/{name}", dir.to_string_lossy()))
         } else { name.to_owned() };
         let identity = json!({ "homeId": state.cloud_hosts.home_id, "homeName": home_name, "project": label, "branch": branch });
-        remote(&id, &["sh", "-c", "cat > \"$HOME/.stampede-cloud.json\""], Some(identity.to_string().as_bytes())).await?;
-        let forward = cloud::forward(&id, started_port(&id).await?).await?;
+        sprite.run(&["sh", "-c", "cat > \"$HOME/.stampede-cloud.json\""], Some(identity.to_string().as_bytes())).await?;
+        let forward = sprite.forward(started_port(&sprite).await?).await?;
         step("toolkit");
         let logins = cloud_link::provision_logins(state, forward.port).await?;
         let codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| crate::home().join(".codex"));
         match fs::read(codex.join("auth.json")) {
             Ok(auth) => {
-                let output = cloud::exec(&id, &["sh", "-c", "umask 077; dir=${CODEX_HOME:-$HOME/.codex}; mkdir -p \"$dir\" && cat > \"$dir/auth.json\" && chmod 600 \"$dir/auth.json\""], &[], Some(&auth)).await;
+                let output = sprite.exec(&["sh", "-c", "umask 077; dir=${CODEX_HOME:-$HOME/.codex}; mkdir -p \"$dir\" && cat > \"$dir/auth.json\" && chmod 600 \"$dir/auth.json\""], Some(&auth)).await;
                 if !output.is_ok_and(|output| output.status.success()) { return Err("Could not provision Codex login.".to_owned()); }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -656,22 +667,23 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         if !submodules.is_empty() {
             let token = logins.gh.as_deref();
             let paths: Vec<&str> = submodules.iter().map(String::as_str).collect();
-            if update_submodules(&id, &path, token, &[&["--"], &paths[..]].concat()).await.is_err() {
+            if update_submodules(&sprite, &path, token, &[&["--"], &paths[..]].concat()).await.is_err() {
                 let mut tree = vec!["ls-tree", "-z", &tip, "--"];
                 tree.extend(&paths);
                 for entry in git::run(checkout, &tree).await?.split('\0') {
                     let Some((meta, sub)) = entry.split_once('\t') else { continue };
                     let ["160000", _, commit] = meta.split(' ').collect::<Vec<_>>()[..] else { continue };
-                    let Ok(clone) = remote(&id, &["sh", "-c", "test -e \"$1/.git\" && git -C \"$1\" rev-parse --absolute-git-dir", "sh", &format!("{path}/{sub}")], None).await else { continue };
-                    let _ = git::run(&checkout.join(sub), &["-c", "protocol.ext.allow=always", "push", "-q", &cloud::git_remote(&id, &clone), &format!("{commit}:refs/stampede/submodule")]).await;
+                    let clone = format!("{path}/{sub}");
+                    if sprite.run(&["test", "-e", &format!("{clone}/.git")], None).await.is_err() { continue }
+                    let _ = git::run(&checkout.join(sub), &["-c", GIT_SSH, "push", "-q", &sprite.git_remote(&clone), &format!("{commit}:refs/stampede/submodule")]).await;
                 }
-                update_submodules(&id, &path, token, &[&["--no-fetch", "--"], &paths[..]].concat()).await?;
+                update_submodules(&sprite, &path, token, &[&["--no-fetch", "--"], &paths[..]].concat()).await?;
             }
         }
         for agent in ["claude", "codex"] {
-            let _ = cloud::exec(&id, &[agent, "update"], &[], None).await;
+            let _ = sprite.exec(&[agent, "update"], None).await;
         }
-        let path = remote(&id, &["git", "-C", &path, "rev-parse", "--show-toplevel"], None).await?;
+        let path = sprite.run(&["git", "-C", &path, "rev-parse", "--show-toplevel"], None).await?;
         let project = open_project(forward.port, &path).await?;
         let start = json!({ "projectId": project, "command": setup.run, "skipped": skipped });
         let started = state.cloud_hosts.client.post(format!("http://127.0.0.1:{}/api/cloud-setup", forward.port))
@@ -691,7 +703,7 @@ async fn provision(state: &AppState, project: Project, tip: String, setup: cloud
         }
         Ok(host)
     }.await;
-    if result.is_err() && let Err(error) = cloud::destroy(&id).await {
+    if result.is_err() && let Err(error) = organization.destroy(&id).await {
         eprintln!("cannot destroy {id}: {error}");
     }
     result
@@ -781,8 +793,9 @@ pub async fn retry(State(state): State<AppState>, Path(id): Path<String>) -> Res
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>, files::Failure> {
-    let listed = cloud::list().await.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let hosts = &state.cloud_hosts;
+    let organization = hosts.organization().map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let listed = organization.list().await.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let home_name = state.config.borrow().name.clone().unwrap_or_else(|| "Stampede".to_owned());
     let prefix = format!("stampede-{}-", &hosts.home_id[..8]);
     let records = hosts.records.borrow().clone();
@@ -798,7 +811,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>, fil
             let status = hosts.state(&item.name).0;
             if status != "gone" { entry["state"] = json!(status); }
         } else if !own {
-            match remote(&item.name, &["sh", "-c", "cat \"$HOME/.stampede-cloud.json\""], None).await
+            match organization.sprite(&item.name).run(&["sh", "-c", "cat \"$HOME/.stampede-cloud.json\""], None).await
                 .and_then(|identity| serde_json::from_str::<Value>(&identity).map_err(|error| error.to_string())) {
                 Ok(identity) => {
                     entry["home"]["name"] = json!(identity["homeName"].as_str().unwrap_or("Unknown Home Host"));
@@ -828,10 +841,13 @@ pub async fn destroy(State(state): State<AppState>, Path(id): Path<String>, Quer
             Err(runs::Refusal::Unmerged(work)) => Err((StatusCode::CONFLICT, work)),
             Err(runs::Refusal::Refused(reason)) => Err((StatusCode::BAD_REQUEST, reason)),
         }
-    } else if id.starts_with("stampede-") && cloud::list().await.map_err(|error| (StatusCode::BAD_REQUEST, error))?.iter().any(|item| item.name == id) {
-        cloud::destroy(&id).await.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-        Ok(StatusCode::NO_CONTENT.into_response())
     } else {
-        Err((StatusCode::NOT_FOUND, "Unknown Cloud Host".to_owned()))
+        let refuse = |error| (StatusCode::BAD_REQUEST, error);
+        let organization = hosts.organization().map_err(refuse)?;
+        if !id.starts_with("stampede-") || !organization.list().await.map_err(refuse)?.iter().any(|item| item.name == id) {
+            return Err((StatusCode::NOT_FOUND, "Unknown Cloud Host".to_owned()));
+        }
+        organization.destroy(&id).await.map_err(refuse)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
     }
 }
