@@ -379,7 +379,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if let Some(cloud::Service::Sprite) = args.cloud {
         keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed());
     }
-    memory::trim_periodically();
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),
@@ -395,6 +394,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     )?;
     cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews), Arc::clone(&cloud_setup));
     let devices = device::Devices::default();
+    memory::trim_periodically(devices.subscribe(), chats.busy(), terminals.printed());
     if args.cloud.is_none() {
         usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));
     }

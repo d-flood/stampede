@@ -152,8 +152,8 @@ async fn attached_chat(socket: &mut Socket) -> Value {
 }
 
 fn resident_bytes(pid: u32) -> u64 {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-    let line = status.lines().find(|line| line.starts_with("VmRSS:")).unwrap();
+    let status = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
+    let line = status.lines().find(|line| line.starts_with("Rss:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
 }
 
@@ -168,15 +168,35 @@ fn holder(root: &Path, terminal_id: &str) -> u32 {
 
 #[tokio::test]
 #[ignore = "performance"]
-async fn a_fresh_server_uses_less_than_64_mib() {
-    let server = Server::with_config("idle-memory", "rig = []\nroots = []\n").await;
+async fn an_empty_host_releases_memory_on_startup_and_after_disconnect() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("home")).unwrap();
+    fs::write(root.path().join("config.toml"), "rig = []\nroots = []\n").unwrap();
+    let mut host = common::command(env!("CARGO_BIN_EXE_stampede"), root.path());
+    // The test owner heartbeat wakes the runtime every 100 ms.
+    host.env_remove("STAMPEDE_TEST_OWNER").env_remove("TOKIO_WORKER_THREADS");
+    let (server, port) = common::spawn_host(root.path(), 0, host).await;
+    let pid = server.id().unwrap();
     let client = reqwest::Client::new();
     for _ in 0..20 {
-        client.get(format!("http://127.0.0.1:{}/api/version", server.port)).send().await.unwrap().error_for_status().unwrap();
+        client.get(format!("http://127.0.0.1:{port}/api/version")).send().await.unwrap().error_for_status().unwrap();
     }
-    let resident = resident_bytes(server.pid());
-    println!("fresh server: {:.1} MiB", resident as f64 / (1 << 20) as f64);
-    assert!(resident < 64 << 20, "the fresh server used {} MiB", resident >> 20);
+    drop(client);
+    let budget = if cfg!(debug_assertions) { 20 << 20 } else { 10_000_000 };
+    for stage in ["startup", "disconnect"] {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let resident = resident_bytes(pid);
+            if resident < budget {
+                println!("idle after {stage}: {resident} bytes");
+                break;
+            }
+            assert!(Instant::now() < deadline, "idle after {stage}: {resident} bytes, budget {budget}");
+            sleep(Duration::from_millis(250)).await;
+        }
+        let mut socket = device(port, "idle").await;
+        socket.close(None).await.unwrap();
+    }
 }
 
 #[tokio::test]

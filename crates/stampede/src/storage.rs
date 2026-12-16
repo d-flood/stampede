@@ -134,8 +134,12 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn exists(&self) -> bool {
+        self.root.exists()
+    }
+
     pub fn maintain(&self, settings: &config::Storage) -> io::Result<()> {
-        if !self.root.exists() { return Ok(()) }
+        if !self.exists() { return Ok(()) }
         let maintenance = lease(&self.root)?;
         if maintenance.try_lock().is_err() { return Ok(()) }
         let mut active = active_storage();

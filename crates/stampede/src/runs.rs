@@ -154,6 +154,17 @@ impl Runs {
 
     async fn schedule(self: Arc<Self>, mut scheduled: mpsc::UnboundedReceiver<String>, mut lifecycle: broadcast::Receiver<Lifecycle>) {
         let mut changes = self.epics.subscribe();
+        {
+            let mut projects = self.projects.subscribe();
+            let mut chats = self.chats.subscribe();
+            if projects.borrow().is_empty() && self.epics.slugs().is_empty() && !self.storage.exists() {
+                tokio::select! {
+                    _ = projects.wait_for(|list| !list.is_empty()) => {}
+                    _ = chats.recv() => {}
+                    _ = changes.recv() => {}
+                }
+            }
+        }
         let mut readings = self.usage.subscribe();
         let mut config = self.config.clone();
         let mut called = BTreeMap::new();
