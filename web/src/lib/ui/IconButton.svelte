@@ -21,9 +21,6 @@
 		font-size: var(--font-size-sm);
 		white-space: nowrap;
 		cursor: pointer;
-		transition:
-			background var(--dur-fast),
-			color var(--dur-fast);
 	}
 
 	button :global(svg) {

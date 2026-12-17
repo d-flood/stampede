@@ -395,7 +395,7 @@
 			{@const kind = entry.dir ? undefined : kinds.get(entry.path)}
 			{@const changed = kind ?? (entry.dir && marked.has(entry.path) ? 'modified' : undefined)}
 			<li class:leaf={!open}>
-				<div class="row" data-entry={entry.path} class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
+				<div class="row" class:current={entry.path === activePath} data-entry={entry.path} class:dropTarget={entry.dir && dropDirectory === entry.path} data-upload-directory={entry.dir ? entry.path : path} onfocusin={() => (focused = entry)}>
 					<TreeRow
 						tabindex={0}
 						aria-current={entry.path === activePath ? 'true' : undefined}
@@ -546,7 +546,7 @@
 		background: var(--hover);
 	}
 
-	.row:has(:global([aria-current])) {
+	.row.current {
 		background: var(--selected-bg);
 		font-weight: 500;
 	}

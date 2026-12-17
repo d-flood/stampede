@@ -253,6 +253,7 @@
 	.peekable {
 		position: relative;
 		display: flex;
+		contain: layout style;
 	}
 
 	/* Covers the age, or the mark when there is none, so the row keeps its layout. */

@@ -360,8 +360,7 @@ test('activity moves while working and stops for user input or reduced motion', 
 		send({ type: 'chat.activity', chatId, activity: 'Reading notes.txt' });
 	}
 	const moving = (locator: ReturnType<typeof page.locator>) => locator.evaluateAll((elements) => elements
-		.flatMap((element) => element.getAnimations({ subtree: true }))
-		.filter((animation) => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity).length);
+		.reduce((count, element) => count + (element.matches('[data-animated]') ? 1 : 0) + element.querySelectorAll('[data-animated]').length, 0));
 	const mark = (chatId: string) => page.locator(`[data-tab="${chatId}"] .mark`);
 	const activity = panel.getByRole('status', { name: 'Current activity' });
 

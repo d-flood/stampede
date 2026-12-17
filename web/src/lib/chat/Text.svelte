@@ -1,14 +1,16 @@
 <script lang="ts">
 	import { copyFromClick, hasCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import { chatHost } from '#lib/chat/host-context.ts';
-	import { renderCopyable } from '#lib/chat/markdown.ts';
+	import { renderCopyable, renderStreaming } from '#lib/chat/markdown.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import { untrack } from 'svelte';
 	import { on } from 'svelte/events';
 
 	let { item, active = true }: { item: Extract<Item, { kind: 'text' }>; active?: boolean } = $props();
 
+	const STREAM_INTERVAL_MS = 66;
 	let framed = $state.raw(untrack(() => ({ text: item.text, streaming: item.streaming })));
+	let lastRender = 0;
 	$effect(() => {
 		if (!active) return;
 		if (!item.streaming) {
@@ -16,16 +18,33 @@
 			return;
 		}
 		if (item.text !== framed.text) {
-			const frame = requestAnimationFrame(() => {
+			const elapsed = performance.now() - lastRender;
+			let frame = 0;
+			const commit = () => {
+				lastRender = performance.now();
 				framed = { text: item.text, streaming: item.streaming };
-			});
-			return () => cancelAnimationFrame(frame);
+			};
+			if (elapsed >= STREAM_INTERVAL_MS) {
+				frame = requestAnimationFrame(commit);
+				return () => cancelAnimationFrame(frame);
+			}
+			const timer = setTimeout(() => {
+				frame = requestAnimationFrame(commit);
+			}, STREAM_INTERVAL_MS - elapsed);
+			return () => {
+				clearTimeout(timer);
+				cancelAnimationFrame(frame);
+			};
 		}
 	});
 
 	const host = chatHost();
 	const delegated = hasCopyDelegate();
-	const html = $derived(renderCopyable(framed.text, !framed.streaming, host()));
+	const streamed = $derived(framed.streaming ? renderStreaming(framed.text, host()) : undefined);
+	const streamPrefix = $derived(streamed?.prefix ?? '');
+	const streamPlain = $derived(streamed?.plainTail ?? '');
+	const streamTail = $derived(streamed?.tail ?? '');
+	const html = $derived(framed.streaming ? '' : renderCopyable(framed.text, true, host()));
 
 	function attachCopy(node: HTMLElement) {
 		if (delegated) return;
@@ -33,7 +52,14 @@
 	}
 </script>
 
-<div class="text" class:streaming={item.streaming} class:commentary={item.phase === 'commentary'} {@attach attachCopy}>{@html html}</div>
+<div class="text" class:streaming={item.streaming} class:split={!!streamed} class:commentary={item.phase === 'commentary'} {@attach attachCopy}>
+	{#if streamed}
+		{#if streamPrefix}<div class="part">{@html streamPrefix}</div>{/if}
+		<div class="part tail">{#if streamPlain}<p>{streamPlain}</p>{:else}{@html streamTail}{/if}</div>
+	{:else}
+		{@html html}
+	{/if}
+</div>
 
 <style>
 	.text {
@@ -58,11 +84,17 @@
 		line-height: 1.25;
 	}
 
-	.text > :global(:first-child) {
+	.part {
+		display: block;
+	}
+
+	.text > :global(:first-child),
+	.text > .part:first-child > :global(:first-child) {
 		margin-top: 0;
 	}
 
-	.text > :global(:last-child) {
+	.text > :global(:last-child),
+	.text > .part:last-child > :global(:last-child) {
 		margin-bottom: 0;
 	}
 
@@ -224,7 +256,8 @@
 		vertical-align: -0.125em;
 	}
 
-	.streaming > :global(:last-child)::after {
+	.streaming:not(.split) > :global(:last-child)::after,
+	.streaming.split > .tail > :global(:last-child)::after {
 		content: '';
 		display: inline-block;
 		width: 0.5em;

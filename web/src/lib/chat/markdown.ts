@@ -129,11 +129,11 @@ export function clearMarkdownCache() {
 registerMarkdownClearer(clearMarkdownCache);
 
 /** Finds a safe paragraph break outside fenced code blocks so long streaming replies only re-render their tail. */
-function streamingSplit(text: string): number {
+function streamingSplit(text: string, startAt = 0): number {
 	const cut = text.lastIndexOf('\n\n');
-	if (cut < 512) return -1;
+	if (cut < 64 || cut < startAt) return -1;
 	let fence: string | undefined;
-	let at = 0;
+	let at = startAt;
 	while (at < cut) {
 		const nl = text.indexOf('\n', at);
 		const end = nl < 0 || nl > cut ? cut : nl;
@@ -171,21 +171,41 @@ const copyable = Object.fromEntries((['linux', 'macos', 'windows'] as const).map
 	}
 })]));
 
+const PLAIN_TAIL_SYNTAX = /[*_`~[\]<>\\#&|:\n\r]|www\.|^\s*(?:[-+•>]|\d+[.)])\s|^[-=_]{3}/i;
+
+function splitTail(tail: string, os: HostPath['os']): { tail: string; plainTail: string } {
+	if (tail.length > 0 && !PLAIN_TAIL_SYNTAX.test(tail)) return { tail: '', plainTail: tail };
+	return { tail: copyable[os](tail, false), plainTail: '' };
+}
+
+/** Splits a streaming reply into a stable cached prefix HTML and a small live tail so DOM updates only touch the tail. */
+export function renderStreaming(text: string, host: HostPath): { prefix: string; tail: string; plainTail: string } {
+	const reused = streamCache?.os === host.os && text.startsWith(streamCache.prefix) ? streamCache : undefined;
+	const split = streamingSplit(text, reused ? reused.prefix.length : 0);
+	if (split > 0) {
+		const prefix = text.slice(0, split);
+		const tail = text.slice(split);
+		if (reused && reused.prefix.length === split) {
+			return { prefix: reused.html, ...splitTail(tail, host.os) };
+		}
+		loading = false;
+		const html = reused
+			? reused.html + copyable[host.os](text.slice(reused.prefix.length, split), false)
+			: copyable[host.os](prefix, false);
+		streamCache = loading ? undefined : { os: host.os, prefix, html };
+		return { prefix: html, ...splitTail(tail, host.os) };
+	}
+	if (reused) {
+		return { prefix: reused.html, ...splitTail(text.slice(reused.prefix.length), host.os) };
+	}
+	streamCache = undefined;
+	return { prefix: '', ...splitTail(text, host.os) };
+}
+
 export function renderCopyable(text: string, cache: boolean, host: HostPath) {
 	if (!cache) {
-		const split = streamingSplit(text);
-		if (split > 0) {
-			const prefix = text.slice(0, split);
-			const tail = text.slice(split);
-			if (streamCache?.os !== host.os || streamCache.prefix !== prefix) {
-				loading = false;
-				const html = copyable[host.os](prefix, false);
-				streamCache = loading ? undefined : { os: host.os, prefix, html };
-				if (loading) return html + copyable[host.os](tail, false);
-			}
-			return streamCache!.html + copyable[host.os](tail, false);
-		}
-		streamCache = undefined;
+		const { prefix, tail, plainTail } = renderStreaming(text, host);
+		return prefix + (plainTail ? `<p>${markdown.utils.escapeHtml(plainTail)}</p>` : tail);
 	}
 	return copyable[host.os](text, cache);
 }

@@ -87,7 +87,7 @@
 	</button>
 {/snippet}
 
-<div class="tab {status ?? ''}" class:active class:long={active && label.length >= 22} class:bottom class:closable={active && !!onclose} {@attach active && reveal}>
+<div class="tab {status ?? ''}" class:active class:long={active && label.length >= 22} class:bottom class:closable={active && !!onclose} class:marked={dirty || (!dormant && (failed || unseen || !!status))} {@attach active && reveal}>
 	{#if tooltip}
 		<Tooltip text={tooltip} delayDuration={300} ignoreNonKeyboardFocus>
 			{#snippet children(trigger)}
@@ -158,7 +158,6 @@
 		font: inherit;
 		white-space: nowrap;
 		cursor: pointer;
-		transition: color var(--dur-fast);
 	}
 
 	.select::before {
@@ -168,7 +167,6 @@
 		inset: 0;
 		border-radius: var(--radius-md);
 		background: var(--pill);
-		transition: background var(--dur-fast);
 	}
 
 	.select:not(.active, .closing):hover {
@@ -191,11 +189,11 @@
 
 	/* Puts a status or unsaved mark in the close button's slot and swaps them on hover. */
 	@media (hover: hover) {
-		.closable:not(.bottom):has(:global(:is(.mark, .dirty))) .select {
+		.closable.marked:not(.bottom) .select {
 			padding-right: var(--space-3);
 		}
 
-		.closable:not(.bottom):has(:global(:is(.mark, .dirty))):not(:hover, :focus-within) .close {
+		.closable.marked:not(.bottom):not(:hover, :focus-within) .close {
 			opacity: 0;
 		}
 

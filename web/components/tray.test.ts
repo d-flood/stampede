@@ -75,5 +75,5 @@ test('working and waiting Subagent dots pulse; done ones hold still', async () =
 	});
 	const view = await render(Tray, { items: [agent('a'), agent('b', { status: 'waiting' }), agent('c', { status: 'done', outcome: 'completed' })], ...callbacks() });
 	const dots = [...view.getByRole('region', { name: 'Subagents' }).element().querySelectorAll('.dot')];
-	await expect.poll(() => dots.map((dot) => dot.getAnimations().length > 0)).toEqual([true, true, false]);
+	await expect.poll(() => dots.map((dot) => dot.hasAttribute('data-animated'))).toEqual([true, true, false]);
 });

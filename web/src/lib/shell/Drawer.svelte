@@ -198,7 +198,7 @@
 
 <svelte:window onkeydowncapture={keydown} bind:innerHeight={viewport} />
 
-<section aria-label="Drawer" tabindex="-1" class:open class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
+<section aria-label="Drawer" tabindex="-1" class:open class:offscreen={!onscreen} class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
 	<div class="strip">
 		<div role="tablist" aria-label="Drawer Tabs">
 			{#each tabs as tab (tab.id)}
@@ -352,6 +352,10 @@
 		transition:
 			transform var(--dur-med) ease-out,
 			box-shadow var(--dur-med);
+	}
+
+	.offscreen {
+		content-visibility: hidden;
 	}
 
 	.open {

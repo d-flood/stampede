@@ -1,9 +1,54 @@
 <script lang="ts" module>
-	import { init } from 'ghostty-web';
+	import { Ghostty, Terminal } from 'ghostty-web';
+	import wasmUrl from 'ghostty-web/ghostty-vt.wasm?url';
 
-	let ghostty: Promise<void> | undefined;
+	let compiled: Promise<WebAssembly.Module> | undefined;
 	export function ensureGhostty() {
-		return (ghostty ??= init());
+		return (compiled ??= fetch(wasmUrl)
+			.then((response) => {
+				if (!response.ok) throw new Error(`Failed to fetch Ghostty WASM: ${response.status}`);
+				return response.arrayBuffer();
+			})
+			.then((bytes) => WebAssembly.compile(bytes)));
+	}
+
+	// Each Terminal gets its own WebAssembly.Instance from the shared compiled Module so closing or evicting it releases its linear memory to the OS.
+	async function createGhostty(): Promise<Ghostty> {
+		const module = await ensureGhostty();
+		let exports: WebAssembly.Exports;
+		const instance = await WebAssembly.instantiate(module, {
+			env: {
+				log: (ptr: number, len: number) => {
+					const buffer = (exports.memory as WebAssembly.Memory).buffer;
+					console.log('[ghostty-vt]', new TextDecoder().decode(new Uint8Array(buffer, ptr, len)));
+				}
+			}
+		});
+		exports = instance.exports;
+		return new Ghostty(instance);
+	}
+
+	type CapturedListener = { type: string; listener: EventListenerOrEventListenerObject; options?: boolean | AddEventListenerOptions };
+
+	// ghostty-web leaks two document listeners on dispose():
+	// 1. SelectionManager registers an anonymous 'mousedown' listener it never removes.
+	// 2. Terminal.dispose() sets isOpen = false before cleanupComponents(), skipping removeEventListener('mouseup', handleMouseUp).
+	// Capture all document listeners added during terminal.open() outside open()'s closure so disposeView() frees WASM memory cleanly.
+	function openTrackingDocumentListeners(terminal: Terminal, element: HTMLElement): CapturedListener[] {
+		const captured: CapturedListener[] = [];
+		const protoAdd = EventTarget.prototype.addEventListener;
+		const ownDesc = Object.getOwnPropertyDescriptor(document, 'addEventListener');
+		document.addEventListener = function (this: Document, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+			if (listener) captured.push({ type, listener, options });
+			return protoAdd.call(this, type, listener, options);
+		} as typeof document.addEventListener;
+		try {
+			terminal.open(element);
+		} finally {
+			if (ownDesc) Object.defineProperty(document, 'addEventListener', ownDesc);
+			else delete (document as Partial<Document>).addEventListener;
+		}
+		return captured;
 	}
 </script>
 
@@ -20,7 +65,7 @@
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
-	import { FitAddon, Terminal } from 'ghostty-web';
+	import { FitAddon } from 'ghostty-web';
 	import { onMount, tick, type Snippet } from 'svelte';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
@@ -48,6 +93,7 @@
 	let container: HTMLDivElement;
 	let view = $state.raw<Terminal>();
 	let fit: FitAddon | undefined;
+	let leakedListeners: CapturedListener[] = [];
 	let channel: number | undefined;
 	let size: { cols: number; rows: number } | undefined;
 	let early: Uint8Array[] = [];
@@ -81,6 +127,46 @@
 		})));
 	});
 
+	function disposeView() {
+		const current = view;
+		if (current && window.terminal === current) window.terminal = undefined;
+		const canvas = container?.querySelector('canvas');
+		if (canvas) {
+			canvas.width = 0;
+			canvas.height = 0;
+		}
+		if (current) {
+			// ghostty-web's SelectionManager leaves listeners on canvas that pin wasmTerm/ghostty -> WebAssembly.Memory;
+			// sever those fields around dispose() so each evicted Terminal's WASM linear memory is immediately collectible.
+			const raw = current as unknown as Record<string, Record<string, unknown> | undefined>;
+			const sm = raw.selectionManager;
+			const wt = raw.wasmTerm;
+			const gh = raw.ghostty;
+			current.dispose();
+			if (sm) {
+				sm.wasmTerm = undefined;
+				sm.terminal = undefined;
+				sm.renderer = undefined;
+				sm.textarea = undefined;
+			}
+			if (wt) {
+				wt.memory = undefined;
+				wt.exports = undefined;
+			}
+			if (gh) {
+				gh.memory = undefined;
+				gh.exports = undefined;
+			}
+			raw.customWheelEventHandler = undefined;
+		}
+		for (const { type, listener, options } of leakedListeners) {
+			document.removeEventListener(type, listener, options);
+		}
+		leakedListeners = [];
+		fit = undefined;
+		view = undefined;
+	}
+
 	onMount(() => {
 		device.send({ type: 'terminal.attach', terminalId });
 		const unlisten = device.listen({ message, output });
@@ -90,6 +176,8 @@
 		container.addEventListener('paste', paste, true);
 		document.fonts.addEventListener('loadingdone', redraw);
 		return () => {
+			container.removeEventListener('focusin', lead);
+			container.removeEventListener('pointerdown', lead);
 			container.removeEventListener('keydown', keydown, true);
 			container.removeEventListener('paste', paste, true);
 			document.fonts.removeEventListener('loadingdone', redraw);
@@ -98,7 +186,8 @@
 			clearTimeout(fallback);
 			unlisten();
 			if (channel !== undefined) device.send({ type: 'terminal.detach', channel });
-			view?.dispose();
+			disposeView();
+			container.replaceChildren();
 		};
 	});
 
@@ -107,10 +196,10 @@
 		const key = JSON.stringify(next);
 		if (key === shown) return;
 		let stale = false;
-		Promise.all([ensureGhostty(), document.fonts.load(`15px ${next.fontFamily}`)]).then(() => {
+		Promise.all([createGhostty(), document.fonts.load(`15px ${next.fontFamily}`)]).then(([ghostty]) => {
 			if (stale) return;
 			shown = key;
-			open(next);
+			open(next, ghostty);
 		});
 		return () => {
 			stale = true;
@@ -122,8 +211,19 @@
 	});
 
 	$effect(() => {
-		if (active && displayed && !hidden) view?.resume();
-		else view?.pause();
+		if (!view) return;
+		const canvas = container?.querySelector('canvas');
+		if (active && displayed && !hidden) {
+			view.resume();
+			if (canvas && (canvas.width === 0 || canvas.height === 0)) view.renderNow(true);
+		} else {
+			view.pause();
+			// Release GPU canvas backing texture while hidden; resume() recreates and repaints it on demand.
+			if (canvas) {
+				canvas.width = 0;
+				canvas.height = 0;
+			}
+		}
 	});
 
 	$effect(() => {
@@ -142,19 +242,19 @@
 
 	// ghostty-web can't change its theme after open(), so a new look gets a
 	// new view, re-attached for a fresh snapshot.
-	function open({ theme, fontFamily, fontSize, scrollback }: Appearance) {
-		const replaced = view;
-		replaced?.dispose();
+	function open({ theme, fontFamily, fontSize, scrollback }: Appearance, ghostty: Ghostty) {
+		const replaced = !!view;
+		disposeView();
 		const element = document.createElement('div');
 		container.replaceChildren(element);
-		// ghostty-web measures scrollback in bytes; reserve 4 KB per configured row.
-		const next = new Terminal({ ...size, theme, fontFamily, fontSize, disableStdin: ended, scrollback: scrollback * 4096 });
+		// ghostty-web measures scrollback in bytes; reserve 512 B per configured row to bound per-terminal WASM memory.
+		const next = new Terminal({ ...size, ghostty, theme, fontFamily, fontSize, disableStdin: ended, scrollback: scrollback * 512 });
 		fit = new FitAddon();
 		next.loadAddon(fit);
 		// ghostty-web's open() takes focus; only the focused effect may.
 		const { focus } = next;
 		next.focus = () => {};
-		next.open(element);
+		leakedListeners = openTrackingDocumentListeners(next, element);
 		next.focus = focus;
 		observer.disconnect();
 		observer.observe(element);
