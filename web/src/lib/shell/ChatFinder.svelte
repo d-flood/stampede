@@ -25,8 +25,6 @@
 		/** Open Chats, listed under their own heading before the sessions. */
 		chats?: Chat[];
 		status?(chat: Chat): Status;
-		/** Open Chats that need attention, which lead the list under their own heading. */
-		waiting?: Set<string>;
 		marks?: Map<string, Marks>;
 		/** Renders the search field as a flush top row with a hairline below. */
 		flush?: boolean;
@@ -37,7 +35,7 @@
 		onsession(session: Session | FoundSession, query?: string): void;
 	};
 
-	let { label, sessions, reading, search, labels, selectable, chats, status, waiting, marks, flush = false, steady = false, onchat, onsession }: Props = $props();
+	let { label, sessions, reading, search, labels, selectable, chats, status, marks, flush = false, steady = false, onchat, onsession }: Props = $props();
 
 	let query = $state('');
 	let command: Command.Root | undefined;
@@ -51,14 +49,6 @@
 	const found = $derived(query ? grouped(host.found, sessions, query, search.focus) : undefined);
 	let height = $state(0);
 	const open = $derived(find(chats ?? [], (chat) => chat.title ?? chat.rig));
-	const groups = $derived.by(() => {
-		if (query) return [{ name: 'Open Chats', chats: open }];
-		const attention = open.filter((chat) => waiting?.has(chat.id));
-		const running = open.filter((chat) => !waiting?.has(chat.id) && (status?.(chat) === 'working' || status?.(chat) === 'background'));
-		const rest = open.filter((chat) => !attention.includes(chat) && !running.includes(chat));
-		const shown = [{ name: 'Waiting', chats: attention }, { name: 'Running', chats: running }, { name: 'Open', chats: rest }].filter((group) => group.chats.length);
-		return shown.length > 1 ? shown : [{ name: 'Open Chats', chats: open }];
-	});
 	const past = $derived<(Session | FoundSession)[]>(found ? [...found.here, ...found.other] : sessions.slice(0, RECENT));
 	let width = $state(0);
 	let highlighted = $state('');
@@ -121,18 +111,16 @@
 				{#snippet child({ props })}
 					<div {...props} class="list" style:height={steady && query && !paned ? `max(${height}px, ${RECENT} * (var(--target-min) + var(--space-2)))` : undefined} bind:clientHeight={null, (value: number) => { if (!query) height = value; }}>
 						<Command.Viewport>
-							{#each groups as group (group.name)}
-								{#if group.chats.length}
-									<Command.Group class="group">
-										{@render heading(group.name)}
-										<Command.GroupItems>
-											{#each group.chats as chat (chat.id)}
-												<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} size="md" onselect={() => onchat?.(chat)} />
-											{/each}
-										</Command.GroupItems>
-									</Command.Group>
-								{/if}
-							{/each}
+							{#if open.length}
+								<Command.Group class="group">
+									{@render heading('Open Chats')}
+									<Command.GroupItems>
+										{#each open as chat (chat.id)}
+											<ChatItem {chat} highlighted={highlighted === `chat:${chat.id}`} value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} size="md" onselect={() => onchat?.(chat)} />
+										{/each}
+									</Command.GroupItems>
+								</Command.Group>
+							{/if}
 							{#if found}
 								{#if found.here.length}
 									<Command.Group class={chats && open.length ? 'group history' : 'group'}>

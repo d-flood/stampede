@@ -128,7 +128,7 @@
 {/snippet}
 
 <li class:wide class:counted={tiles.length > 0} class:branched={wide && tiles.length > 0} class:shut={wide && !shown} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
-	<div class="head">
+	<div class="head" class:current={project.id === focused}>
 		<Menu context items={named(label, [
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
 			...(trunk
@@ -606,7 +606,17 @@
 		text-align: start;
 	}
 
-	.wide .project:hover {
+	.wide .head.current,
+	.wide .worktree.focused {
+		background: var(--selected-bg);
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
+	}
+
+	.wide .head.current {
+		border-radius: var(--radius-tile);
+	}
+
+	.wide .project:not(.focused):hover {
 		background: var(--hover);
 	}
 
@@ -722,7 +732,7 @@
 		text-align: start;
 	}
 
-	.wide .worktree:hover {
+	.wide .worktree:not(.focused):hover {
 		background: var(--hover);
 	}
 

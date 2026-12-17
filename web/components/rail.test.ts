@@ -1,11 +1,12 @@
 import ProjectRow from '#lib/shell/ProjectRow.svelte';
-import type { Project } from '#lib/device.svelte.ts';
+import type { ChatSummary, Device, Project } from '#lib/device.svelte.ts';
 import { labels, worktrees } from '#lib/projects.ts';
 import Rail from '#lib/shell/Rail.svelte';
 import { loadSidebarPreferences, projectRail } from '#lib/sidebar.svelte.ts';
 import { expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { userEvent } from 'vitest/browser';
+import RailTabs from './RailTabs.svelte';
+import { page, userEvent } from 'vitest/browser';
 
 type Cloud = NonNullable<Project['cloud']>;
 
@@ -58,6 +59,16 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 		await expect.element(mark!).toBeVisible();
 		expect(mark!.classList.contains('hollow'), branch).toBe(hollow);
 	}
+
+	await view.rerender({ wide: true, focused: 'local', working: true });
+	const head = view.getByRole('button', { name: 'stampede', exact: true }).element().parentElement!;
+	const sibling = group.getByRole('button', { name: /awake/ }).element();
+	const fill = (node: Element) => getComputedStyle(node).backgroundColor;
+	expect(fill(head)).toBe(fill(sibling));
+	expect(fill(local.element())).not.toBe(fill(head));
+	await view.rerender({ focused: 'p' });
+	expect(fill(local.element())).toBe(fill(sibling));
+	expect(fill(head)).not.toBe(fill(sibling));
 });
 
 test('the expanded Project rail reopens at the width it was given', async () => {
@@ -77,4 +88,50 @@ test('the expanded Project rail reopens at the width it was given', async () => 
 	const second = await render(Rail, props);
 	await second.getByRole('button', { name: 'Expand project rail' }).click();
 	await expect.poll(() => second.getByRole('navigation', { name: 'Projects' }).element().clientWidth).toBe(initial + 32);
+});
+
+test('matching entries highlight without opening a Chat and the last Peek keeps its anchor', async () => {
+	const chats: ChatSummary[] = ['p', 'q'].map((project) => ({
+		id: project, owner: { project }, agent: 'claude-code', rig: 'Claude', status: 'done', created: 1
+	}));
+	const items = [{ projectId: 'p', chatId: 'p', label: 'Claude', status: 'done' as const }];
+	const onattend = vi.fn();
+	const onpeek = vi.fn();
+	const send = vi.fn();
+	const device = { connection: 'connected', send, listen: () => () => {} } as unknown as Device;
+	const view = await render(RailTabs, { chats, items, device, onattend, onpeek });
+	const tab = view.getByRole('tab');
+	const alert = view.getByRole('group', { name: 'Needs attention' });
+	const row = alert.getByRole('listitem');
+	const alpha = view.getByRole('list', { name: 'Chats in alpha' }).getByRole('listitem');
+	const beta = view.getByRole('list', { name: 'Chats in beta' }).getByRole('listitem');
+	await tab.hover();
+	await expect.element(row).toHaveAttribute('data-linked');
+	await expect.element(alpha).toHaveAttribute('data-linked');
+	await expect.element(beta).not.toHaveAttribute('data-linked');
+	await beta.hover();
+	await expect.element(alpha).not.toHaveAttribute('data-linked');
+	await userEvent.unhover(beta);
+	await userEvent.keyboard('{Tab}{Tab}');
+	await expect.element(row.getByRole('button', { name: /Claude/ })).toHaveFocus();
+	await expect.element(tab.element().parentElement!).toHaveAttribute('data-linked');
+	await expect.element(alpha).toHaveAttribute('data-linked');
+	expect(onattend).not.toHaveBeenCalled();
+	expect(onpeek).not.toHaveBeenCalled();
+	expect(send).not.toHaveBeenCalled();
+
+	await row.hover();
+	const anchor = row.element();
+	const top = anchor.getBoundingClientRect().top;
+	await row.getByRole('button', { name: 'Peek' }).click();
+	const peek = page.getByRole('dialog', { name: 'Peek' });
+	await expect.element(peek.getByRole('button', { name: 'Close' })).toBeVisible();
+	await peek.hover();
+	await view.rerender({ items: [] });
+	expect(row.element()).toBe(anchor);
+	expect(anchor.getBoundingClientRect().top).toBe(top);
+	await expect.element(peek).toBeVisible();
+	await peek.getByRole('button', { name: 'Close' }).click();
+	await expect.element(alert).not.toBeInTheDocument();
+	await expect.element(alpha).toBeVisible();
 });

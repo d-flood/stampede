@@ -46,6 +46,8 @@ pub(crate) struct ChatSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     status: chats::Status,
+    #[serde(default)]
+    created: u64,
     status_since: u64,
     activity: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -61,7 +63,7 @@ impl From<&Chat> for ChatSummary {
         Self {
             id: chat.id.clone(), owner: chat.owner.clone(), rig: chat.rig.clone(),
             agent: chat.agent, title: chat.title.clone(), status: chat.status,
-            status_since: chat.status_since, activity: chat.activity.clone(), background: chat.background,
+            created: chat.created as u64, status_since: chat.status_since, activity: chat.activity.clone(), background: chat.background,
             dormant: chat.dormant, closing: chat.closing,
         }
     }

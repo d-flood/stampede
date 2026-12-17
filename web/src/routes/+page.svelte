@@ -51,7 +51,7 @@
 	import { documentLabels, projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
-	import { closePanel, initializePhone, openPanel, panel as phonePanel } from '#lib/phone.svelte.ts';
+	import { closePanel, closePhonePeek, initializePhone, openPanel, openPhonePeek, panel as phonePanel, phonePeek } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
 	import { finePointer, listDensity, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
@@ -93,6 +93,7 @@
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
+	import { openedFirst, tabKey } from '#lib/tabs.ts';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
 	import Button from '#lib/ui/Button.svelte';
@@ -105,7 +106,7 @@
 	import Sheet from '#lib/ui/Sheet.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type ComponentProps, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
 	import Plus from '~icons/ph/plus';
@@ -370,14 +371,10 @@
 	const artifactTabs = $derived((focused && openArtifacts[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
-	const tabIds = $derived([
-		...chatTabs.map((chat) => chat.id),
-		...tabs.map((tab) => tab.id),
-		...browserTabs.map((browser) => browser.id),
-		...artifactTabs.map((artifact) => artifact.id),
-		...openEpics.map((epic) => epic.id),
-		...fileTabs.map((file) => file.id)
-	]);
+	const openTabs = $derived(new Map(
+		[...chatTabs, ...tabs, ...browserTabs, ...artifactTabs, ...openEpics, ...fileTabs].map((tab) => [tab.id, tab])
+	));
+	const tabIds = $derived([...openTabs.keys()]);
 	const closingTabs = $derived(new Set([...tabs.filter((tab) => tab.state === 'closing'), ...chatTabs.filter((chat) => chat.closing)].map(({ id }) => id)));
 	const activeTab = $derived.by(() => {
 		const tabId = chosenTabs[focused?.id ?? ''];
@@ -386,12 +383,13 @@
 		if (tabId && focused && !known(focused.id)) return tabIds.find((id) => id === tabId);
 		return tabIds.find((id) => id === tabId && open(id)) ?? tabIds.findLast(open);
 	});
+	const shownTab = $derived(focused && activeTab ? tabKey(focused.id, activeTab) : undefined);
 	const activeDiff = $derived.by(() => {
 		const open = fileTabs.find((file) => file.id === activeTab);
 		return open instanceof OpenDiff ? open : undefined;
 	});
 	const whole = $derived({ tabs: tabIds, active: activeTab });
-	const layout = $derived(focused && arrange(splits[focused.id], tabIds, activeTab, closingTabs, (id) => chatIds.has(id)));
+	const layout = $derived(focused && arrange(splits[focused.id], tabIds, activeTab, closingTabs, chatIds));
 	const side: Side = $derived(layout && layout.right.active === activeTab ? 'right' : 'left');
 	const split = $derived(form() === 'desktop' ? layout : undefined);
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
@@ -516,6 +514,11 @@
 		};
 	});
 
+	function addChat(owner: string, chat: Chat) {
+		const owned = chats[owner] ?? [];
+		if (!owned.some(({ id }) => id === chat.id)) chats[owner] = [...owned, chat].sort(openedFirst);
+	}
+
 	function message(message: ServerMessage, host?: string) {
 		servers.message(message, host);
 		switch (message.type) {
@@ -528,7 +531,7 @@
 				}
 				terminals = { ...elsewhere(terminals, host), ...owned };
 				const chatsOwned: Record<string, Chat[]> = {};
-				for (const chat of message.chats) {
+				for (const chat of message.chats.toSorted(openedFirst)) {
 					(chatsOwned[ownerKey(chat)] ??= []).push(chat);
 					if (chat.status === 'working') turning.add(chat.id);
 					else turning.delete(chat.id);
@@ -622,7 +625,7 @@
 				for (const projectId in chats) {
 					if (projectId !== owner && chats[projectId].some(listed)) chats[projectId] = chats[projectId].filter((chat) => !listed(chat));
 				}
-				chats[owner] = message.chats;
+				chats[owner] = message.chats.toSorted(openedFirst);
 				let dropped = false;
 				for (const chat of gone) {
 					if (Object.values(chats).flat().some(({ id }) => id === chat.id)) continue;
@@ -716,9 +719,7 @@
 			case 'chat.created': {
 				const owner = ownerKey(message.chat);
 				if (message.opened) landings.add(message.chat.id);
-				chats[owner] ??= [];
-				const owned = chats[owner];
-				if (!owned.some((chat) => chat.id === message.chat.id)) owned.push(message.chat);
+				addChat(owner, message.chat);
 				if (owner === DRAWER) {
 					void drawer?.show(message.chat.id);
 					break;
@@ -735,9 +736,7 @@
 					drawerOpen = false;
 				}
 				const owner = ownerKey(message.chat);
-				chats[owner] ??= [];
-				const owned = chats[owner];
-				if (!owned.some((chat) => chat.id === message.chat.id)) owned.push(message.chat);
+				addChat(owner, message.chat);
 				chosen = owner;
 				choose(owner, message.chat.id);
 				closePanel();
@@ -946,7 +945,7 @@
 	}
 
 	function next() {
-		const row = nextAttention({ items: attentionList, chats: attentionChats, projects: ownProjects, tiles: nested, status: chatStatus, shown: activeTab });
+		const row = nextAttention({ items: attentionList, chats: attentionChats, projects: ownProjects, tiles: nested, shown: shownTab });
 		if (row) attend(row.projectId, row.tab);
 	}
 
@@ -1229,8 +1228,38 @@
 		else if (next) show(projectId, next);
 	}
 
-	function terminalLabel(terminal: Terminal) {
-		return terminal.id === focused?.cloud?.setupTerminal ? 'Cloud Setup' : terminal.label;
+	function describe(tab: Chat | Terminal | OpenFile | OpenBrowser | OpenArtifact | OpenEpic): ComponentProps<typeof Tab> {
+		if (tab instanceof OpenBrowser) return { variant: 'browser', label: tab.name };
+		if (tab instanceof OpenArtifact) return { variant: 'artifact', label: tab.name, tooltip: tab.path };
+		if (tab instanceof OpenEpic) return { variant: 'epic', label: tab.name };
+		if (tab instanceof OpenFile) {
+			const against = tab instanceof OpenDiff ? tab.versus : undefined;
+			const path = tab instanceof OpenChanges ? 'Uncommitted changes' : tab.deleted ? `${tab.path} (deleted on disk)` : tab.path;
+			return {
+				variant: tab instanceof OpenDiff || tab instanceof OpenChanges ? 'diff' : 'editor',
+				label: fileLabel?.(tab.name) ?? tab.name, against, tooltip: against ? `${path}\n${against}` : path,
+				dirty: tab.dirty, deleted: tab.deleted
+			};
+		}
+		if ('state' in tab) return {
+			variant: 'terminal', label: tab.id === focused?.cloud?.setupTerminal ? 'Cloud Setup' : tab.label,
+			ended: tab.state === 'ended', closing: tab.state === 'closing'
+		};
+		const agent = { variant: 'agent', label: tab.title ?? tab.rig, agent: tab.agent } as const;
+		if (tab.closing) return { ...agent, closing: true };
+		return {
+			...agent, dormant: tab.dormant, fresh: !tab.title, status: tab.dormant ? undefined : chatStatus(tab),
+			...marks.get(tab.id), tooltip: tab.title && `${tab.title}\n${tab.rig}`
+		};
+	}
+
+	function tabEntry(projectId: string, id: string) {
+		const display = describe(openTabs.get(id)!);
+		return {
+			identity: tabKey(projectId, id), display, menu: tabMenu(id),
+			select: () => { if (!dragged) choose(projectId, id); },
+			close: () => closeAny(id)
+		};
 	}
 
 	async function runSetupAgain(projectId: string) {
@@ -1555,9 +1584,9 @@
 		status={chatStatus}
 		transcript={itemsOf}
 		device={(projectId) => devices.of(projectId)}
-		shown={activeTab}
+		shown={shownTab}
 		visible={visible && (!phone || panel === 'projects')}
-		variant={phone ? 'sheet' : 'rail'}
+		sheet={phone ? { peek: phonePeek(), open: openPhonePeek, close: closePhonePeek } : undefined}
 		onattend={attend}
 		onfile={(projectId, path, cursor) => {
 			const project = projects.find(({ id }) => id === projectId);
@@ -1674,7 +1703,9 @@
 					class:current={!phone && group.active === activeTab}
 					role="presentation"
 					style:grid-column={index * 2 + 1}
-					onfocusin={() => focused && group.active && choose(focused.id, group.active)}
+					onfocusin={(event) => {
+						if (!(event.target as Element).closest('[role="tablist"]') && focused && group.active) choose(focused.id, group.active);
+					}}
 					onpointerdown={grab}
 					{@attach phone && blocksTabStripHistory}
 				>
@@ -1696,106 +1727,21 @@
 							{@const others = group.tabs.findIndex((id) => !chatIds.has(id))}
 							{#each group.tabs as id, position (id)}
 								{#if position && position === others}<span class="separator" aria-hidden="true"></span>{/if}
-								{@const tab = tabs.find((tab) => tab.id === id)}
-								{@const chat = chatTabs.find((chat) => chat.id === id)}
-								{@const file = fileTabs.find((file) => file.id === id)}
-								{@const browser = browserTabs.find((browser) => browser.id === id)}
-								{@const artifact = artifactTabs.find((artifact) => artifact.id === id)}
-								{@const epic = openEpics.find((epic) => epic.id === id)}
-								{#if tab?.state === 'closing'}
-									<Tab variant="terminal" label={terminalLabel(tab)} bottom={phone} closing />
-								{:else if chat?.closing}
-									<Tab variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} bottom={phone} closing />
-								{:else if tab}
-									<Menu context items={tabMenu(id)}>
+								{@const entry = tabEntry(projectId, id)}
+								{#if entry.display.closing}
+									<Tab {...entry.display} identity={entry.identity} bottom={phone} />
+								{:else}
+									<Menu context items={entry.menu}>
 										{#snippet trigger(props)}
 											<Tab
 												{...props}
+												{...entry.display}
+												identity={entry.identity}
 												data-tab={id}
 												bottom={phone}
-												variant="terminal"
-												ended={tab.state === 'ended'}
-												label={terminalLabel(tab)}
 												active={id === group.active}
-												onclose={() => closeTab(projectId, id)}
-												onclick={() => {
-													if (!dragged) choose(projectId, id);
-												}}
-											/>
-										{/snippet}
-									</Menu>
-								{:else if chat}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab
-												{...props}
-												data-tab={id}
-												bottom={phone}
-												variant="agent"
-												agent={chat.agent}
-												dormant={chat.dormant}
-												status={chat.dormant ? undefined : chatStatus(chat)}
-												fresh={!chat.title}
-												{...marks.get(chat.id)}
-												label={chat.title ?? chat.rig}
-												tooltip={chat.title && `${chat.title}\n${chat.rig}`}
-												active={id === group.active}
-												onclose={() => closeChat(chat)}
-												onclick={() => {
-													if (!dragged) choose(projectId, id);
-												}}
-											/>
-										{/snippet}
-									</Menu>
-								{:else if browser}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab {...props} data-tab={id} variant="browser" label={browser.name} bottom={phone} active={id === group.active}
-												onclose={() => closeBrowser(browser)} onclick={() => { if (!dragged) choose(projectId, id); }} />
-										{/snippet}
-									</Menu>
-								{:else if artifact}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab {...props} data-tab={id} variant="artifact" label={artifact.name} tooltip={artifact.path} bottom={phone} active={id === group.active}
-												onclose={() => closeArtifact(artifact)} onclick={() => { if (!dragged) choose(projectId, id); }} />
-										{/snippet}
-									</Menu>
-								{:else if epic}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab
-												{...props}
-												data-tab={id}
-												bottom={phone}
-												variant="epic"
-												label={epic.name}
-												active={id === group.active}
-												onclose={() => closeEpic(epic)}
-												onclick={() => {
-													if (!dragged) choose(projectId, id);
-												}}
-											/>
-										{/snippet}
-									</Menu>
-								{:else if file}
-									<Menu context items={tabMenu(id)}>
-										{#snippet trigger(props)}
-											<Tab
-												{...props}
-												data-tab={id}
-												bottom={phone}
-												variant={file instanceof OpenDiff || file instanceof OpenChanges ? 'diff' : 'editor'}
-												against={file instanceof OpenDiff ? file.versus : undefined}
-												label={fileLabel?.(file.name) ?? file.name}
-												tooltip={file instanceof OpenChanges ? 'Uncommitted changes' : file.deleted ? `${file.path} (deleted on disk)` : file.path}
-												dirty={file.dirty}
-												deleted={file.deleted}
-												active={id === group.active}
-												onclose={() => closeFile(file)}
-												onclick={() => {
-													if (!dragged) choose(projectId, id);
-												}}
+												onclose={entry.close}
+												onclick={entry.select}
 											/>
 										{/snippet}
 									</Menu>

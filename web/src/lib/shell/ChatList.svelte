@@ -70,7 +70,6 @@
 				label="Find a Chat or session"
 				{chats}
 				{status}
-				{waiting}
 				{marks}
 				{sessions}
 				{reading}
