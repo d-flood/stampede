@@ -2,6 +2,15 @@
 
 Stampede’s 78-second launch film. The build records the current UI, renders the paper dinosaur and devices on the CPU, and mixes the 75-second Suno take of *Paper Pursuit* with synthesized effects. The master is a 1080 × 1350 MP4 at 24 fps with stereo audio.
 
+## Approved cuts
+
+Commit `b821049` builds both cuts. The private archive `.stampede/videos/paper-pursuit/Paper-Pursuit-b821049.zip` holds the two masters, posters, inputs and shared UI recordings. To restore them, unpack it into an empty `.stampede/videos/paper-pursuit/` in a checkout of that commit. The MP4s are ready to play.
+
+| Cut | Opening | Rebuild from the archived recordings |
+| --- | --- | --- |
+| Original | What if your IDE had legs? | `./marketing/paper-pursuit/build --reuse-captures` |
+| Developer, with the built-in fridge display | Under 10 MB idle. Ready 24/7. | `./marketing/paper-pursuit/build --developer --reuse-captures` |
+
 ## Refresh the film
 
 Run from the repository root on Linux with the usual `./check e2e` prerequisites. The renderer also uses G++ with C++17, Python 3, NumPy, Pillow, Pycairo, PyGObject, librsvg, the Inter and Inter Display OTF fonts, and FFmpeg with libx264. On Ubuntu, install the additional packages with the command below.
