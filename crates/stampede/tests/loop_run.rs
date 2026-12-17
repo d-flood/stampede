@@ -217,8 +217,8 @@ impl Loop {
     }
 
     /// Deletes a worktree Project as a Device does, giving the response's status and text.
-    async fn delete(&self, project_id: &str, force: bool) -> (u16, String) {
-        let url = format!("http://127.0.0.1:{}/api/projects/{project_id}/worktree?force={force}", self.server.port);
+    async fn delete(&self, project_id: &str, confirmation: &str) -> (u16, String) {
+        let url = format!("http://127.0.0.1:{}/api/projects/{project_id}/worktree?confirmation={confirmation}", self.server.port);
         let response = reqwest::Client::new().delete(url).send().await.unwrap();
         (response.status().as_u16(), response.text().await.unwrap())
     }
@@ -945,8 +945,8 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
         projects.iter().find(|project| project["worktree"]["role"] == role).unwrap()["id"].as_str().unwrap().to_owned()
     };
     let (integration, ticket) = (id(json!("integration")), id(json!({ "ticket": 1 })));
-    assert_eq!(lp.delete(&integration, true).await, (400, "work has a live Run, which merges into it.".to_owned()));
-    assert_eq!(lp.delete(&ticket, true).await, (400, "work/1 is in progress in it.".to_owned()));
+    assert_eq!(lp.delete(&integration, "forced").await, (400, "work has a live Run, which merges into it.".to_owned()));
+    assert_eq!(lp.delete(&ticket, "forced").await, (400, "work/1 is in progress in it.".to_owned()));
 
     let chat_id = lp.chat_of(1);
     lp.observe_claim(1, &chat_id).await;
@@ -954,18 +954,22 @@ async fn deleting_a_worktree_refuses_while_in_use_and_asks_before_discarding_unm
     lp.given_back(1, &chat_id).await;
     fs::write(lp.worktree("1").join("draft.txt"), "draft\n").unwrap();
     git(&lp.worktree("1"), &["commit", "-q", "--allow-empty", "-m", "Unmerged"]);
-    let unmerged = "It has uncommitted changes and 1 commit no other branch has. Deleting it and stampede/work/1 discards them.";
-    assert_eq!(lp.delete(&ticket, false).await, (409, unmerged.to_owned()));
+    let (status, text) = lp.delete(&ticket, "").await;
+    assert_eq!(status, 409, "{text}");
+    let warning: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(warning["commits"]["count"], 1);
+    assert_eq!(warning["branch"], "stampede/work/1");
+    assert_eq!(warning["files"]["examples"], json!(["draft.txt"]));
     assert!(lp.worktree("1").join("draft.txt").exists());
 
-    assert_eq!(lp.delete(&ticket, true).await, (204, String::new()));
+    assert_eq!(lp.delete(&ticket, warning["confirmation"].as_str().unwrap()).await, (204, String::new()));
     let changed = lp.message(|message| message["type"] == "projects.changed" && roles(message).len() == 1).await;
     assert_eq!(roles(&changed), [json!("integration")]);
     assert!(!lp.worktree("1").exists());
     assert!(!lp.branch("stampede/work/1"));
     assert_eq!(lp.entries("worktree.removed").len(), 1);
 
-    assert_eq!(lp.delete(&integration, false).await, (204, String::new()), "it holds nothing unmerged");
+    assert_eq!(lp.delete(&integration, "").await, (204, String::new()), "it holds nothing unmerged");
     lp.message(|message| message["type"] == "projects.changed" && roles(message).is_empty()).await;
     assert!(!lp.worktree("integration").exists());
     assert!(!lp.branch("stampede/work/epic"));

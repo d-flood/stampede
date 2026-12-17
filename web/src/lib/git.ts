@@ -241,10 +241,22 @@ export async function createWorktree(projectId: string, from: string, branch?: s
 	throw new Error('Creating the Cloud Host stopped without an answer.');
 }
 
-export async function deleteWorktree(projectId: string, force: boolean): Promise<void> {
+export type Losses = { count: number; examples: string[] };
+export type DeletionWarning = { cloud: string } | {
+	confirmation: string;
+	path: string;
+	branch: string | null;
+	commits: Losses;
+	files: Losses;
+	ignored: Losses;
+};
+
+export async function deleteWorktree(projectId: string, warning?: DeletionWarning): Promise<DeletionWarning | undefined> {
 	const host = hostOf(projectId);
-	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${force}` : projectUrl(projectId, `worktree?force=${force}`);
+	const retry = warning && 'confirmation' in warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
+	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${!!warning && 'cloud' in warning}` : projectUrl(projectId, `worktree${retry}`);
 	const response = await fetch(url, { method: 'DELETE' });
+	if (response.status === 409) return host ? { cloud: await response.text() } : response.json();
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 
