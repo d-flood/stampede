@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -15,6 +16,8 @@ def main(args):
     services.mkdir(exist_ok=True)
     match args:
         case ['keep-awake', '--for', _] | ['keep-awake', '--release']:
+            # Long enough to fail tests if Stampede waits on it before doing anything else.
+            time.sleep(3)
             return
         case ['service', 'register', name, '--', *command]:
             pass

@@ -16,25 +16,36 @@ pub fn keep_awake(chats: bool, setup: Option<&Run>, printed: Option<Duration>, q
 /// Holds the Sprite's keep-awake lease while `keep_awake` holds, and reports its value through `busy`.
 pub fn spawn(busy: watch::Sender<bool>, mut chats: watch::Receiver<bool>, mut setup: watch::Receiver<Option<Run>>, mut printed: watch::Receiver<Option<Instant>>) {
     let quiet = env::var("STAMPEDE_TERMINAL_QUIET_MS").ok().and_then(|ms| ms.parse().ok()).map_or(QUIET, Duration::from_millis);
-    let mut lease = Lease::default();
+    tokio::spawn(hold_lease(busy.subscribe()));
     tokio::spawn(async move {
         loop {
             let now = Instant::now();
             let last = *printed.borrow_and_update();
             let awake = keep_awake(*chats.borrow_and_update(), setup.borrow_and_update().as_ref(), last.map(|at| now - at), quiet);
             busy.send_if_modified(|current| std::mem::replace(current, awake) != awake);
-            if awake { lease.hold().await } else { lease.release().await }
             let lapse = last.map(|at| at + quiet).filter(|lapse| *lapse > now);
             tokio::select! {
                 Ok(()) = chats.changed() => {}
                 Ok(()) = setup.changed() => {}
                 Ok(()) = printed.changed() => {}
                 () = sleep_until(lapse.unwrap_or(now)), if lapse.is_some() => {}
-                () = sleep(RENEW_EVERY), if awake => {}
                 else => return,
             }
         }
     });
+}
+
+/// Runs apart from `busy`'s updates: a slow `sprite-env` would leave it stale, and the Home Host drops its link to an idle Cloud Host.
+async fn hold_lease(mut busy: watch::Receiver<bool>) {
+    let mut lease = Lease::default();
+    loop {
+        let awake = *busy.borrow_and_update();
+        if awake { lease.hold().await } else { lease.release().await }
+        tokio::select! {
+            changed = busy.changed() => if changed.is_err() { return },
+            () = sleep(RENEW_EVERY), if awake => {}
+        }
+    }
 }
 
 /// The Sprite's keep-awake lease.
