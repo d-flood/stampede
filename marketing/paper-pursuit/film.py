@@ -109,10 +109,9 @@ def stage(b, w):
     if 39.36 < b < 48.45:
         shade(580, 0.995 * E(b, 39.36, 40.05) * (1 - E(b, 47.97, 48.45)))
     if DEVELOPER and b < 8:
-        shade(618, 0.9 - 0.65 * E(b, 3.6, 5))
-        phrase("Under 10 MB at idle.", 0, 4.02, 122, 108)
-        phrase("Ready 24/7.", 0, 4.02, 248, 128, orange)
-        phrase("Linux host · 0 clients connected", 0, 4.02, 356, 49, cream, "Medium", -0.01)
+        shade(521, 0.86 - 0.61 * E(b, 3.6, 5))
+        phrase("Under 10 MB idle.", 0, 4.02, 116, 119)
+        phrase("Ready 24/7.", 0, 4.02, 248, 132, orange)
         phrase("Run your agents.", 3.89, 8, 125, 118)
         phrase("Keep your subscriptions.", 4.24, 8, 259, 87, orange)
     elif b < 8:
@@ -123,8 +122,10 @@ def stage(b, w):
         phrase("One interface." if DEVELOPER else "Meet", 7.97, 12, 125, 84)
         phrase("Stampede.", 8.35, 12, 271, 167, orange)
     elif b < 19.94:
-        phrase("Claude Code + Codex", 12, 19.91, 178, 96)
-        phrase("Side by side.", 12.61, 19.91, 323, 126, orange)
+        phrase("Claude Code + Codex", 12, 19.91, 123 if DEVELOPER else 178, 96)
+        phrase("Side by side.", 12.61, 19.91, 252 if DEVELOPER else 323, 126, orange)
+        if DEVELOPER:
+            phrase("Two of five supported agents.", 14.5, 19.91, 359, 61, cream, "SemiBold", -0.02)
     elif b < 32:
         phrase("Run your tests.", 27.88, 32, 228, 121)
     elif b < 36:
