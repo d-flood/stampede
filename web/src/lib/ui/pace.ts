@@ -1,14 +1,15 @@
 export const RELAY_STEP = 325;
-// ~4.6 fps shared ticker: smooth motion at icon scale while cutting GPU frame swaps by >92% (60 Hz) to >96% (120 Hz),
-// with zero promoted compositor layers and zero CSS animation ticks when idle or hidden.
-const FRAME_MS = Math.round((RELAY_STEP * 2) / 3);
+// Every frame redraws the area spanning all marks, so 30 fps halves the GPU work of a 60 Hz screen.
+// Waking 2 ms early catches the screen refresh due at 1/30 s.
+const WAIT = 1000 / 30 - 2;
 
 export type Frame = (now: number, reset?: boolean) => void;
 
 const entries = new Map<Element, Frame>();
 const themeListeners = new Set<() => void>();
 const visible = new Set<Element>();
-let timer: ReturnType<typeof setInterval> | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let frame = 0;
 let observer: IntersectionObserver | undefined;
 let themeObserver: MutationObserver | undefined;
 let reduced = false;
@@ -33,9 +34,9 @@ export function pulseOpacity(now: number, period = 5 * RELAY_STEP, min = 0.3): n
 	return 1 - (1 - min) * wave;
 }
 
-function tick() {
-	const now = performance.now();
+function tick(now: number) {
 	for (const element of visible) entries.get(element)?.(now, false);
+	timer = setTimeout(() => (frame = requestAnimationFrame(tick)), WAIT);
 }
 
 function sync() {
@@ -46,13 +47,11 @@ function sync() {
 		else element.removeAttribute('data-animated');
 	}
 	if (active) {
-		if (!timer) {
-			tick();
-			timer = setInterval(tick, FRAME_MS);
-		}
-	} else if (timer) {
-		clearInterval(timer);
-		timer = undefined;
+		frame ||= requestAnimationFrame(tick);
+	} else if (frame) {
+		clearTimeout(timer);
+		cancelAnimationFrame(frame);
+		frame = 0;
 	}
 }
 
