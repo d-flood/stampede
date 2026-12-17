@@ -1,3 +1,10 @@
+## 0.13.0
+
+- New animations show when an Agent is working, running background commands or waiting for your reply, and the dinosaur now fills its app icon.
+- Chats list only the Artifacts they touched, and Agents are guided to show images and videos directly in Chat.
+- Reopened Chats remember their Rig and settings, and the message counter now lets you search your messages.
+- Stampede on phones reconnects sooner after waking and keeps your workspace and unsaved edits when you rotate.
+
 ## 0.12.0
 
 - Jump to latest now skips straight to the bottom of a long Chat and stays there as messages finish loading.
