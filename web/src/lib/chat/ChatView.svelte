@@ -44,7 +44,8 @@
 	import { form } from '#lib/form.ts';
 	import { setChatHost } from '#lib/chat/host-context.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
-	import { projectRelative } from '#lib/paths.ts';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
+	import { isAbsolute, join, projectRelative } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
 	import { afterPaint, painted, warm } from '#lib/paint.svelte.ts';
 	import { turns, type Made } from '#lib/snapshots.ts';
@@ -232,8 +233,8 @@
 	}
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
-	const branches = $derived([
+	const onhandoff = $derived(!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
+	const branches = $derived(chat.locationError ? [] : [
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
@@ -248,10 +249,18 @@
 	let made = $state.raw(new Map<number, Made[]>());
 	let snapshotted = $state(0);
 	const prompt = $derived(summary.prompt);
+	const verifiedProject = $derived(chat.locationError ? undefined : owner);
 	$effect(() => {
-		if (!active || prompt < 0 || chat.owner === 'drawer') return;
+		void verifiedProject;
+		restorable = new Map();
+		made = new Map();
+		rewinding = false;
+		preview = undefined;
+	});
+	$effect(() => {
+		if (!active || prompt < 0 || !verifiedProject || verifiedProject === 'drawer') return;
 		void snapshotted;
-		const projectId = chat.owner.project;
+		const projectId = verifiedProject;
 		const chatId = chat.id;
 		let current = true;
 		const load = () => {
@@ -262,6 +271,7 @@
 		return () => (current = false);
 	});
 	const rewindUnavailable = $derived.by(() => {
+		if (chat.locationError) return chat.locationError;
 		if (!live) return 'Reconnect to rewind.';
 		if (!attached) return 'Loading the conversation…';
 		if (chat.queued.length) return 'Cancel queued messages before rewinding.';
@@ -418,7 +428,10 @@
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
 			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(owner));
-			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(owner)), cursor: file.cursor };
+			if (!file) return;
+			const host = projectHost(owner);
+			const path = chat.moved && chat.cwd && !isAbsolute(file.path, host) ? join(host, chat.cwd, file.path) : file.path;
+			return { anchor, path: root && projectRelative(root, path, host), cursor: file.cursor };
 		};
 		const hide = () => {
 			clearTimeout(timer);
@@ -579,6 +592,11 @@
 			<div class="latest" transition:fade={{ duration: 150 }}>
 				<Button round aria-label="Jump to latest" tip="Jump to latest" onclick={jumpToLatest}><ArrowDown /></Button>
 			</div>
+		{/if}
+		{#if chat.locationError}
+			<InlineWarning role="alert">{chat.locationError}</InlineWarning>
+		{:else if chat.moved && prompt >= 0 && !restorable.has(prompt)}
+			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
 		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />

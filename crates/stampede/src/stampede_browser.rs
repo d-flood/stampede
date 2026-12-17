@@ -842,7 +842,7 @@ impl StampedeBrowser {
         let Some(tool) = name.strip_prefix(PREFIX) else {
             return mcp_error(format!("Unknown browser tool: {name}"));
         };
-        let Some((owner, chat_id)) = chat_id.and_then(|id| Some((chats.website_owner(id)?, id))) else {
+        let Some(chat_id) = chat_id.filter(|id| chats.website_owner(id).is_some()) else {
             return mcp_error("Browser tools require a calling Stampede chat.");
         };
         let data_dir = self.data_dir.clone();
@@ -890,9 +890,12 @@ impl StampedeBrowser {
         }
         match target {
             Target::Website(website, _) => {
-                if self.grants.level(&owner, &website).is_none_or(|held| held < needed) {
-                    let drawer = matches!(owner, website_access::Owner::Chat(_));
-                    match chats.ask_website(chat_id, &website, needed, drawer, disconnected).await {
+                tokio::pin!(disconnected);
+                loop {
+                    let Some(owner) = chats.website_owner(chat_id) else { return mcp_error("The Chat has no verified location."); };
+                    if self.grants.level(&owner, &website).is_some_and(|held| held >= needed) { break; }
+                    let Some(reply) = chats.ask_website(chat_id, &website, needed, &owner, &mut disconnected).await else { continue };
+                    match reply {
                         Ok(level) => {
                             let path = match &owner {
                                 website_access::Owner::Project(id) => self.projects.list().iter().find(|project| project.id == *id).map(|project| project.path.clone()),

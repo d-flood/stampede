@@ -209,6 +209,12 @@
 	/** Whether each Host, by name (the Home Host's is empty), has any Session to search. */
 	let searchable = $state<Record<string, boolean>>({});
 	let openError = $state<string>();
+	let movedTo = $state<{ id: string; label: string }>();
+	$effect(() => {
+		if (!movedTo) return;
+		const timer = setTimeout(() => (movedTo = undefined), 5000);
+		return () => clearTimeout(timer);
+	});
 	let terminalError = $state<string>();
 	let attentionList = $state<Attention[]>([]);
 	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
@@ -729,6 +735,21 @@
 				place(owner, message.chat.id);
 				choose(owner, message.chat.id);
 				if (owner === focused?.id) closePanel();
+				break;
+			}
+			case 'chat.relocated': {
+				const { from, chat } = message;
+				const owner = ownerKey(chat);
+				const follow = focused?.id === from && activeTab === chat.id && !drawerOpen;
+				const visibleHere = showing(chat.id);
+				for (const id in chats) {
+					if (chats[id].some((item) => item.id === chat.id)) chats[id] = chats[id].filter((item) => item.id !== chat.id);
+				}
+				addChat(owner, chat);
+				if (from !== owner) {
+					if (follow) attend(owner, chat.id);
+					else if (visibleHere || movedTo?.id === chat.id) movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner };
+				}
 				break;
 			}
 			case 'chat.moved': {
@@ -1905,43 +1926,42 @@
 					</div>
 				{/each}
 			{/each}
-			{#each Object.entries(chats) as [projectId, owned] (projectId)}
-				{#each projectId === DRAWER ? [] : owned as chat (chat.id)}
-					<div
-						class="view"
-						hidden={!showing(chat.id)}
-						style:grid-column={column(chat.id)}
-						onfocusin={() => choose(projectId, chat.id)}
-					>
-						{#if mountChat(chat, showing(chat.id))}
-							{#await loadChatView() then { default: ChatView }}
-								<ChatView
-									bind:this={chatViews[chat.id]}
-									device={devices.of(projectId)}
-									{chat}
-									chats={allChats}
-									movable={!hostOf(projectId) && !chat.dormant}
-									onchat={openChat}
-									items={itemsOf(chat.id)}
-									opened={openSubagents[chat.id] ?? []}
-									bind:scroller={transcripts[chat.id]}
-									onopen={(path) => (openSubagents[chat.id] = path)}
-									active={showing(chat.id)}
-									focused={chat.id === activeTab}
-									project={projectLabels.get(projectId)}
-									root={projects.find(({ id }) => id === projectId)?.path}
-									branch={git.get(projectId)?.branch}
-									changes={git.get(projectId)?.changes.length ?? 0}
-									onchanges={() => openTab(new OpenChanges(projectId))}
-									{codexResets}
-									ondiff={(path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
-									onfile={(path, cursor) => openFile(projectId, path, cursor)}
-									onartifact={hostOf(projectId) ? undefined : (path) => openArtifact(projectId, path)}
-								/>
-							{/await}
-						{/if}
-					</div>
-				{/each}
+			{#each allChats.filter((chat) => chat.owner !== 'drawer').sort(openedFirst) as chat (chat.id)}
+				{@const projectId = ownerKey(chat)}
+				<div
+					class="view"
+					hidden={!showing(chat.id)}
+					style:grid-column={column(chat.id)}
+					onfocusin={() => choose(projectId, chat.id)}
+				>
+					{#if mountChat(chat, showing(chat.id))}
+						{#await loadChatView() then { default: ChatView }}
+							<ChatView
+								bind:this={chatViews[chat.id]}
+								device={devices.of(projectId)}
+								{chat}
+								chats={allChats}
+								movable={!hostOf(projectId) && !chat.dormant && !chat.locationError}
+								onchat={openChat}
+								items={itemsOf(chat.id)}
+								opened={openSubagents[chat.id] ?? []}
+								bind:scroller={transcripts[chat.id]}
+								onopen={(path) => (openSubagents[chat.id] = path)}
+								active={showing(chat.id)}
+								focused={chat.id === activeTab}
+								project={projectLabels.get(projectId)}
+								root={chat.locationError ? undefined : projects.find(({ id }) => id === projectId)?.path}
+								branch={chat.locationError ? undefined : git.get(projectId)?.branch}
+								changes={chat.locationError ? 0 : git.get(projectId)?.changes.length ?? 0}
+								onchanges={() => openTab(new OpenChanges(projectId))}
+								{codexResets}
+								ondiff={chat.locationError ? undefined : (path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
+								onfile={chat.locationError ? undefined : (path, cursor) => openFile(projectId, path, cursor)}
+								onartifact={hostOf(projectId) || chat.locationError ? undefined : (path) => openArtifact(projectId, path)}
+							/>
+						{/await}
+					{/if}
+				</div>
 			{/each}
 			{#each Object.entries(files) as [projectId, open] (projectId)}
 				{#each open as file (file)}
@@ -2184,6 +2204,8 @@
 
 {#if home.connection === 'reconnecting' || (!unavailable && devices.at(host).connection === 'reconnecting')}
 	<FloatingBar edge="top" tone="waiting" passive role="status"><span class="reconnecting"><WifiSlash /> Reconnecting…</span></FloatingBar>
+{:else if movedTo}
+	<FloatingBar edge="top" role="status" passive><span class="destination">Chat moved to {movedTo.label}</span></FloatingBar>
 {:else if updateAvailable}
 	<FloatingBar edge="top" tone="waiting" role="status">
 		<span>{dirty ? 'Save your edits to reload the update.' : 'Stampede updated.'}</span>
@@ -2399,6 +2421,8 @@
 </Dialog>
 
 <style>
+	.destination { overflow-wrap: anywhere; }
+
 	.deletion-error {
 		white-space: pre-wrap;
 	}

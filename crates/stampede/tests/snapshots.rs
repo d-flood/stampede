@@ -336,3 +336,33 @@ async fn a_turn_restores_script_edits_and_lists_oversize_files_in_the_project() 
 
     restore_script_edit(&server, &project, &project_id, &chat_id).await;
 }
+
+#[tokio::test]
+async fn a_turn_ends_its_snapshot_pair_in_the_checkout_that_began_it() {
+    let (mut server, mut socket, repo, project, chat, external) = crate::chat_move::tour("snapshot-move").await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Tour" })).await;
+    let destination = timeout(Duration::from_secs(15), async {
+        for _ in 0..2 { next_control(&mut socket, "chat.relocated").await; }
+        next_control(&mut socket, "chat.relocated").await["chat"]["owner"]["project"].as_str().unwrap().to_owned()
+    }).await.unwrap();
+    assert_ne!(project, destination);
+    let staged = crate::chat_move::stage(&server, &repo, chat["id"].as_str().unwrap());
+    assert_eq!(staged["structuredContent"]["cwd"], json!(external), "{staged}");
+    fs::write(repo.join("tracked.txt"), "changed").unwrap();
+    fs::write(external.join("tracked.txt"), "outside").unwrap();
+    fs::write(server.root.path().join("opencode/finish"), "").unwrap();
+    let pair = snapshots(&server, &project, "tracked.txt", 2).await;
+    assert_eq!((&pair[0]["phase"], &pair[1]["phase"]), (&json!("after"), &json!("before")));
+    let turns = format!("http://127.0.0.1:{}/api/projects/{destination}/snapshots/turns?chat={}", server.port, chat["id"].as_str().unwrap());
+    assert_eq!(reqwest::get(turns).await.unwrap().text().await.unwrap(), "[]");
+    restore(&server, &project, &pair[1], Some("tracked.txt"), 204).await;
+    assert_eq!(fs::read_to_string(external.join("tracked.txt")).unwrap(), "outside");
+    server.restart().await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "reconnected" })).await;
+    let hello = next_control(&mut socket, "hello").await;
+    let reopened = &hello["chats"][0];
+    assert_eq!(hello["chats"].as_array().unwrap().len(), 1);
+    assert_eq!((&reopened["id"], &reopened["created"]), (&chat["id"], &chat["created"]));
+    assert_eq!((&reopened["owner"]["project"], &reopened["cwd"]), (&json!(destination), &json!(external)));
+}

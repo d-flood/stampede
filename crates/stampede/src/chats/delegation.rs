@@ -215,6 +215,9 @@ pub async fn dispatch(
     chat_id: Option<String>, name: &str, arguments: Value, disconnected: impl Future<Output = ()>,
 ) -> Value {
     let AppState { chats, terminals, stampede_browser, config, .. } = state;
+    if let Some(reason) = chat_id.as_deref().and_then(|id| chats.get(id)).and_then(|entry| super::html::location_error(&entry.chat.lock().unwrap(), name)) {
+        return error(reason);
+    }
     match name {
         super::project_search::TOOL => super::project_search::call(state, chat_id.as_deref(), arguments).await,
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),

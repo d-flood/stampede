@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast::{self, error::RecvError}, oneshot, watch};
 
-use crate::{AppState, chats::{Builtin, Chats, Lifecycle, Rewind, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, holder::Owner, paths, projects::Projects, storage};
+use crate::{AppState, chats::{Builtin, Chats, Lifecycle, Rewind, Status, sessions::SessionKey}, config::Config, files::{self, Failure}, paths, projects::Projects, storage};
 
 mod git;
 mod retention;
@@ -152,6 +152,8 @@ impl History {
 }
 
 struct Pending {
+    project: String,
+    cwd: PathBuf,
     turn: Option<usize>,
     snapshot: u64,
 }
@@ -224,28 +226,28 @@ impl Snapshots {
     }
 
     pub(crate) async fn protects_edit(self: &Arc<Self>, chat: &str, project: &str, cwd: &Path, targets: &[String]) -> bool {
-        let Some(id) = self.pending.lock().unwrap().get(chat).map(|pending| pending.snapshot) else { return false };
+        let Some(id) = self.pending.lock().unwrap().get(chat).filter(|pending| pending.project == project).map(|pending| pending.snapshot) else { return false };
         let projects = self.projects.list();
         let Some(project) = projects.iter().find(|open| open.id == project) else { return false };
         let root = PathBuf::from(&project.path);
         if targets.is_empty() || !cwd.starts_with(&root) || !self.covers(&root) || crate::git::common_dir(&root).await.is_some() { return false; }
         let paths: Vec<_> = targets.iter().map(|path| cwd.join(paths::from_wire(path))).collect();
-        let (snapshots, project) = (Arc::clone(self), project.id.clone());
+        let (snapshots, capture) = (Arc::clone(self), project.id.clone());
         let protected = tokio::task::spawn_blocking(move || {
-            let history = snapshots.history(&project);
+            let history = snapshots.history(&capture);
             let history = history.lock().unwrap();
             paths.iter().all(|path| {
                 let Some(resolved) = edit_target(path) else { return false };
                 let Some(relative) = resolved.strip_prefix(&root).ok().and_then(paths::wire) else { return false };
                 let Ok(FileState::Content { hash, size, .. }) = state(&history, id, &relative) else { return false };
-                let copy = snapshots.root.join(&project).join("contents").join(&hash[..2]).join(&hash);
+                let copy = snapshots.root.join(&capture).join("contents").join(&hash[..2]).join(&hash);
                 if !copy.is_file() || size > LIMIT { return false; }
                 // A different Chat or the user may have edited this file since the turn began.
                 digest::<Sha256>(&resolved, size, &[]).is_ok_and(|current| current == hash)
                     && digest::<Sha256>(&copy, size, &[]).is_ok_and(|saved| saved == hash)
             })
         }).await.unwrap_or(false);
-        protected && self.pending.lock().unwrap().get(chat).is_some_and(|pending| pending.snapshot == id)
+        protected && self.pending.lock().unwrap().get(chat).is_some_and(|pending| pending.project == project.id && pending.snapshot == id)
     }
 
     fn walk(&self, root: &Path) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
@@ -271,12 +273,11 @@ impl Snapshots {
                     Err(RecvError::Closed) => break,
                 };
                 let Some(chat) = chat else { continue };
-                let Owner::Project(project) = chat.owner.clone() else { continue };
                 let Some(pending) = snapshots.pending.lock().unwrap().remove(&chat.id) else { continue };
                 let snapshots = Arc::clone(&snapshots);
                 tokio::task::spawn_blocking(move || {
                     let turn = Turn { session: chat.session_key(), title: chat.title.unwrap_or(chat.rig), chat: chat.id.clone(), turn: pending.turn };
-                    snapshots.around(&project, &chat.cwd, Some(turn), Phase::After);
+                    snapshots.around(&pending.project, &pending.cwd, Some(turn), Phase::After);
                 });
             }
         });
@@ -286,11 +287,11 @@ impl Snapshots {
         let pending = self.pending.lock().unwrap().remove(&turn.chat);
         if let Some(pending) = pending {
             let previous = Turn { chat: turn.chat.clone(), title: turn.title.clone(), turn: pending.turn, session: turn.session.clone() };
-            self.around(project, cwd, Some(previous), Phase::After);
+            self.around(&pending.project, &pending.cwd, Some(previous), Phase::After);
         }
         let (chat, number) = (turn.chat.clone(), turn.turn);
         if let Some(snapshot) = self.around(project, cwd, Some(turn), Phase::Before) {
-            self.pending.lock().unwrap().insert(chat, Pending { turn: number, snapshot });
+            self.pending.lock().unwrap().insert(chat, Pending { project: project.to_owned(), cwd: cwd.to_owned(), turn: number, snapshot });
         }
     }
 
