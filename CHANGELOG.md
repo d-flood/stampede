@@ -1,3 +1,21 @@
+## 0.14.0
+
+- Reopening Chats with long command output or nested Subagents uses less memory and loads faster.
+- Status marks and inactive Tabs use fewer browser resources, and the Project rail responds instantly to hover. Switching Tabs preserves Chat reading positions, Editor history, queued saves, and Terminal scrollback.
+- On Linux, an idle Host uses less memory after startup and when the last Device disconnects.
+- Chats now show background work while Claude Code is monitoring something, such as a CI run or a log.
+- Stampede starts faster, opens long Sessions and large directories more quickly, and uses substantially less memory in both the browser and Host across long Chats, Terminals, and Projects.
+- Claude Code Chats keep their latest replies across Host restarts, and long thinking blocks use less temporary storage. On Linux, large Projects keep reporting file changes during rescans and reclaim memory as directories disappear.
+- Files remembers whether to show ignored files across Projects and app restarts. Switching Tabs preserves drafts, Undo history and interactive pages.
+- The Project rail keeps every open Chat under its Project, even when it also appears in Needs attention.
+- Stampede uses substantially less Host memory when watching large Projects and keeping long Chats open, with no change to features or responsiveness.
+- The Sidebar now remembers its width when you refresh or reopen Stampede.
+- Drag the edge of the expanded Project rail to change its width. Each browser or desktop app remembers the width you choose.
+- Use far less processor time while Chats are working, and keep the expanded Project rail responsive while replies stream in.
+- Cloud Hosts now run on Fly.io Sprites 2 over plain SSH, with no CLI to install. Enter your Fly.io organization in Settings › Cloud Hosts and approve this Host's SSH key once.
+- Chats now show background work, not active work, while their Agent is only sleeping or polling until something else finishes.
+- Stampede uses less memory and starts watching large Projects faster.
+
 ## 0.13.0
 
 - New animations show when an Agent is working, running background commands or waiting for your reply, and the dinosaur now fills its app icon.
