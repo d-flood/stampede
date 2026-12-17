@@ -22,7 +22,6 @@
 		type Attention,
 		type Chat,
 		type ChatSummary,
-		type Coverage,
 		type Epic,
 		type FoundSession,
 		type Item,
@@ -56,7 +55,7 @@
 	import { finePointer, listDensity, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
-	import ChatList from '#lib/shell/ChatList.svelte';
+	import HistoryButton from '#lib/shell/HistoryButton.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
 	import Settings, { openSettings } from '#lib/shell/Settings.svelte';
 	import { running } from '#lib/shell/close-terminal.ts';
@@ -68,6 +67,7 @@
 	import {
 		loadArtifactView,
 		loadBrowser,
+		loadChatFinder,
 		loadChatView,
 		loadCloseTerminal,
 		loadEpicView,
@@ -84,7 +84,7 @@
 	import NewTab from '#lib/shell/NewTab.svelte';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Leader from '#lib/shell/Leader.svelte';
-	import { menuItems, tabItems } from '#lib/shell/new-tab.ts';
+	import { menuItems, RECENT, tabItems } from '#lib/shell/new-tab.ts';
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
 	import type { Action, Scope } from '#lib/shell/Palette.svelte';
 	import Rail from '#lib/shell/Rail.svelte';
@@ -205,7 +205,6 @@
 	let openSubagents = $state<Record<string, string[]>>({});
 	let sessions = $state<Record<string, Session[]>>({});
 	let readingSessions = $state<Record<string, boolean>>({});
-	let coverage = $state<Record<string, Coverage>>({});
 	/** Whether each Host, by name (the Home Host's is empty), has any Session to search. */
 	let searchable = $state<Record<string, boolean>>({});
 	let openError = $state<string>();
@@ -274,7 +273,7 @@
 	let iconProject = $state<Project>();
 	let branching = $state<Project>();
 	let creatingWorktree = $state(false);
-	let palette = $state<Scope>();
+	let palette = $state<Scope | 'history'>();
 	let paletteWide = $state(false);
 	let tabTarget = $state<string>();
 	let afterPalette: (() => void) | undefined;
@@ -749,9 +748,9 @@
 				openError = message.error;
 				break;
 			case 'sessions.listed':
+				if (message.requestId) break;
 				sessions[message.projectId] = host ? message.sessions.filter(({ key }) => runsOn(host, key.agent)) : message.sessions;
 				readingSessions[message.projectId] = false;
-				coverage[message.projectId] = message.coverage;
 				searchable[host ?? ''] = message.coverage.total + message.coverage.ended > 0;
 				break;
 			case 'terminal.title':
@@ -1082,11 +1081,15 @@
 	function readSessions(projectId: string) {
 		if (readingSessions[projectId]) return;
 		readingSessions[projectId] = true;
-		devices.of(projectId).send({ type: 'sessions.list', projectId });
+		devices.of(projectId).send({ type: 'sessions.list', projectId, limit: RECENT });
+	}
+
+	function openHistory() {
+		palette = 'history';
 	}
 
 	function newTab(projectId: string) {
-		return tabItems(rigs(), sessions[projectId] ?? [], {
+		return tabItems(rigs(), {
 			launch: (rig) => launch(rig, projectId),
 			terminal: () => {
 				void Promise.resolve(loadTerminalView()).then((module) => module.ensureGhostty());
@@ -1095,8 +1098,7 @@
 			browser: () => openBrowser(projectId),
 			files: () => openPalette('files'),
 			document: () => creator.start(projectId, '', 'document'),
-			reopen: (session) => reopen(projectId, session),
-			search: () => (palette = 'sessions')
+			history: openHistory
 		}, hostOf(projectId));
 	}
 
@@ -1109,7 +1111,12 @@
 
 	function searching(projectId: string): Searching {
 		const project = projects.find((project) => project.id === projectId);
-		return { device: devices.of(projectId), projectId, focus: project?.host ? projectId : project?.worktree?.parent ?? projectId };
+		return {
+			device: devices.of(projectId),
+			projectId,
+			chats: allChats.filter((chat) => !chat.closing && hostOf(ownerKey(chat)) === project?.host),
+			local: new Set(projects.filter((other) => other.host === project?.host && other.worktree?.parent === projectId).map((other) => other.id))
+		};
 	}
 
 	/** Whether a Session a finder found can be resumed: a Cloud Host can't reopen a closed Project from here. */
@@ -1263,7 +1270,6 @@
 	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
 		tabTarget = target;
 		if (!tabTarget) return;
-		if (tabTarget !== DRAWER) readSessions(tabTarget);
 		palette = 'tabs';
 	}
 
@@ -1816,7 +1822,7 @@
 						<IconButton label="New Tab" onclick={() => (starting = true)}><Plus /></IconButton>
 					{:else if focused}
 						{@const projectId = focused.id}
-						<Menu items={menuItems(newTab(projectId))} resize loading={readingSessions[projectId] ? 'Reading sessions…' : undefined} onopen={() => readSessions(projectId)}>
+						<Menu items={menuItems(newTab(projectId))}>
 							{#snippet trigger(props)}
 								{#if group.tabs.length}
 									<Button {...props} variant="ghost" size="sm" aria-label="New Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></Button>
@@ -1837,20 +1843,7 @@
 								<Button variant="ghost" onclick={() => creator.start(projectId, '', 'document')}><Plus />New document</Button>
 							</span>
 						{/if}
-						<ChatList
-							chats={chatTabs.filter((chat) => !chat.closing)}
-							status={chatStatus}
-							waiting={waitingChats}
-							{marks}
-							sessions={sessions[projectId] ?? []}
-							reading={!!readingSessions[projectId]}
-							search={searching(projectId)}
-							labels={projectLabels}
-							{selectable}
-							onopen={() => readSessions(projectId)}
-							onchat={(chat) => choose(projectId, chat.id)}
-							onsession={resume}
-						/>
+						<HistoryButton onclick={openHistory} />
 					{/if}
 					{#if !phone && !sidebar && focused && sidebarPosition.side === 'right' && index === groups.length - 1}
 						{@render sidebarToggle(false)}
@@ -2227,7 +2220,7 @@
 
 {#if phone && focused}
 	{@const projectId = focused.id}
-	<NewTab bind:open={starting} items={newTab(projectId)} reading={!!readingSessions[projectId]} onread={() => readSessions(projectId)} />
+	<NewTab bind:open={starting} items={newTab(projectId)} />
 {/if}
 
 {#if focused}
@@ -2271,9 +2264,28 @@
 	bare
 	wide={paletteWide}
 	oncloseautofocus={finishTabSelection}
-	title={{ all: 'Command Palette', files: 'Open File', sessions: 'Past Sessions', tabs: 'New Tab' }[palette ?? 'all']}
+	title={{ all: 'Command Palette', files: 'Open File', history: 'History', tabs: 'New Tab' }[palette ?? 'all']}
 >
-	{#if palette}
+	{#if palette === 'history'}
+		{#if focused}
+			{#key focused.id}
+				{#await loadChatFinder() then { default: ChatFinder }}
+					<ChatFinder
+						label="Find a Chat or session"
+						history
+						search={searching(focused.id)}
+						labels={projectLabels}
+						status={chatStatus}
+						{marks}
+						{selectable}
+						onchat={(chat) => ((afterPalette = () => attend(ownerKey(chat), chat.id)), (palette = undefined))}
+						onsession={(session, query) => ((afterPalette = () => resume(session, query)), (palette = undefined))}
+						bind:wide={paletteWide}
+					/>
+				{/await}
+			{/key}
+		{/if}
+	{:else if palette}
 		{#await loadPalette() then { default: Palette }}
 			{#key palette}
 				<Palette
@@ -2286,9 +2298,7 @@
 					status={chatStatus}
 					{marks}
 					{sessions}
-					loadingSessions={!!readingSessions[palette === 'tabs' ? tabTarget ?? '' : focused?.id ?? '']}
 					search={focused && searching(focused.id)}
-					coverage={focused && coverage[focused.id]}
 					{selectable}
 					onproject={(projectId) => ((chosen = projectId), (palette = undefined))}
 					onrig={(launcher) => (launch(launcher), (palette = undefined))}

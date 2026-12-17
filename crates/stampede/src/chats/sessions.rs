@@ -7,6 +7,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use base64ct::{Base64UrlUnpadded, Encoding};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -204,7 +205,6 @@ fn session_schema(archive: bool) -> String {
                 directory TEXT NOT NULL, project TEXT NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL,
                 revision TEXT NOT NULL, snapshot_revision TEXT, {ended} UNIQUE (agent, store, session_id)
             );
-            CREATE INDEX sessions_project ON sessions(project, updated_at);
             CREATE VIRTUAL TABLE titles_fts USING fts5(title, content='sessions', content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='2 3');
             CREATE TRIGGER titles_insert AFTER INSERT ON sessions BEGIN
                 INSERT INTO titles_fts(rowid, title) VALUES (new.id, new.title);
@@ -291,6 +291,11 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
         }
     };
     index.pragma_update(None, "journal_mode", "WAL").map_err(io::Error::other)?;
+    for db in [&index, &archive] {
+        db.execute_batch("CREATE INDEX IF NOT EXISTS sessions_history ON sessions(project, updated_at, agent, store, session_id);
+            CREATE INDEX IF NOT EXISTS sessions_checkout ON sessions(project, directory, updated_at, agent, store, session_id);
+            DROP INDEX IF EXISTS sessions_project;").map_err(io::Error::other)?;
+    }
     Ok((index, archive))
 }
 
@@ -812,43 +817,28 @@ impl Sessions {
         result
     }
 
-    pub async fn list(&self, project: String, chats: Arc<Chats>) -> (Vec<Session>, Coverage) {
+    pub async fn list(&self, project: String, chats: Arc<Chats>, limit: usize, cursor: Option<String>) -> (Vec<Session>, Option<String>, Coverage) {
         let dir = self.dir.clone();
-        let stale: BTreeSet<_> = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
+        let stale = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
         let cloud = self.cloud;
+        let config = self.config.borrow().clone();
         let side_runs = self.side_runs.clone();
         let open = self.projects.list().iter().find(|entry| entry.id == project).cloned();
         let result = tokio::task::spawn_blocking(move || {
-            let mut sessions = Vec::new();
-            if let Some(project) = open {
-                let index = read_connection(&dir.join("index.sqlite"))?;
-                let (owner, directory) = match &project.worktree {
-                    Some(worktree) => (&worktree.parent, Some(&project.path)),
-                    None => (&project.id, None),
-                };
-                let mut query = index.prepare("SELECT agent, store, session_id, title, updated_at FROM sessions
-                    WHERE project = ?1 AND (?2 IS NULL OR directory = ?2) ORDER BY updated_at DESC, id").map_err(io::Error::other)?;
-                let rows = query.query_map(params![owner, directory], |row| {
-                    let agent_name: String = row.get(0)?;
-                    let agent = Agent::ALL.into_iter().find(|agent| agent.name() == agent_name).ok_or(rusqlite::Error::InvalidQuery)?;
-                    Ok(Session {
-                        key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                        project: Some(SessionProject { id: project.id.clone(), path: project.path.clone() }),
-                        title: row.get(3)?, updated_at: row.get(4)?, chat_id: None, ended: None,
-                    })
-                }).map_err(io::Error::other)?;
-                let live = chats.session_keys();
-                for row in rows {
-                    let row = row.map_err(io::Error::other)?;
-                    if !live.contains(&row.key) && !side_runs.lock().unwrap().contains(&row.key) && (!cloud || matches!(row.key.agent, Agent::ClaudeCode | Agent::Codex)) { sessions.push(row); }
-                }
-            }
-            Ok::<_, io::Error>((sessions, coverage(&dir, stale)?))
+            let coverage = coverage(&dir, stale)?;
+            let Some(project) = open else { return Ok((Vec::new(), None, coverage)); };
+            let mut excluded = chats.session_keys();
+            excluded.extend(side_runs.lock().unwrap().iter().cloned());
+            let agents: Vec<_> = Agent::ALL.into_iter().filter(|agent| !cloud || matches!(agent, Agent::ClaudeCode | Agent::Codex)).collect();
+            let stores: BTreeSet<_> = config.rigs.iter().map(|rig| (rig.agent, store(rig.agent, &rig.env)))
+                .chain(agents.iter().map(|&agent| (agent, store(agent, &Rig::starter(agent).env)))).collect();
+            let (rows, next) = history_page(&dir, &project, &agents, stores, excluded, limit.clamp(1, 100), cursor)?;
+            Ok::<_, io::Error>((rows, next, coverage))
         }).await;
         match result {
             Ok(Ok(result)) => result,
-            Ok(Err(error)) => { eprintln!("cannot read Session catalogue: {error}"); (Vec::new(), Coverage::default()) }
-            Err(error) => { eprintln!("cannot read Session catalogue: {error}"); (Vec::new(), Coverage::default()) }
+            Ok(Err(error)) => { eprintln!("cannot read Session catalogue: {error}"); Default::default() }
+            Err(error) => { eprintln!("cannot read Session catalogue: {error}"); Default::default() }
         }
     }
 
@@ -1028,6 +1018,53 @@ impl Sessions {
             Ok(around(snapshot.items, item))
         }).await.map_err(io::Error::other)?
     }
+}
+
+fn history_page(dir: &Path, project: &Project, agents: &[Agent], stores: BTreeSet<Store>, excluded: HashSet<SessionKey>,
+    limit: usize, cursor: Option<String>) -> io::Result<(Vec<Session>, Option<String>)> {
+    let db = read_connection(&dir.join("index.sqlite"))?;
+    let archive = dir.join("archive.sqlite");
+    db.execute("ATTACH DATABASE ? AS archive", [archive.to_string_lossy()]).map_err(io::Error::other)?;
+    let (owner, checkout) = match &project.worktree {
+        Some(worktree) => (&worktree.parent, "AND directory = ?2"),
+        None => (&project.id, ""),
+    };
+    let (time, agent, store, id): (i64, String, String, String) = match cursor {
+        Some(cursor) => serde_json::from_slice(&Base64UrlUnpadded::decode_vec(&cursor).map_err(|_| io::Error::other("Invalid Session cursor"))?)?,
+        None => (i64::MAX, "~".into(), String::new(), String::new()),
+    };
+    // Filter both ordered scans before LIMIT so excluded keys never consume a page slot.
+    let scope = format!("project = ?1 {checkout}
+        AND (updated_at, agent, store, session_id) < (?3, ?4, ?5, ?6)
+        AND (agent, store, session_id) NOT IN excluded");
+    let mut query = db.prepare(&format!("WITH excluded AS (
+            SELECT value->>'agent', value->>'store', value->>'sessionId' FROM json_each(?7)
+        )
+        SELECT agent, store, session_id, title, updated_at, NULL AS ended FROM main.sessions
+        WHERE {scope} AND (agent, store) IN (SELECT value->>0, value->>1 FROM json_each(?8))
+        UNION ALL
+        SELECT agent, store, session_id, title, updated_at, ended FROM archive.sessions AS past
+        WHERE {scope} AND agent IN (SELECT value FROM json_each(?9))
+            AND NOT EXISTS (SELECT 1 FROM main.sessions AS live
+                WHERE (live.agent, live.store, live.session_id) = (past.agent, past.store, past.session_id))
+        ORDER BY updated_at DESC, agent DESC, store DESC, session_id DESC LIMIT ?10")).map_err(io::Error::other)?;
+    let rows = query.query_map(params![owner, project.path, time, agent, store, id, serde_json::to_string(&excluded)?,
+        serde_json::to_string(&stores)?, serde_json::to_string(agents)?, limit as i64 + 1], |row| {
+        let name: String = row.get(0)?;
+        let agent = agents.iter().copied().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
+        Ok(Session {
+            key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
+            project: Some(SessionProject { id: project.id.clone(), path: project.path.clone() }),
+            title: row.get(3)?, updated_at: row.get(4)?, chat_id: None, ended: row.get(5)?,
+        })
+    }).map_err(io::Error::other)?;
+    let mut sessions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
+    let next = if sessions.len() > limit {
+        sessions.pop();
+        let last = &sessions[limit - 1];
+        Some(Base64UrlUnpadded::encode_string(&serde_json::to_vec(&(last.updated_at, last.key.agent, &last.key.store, &last.key.session_id))?))
+    } else { None };
+    Ok((sessions, next))
 }
 
 fn around(mut items: Vec<Item>, item: Option<usize>) -> (Vec<Item>, usize) {
@@ -1472,7 +1509,7 @@ struct Hit {
     best: Option<(i64, usize)>,
 }
 
-fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
+fn search_db(db: &Connection, known: &[KnownProject], focus: &str, query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
     let mut hits = HashMap::<i64, Hit>::new();
     let mut titles = db.prepare("SELECT rowid, bm25(titles_fts) FROM titles_fts WHERE titles_fts MATCH ?").map_err(io::Error::other)?;
     let rows = titles.query_map([query], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))).map_err(io::Error::other)?;
@@ -1493,13 +1530,17 @@ fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: boo
         }
     }
     let ended = if archived { "ended" } else { "NULL" };
-    let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended} FROM sessions WHERE id=?")).map_err(io::Error::other)?;
+    let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended}, directory FROM sessions WHERE id=?")).map_err(io::Error::other)?;
     let mut found = Vec::new();
     for (id, hit) in hits {
         let row = session.query_row([id], |row| {
             let name: String = row.get(0)?;
             let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
-            let project: String = row.get(3)?;
+            let mut project: String = row.get(3)?;
+            let directory: String = row.get(7)?;
+            if let Some(checkout) = known.iter().find(|entry| entry.id == focus && entry.parent.as_ref() == Some(&project) && entry.path == directory) {
+                project.clone_from(&checkout.id);
+            }
             Ok(Session {
                 key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
                 project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
@@ -1531,11 +1572,10 @@ impl Sessions {
             index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
             archive.execute_batch("BEGIN").map_err(io::Error::other)?;
             let known = known_projects(&archive)?;
-            let focus = known.iter().find(|known| known.id == project).and_then(|known| known.parent.as_ref()).unwrap_or(&project);
-            let mut found = search_db(&index, &known, &query, false)?;
+            let mut found = search_db(&index, &known, &project, &query, false)?;
             // Prefer the native Session if an archive-first move was interrupted.
             let native: HashSet<_> = found.iter().map(|(found, _, _)| found.session.key.clone()).collect();
-            found.extend(search_db(&archive, &known, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
+            found.extend(search_db(&archive, &known, &project, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
             let live = chats.session_keys();
             let top: HashMap<_, _> = chats.list().into_iter().filter_map(|chat| Some((chat.session_key()?, chat.id))).collect();
             found.retain_mut(|(found, _, _)| {
@@ -1543,7 +1583,7 @@ impl Sessions {
                 session.chat_id = top.get(&session.key).cloned();
                 !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
             });
-            let here = |session: &Session| session.project.as_ref().is_some_and(|project| project.id == *focus);
+            let here = |session: &Session| session.project.as_ref().is_some_and(|owner| owner.id == project);
             found.sort_by(|(a, sa, _), (b, sb, _)| here(&b.session).cmp(&here(&a.session))
                 .then_with(|| sb.total_cmp(sa)).then_with(|| b.session.updated_at.cmp(&a.session.updated_at)).then_with(|| a.session.key.cmp(&b.session.key)));
             let mut results = Vec::new();

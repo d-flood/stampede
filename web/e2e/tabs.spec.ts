@@ -256,13 +256,13 @@ test('the Open File shortcut and New Tab picker focus the selected content', { t
 	await closeProject(page, folder);
 });
 
-test('the Chats list switches to a Chat in whichever pane holds it', { tag: '@desktop' }, async ({ page }) => {
+test('History focuses an Open Chat on its existing Split side', { tag: '@desktop' }, async ({ page }) => {
 	const folder = 'chats-list';
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}`, { recursive: true });
 	await openProject(page, folder);
 	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
 	const opened = [];
-	for (const [index, item] of ['Fake Claude', 'Terminal', 'Fake Claude'].entries()) {
+	for (const [index, item] of ['Fake Claude', 'Terminal', 'Fake Codex'].entries()) {
 		await newTab(page, item);
 		await expect(tabs).toHaveCount(index + 1);
 		opened.push(await pinned(page.getByRole('tab', { selected: true })));
@@ -274,10 +274,14 @@ test('the Chats list switches to a Chat in whichever pane holds it', { tag: '@de
 	await terminal.click();
 	await other.click();
 	await expect(chat).toHaveAttribute('aria-selected', 'false');
-	await page.getByRole('button', { name: 'Chats', exact: true }).click();
-	const list = page.getByRole('dialog', { name: 'Chats' });
-	await expect(list.getByRole('combobox', { name: 'Find a Chat or session' })).toBeFocused();
-	await list.getByRole('group', { name: 'Open Chats' }).getByRole('option').first().click();
+	await page.getByRole('button', { name: 'History', exact: true }).click();
+	const list = page.getByRole('dialog', { name: 'History' });
+	const query = list.getByRole('combobox', { name: 'Find a Chat or session' });
+	await expect(query).toBeFocused();
+	await expect(list.getByRole('option', { name: /Fake Claude/ })).toHaveCount(0);
+	await query.fill('Fake Claude');
+	await list.getByRole('option', { name: /Fake Claude.*Open/ }).click();
+	await expect(page.getByRole('tablist', { name: /^(Left|Right) Tabs$/ }).getByRole('tab')).toHaveCount(3);
 	await expect(list).toBeHidden();
 	await expect(page.getByRole('tablist', { name: 'Left Tabs' }).locator(`[data-tab="${await chat.getAttribute('data-tab')}"]`)).toHaveAttribute('aria-selected', 'true');
 	await expect(page.getByRole('textbox', { name: 'Composer' }).first()).toBeFocused();

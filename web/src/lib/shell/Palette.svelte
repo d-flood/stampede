@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import type { Component } from 'svelte';
-	export type Scope = 'all' | 'files' | 'sessions' | 'tabs';
+	export type Scope = 'all' | 'files' | 'tabs';
 	export type Action = { label: string; run(): void; group?: string; icon?: Component; hint?: string; shortcut?: string };
 </script>
 
@@ -9,8 +9,7 @@
 	import { logos } from '#lib/chat/sessions.ts';
 	import { documentName } from '#lib/paths.ts';
 	import { edition, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
-	import { DRAWER, type Chat, type Coverage, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
-	import { formatSize } from '#lib/size.ts';
+	import { DRAWER, type Chat, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
 	import { listing } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { split } from '#lib/git.ts';
@@ -43,11 +42,8 @@
 		marks?: Map<string, Marks>;
 		/** Past sessions read so far, by Project. */
 		sessions?: Record<string, Session[]>;
-		loadingSessions?: boolean;
 		/** Where a typed query searches what was said in Sessions. */
 		search?: Searching;
-		/** The focused Project's Host's index coverage, as its latest Session list reported it. */
-		coverage?: Coverage;
 		/** Whether a found Session can be opened from here. */
 		selectable?(session: Session): boolean;
 		onproject(projectId: string): void;
@@ -61,12 +57,12 @@
 	};
 	type Entry = { value: string; label: string; parent?: string; icon?: Component; projectIcon?: string; hint?: string; shortcut?: string; onselect(): void };
 
-	let { scope, projects, labels, focused, actions = [], chats = [], status, marks, sessions = {}, loadingSessions = false, search, coverage, selectable, onproject, onrig, onfile, onchat, onsession, wide = $bindable(false) }: Props = $props();
+	let { scope, projects, labels, focused, actions = [], chats = [], status, marks, sessions = {}, search, selectable, onproject, onrig, onfile, onchat, onsession, wide = $bindable(false) }: Props = $props();
 
 	let query = $state('');
 	let command: Command.Root | undefined;
 	const host = new SessionSearch(
-		() => (scope === 'all' || scope === 'sessions' ? search : undefined),
+		() => (scope === 'all' ? search : undefined),
 		async () => {
 			await tick();
 			command?.updateSelectedToIndex(0);
@@ -76,11 +72,11 @@
 	const brokenIcons = new SvelteSet<string>();
 
 	const all = $derived(scope === 'all');
-	const open = $derived(all ? ranked(chats.toSorted((a, b) => b.created - a.created), (chat) => chat.title ?? chat.rig, 5) : []);
-	const found = $derived(query && search && (all || scope === 'sessions') ? grouped(host.found, projects.filter((project) => project.host === focused?.host).flatMap((project) => sessions[project.id] ?? []), query, search.focus) : undefined);
+	const open = $derived(all ? ranked(chats.toSorted((a, b) => b.created - a.created), (chat) => chat.title ?? chat.rig, 5).filter((chat) => !host.found.some((hit) => hit.chatId === chat.id)) : []);
+	const found = $derived(query && search && all ? grouped(host.found, projects.filter((project) => project.host === focused?.host).flatMap((project) => sessions[project.id] ?? []), query, search) : undefined);
 	let width = $state(0);
 	let highlighted = $state('');
-	const covered = $derived(found ? host.coverage : coverage);
+	const covered = $derived(host.coverage);
 	const paned = $derived(!!found && width >= PANE_MIN && found.here.length + found.other.length > 0);
 	const previewed = $derived(paned && found ? [...found.here, ...found.other].find((session) => `session:${session.project?.id ?? DRAWER}:${sessionKey(session)}` === highlighted) : undefined);
 
@@ -91,11 +87,9 @@
 
 	const past = $derived.by(() => {
 		if (found) return [];
-		if (scope === 'sessions') return focused ? sessions[focused.id] ?? [] : [];
 		if (!all) return [];
 		return projects.flatMap((project) => sessions[project.id] ?? []).toSorted((a, b) => b.updatedAt - a.updatedAt).slice(0, 3);
 	});
-	const reading = $derived(loadingSessions && (scope === 'tabs' || scope === 'sessions'));
 	const files = $derived.by(() => {
 		const snapshot = focused && listing(focused.id).snapshot;
 		if (!snapshot || scope === 'tabs' || (all && !query)) return [];
@@ -193,6 +187,7 @@
 		time={session.updatedAt}
 		{project}
 		excerpt={'excerpt' in session && session.excerpt ? { ...session.excerpt, matches: session.matches } : undefined}
+		open={!!session.chatId}
 		ended={!!session.ended}
 		{disabled}
 		onselect={disabled ? undefined : () => onsession(session, query || undefined)}
@@ -214,10 +209,10 @@
 {/snippet}
 
 <div class="palette" bind:clientWidth={width}>
-	<Command.Root bind:this={command} label={{ all: 'Command Palette', files: 'Open File', sessions: 'Past Sessions', tabs: 'New Tab' }[scope]} shouldFilter={false} loop bind:value={highlighted}>
+	<Command.Root bind:this={command} label={{ all: 'Command Palette', files: 'Open File', tabs: 'New Tab' }[scope]} shouldFilter={false} loop bind:value={highlighted}>
 		<Command.Input
 			value={query}
-			placeholder={{ all: 'Find a Chat, Project, Rig or file', files: 'Find a file', sessions: 'Find a session', tabs: 'Choose what to open' }[scope]}
+			placeholder={{ all: 'Find a Chat, Project, Rig or file', files: 'Find a file', tabs: 'Choose what to open' }[scope]}
 			autocomplete="off"
 			spellcheck={false}
 		>
@@ -225,9 +220,6 @@
 				<TextField {...props} bind:value={() => query, (value) => ((query = value), host.set(value))} search bare data-autofocus />
 			{/snippet}
 		</Command.Input>
-		{#if reading}
-			<div class="loading"><Loading label="Reading sessions…" /></div>
-		{/if}
 		<div class="results" class:paned>
 			<Command.List>
 				{#snippet child({ props })}
@@ -238,7 +230,7 @@
 									{@render heading('Open Chats')}
 									<Command.GroupItems>
 										{#each open as chat (chat.id)}
-											<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
+											<ChatItem value="chat:{chat.id}" open={!!query} agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
 										{/each}
 									</Command.GroupItems>
 								</Command.Group>
@@ -281,8 +273,8 @@
 									</Command.Group>
 								{/if}
 							{/each}
-							{#if !reading && !open.length && !past.length && !found?.here.length && !found?.other.length && !(found && (host.pending || host.indexing)) && groups.every(({ entries }) => !entries.length)}
-								<ListLabel element="p">{query ? 'No matches' : scope === 'sessions' ? 'No past sessions' : 'Type to find a Chat or file'}</ListLabel>
+							{#if !open.length && !past.length && !found?.here.length && !found?.other.length && !(found && (host.pending || host.indexing)) && groups.every(({ entries }) => !entries.length)}
+								<ListLabel element="p">{query ? 'No matches' : 'Type to find a Chat or file'}</ListLabel>
 							{/if}
 						</Command.Viewport>
 					</div>
@@ -290,15 +282,13 @@
 			</Command.List>
 			{#if paned && search}<div class="pane"><SessionPreview device={search.device} session={previewed} /></div>{/if}
 		</div>
-		{#if covered && (found || scope === 'sessions')}
+		{#if covered && found}
 			{@const indexing = covered.indexed < covered.total}
 			{@const stale = outOfDate(covered)}
-			{#if indexing || stale || scope === 'sessions'}
+			{#if indexing || stale}
 				<div class="coverage">
 					{#if indexing}
 						<Loading label="Indexing {covered.indexed.toLocaleString()} of {covered.total.toLocaleString()} Sessions" />
-					{:else if scope === 'sessions'}
-						<p>{covered.ended.toLocaleString()} Ended {covered.ended === 1 ? 'Session' : 'Sessions'} · {formatSize(covered.bytes.index + covered.bytes.archive)}</p>
 					{/if}
 					{#if stale}<p>{stale}</p>{/if}
 				</div>
@@ -356,10 +346,6 @@
 		min-height: var(--control-min);
 		padding-bottom: var(--space-1);
 		font-weight: 500;
-	}
-
-	.loading {
-		padding: var(--space-2) var(--bare-inset) 0;
 	}
 
 	.coverage {

@@ -36,6 +36,7 @@
 		size?: 'md';
 		/** The matching message that found this Session, and how many of its messages matched. */
 		excerpt?: NonNullable<FoundSession['excerpt']> & { matches: number };
+		open?: boolean;
 		ended?: boolean;
 		disabled?: boolean;
 		/** Renders a button for lists outside a Command menu. */
@@ -47,7 +48,7 @@
 		ondismiss?(): void;
 	};
 
-	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
+	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
 
 	const Icon = $derived(agent && logos[agent]);
 	const id = $props.id();
@@ -60,10 +61,10 @@
 	{#if status || unseen || failed}<span class="status"><TabMarks {status} {fresh} {unseen} {failed} /></span>{/if}
 	{#if age !== undefined}<span class="age" id="{id}-age">{age}</span>{/if}
 	{#if time !== undefined}
-		<span class="meta" class:aligned={!!status} class:scoped={!!project}>
+		<span class="meta" class:aligned={!!status && !open} class:open class:scoped={!!project}>
 			{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
 			<span aria-hidden="true">{ago(time)}</span>
-			{#if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
+			{#if open}<span aria-hidden="true">·</span><span>Open</span>{:else if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
 		</span>
 	{/if}
 {/snippet}
@@ -246,7 +247,8 @@
 	}
 
 	/* Gives a found row's meta more room, since its excerpt already says why it matched. */
-	.found .meta {
+	.found .meta,
+	.meta.open {
 		max-width: 60%;
 	}
 

@@ -3,13 +3,11 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
-	import Loading from '#lib/ui/Loading.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
-	import { untrack } from 'svelte';
 
-	type Props = { open: boolean; items: TabItems; reading: boolean; onread(): void };
+	type Props = { open: boolean; items: TabItems };
 
-	let { open = $bindable(), items, reading, onread }: Props = $props();
+	let { open = $bindable(), items }: Props = $props();
 	const id = $props.id();
 	let started = false;
 
@@ -32,7 +30,7 @@
 {/snippet}
 
 <Dialog bind:open sheet title="New Tab" oncloseautofocus={(event) => started && (event.preventDefault(), (started = false))}>
-	<section class="list" aria-labelledby="{id}-rigs" {@attach () => untrack(onread)}>
+	<section class="list" aria-labelledby="{id}-rigs">
 		<ListLabel element="h3" id="{id}-rigs">Rigs</ListLabel>
 		<NavList element="ul">
 			{#each items.rigs as rig, index (rig.label)}
@@ -40,25 +38,14 @@
 			{/each}
 		</NavList>
 	</section>
-	<section class="list" aria-labelledby="{id}-tools">
+	<section aria-labelledby="{id}-tools">
 		<ListLabel element="h3" id="{id}-tools">Open</ListLabel>
 		<NavList element="ul">
 			{#each items.tools as tool, index (tool.label)}
 				{@render item(tool, `tool-${index}`)}
 			{/each}
+			{@render item(items.history, 'history')}
 		</NavList>
-	</section>
-	<section aria-labelledby="{id}-recent">
-		<ListLabel element="h3" id="{id}-recent">Recent sessions</ListLabel>
-		{#if reading}<Loading label="Reading sessions…" />{/if}
-		<div class="list">
-			<NavList element="ul">
-				{#each items.sessions as session, index (index)}
-					{@render item(session, `session-${index}`, session.hint)}
-				{/each}
-				{@render item(items.search, 'search')}
-			</NavList>
-		</div>
 	</section>
 </Dialog>
 

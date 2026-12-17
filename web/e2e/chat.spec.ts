@@ -718,7 +718,6 @@ test('past sessions of both Agents are listed newest first, searchable, and open
 	utimesSync(`${sessions}/${session}.jsonl`, new Date(), new Date());
 	await openProject(page, name);
 
-	const phone = project.name === 'pixel';
 	const recent = page.getByRole('region', { name, exact: true }).getByRole('region', { name: 'Recent sessions' });
 	const search = recent.getByRole('combobox', { name: 'Search sessions' });
 	await expect(recent.getByRole('option')).toHaveText([/Palette study/, /Reply with exactly: ok/, /Say hi in three words\./]);
@@ -726,29 +725,12 @@ test('past sessions of both Agents are listed newest first, searchable, and open
 	await expect(recent.getByRole('option')).toHaveText([/Say hi in three words\./]);
 	await search.fill('');
 	await expect(recent.getByRole('option')).toHaveCount(3);
-	const sessionItems = async () => {
-		if (phone && (await tabCount(page))) return (await openNewTab(page)).getByRole('region', { name: 'Recent sessions' }).getByRole('button');
-		if (phone) return recent.getByRole('option');
-		await page.getByRole('button', { name: 'New Tab' }).click();
-		return page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem');
-	};
-	let listed = await sessionItems();
-	if (!phone) {
-		await expect(listed).toHaveText([/Palette study/, /Reply with exactly: ok/, /Say hi in three words\./, /Search sessions…/]);
-		await expect
-			.poll(() => page.getByRole('menu').evaluate((menu) => menu.getBoundingClientRect().bottom <= window.innerHeight))
-			.toBe(true);
-		await listed.getByText('Search sessions…').click();
-		const palette = page.getByRole('dialog', { name: 'Past Sessions' });
-		await palette.getByPlaceholder('Find a session').fill('palette');
-		await expect(palette.getByRole('option')).toHaveText([/Palette study/]);
-		await palette.getByPlaceholder('Find a session').fill('three');
-		await expect(palette.getByRole('option')).toHaveText([/Say hi in three words\./]);
-		await page.keyboard.press('Escape');
-		await expect(palette).toBeHidden();
-	}
-
-	listed = await sessionItems();
+	const history = page.getByRole('dialog', { name: 'History', exact: true });
+	const listed = history.getByRole('option');
+	await newTab(page, 'History');
+	await expect(listed).toHaveText([/Palette study/, /Reply with exactly: ok/, /Say hi in three words\./]);
+	await history.getByRole('combobox').fill('palette');
+	await expect(listed).toHaveText([/Palette study/]);
 	await listed.filter({ hasText: 'Palette study' }).click();
 	const tab = await pinned(page.getByRole('tab', { name: 'Palette study' }));
 	await expectSelected(tab);
@@ -759,8 +741,8 @@ test('past sessions of both Agents are listed newest first, searchable, and open
 	await expect(composer).toHaveAttribute('placeholder', 'Message to resume this Session');
 	await expect(tab.getByTitle('done')).toHaveCount(0);
 
-	listed = await sessionItems();
-	await expect(listed).toHaveText([/Reply with exactly: ok/, /Say hi in three words\./, /Search sessions…/]);
+	await newTab(page, 'History');
+	await expect(listed).toHaveText([/Reply with exactly: ok/, /Say hi in three words\./]);
 	await page.keyboard.press('Escape');
 	await expectSelected(tab);
 	await composer.fill('Greet the reader');

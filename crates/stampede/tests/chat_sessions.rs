@@ -136,6 +136,62 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     assert!(list(&mut socket, &json!("not-open"), |rows| rows.is_empty()).await.as_array().unwrap().is_empty());
     fs::remove_file(hold).unwrap();
 
+    let repo = common::init(server.root.path(), "pages");
+    common::git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
+    control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
+    let parent = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let owner = parent.as_str().unwrap();
+    let mut children = Vec::new();
+    let transcript = fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap();
+    for (branch, ids) in [("left", ["a", "c", "e"]), ("right", ["b", "d", "f"])] {
+        let response = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/projects/{owner}/worktrees", server.port))
+            .header("content-type", "application/json").body(json!({ "branch": branch, "from": "HEAD" }).to_string()).send().await.unwrap().error_for_status().unwrap();
+        children.push(serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap()["projectId"].clone());
+        let path = stampede::paths::canonicalize(server.root.path().join("data/worktrees/_branches").join(owner).join(branch)).unwrap();
+        for id in ids {
+            let file = sessions(&server).join(format!("{id}.jsonl"));
+            fs::write(&file, transcript.replace(&json_path(&home), &json_path(&path)).replace(COLOR, id)).unwrap();
+            touch(&file, 1_792_182_853);
+        }
+    }
+    let rows = list(&mut socket, &parent, |rows| rows.len() == 6).await;
+    let hit = search(&mut socket, &children[0], "Color naming", |rows| rows.len() == 7).await;
+    assert!(hit.as_array().unwrap()[..3].iter().all(|row| row["project"]["id"] == children[0]));
+    let key = &rows[1]["key"];
+    assert_eq!(key["sessionId"], "e");
+    control(&mut socket, json!({ "type": "chat.open", "projectId": parent, "key": key })).await;
+    let chat = opened(&mut socket).await;
+    let archive = rusqlite::Connection::open(server.root.path().join("data/sessions/archive.sqlite")).unwrap();
+    for (agent, store) in [("codex", "cloud"), ("claude-code", "z"), ("unknown", "hidden")] {
+        archive.execute("INSERT INTO sessions(agent, store, session_id, directory, project, title, updated_at, revision, ended, ended_at)
+            VALUES (?, ?, 'd', ?, ?, 'Archived', 1792182853000, '', 'cloud', ?)",
+            rusqlite::params![agent, store, repo.to_str().unwrap(), owner, SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as i64]).unwrap();
+    }
+    let mut collected = Vec::new();
+    let mut cursor = Value::Null;
+    for page in 0..4 {
+        let request = format!("page-{page}");
+        control(&mut socket, json!({ "type": "sessions.list", "projectId": parent, "requestId": request, "limit": 2, "cursor": cursor })).await;
+        let listed = loop {
+            let reply = next_control(&mut socket, "sessions.listed").await;
+            if reply["requestId"] == request { break reply; }
+        };
+        let rows = listed["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), if page == 3 { 1 } else { 2 });
+        collected.extend(rows.iter().map(|row| json!([row["key"]["agent"], row["key"]["sessionId"], row["ended"]])));
+        cursor = listed["next"].clone();
+        assert_eq!(cursor.is_null(), page == 3);
+    }
+    assert_eq!(json!(collected), json!([
+        ["codex","d","cloud"], ["claude-code","d","cloud"], ["claude-code","f",null], ["claude-code","d",null],
+        ["claude-code","c",null], ["claude-code","b",null], ["claude-code","a",null]
+    ]));
+    for (child, ids) in children.iter().zip([vec!["c", "a"], vec!["f", "d", "b"]]) {
+        let rows = list(&mut socket, child, |_| true).await;
+        assert_eq!(rows.as_array().unwrap().iter().map(|row| &row["key"]["sessionId"]).collect::<Vec<_>>(), ids);
+    }
+    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+
 }
 
 #[tokio::test]
