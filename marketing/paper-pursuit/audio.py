@@ -4,7 +4,7 @@ import subprocess as sp
 import numpy as np
 
 from foley import S, effects
-from paths import BUILD, FPS, MOVIE, SECONDS, SONG, ffmpeg
+from paths import BUILD, DEVELOPER, FPS, MOVIE, SECONDS, SONG, ffmpeg
 
 ff = ffmpeg()
 N = S * SECONDS
@@ -161,7 +161,7 @@ if __name__ == "__main__":
             "-movflags",
             "+faststart",
             "-metadata",
-            "title=Stampede | Paper Pursuit",
+            "title=Stampede | Paper Pursuit" + (" | Developer Cut" if DEVELOPER else ""),
             tmp,
         ],
         input=mix,

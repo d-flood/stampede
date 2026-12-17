@@ -7,7 +7,7 @@ import gi
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from paths import BUILD, CAPTURES, HERE
+from paths import BUILD, CAPTURES, DEVELOPER, HERE
 from recordings import device_screen, sample, tex
 
 gi.require_version("Rsvg", "2.0")
@@ -108,12 +108,19 @@ def stage(b, w):
         shade(563, 0.999 * E(b, 19.55, 20.19) * (1 - E(b, 24.42, 25.14)))
     if 39.36 < b < 48.45:
         shade(580, 0.995 * E(b, 39.36, 40.05) * (1 - E(b, 47.97, 48.45)))
-    if b < 8:
+    if DEVELOPER and b < 8:
+        shade(618, 0.9 - 0.65 * E(b, 3.6, 5))
+        phrase("Under 10 MB at idle.", 0, 4.02, 122, 108)
+        phrase("Ready 24/7.", 0, 4.02, 248, 128, orange)
+        phrase("Linux host · 0 clients connected", 0, 4.02, 356, 49, cream, "Medium", -0.01)
+        phrase("Run your agents.", 3.89, 8, 125, 118)
+        phrase("Keep your subscriptions.", 4.24, 8, 259, 87, orange)
+    elif b < 8:
         shade(516, 0.71 - 0.66 * E(b, 3, 5))
         phrase("What if your IDE", 0, 4.02, 178, 116)
         phrase("had legs?", 3.87, 8, 177, 154, cream, "BoldItalic")
     elif b < 12:
-        phrase("Meet", 7.97, 12, 125, 84)
+        phrase("One interface." if DEVELOPER else "Meet", 7.97, 12, 125, 84)
         phrase("Stampede.", 8.35, 12, 271, 167, orange)
     elif b < 19.94:
         phrase("Claude Code + Codex", 12, 19.91, 178, 96)
@@ -294,7 +301,9 @@ def compose(b, w):
         cover(422)
         title("Your agent makes", "an Artifact.", 24, 27, 93, 117)
         title("Pick a mockup.", "Add fireflies.", 27, 31.9, 100, 109)
-        title("Your agent reads", "both choices.", 31.9, 37.25, 95, 110)
+        if DEVELOPER:
+            title("Keep context lean.", "Save just two values.", 31.9, 34.5, 93, 86)
+        title("Your agent reads", "both choices.", 34.5 if DEVELOPER else 31.9, 37.25, 95, 110)
     elif t < 42:
         pic = sample(
             t,
@@ -351,6 +360,11 @@ def compose(b, w):
             pic = tex(CAPTURES / name / (str(k) + ".jpg"), None)
             pics.append(pic)
             lib.pane(j, C.c_void_p(pic.ctypes.data), pic.shape[1], pic.shape[0])
+        if DEVELOPER:
+            frame = model(100 + t - 50 if t < 53.5 else 110 + t - 53.5, w)
+            title("One PWA.", "Desktop, Chromebook, tablet, phone.", 50, 53.5, 139, 55)
+            title("Smart fridge?", "If it has a modern browser.", 53.5, 56, 125, 71)
+            return frame
         frame = model(100 + t - 50, w)
         phrase("Any device.", 50, 56, 152, 144)
         phrase("Chromebook, Kindle Fire, phone.", 50.62, 56, 305, 61, orange, "SemiBold", -0.024)

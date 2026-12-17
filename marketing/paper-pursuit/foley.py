@@ -1,7 +1,7 @@
 import numpy as np
 from numpy import cos, exp, pi, sin
 
-from paths import SECONDS
+from paths import DEVELOPER, SECONDS
 
 S = 48000
 n = SECONDS * S
@@ -175,6 +175,12 @@ def effects():
     sequence(75021978618894108992637451125602298177)
     for i, b in enumerate([100.41, 105.23, 106.29]):
         step(b, 0.92, [0, -0.41, 0.42][i])
+    if DEVELOPER:
+        v = t(0.22)
+        for beat, note in [(107, 76), (107.5, 83)]:
+            phase = 2 * pi * tone(note) * v
+            chime = sin(phase) + 0.19 * sin(2 * phase) + 0.07 * sin(3 * phase)
+            put(fx, beat, 0.089 * chime * exp(-13 * v) * envelope(v, 0.22), 0.12)
     for j in range(5):
         b = 134.54 + j * 0.52
         paper(b - 0.26, 0.193, 0.68, -0.37)

@@ -5,14 +5,16 @@ import os
 import subprocess
 import sys
 
-from paths import BUILD, HERE, INPUTS, MOVIE, OUT, SONG, ffmpeg
-from record import SCENES, record
-
 args = argparse.ArgumentParser(description="Render Stampede's Paper Pursuit launch film.")
+args.add_argument("--developer", action="store_true", help="Render the developer cut.")
 args.add_argument(
     "--reuse-captures", action="store_true", help="Skip recording the UI after a successful capture."
 )
 options = args.parse_args()
+os.environ["PAPER_PURSUIT_DEVELOPER"] = str(int(options.developer))
+
+from paths import BUILD, CAPTURES, HERE, INPUTS, MOVIE, OUT, SONG, ffmpeg
+from record import SCENES, record
 
 for path, expected in [
     (SONG, "3e47955a3aee3f32c808712bd0da0aa60c0639e650bfff4f457986922ace23af"),
@@ -24,7 +26,7 @@ for path, expected in [
 sys.path.append(str(OUT / "tools"))
 os.environ["FFMPEG"] = ffmpeg()
 BUILD.mkdir(parents=True, exist_ok=True)
-stamp = BUILD / "recorded"
+stamp = CAPTURES.parent / "recorded"
 if options.reuse_captures:
     if not stamp.is_file():
         raise SystemExit("Run a full build first.")

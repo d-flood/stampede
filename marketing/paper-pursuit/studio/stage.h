@@ -24,6 +24,38 @@ void closeup() {
     float w = pw / 180.f, l = w * sh / sw;
     device(shift((px - 540) / 180.f, (675 - py) / 180.f, 0) * yaw(angle) * tip(tilt), w, l, false);
 }
+void fridge(float t) {
+    float turn = ease(t, 0, 1.54);
+    camera({0, 1.19, 0}, .69f - .45f * turn - .05f * t, .086f, 23, 10.8f - .48f * turn, .012f);
+    begin();
+    floorScene(-3.95, 0, 0, 0);
+    box(shift(0, -.04, -.26), 4.46, 7.53, 3.36, .22, .12, BONE);
+    box(shift(0, -3.83, 0), 4.1, .24, 3.2, .09, .04, BLACK);
+    box(shift(0, -.04, 1.42), 4.36, 7.42, .18, .08, .04, BLACK);
+    T front = shift(0, 0, 1.74) * tip(pi / 2);
+    for (float side : {-1.f, 1.f}) {
+        box(front * shift(side * 1.13, 0, -1.06), 2.22, .49, 5.34, .124, .072, BONE);
+        T grip = front * shift(side * .193, .45, -.89);
+        for (float y : {-1.29f, 1.29f})
+            rod(grip, {0, -.24, y}, {0, 0, y}, .065, TITAN);
+        rod(grip, {0, 0, -1.39}, {0, 0, 1.39}, .074, STEEL);
+    }
+    box(front * shift(0, 0, 2.73), 4.48, .49, 2.16, .124, .072, BONE);
+    for (float x : {-1.68f, 1.68f})
+        rod(front, {x, .2, 1.93}, {x, .45, 1.93}, .069, TITAN);
+    rod(front, {-1.8, .45, 1.93}, {1.8, .45, 1.93}, .081, STEEL);
+    T ice = front * shift(-1.24, .25, -.47);
+    box(ice, 1.32, .046, 1.95, .12, .019, TITAN);
+    box(ice * shift(0, .024, .13), 1.2, .018, 1.55, .08, .008, BLACK);
+    box(ice * shift(0, .105, .88), 1.27, .31, .084, .04, .028, STEEL);
+    box(ice * shift(0, .048, -.56), .38, .12, .12, .035, .03, STEEL);
+    for (int i = -1; i <= 1; i++)
+        box(ice * shift(.317 * i, .023, -.8), .18, .018, .046, .022, .006, i ? STEEL : LED);
+    T badge = front * shift(-1.39, .29, -2.58) * yaw(-.22);
+    box(badge, 1.05, .12, 1.05, .12, .036, BONE, 0);
+    surface(2);
+    device(shift(1.23, 1.09, 2.012), 1.44, 1.44 * sh / sw, false);
+}
 void family(float t) {
     float u = ease(t, 1.43, 2.85), a = ease(t, 1.65, 2.62), p = ease(t, 2.32, 3.16);
     float drift = ease(t, 2.98, 6);

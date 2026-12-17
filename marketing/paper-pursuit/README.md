@@ -25,6 +25,12 @@ On a fresh checkout, unpack the private `Paper-Pursuit-inputs.zip` archive into 
 
 Open `.stampede/videos/paper-pursuit/Stampede-Paper-Pursuit.mp4`. The matching JPEG is the poster. For an edit using the last successful recordings, run `./marketing/paper-pursuit/build --reuse-captures`. Both commands reuse unchanged animation shots. Removing only the `build/` directory under `.stampede/videos/paper-pursuit/` clears generated files and recordings.
 
+## Developer cut
+
+Run `./marketing/paper-pursuit/build --developer --reuse-captures` to make `Stampede-Paper-Pursuit-Developer.mp4` and its poster from the same recordings. Omit `--reuse-captures` to record again. This cut keeps its rendered shots in `build-developer/` and leaves the original film intact.
+
+The opening figure refers to the resident memory of an empty Linux Host with no clients connected. To check it on a release build, run `./check rust --release --test integration memory::an_empty_host_releases_memory_on_startup_and_after_disconnect -- --ignored --nocapture`.
+
 ## Editing guide
 
 - `record.py` installs temporary specs under `web/e2e/`, runs them through `./check e2e`, then removes them. `capture/scenes.ts` sets the viewports and records timestamped frames and interaction markers.

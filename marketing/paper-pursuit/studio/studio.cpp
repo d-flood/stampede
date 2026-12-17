@@ -531,6 +531,8 @@ void act(float b) {
         sun = false;
         if (b < 100)
             closeup();
+        else if (b >= 110)
+            fridge(b - 110);
         else
             family(b - 100);
         return;

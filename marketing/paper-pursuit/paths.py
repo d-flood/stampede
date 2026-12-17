@@ -6,10 +6,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OUT = REPO / ".stampede/videos/paper-pursuit"
 INPUTS = OUT / "inputs"
-BUILD = OUT / "build"
-CAPTURES = BUILD / "captures"
+DEVELOPER = os.environ.get("PAPER_PURSUIT_DEVELOPER") == "1"
+BUILD = OUT / ("build-developer" if DEVELOPER else "build")
+CAPTURES = OUT / "build/captures"
 SONG = INPUTS / "Paper-Pursuit-75.mp3"
-MOVIE = OUT / "Stampede-Paper-Pursuit.mp4"
+MOVIE = OUT / ("Stampede-Paper-Pursuit-Developer.mp4" if DEVELOPER else "Stampede-Paper-Pursuit.mp4")
 FPS = 24
 SECONDS = 78
 
