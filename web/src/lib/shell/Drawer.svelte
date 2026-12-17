@@ -407,7 +407,8 @@
 	}
 
 	.phone {
-		height: 100dvh;
+		bottom: 0;
+		height: auto;
 	}
 
 	.strip {

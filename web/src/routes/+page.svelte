@@ -2450,10 +2450,12 @@
 		overflow: hidden;
 	}
 
+	/* Fills the page instead of 100dvh, which phone browsers can report taller than the page and so make it scroll. */
 	.phone {
+		position: absolute;
+		inset: 0;
 		display: flex;
 		flex-direction: column;
-		height: 100dvh;
 		background: var(--surface-2);
 	}
 
