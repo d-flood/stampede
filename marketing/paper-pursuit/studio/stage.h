@@ -44,17 +44,27 @@ void fridge(float t) {
     for (float x : {-1.68f, 1.68f})
         rod(front, {x, .2, 1.93}, {x, .45, 1.93}, .069, TITAN);
     rod(front, {-1.8, .45, 1.93}, {1.8, .45, 1.93}, .081, STEEL);
-    T ice = front * shift(-1.24, .25, -.47);
-    box(ice, 1.32, .046, 1.95, .12, .019, TITAN);
-    box(ice * shift(0, .024, .13), 1.2, .018, 1.55, .08, .008, BLACK);
-    box(ice * shift(0, .105, .88), 1.27, .31, .084, .04, .028, STEEL);
-    box(ice * shift(0, .048, -.56), .38, .12, .12, .035, .03, STEEL);
+    T console = front * shift(1.23, .245, -1.06);
+    box(console, 1.74, .012, 4.15, .065, .005, TITAN);
+    box(console * shift(0, .006, 0), 1.68, .008, 4.09, .045, .003, BLACK);
+    surface(1);
+    screen += sw * ((sh - sw) / 2);
+    sh = sw;
+    box(console * shift(0, .011, -1.15), 1.59, .004, 1.59, .018, .001, SCREEN, 99);
+    T ice = console * shift(0, .012, 1.08);
+    box(ice, 1.54, .036, 1.84, .055, .015, RUBBER);
+    box(ice * shift(0, .017, 0), 1.46, .008, 1.76, .028, .003, BLACK);
+    box(ice * shift(0, .032, -.12), .46, .044, .92, .1, .02, SOOT);
+    box(ice * shift(0, .087, -.81), .42, .19, .12, .035, .03, STEEL);
+    rod(ice, {0, .122, -.78}, {0, .122, -.66}, .084, TITAN);
+    T tray = ice * shift(0, .13, .88) * tip(-pi / 2);
+    box(tray, 1.56, .084, .36, .05, .024, STEEL);
+    for (int i = -6; i <= 6; i++)
+        box(tray * shift(i * .108, .042, 0), .055, .008, .23, .026, .003, BLACK);
     for (int i = -1; i <= 1; i++)
-        box(ice * shift(.317 * i, .023, -.8), .18, .018, .046, .022, .006, i ? STEEL : LED);
+        box(console * shift(.436 * i, .011, -.105), .21, .012, .046, .022, .005, i ? STEEL : LED);
     T badge = front * shift(-1.39, .29, -2.58) * yaw(-.22);
     box(badge, 1.05, .12, 1.05, .12, .036, BONE, 0);
-    surface(2);
-    device(shift(1.23, 1.09, 2.012), 1.44, 1.44 * sh / sw, false);
 }
 void family(float t) {
     float u = ease(t, 1.43, 2.85), a = ease(t, 1.65, 2.62), p = ease(t, 2.32, 3.16);
