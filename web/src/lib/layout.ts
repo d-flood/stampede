@@ -149,9 +149,9 @@ export function capture(workspace: Workspace): Layout {
 			if (file) return ref(file);
 			return chats.some((chat) => chat.id === id) ? { kind: 'chat', id } : { kind: 'terminal', id };
 		};
-		const chat = (id: string) => chats.some((chat) => chat.id === id);
+		const chatIds = new Set(chats.map(({ id }) => id));
 		const half = ({ tabs, active }: TabGroup): Half => ({
-			tabs: grouped(tabs, chat).flatMap((id) => find(id) ?? []),
+			tabs: grouped(tabs, chatIds).flatMap((id) => find(id) ?? []),
 			active: active ? find(active) : null
 		});
 		const active = workspace.chosenTabs[projectId];

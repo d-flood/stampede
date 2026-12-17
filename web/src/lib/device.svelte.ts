@@ -167,7 +167,7 @@ export type Chat = {
 	draftImages?: string[];
 };
 
-export type ChatSummary = Pick<Chat, 'id' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
+export type ChatSummary = Pick<Chat, 'id' | 'created' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
 
 export type Reading = { agent: Agent; window: 'five-hour' | 'weekly' | 'monthly' | 'session'; group?: { name: string; short: string }; used?: number; consumption?: { amount: number; unit: 'credits' | 'requests' | 'tokens' }; chatId?: string; sessionId?: string; partial?: boolean; startsAt?: number; resetsAt?: number; readAt: number };
 

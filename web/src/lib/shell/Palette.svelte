@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+	import { openedFirst } from '#lib/tabs.ts';
 	import type { Marks } from '#lib/attention.ts';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { documentName } from '#lib/paths.ts';
@@ -72,8 +73,14 @@
 	const brokenIcons = new SvelteSet<string>();
 
 	const all = $derived(scope === 'all');
-	const open = $derived(all ? ranked(chats.toSorted((a, b) => b.created - a.created), (chat) => chat.title ?? chat.rig, 5).filter((chat) => !host.found.some((hit) => hit.chatId === chat.id)) : []);
 	const found = $derived(query && search && all ? grouped(host.found, projects.filter((project) => project.host === focused?.host).flatMap((project) => sessions[project.id] ?? []), query, search) : undefined);
+	const open = $derived.by(() => {
+		if (!all) return [];
+		const matches = ranked(chats.toSorted(openedFirst), (chat) => chat.title ?? chat.rig, 5);
+		if (!found) return matches;
+		const ids = new Set([...found.here, ...found.other].map((hit) => hit.chatId));
+		return matches.filter((chat) => !ids.has(chat.id));
+	});
 	let width = $state(0);
 	let highlighted = $state('');
 	const covered = $derived(host.coverage);
@@ -149,9 +156,8 @@
 		return fuzzysort.go(query, items, { key, limit: 0, threshold: 0 }).map((result) => result.obj);
 	}
 
-	/** Keeps the newest few until a query searches them all. */
-	function ranked<T>(items: T[], key: (item: T) => string, newest: number): T[] {
-		return query ? find(items, key).slice(0, 50) : items.slice(0, newest);
+	function ranked<T>(items: T[], key: (item: T) => string, limit: number): T[] {
+		return query ? find(items, key).slice(0, 50) : items.slice(0, limit);
 	}
 
 	function trackScroll(node: HTMLElement) {
@@ -180,8 +186,11 @@
 
 {#snippet session(session: Session | FoundSession, project?: string)}
 	{@const disabled = selectable?.(session) === false}
+	{@const value = `session:${session.project?.id ?? DRAWER}:${sessionKey(session)}`}
 	<ChatItem
-		value="session:{session.project?.id ?? DRAWER}:{sessionKey(session)}"
+		chat={session.chatId ? chats.find((chat) => chat.id === session.chatId) : undefined}
+		highlighted={highlighted === value}
+		{value}
 		agent={session.key.agent}
 		title={session.title}
 		time={session.updatedAt}
@@ -230,7 +239,7 @@
 									{@render heading('Open Chats')}
 									<Command.GroupItems>
 										{#each open as chat (chat.id)}
-											<ChatItem value="chat:{chat.id}" open={!!query} agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
+											<ChatItem {chat} highlighted={highlighted === `chat:${chat.id}`} value="chat:{chat.id}" open={!!query} agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
 										{/each}
 									</Command.GroupItems>
 								</Command.Group>

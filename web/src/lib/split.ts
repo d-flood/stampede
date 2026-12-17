@@ -4,16 +4,16 @@ export type TabGroup = { tabs: string[]; active?: string };
 
 export type Split = { left: TabGroup; right: TabGroup; ratio: number };
 
-/** Puts Chat Tabs first, keeping the order within each group. */
-export function grouped(tabs: string[], chat: (id: string) => boolean): string[] {
-	return [...tabs.filter(chat), ...tabs.filter((id) => !chat(id))];
+/** Puts Chat Tabs first, in opening order, keeping other Tabs in place. */
+export function grouped(tabs: string[], chats: Set<string>): string[] {
+	return [...[...chats].filter((id) => tabs.includes(id)), ...tabs.filter((id) => !chats.has(id))];
 }
 
-export function arrange(split: Split | undefined, tabIds: string[], active: string | undefined, closing: Set<string>, chat: (id: string) => boolean): Split | undefined {
+export function arrange(split: Split | undefined, tabIds: string[], active: string | undefined, closing: Set<string>, chats: Set<string>): Split | undefined {
 	if (!split) return;
-	const right = grouped(split.right.tabs.filter((id) => tabIds.includes(id)), chat);
+	const right = grouped(split.right.tabs.filter((id) => tabIds.includes(id)), chats);
 	const listed = split.left.tabs.filter((id) => tabIds.includes(id) && !right.includes(id));
-	const left = grouped([...listed, ...tabIds.filter((id) => !listed.includes(id) && !right.includes(id))], chat);
+	const left = grouped([...listed, ...tabIds.filter((id) => !listed.includes(id) && !right.includes(id))], chats);
 	if (!left.length || !right.length) return;
 	return { left: group(left, closing, active, split.left.active), right: group(right, closing, active, split.right.active), ratio: split.ratio };
 }

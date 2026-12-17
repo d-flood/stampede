@@ -5,12 +5,12 @@
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import type { Tile } from '#lib/projects.ts';
-	import { closePhonePeek, openPhonePeek, phonePeek } from '#lib/phone.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { arrange, steady, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import { loadPeek } from '#lib/shell/lazy.ts';
 	import type Peek from '#lib/shell/Peek.svelte';
+	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -20,7 +20,6 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
-	import CheckBold from '~icons/ph/check-bold';
 
 	type Props = {
 		items: Attention[];
@@ -38,8 +37,7 @@
 		device(projectId: string): Device;
 		/** The Tab shown in the Focused Project's current pane. */
 		shown?: string;
-		/** `sheet` fills the phone's Projects sheet. */
-		variant?: 'rail' | 'sheet';
+		sheet?: { peek?: string; open(id: string): void; close(): void };
 		visible?: boolean;
 		onattend(projectId: string, tabId: string): void;
 		onfile?(projectId: string, path: string, cursor?: Cursor): boolean;
@@ -47,7 +45,7 @@
 		onpeek?(chat?: ChatSummary): void;
 	};
 
-	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, variant = 'rail', visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -71,24 +69,24 @@
 	let card = $state<Peek>();
 
 	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
-	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status });
+	const arrangement = () => arrange({ items, chats, projects, tiles, epics });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
 	const drawerRows = $derived(zones.others.filter((row) => row.root === DRAWER));
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
-	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (variant !== 'sheet' || phonePeek() === peeking));
+	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (!sheet || sheet.peek === peeking));
 
 	$effect(() => {
-		if (variant !== 'sheet') return;
-		const id = phonePeek();
+		if (!sheet) return;
+		const id = sheet.peek;
 		if (!id) {
 			peeking = undefined;
 			return;
 		}
 		if (!chats.some((chat) => chat.id === id)) {
-			if (peeking === id) closePhonePeek();
+			if (peeking === id) sheet.close();
 			return;
 		}
 		if (peeking !== id) {
@@ -159,8 +157,8 @@
 	function peek(row: Row, fromKeyboard = false) {
 		if (peeking === row.tab) return unpeek();
 		if (!chats.some(({ id }) => id === row.tab)) return;
-		if (variant === 'sheet') {
-			void openPhonePeek(row.tab);
+		if (sheet) {
+			sheet.open(row.tab);
 			return;
 		}
 		beginPeek(row, fromKeyboard);
@@ -169,14 +167,14 @@
 	function beginPeek(row: Row, fromKeyboard: boolean) {
 		restoreKeyboard = fromKeyboard;
 		outside = false;
-		hold();
+		held = zones;
 		anchor = region?.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.key)}"]`) ?? undefined;
 		showing = peeking = row.tab;
 	}
 
 	function unpeek() {
 		peeking = undefined;
-		if (variant === 'sheet') void closePhonePeek();
+		sheet?.close();
 	}
 
 	/** Returns focus to the peeked row before letting the list re-sort, so a keyboard user's row stays put. */
@@ -274,6 +272,7 @@
 </script>
 
 {#snippet entry(row: Row, rows: Row[], index: number, nested = false)}
+	{@const identity = row.identity}
 	{@const chat = row.chat}
 	{@const mark = markOf(row)}
 	{@const why = nested ? undefined : row.item?.why}
@@ -293,7 +292,7 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
-	<li data-row={row.key} {@attach variant === 'sheet' && peekable && press(() => peek(row))}>
+	<li data-row={row.key} {@attach linkTab(identity)} {@attach sheet && peekable && press(() => peek(row))}>
 		<ChatItem
 			plain
 			value={row.tab}
@@ -308,20 +307,21 @@
 			status={mark}
 			fresh={!!chat && !chat.title}
 			unseen={row.item?.status === 'done'}
-			current={row.tab === shown}
+			current={row.identity === shown}
 			label="{title} in {named(row.projectId)}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
 			onselect={() => attend(row)}
-			onpeek={variant === 'rail' && peekable ? () => peek(row) : undefined}
+			onpeek={!sheet && peekable ? () => peek(row) : undefined}
 		/>
 	</li>
 {/snippet}
 
 {#snippet running(row: Row)}
+	{@const identity = row.identity}
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	<li data-row={row.key}>
-		<ListItem element="button" aria-current={row.tab === shown || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
+	<li data-row={row.key} {@attach linkTab(identity)}>
+		<ListItem element="button" aria-current={row.identity === shown || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
 			<span class="slot"><Article /></span>
 			<span class="run">
 				<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{resolved} of {epic.tickets.length}</span></span>
@@ -334,10 +334,15 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Arrow keys act on the focused row.) -->
 <section
 	bind:this={region}
-	class={['list', variant]}
+	class={['list', sheet ? 'sheet' : 'rail']}
 	aria-label="Attention list"
-	onpointerenter={() => ((pointer = true), hold())}
+	onpointerenter={(event) => {
+		if (event.pointerType === 'touch') return;
+		pointer = true;
+		hold();
+	}}
 	onpointerleave={() => ((pointer = false), release())}
+	onpointercancel={() => ((pointer = false), release())}
 	onfocusin={(event) => {
 		if (restoring) return;
 		if (!(event.target as HTMLElement).matches(':focus-visible')) return;
@@ -351,25 +356,25 @@
 	}}
 	onkeydown={keydown}
 >
-	<div class="zone" role="group" aria-label="Needs attention">
-		{#if items.length}<ListLabel element="h3">Needs attention<Badge tone="waiting" small>{items.length}</Badge></ListLabel>{/if}
-		{#each zones.attention as group (group.projectId)}
-			<div class="group">
-				<NavList element="ul" aria-label={named(group.projectId)}>
-					{#each group.rows as row, index (row.tab)}
-						{@render entry(row, group.rows, index)}
-					{/each}
-				</NavList>
-			</div>
-		{:else}
-			<p class="clear"><span class="slot"><CheckBold /></span>All clear</p>
-		{/each}
-	</div>
+	{#if zones.attention.length}
+		<div class="zone" role="group" aria-label="Needs attention">
+			<ListLabel element="h3">Needs attention{#if items.length}<Badge tone="waiting" small>{items.length}</Badge>{/if}</ListLabel>
+			{#each zones.attention as group (group.projectId)}
+				<div class="group">
+					<NavList element="ul" aria-label={named(group.projectId)}>
+						{#each group.rows as row, index (row.identity)}
+							{@render entry(row, group.rows, index)}
+						{/each}
+					</NavList>
+				</div>
+			{/each}
+		</div>
+	{/if}
 	{#if drawerRows.length}
 		<div class="zone" role="group" aria-label="Drawer">
 			<ListLabel element="h3">Drawer</ListLabel>
 			<NavList element="ul" aria-label="Chats in Drawer">
-				{#each drawerRows as row, index (row.tab)}
+				{#each drawerRows as row, index (row.identity)}
 					{@render entry(row, drawerRows, index, true)}
 				{/each}
 			</NavList>
@@ -381,7 +386,7 @@
 			{#snippet nested(owner: string)}
 				{@const rows = own.filter((row) => row.projectId === owner)}
 				<NavList element="ul" aria-label="Chats in {labels.get(owner) ?? owner}">
-					{#each rows as row, index (row.tab)}
+					{#each rows as row, index (row.identity)}
 						{#if row.run}{@render running(row)}{:else}{@render entry(row, rows, index, true)}{/if}
 					{/each}
 				</NavList>
@@ -418,9 +423,9 @@
 	{/if}
 {/snippet}
 
-{#if variant === 'sheet'}
+{#if sheet}
 	<Dialog bind:open={() => open, (open) => open || unpeek()} sheet bare title="Peek" oncloseautofocus={restore}>{@render peekCard()}</Dialog>
-{:else if variant === 'rail'}
+{:else}
 	<Popover
 		bind:open={() => open, (open) => open || unpeek()}
 		label="Peek"
@@ -462,9 +467,13 @@
 		flex-direction: column;
 		gap: var(--space-4);
 		margin: 0;
-		padding: var(--space-6) 0 0;
-		border-top: var(--border-width) solid var(--border);
+		padding: 0;
 		list-style: none;
+	}
+
+	.zone + .projects {
+		padding-top: var(--space-6);
+		border-top: var(--border-width) solid var(--border);
 	}
 
 	/* A long press peeks, so it mustn't select text or raise the system's callout. */
@@ -521,18 +530,8 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.clear {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-height: var(--target-min);
-		margin: 0 0 0 calc(-1 * var(--lane));
-		padding: 0 var(--space-2);
-		color: var(--muted-fg);
-	}
-
-	.clear .slot {
-		color: var(--status-done);
+	li:global([data-linked]) :global(.item) {
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
 	}
 
 	.lead,

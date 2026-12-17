@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { closeProject, closeTab, expectCurrent, newTab, openProject, pinned, showSidebar } from './shell.ts';
 
 async function chooseNewTab(page: Page, label: string) {
@@ -280,7 +281,11 @@ test('History focuses an Open Chat on its existing Split side', { tag: '@desktop
 	await expect(query).toBeFocused();
 	await expect(list.getByRole('option', { name: /Fake Claude/ })).toHaveCount(0);
 	await query.fill('Fake Claude');
-	await list.getByRole('option', { name: /Fake Claude.*Open/ }).click();
+	const match = list.getByRole('option', { name: /Fake Claude.*Open/ });
+	await match.hover();
+	await expect(chat.locator('..')).toHaveAttribute('data-linked', '');
+	await expect(chat).toHaveAttribute('aria-selected', 'false');
+	await match.click();
 	await expect(page.getByRole('tablist', { name: /^(Left|Right) Tabs$/ }).getByRole('tab')).toHaveCount(3);
 	await expect(list).toBeHidden();
 	await expect(page.getByRole('tablist', { name: 'Left Tabs' }).locator(`[data-tab="${await chat.getAttribute('data-tab')}"]`)).toHaveAttribute('aria-selected', 'true');
@@ -312,5 +317,57 @@ test('Chat Tabs lead the strip behind a separator, and the order survives a relo
 	await page.reload();
 	await expect.poll(shown).toEqual(grouped);
 	await expect(strip.locator('.separator')).toHaveCount(1);
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('1');
+	const composer = page.getByRole('textbox', { name: 'Composer', exact: true });
+	await composer.fill('Hello');
+	await composer.press('Enter');
+	await expect(page.getByText(/^Hello and welcome!/)).toBeVisible();
+	expect(await shown()).toEqual(grouped);
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('2');
+	await expect(page.locator(`[data-tab="${other}"]`)).toHaveAttribute('aria-selected', 'true');
 	await closeProject(page, folder);
+});
+
+test('long filenames and comparison targets share a narrow Split without covering controls', { tag: '@desktop' }, async ({ page }) => {
+	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
+	const file = 'customer-notifications-and-delivery-preferences.integration.ts';
+	const target = 'release/customer-notifications-and-delivery-preferences-before-migration';
+	const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=stampede', '-c', 'user.email=e2e@stampede.invalid', '-c', 'commit.gpgsign=false', ...args]);
+	git('branch', target);
+	git('switch', '-qc', 'feature');
+	writeFileSync(`${root}/${file}`, 'export const active = true;\n');
+	git('add', file);
+	git('commit', '-qm', 'Add preferences');
+
+	await page.setViewportSize({ width: 1080, height: 760 });
+	await openProject(page, 'alpha');
+	await newTab(page, 'Terminal');
+	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: file, exact: true }).click();
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('s');
+	const right = page.getByRole('tablist', { name: 'Right Tabs' });
+	const editor = right.getByRole('tab', { name: file, exact: true });
+	await expect(editor).toBeVisible();
+	await sidebar.getByRole('radio', { name: 'Compare', exact: true }).click();
+	await sidebar.getByRole('button', { name: /^Target/ }).click();
+	await page.getByRole('option', { name: target, exact: true }).click();
+	await sidebar.getByRole('list', { name: 'Compared files' }).getByRole('button', { name: file, exact: true }).click();
+	const diff = right.getByRole('tab', { selected: true });
+	await expect(diff).toContainText(target);
+	const close = right.getByRole('button', { name: `Close ${file}` });
+	await expect(close).toBeInViewport({ ratio: 1 });
+	expect(await right.evaluate((list) => list.scrollLeft)).toBeGreaterThan(0);
+	for (const label of [editor.locator('.label'), diff.locator('.label'), diff.locator('.vs')]) {
+		expect(await label.evaluate((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+	}
+	await diff.hover();
+	const tip = page.getByRole('tooltip');
+	await expect(tip).toContainText(file);
+	await expect(tip).toContainText(target);
+	await close.click();
+	await expect(editor).toHaveAttribute('aria-selected', 'true');
+	await expect(close).toBeInViewport({ ratio: 1 });
 });

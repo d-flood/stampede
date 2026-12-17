@@ -104,8 +104,11 @@
 	{@const here = !typed || session.project?.id === projectId}
 	{@const chat = session.chatId ? search.chats.find((chat) => chat.id === session.chatId) : undefined}
 	{@const disabled = !chat && selectable?.(session) === false}
+	{@const value = `session:${sessionKey(session)}`}
 	<ChatItem
-		value="session:{sessionKey(session)}"
+		{chat}
+		highlighted={highlighted === value}
+		{value}
 		agent={session.key.agent}
 		title={chat?.title ?? session.title}
 		open={!!session.chatId}
@@ -129,6 +132,8 @@
 			<Command.GroupItems>
 				{#each chats as chat (chat.id)}
 					<ChatItem
+						{chat}
+						highlighted={highlighted === `chat:${chat.id}`}
 						value="chat:{chat.id}"
 						agent={chat.agent}
 						title={chat.title ?? chat.rig}

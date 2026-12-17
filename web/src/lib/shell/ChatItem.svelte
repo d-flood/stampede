@@ -2,6 +2,9 @@
 	import { agentNames, ago, logos } from '#lib/chat/sessions.ts';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { FoundSession } from '#lib/device.svelte.ts';
+	import { ownerKey, type Owner } from '#lib/owner.ts';
+	import { tabKey } from '#lib/tabs.ts';
+	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import Highlight from '#lib/ui/Highlight.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -13,6 +16,8 @@
 
 	type Props = {
 		value: string;
+		chat?: { id: string; owner: Owner };
+		highlighted?: boolean;
 		agent?: Agent;
 		/** Replaces the Agent's logo in the leading slot. */
 		lead?: Snippet;
@@ -48,8 +53,9 @@
 		ondismiss?(): void;
 	};
 
-	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
+	let { value, chat, highlighted, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
 
+	const identity = $derived(chat && tabKey(ownerKey(chat), chat.id));
 	const Icon = $derived(agent && logos[agent]);
 	const id = $props.id();
 	const placed = $derived(!!project && time === undefined);
@@ -74,7 +80,7 @@
 {/snippet}
 
 {#snippet row(props: Record<string, unknown>)}
-	<ListItem {...props} {size}>
+	<ListItem {...props} {size} {@attach !!identity && linkTab(identity, () => !!highlighted)}>
 		{#if excerpt}
 			<span class="found">
 				{@render leading()}

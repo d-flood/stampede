@@ -578,7 +578,7 @@ test('a Chat that finishes unseen needs attention and opens from the Attention l
 	// Leaves the list, which holds its order under the pointer.
 	else await page.mouse.move(0, 0);
 	await expect(entry).toHaveCount(0);
-	await expect(list).toContainText('All clear');
+	await expect(list.getByRole('group', { name: 'Needs attention' })).toHaveCount(0);
 	await expect(rows).toHaveCount(1);
 	if (project.name === 'pixel') await closeSheet(page);
 
