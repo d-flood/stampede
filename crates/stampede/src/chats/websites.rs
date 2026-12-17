@@ -10,14 +10,15 @@ pub type Reply = Result<Level, Option<String>>;
 impl Chats {
     /// Whom a Chat's Website access belongs to: its Project, or the Drawer Chat it is or works for.
     pub fn website_owner(&self, id: &str) -> Option<website_access::Owner> {
-        Some(owner(&self.get(id)?.chat.lock().unwrap()))
+        owner(&self.get(id)?.chat.lock().unwrap())
     }
 
     /// Answers the requests still waiting in `owner`'s Chats that its grants now cover, so parallel calls ask once.
     pub fn release_websites(&self, owner_of: &website_access::Owner, held: impl Fn(&str) -> Option<Level>) {
         let entries = self.chats.lock().unwrap().clone();
-        for entry in entries.iter().filter(|entry| owner(&entry.chat.lock().unwrap()) == *owner_of) {
+        for entry in &entries {
             let mut transcript = entry.transcript.lock().unwrap();
+            if owner(&entry.chat.lock().unwrap()).as_ref() != Some(owner_of) { continue; }
             let covered: Vec<_> = transcript.requests.iter().filter_map(|request| match &request.kind {
                 RequestKind::Website { id, website, level, .. } => held(website).filter(|held| held >= level).map(|held| (id.clone(), held)),
                 _ => None,
@@ -33,12 +34,14 @@ impl Chats {
     }
 
     /// Asks the user in the Chat whether its owner may use `website` at `level`, waiting for the answer.
-    pub async fn ask_website(&self, chat_id: &str, website: &str, level: Level, drawer: bool, disconnected: impl Future<Output = ()>) -> Reply {
-        let Some(entry) = self.get(chat_id) else { return Err(None) };
+    pub async fn ask_website(&self, chat_id: &str, website: &str, level: Level, expected: &website_access::Owner, disconnected: impl Future<Output = ()>) -> Option<Reply> {
+        let Some(entry) = self.get(chat_id) else { return Some(Err(None)) };
         let id = format!("website:{}", Uuid::new_v4());
         let (sender, receiver) = oneshot::channel();
         {
             let mut transcript = entry.transcript.lock().unwrap();
+            if owner(&entry.chat.lock().unwrap()).as_ref() != Some(expected) { return None; }
+            let drawer = matches!(expected, website_access::Owner::Chat(_));
             transcript.websites.insert(id.clone(), sender);
             let request = Request { kind: RequestKind::Website { id: id.clone(), website: website.to_owned(), level, drawer }, subagent: None };
             transcript.requests.push(request.clone());
@@ -54,13 +57,14 @@ impl Chats {
         if self.resolve(&mut transcript, chat_id, &id) {
             self.settle(&entry, &transcript);
         }
-        reply
+        (owner(&entry.chat.lock().unwrap()).as_ref() == Some(expected)).then_some(reply)
     }
 }
 
-fn owner(chat: &Chat) -> website_access::Owner {
-    match &chat.owner {
+fn owner(chat: &Chat) -> Option<website_access::Owner> {
+    if chat.location_error.is_some() { return None; }
+    Some(match &chat.owner {
         Owner::Project(project) => website_access::Owner::Project(project.clone()),
         Owner::Drawer => website_access::Owner::Chat(chat.parent.clone().unwrap_or_else(|| chat.id.clone())),
-    }
+    })
 }

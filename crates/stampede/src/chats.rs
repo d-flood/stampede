@@ -42,7 +42,7 @@ use crate::{
     cloud::Service,
     config::{Agent, AgentSettings, Config, Rig},
     holder::Owner,
-    projects::Project,
+    projects::{Project, Projects},
     templates,
     usage::{Reading, Snapshot, Usage},
 };
@@ -726,6 +726,7 @@ impl Image {
 }
 
 pub enum Event {
+    Moved { session: String, directory: Option<PathBuf>, verified: oneshot::Sender<PathBuf> },
     Recoverable,
     Session(String),
     SessionCleared,
@@ -1018,6 +1019,10 @@ pub struct Chat {
     pub rig: String,
     pub agent: Agent,
     pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
     pub created: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
@@ -1199,6 +1204,7 @@ pub enum Running {
 
 #[derive(Clone)]
 pub enum Change {
+    Relocated { from: String, chat: Arc<Chat> },
     Chats(Owner),
     Status(String, Status, u64),
     Background(String, Vec<Running>),
@@ -1233,6 +1239,7 @@ pub fn working(status: Status, background: bool) -> bool {
 #[derive(Clone)]
 #[expect(dead_code, reason = "scheduling needs only which Chat changed; releasing and recovering Chats read what changed")]
 pub enum Lifecycle {
+    Moved(Arc<Chat>),
     Status(String, Status),
     Session(String, String),
     /// An interrupted turn, or one cut off by a usage limit.
@@ -1247,12 +1254,14 @@ impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
             Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) => chat,
+            Lifecycle::Moved(chat) => &chat.id,
             Lifecycle::Ended(chat) => &chat.id,
         }
     }
 }
 
 pub struct Chats {
+    projects: Arc<Projects>,
     data_dir: PathBuf,
     chats: Mutex<Vec<Arc<Entry>>>,
     sessions: OnceLock<std::sync::Weak<sessions::Sessions>>,
@@ -1510,9 +1519,10 @@ impl Strategy {
 }
 
 impl Chats {
-    pub fn new(data_dir: PathBuf, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>, snapshots: Arc<crate::snapshots::Snapshots>) -> Self {
+    pub fn new(data_dir: PathBuf, projects: Arc<Projects>, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>, snapshots: Arc<crate::snapshots::Snapshots>) -> Self {
         Self {
             data_dir,
+            projects,
             chats: Mutex::default(),
             sessions: OnceLock::new(),
             changed: broadcast::Sender::new(1024),
@@ -2120,6 +2130,7 @@ impl Chats {
         let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
         let transcript = entry.transcript.lock().unwrap();
         let chat = entry.chat.lock().unwrap();
+        if let Some(error) = &chat.location_error { return Err(io::Error::other(error.clone())); }
         if chat.closing {
             return Err(io::Error::other("The Chat is closing."));
         }
@@ -2159,6 +2170,8 @@ impl Chats {
             id: format!("{:016x}", Uuid::new_v4().as_u64_pair().1),
             owner: Owner::Project(project_id.to_owned()),
             cwd: cwd.to_owned(),
+            location_error: None,
+            moved: false,
             created,
             status_since: (created / 1_000_000) as u64,
             viewed_since_done: true,
@@ -2190,7 +2203,11 @@ impl Chats {
     /// from before its user message at `index`, with that message in its Composer, or without `index` through its latest finished turn, with `draft`.
     pub async fn fork(self: &Arc<Self>, id: &str, index: Option<usize>, rig: Option<&str>, draft: Option<String>, rigs: &[Rig]) -> io::Result<Chat> {
         let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
-        let (agent, current) = { let chat = entry.chat.lock().unwrap(); (chat.agent, chat.rig.clone()) };
+        let (agent, current) = {
+            let chat = entry.chat.lock().unwrap();
+            if let Some(error) = &chat.location_error { return Err(io::Error::other(error.clone())); }
+            (chat.agent, chat.rig.clone())
+        };
         let target = match rig.filter(|name| *name != current) {
             Some(name) => {
                 let rig = rigs.iter().find(|rig| rig.name == name).ok_or_else(|| io::Error::other("That Rig is no longer configured."))?;
@@ -2330,8 +2347,52 @@ impl Chats {
         applied
     }
 
+    async fn follow_main(&self, entry: &Entry, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
+        let from = {
+            let mut chat = entry.chat.lock().unwrap();
+            if self.cloud.is_some() || chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
+            let Owner::Project(from) = chat.owner.clone() else { return None };
+            chat.location_error = Some("Checking Main’s checkout…".into());
+            from
+        };
+        let destination = match directory {
+            Some(cwd) => self.projects.checkout(&from, &cwd).await
+                .map_err(|error| format!("Cannot verify Main’s checkout at {}. {}", cwd.display(), error.trim_end_matches('.'))),
+            None => Err("Main did not report a local checkout".into()),
+        };
+        let mut transcript = entry.transcript.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
+        let verified = match destination {
+            Ok((project, cwd)) => {
+                chat.moved = true;
+                chat.owner = Owner::Project(project.id);
+                chat.cwd.clone_from(&cwd);
+                chat.location_error = None;
+                Some(cwd)
+            }
+            Err(error) => {
+                chat.location_error = Some(format!("{error}. Project actions are disabled."));
+                None
+            }
+        };
+        let recheck = verified.is_none() || chat.owner != Owner::Project(from.clone());
+        let record = Arc::new(chat.clone());
+        self.save(entry, chat);
+        let _ = self.changed.send(Change::Relocated { from, chat: record.clone() });
+        if verified.is_some() { let _ = self.lifecycle.send(Lifecycle::Moved(record.clone())); }
+        if recheck && !transcript.websites.is_empty() {
+            for id in transcript.websites.keys().cloned().collect::<Vec<_>>() {
+                self.resolve(&mut transcript, &record.id, &id);
+            }
+            self.settle(entry, &transcript);
+        }
+        drop(transcript);
+        self.refresh();
+        verified
+    }
+
     async fn follow(self: Arc<Self>, entry: Arc<Entry>, mut events: UnboundedReceiver<Event>, caught_up: oneshot::Sender<()>) {
-        let (id, cwd) = { let chat = entry.chat.lock().unwrap(); (chat.id.clone(), chat.cwd.clone()) };
+        let (id, mut cwd) = { let chat = entry.chat.lock().unwrap(); (chat.id.clone(), chat.cwd.clone()) };
         let mut caught_up = Some(caught_up);
         let mut auto_allowed_edit = false;
         loop {
@@ -2344,6 +2405,12 @@ impl Chats {
                 }
             };
             match event {
+                Event::Moved { session, directory, verified } => {
+                    if let Some(destination) = self.follow_main(&entry, &session, directory).await {
+                        cwd = destination;
+                        let _ = verified.send(cwd.clone());
+                    }
+                }
                 Event::Recoverable => entry.transcript.lock().unwrap().recoverable = true,
                 Event::Activity(activity) => {
                     let mut chat = entry.chat.lock().unwrap();
@@ -2443,7 +2510,7 @@ impl Chats {
                         transcript.items.last(),
                         Some(Item::Notice { notice: Notice::Interrupted | Notice::Limit, .. })
                     );
-                    if status == Status::Done && !chat.queued.is_empty() && !cut_off {
+                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off {
                         let text = chat.queued.remove(0);
                         let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
                         self.queued(&entry, chat);
@@ -2468,8 +2535,8 @@ impl Chats {
                 Event::Request(request) => {
                     auto_allowed_edit = false;
                     if let RequestKind::Edit { id: request_id, targets, .. } = &request.kind {
-                        let owner = entry.chat.lock().unwrap().owner.clone();
-                        if let Owner::Project(project) = owner
+                        let owner = { let chat = entry.chat.lock().unwrap(); chat.location_error.is_none().then(|| chat.owner.clone()) };
+                        if let Some(Owner::Project(project)) = owner
                             && self.snapshots.protects_edit(&id, &project, &cwd, targets).await
                         {
                             auto_allowed_edit = true;
@@ -2855,7 +2922,10 @@ impl Chats {
         let Some(entry) = self.get(id) else { return };
         let changed = match &render {
             Render::Artifact { artifact } => {
-                let Owner::Project(project) = entry.chat.lock().unwrap().owner.clone() else { return };
+                let chat = entry.chat.lock().unwrap();
+                if chat.location_error.is_some() { return; }
+                let Owner::Project(project) = chat.owner.clone() else { return };
+                drop(chat);
                 let Some(project) = projects.iter().find(|open| open.id == project) else { return };
                 // A page that may reach the internet can pass off fetched text as its error.
                 if artifacts.allowed(&project.id, artifact) { return; }
@@ -2909,7 +2979,7 @@ impl Chats {
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
-        if (chat.dormant && (chat.ended.is_some() || chat.gone)) || (chat.closing && chat.dormant) { return; }
+        if chat.location_error.is_some() || (chat.dormant && (chat.ended.is_some() || chat.gone)) || (chat.closing && chat.dormant) { return; }
         if chat.dormant {
             chat.draft = None;
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
@@ -2991,7 +3061,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
+        if let Some(entry) = self.get(id) && entry.chat.lock().unwrap().location_error.is_none() { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.
@@ -3034,7 +3104,7 @@ impl Chats {
     }
 
     fn asks(chat: &Chat, transcript: &Transcript) -> bool {
-        !chat.closing && chat.ended.is_none() && !chat.gone && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
+        chat.location_error.is_none() && !chat.closing && chat.ended.is_none() && !chat.gone && transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
     }
 
     /// Offers Side questions once the Chat takes them, and withdraws them and Forks once it can't resume.
@@ -3424,7 +3494,7 @@ impl Chats {
                 if !chat.queued.is_empty() || !entry.capabilities.lock().unwrap().rewinds { return; }
                 let Some(Item::User { rewind_from, .. }) = transcript.items.get(rewind.index) else { return };
                 if let Some(files) = &rewind.files
-                    && (chat.owner != Owner::Project(files.project.clone()) || rewind_from.is_some()) { return; }
+                    && (chat.location_error.is_some() || chat.owner != Owner::Project(files.project.clone()) || rewind_from.is_some()) { return; }
                 if transcript.reported != Status::Done || transcript.items.iter().any(|item| matches!(item, Item::Shell { status: CommandStatus::Running, .. })) { return; }
                 if transcript.items.iter().any(|item| matches!(item, Item::Subagent { status, .. } if *status != Status::Done)) { return; }
             }
@@ -3623,6 +3693,8 @@ impl Chat {
             rig: rig.name.clone(),
             agent: rig.agent,
             cwd: cwd.to_owned(),
+            location_error: None,
+            moved: false,
             created,
             agent_session: session.map(str::to_owned),
             session_store,

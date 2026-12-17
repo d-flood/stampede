@@ -1,0 +1,5 @@
+{"move":"{cwd}/../external"}
+{"move":"{cwd}"}
+{"move":"{cwd}/../external"}
+{"wait":"finish"}
+{"text":["Finished."]}

@@ -435,6 +435,10 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 Err(RecvError::Closed) => break,
             },
             changed = chat_changes.recv() => match changed {
+                Ok(chats::Change::Relocated { from, chat }) => {
+                    device.projects_changed();
+                    send(&device.outgoing, json!({ "type": "chat.relocated", "from": from, "chat": (*chat).clone().for_device() }));
+                }
                 Ok(chats::Change::Chats(owner)) => device.chats_changed(&owner),
                 Ok(chats::Change::Status(chat_id, status, since)) => {
                     send(&device.outgoing, json!({ "type": "chat.status", "chatId": chat_id, "status": status, "since": since }));
@@ -705,6 +709,8 @@ impl Device {
                 tokio::spawn(async move {
                     let result = async {
                         let text = result.await.map_err(|_| std::io::Error::other("The source Chat closed before the handoff finished."))??;
+                        let source = chats.session_chat(&source.id).ok_or_else(|| std::io::Error::other("The source Chat closed."))?;
+                        if let Some(error) = source.location_error { return Err(std::io::Error::other(error)); }
                         if let Owner::Project(id) = &source.owner && !projects.list().iter().any(|project| project.id == *id) {
                             return Err(std::io::Error::other("The source Project is no longer open."));
                         }

@@ -254,6 +254,7 @@ async fn browsing() -> (tempfile::TempDir, PathBuf, Server, Socket, Value) {
     write_fake_browse(&bin, &scratch.path().join("browse-calls.jsonl"));
     write_fake_browser(&bin, &scratch.path().join("browser-args.json"));
     let config = format!("[[rig]]\nname = \"with-browser\"\nagent = \"{}\"\n", shell_command("claude-code", "antigravity"));
+    let config = format!("{config}\n[[rig]]\nname = 'tour'\nagent = 'opencode'\nenv = {{ STAMPEDE_FAKE_FIXTURE = 'move' }}\n");
     let server = Server::with_prepared_root(
         "chat-browser-access-",
         vec![("PATH", test_path(&bin)), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())],
@@ -703,4 +704,42 @@ exec /bin/sleep 60
     assert_eq!(status["remotes"], json!([]));
     let revoked = fs::read_to_string(&log).unwrap();
     assert!(revoked.contains(&format!("\"arguments\": \"{REMOTE_KEY}\"")), "{revoked}");
+}
+
+#[tokio::test]
+async fn a_pending_website_request_rechecks_the_new_project_and_rejects_the_old_answer() {
+    let (scratch, bin, server, mut socket, project) = browsing().await;
+    let home = server.root.path().join("home");
+    common::git(&home, &["init", "-q"]);
+    common::git(&home, &["commit", "-qm", "initial", "--allow-empty"]);
+    common::git(&home, &["worktree", "add", "-q", "-b", "external", "../external"]);
+    fs::create_dir(server.root.path().join("external/inside")).unwrap();
+    fs::create_dir_all(server.root.path().join("opencode")).unwrap();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "tour" })).await;
+    let chat = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    attach(&mut socket, &chat).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Tour" })).await;
+    let navigate = || call(&server, &bin, &chat, "browser_navigate", json!({ "url": "https://example.com" }));
+    timeout(Duration::from_secs(20), async {
+        next_control(&mut socket, "chat.item").await;
+        let pending = navigate().await;
+        let old = next_control(&mut socket, "chat.request").await["request"].clone();
+        fs::write(server.root.path().join("opencode/enter"), "").unwrap();
+        let checkout = next_control(&mut socket, "chat.relocated").await["chat"]["owner"].clone();
+        let fresh = next_control(&mut socket, "chat.request").await["request"].clone();
+        assert_ne!(old["id"], fresh["id"]);
+        answer(&mut socket, &chat, &old, json!({ "allow": true, "grant": "act" })).await;
+        answer(&mut socket, &chat, &fresh, json!({ "allow": true, "grant": "read" })).await;
+        assert_eq!(result(pending).await["isError"], false);
+        let grants: Value = serde_json::from_slice(&fs::read(server.root.path().join("data/website-access.json")).unwrap()).unwrap();
+        assert_eq!((&grants[0]["owner"], &grants[0]["level"]), (&checkout, &json!("read")));
+        fs::write(server.root.path().join("opencode/leave"), "").unwrap();
+        next_control(&mut socket, "chat.relocated").await;
+        while next_control(&mut socket, "chat.status").await["status"] != "done" {}
+        let again = navigate().await;
+        let request = next_control(&mut socket, "chat.request").await["request"].clone();
+        answer(&mut socket, &chat, &request, json!({ "allow": false })).await;
+        assert!(result(again).await["content"][0]["text"].as_str().unwrap().contains("did not allow"));
+        assert_eq!(forwarded(&scratch.path().join("browse-calls.jsonl")), ["navigate"]);
+    }).await.unwrap();
 }

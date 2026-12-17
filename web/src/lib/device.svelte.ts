@@ -127,6 +127,9 @@ export type Builtin = Setting | 'compact' | 'rewind';
 export type Running = { kind: 'command' | 'subagent'; label: string };
 
 export type Chat = {
+	cwd?: string;
+	moved?: boolean;
+	locationError?: string;
 	id: string;
 	owner: Owner;
 	rig: string;
@@ -267,6 +270,7 @@ export type ServerMessage =
 	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
 	| { type: 'chat.continue.error'; chatId: string; error: string }
+	| { type: 'chat.relocated'; from: string; chat: Chat }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }

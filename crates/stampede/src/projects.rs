@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{config::{abbreviate, expand}, paths};
+use crate::{config::{abbreviate, expand}, git, paths};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -134,6 +134,74 @@ impl Projects {
             }
         });
         nested
+    }
+
+    pub(crate) async fn checkout(&self, from: &str, directory: &Path) -> Result<(Project, PathBuf), String> {
+        let invalid = "The destination is not a local checkout of this repository.";
+        if !directory.is_absolute() || !paths::local(directory) { return Err(invalid.into()); }
+        let cwd = paths::canonicalize(directory).map_err(|error| error.to_string())?;
+        if !paths::local(&cwd) || !cwd.is_dir() { return Err(invalid.into()); }
+        let projects = self.list();
+        let source = projects.iter().find(|p| p.id == from).ok_or("The original Project closed.")?;
+        let parent = match &source.worktree {
+            Some(tree) => projects.iter().find(|p| p.id == tree.parent).ok_or("The parent Project closed.")?,
+            None => source,
+        };
+        let repo = Path::new(&parent.path);
+        let common = git::common_dir(repo).await.ok_or(invalid)?;
+        let location = git::run(&cwd, &["rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"]).await?;
+        let mut lines = location.lines();
+        let mut next = || paths::canonicalize(lines.next().ok_or(invalid)?).map_err(|_| invalid);
+        let root = next()?;
+        let admin = next()?;
+        if next()? != common || !cwd.starts_with(&root) { return Err(invalid.into()); }
+        let listing = git::run_alone(repo, &["worktree", "list", "--porcelain", "-z"]).await?;
+        let mut trees = listing.split("\0\0").filter_map(|tree| {
+            let (path, head) = tree.split_once('\0')?;
+            Some((paths::native(PathBuf::from(path.strip_prefix("worktree ")?)), head))
+        });
+        let (main, _) = trees.next().ok_or(invalid)?;
+        let main = paths::canonicalize(main).map_err(|_| invalid)?;
+        let worktree = if root == main && admin == common {
+            None
+        } else {
+            let (_, head) = trees.find(|(path, _)| *path == root).ok_or(invalid)?;
+            if admin.parent() != Some(common.join("worktrees").as_path()) { return Err(invalid.into()); }
+            let back = fs::read_to_string(admin.join("gitdir")).map_err(|_| invalid)?;
+            if paths::canonicalize(admin.join(back.trim_end())).map_err(|_| invalid)? != root.join(".git") { return Err(invalid.into()); }
+            let kind = if let Some(branch) = head.split('\0').find_map(|line| line.strip_prefix("branch refs/heads/")) {
+                Kind::Branch { branch: branch.to_owned(), existing: true }
+            } else {
+                let commit = head.split('\0').find_map(|line| line.strip_prefix("HEAD ")).ok_or(invalid)?;
+                Kind::Detached { commit: commit.to_owned() }
+            };
+            let (parent, _) = self.open(main.to_str().ok_or(invalid)?)?;
+            Some(Worktree { parent, kind })
+        };
+        let path = root.into_os_string().into_string().map_err(|_| invalid)?;
+        let id = id(&path);
+        let mut adopted = Project { icon: icon(self.file.parent().unwrap(), &id), id, path, worktree };
+        let mut result = Ok(());
+        self.list.send_if_modified(|list| {
+            let mut next = list.as_ref().clone();
+            if let Some(open) = next.iter_mut().find(|p| p.id == adopted.id) {
+                if open.worktree.is_some() || adopted.worktree.is_none() {
+                    adopted = open.clone();
+                    return false;
+                }
+                open.worktree.clone_from(&adopted.worktree);
+                adopted = open.clone();
+            } else {
+                next.push(adopted.clone());
+            }
+            result = save(&self.file, &next);
+            if result.is_err() { return false; }
+            self.opened(&adopted);
+            *list = Arc::new(next);
+            true
+        });
+        result.map_err(|error| error.to_string())?;
+        Ok((adopted, cwd))
     }
 
     pub fn close(&self, id: &str) {

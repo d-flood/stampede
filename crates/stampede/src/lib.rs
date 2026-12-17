@@ -358,7 +358,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     }
     let usage = Arc::new(Usage::default());
     let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects), config.clone()));
-    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
+    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
     stampede_browser.grants.follow(&chats);
     if stampede_browser.has_remotes() {
