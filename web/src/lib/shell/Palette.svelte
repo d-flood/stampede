@@ -185,16 +185,19 @@
 {/snippet}
 
 {#snippet session(session: Session | FoundSession, project?: string)}
-	{@const disabled = selectable?.(session) === false}
+	{@const chat = session.chatId ? chats.find((chat) => chat.id === session.chatId) : undefined}
+	{@const disabled = !chat && selectable?.(session) === false}
 	{@const value = `session:${session.project?.id ?? DRAWER}:${sessionKey(session)}`}
 	<ChatItem
-		chat={session.chatId ? chats.find((chat) => chat.id === session.chatId) : undefined}
+		{chat}
 		highlighted={highlighted === value}
 		{value}
 		agent={session.key.agent}
-		title={session.title}
+		title={chat?.title ?? session.title}
+		status={chat && status?.(chat)}
+		{...(chat && marks?.get(chat.id))}
 		time={session.updatedAt}
-		{project}
+		project={chat ? chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project) : project}
 		excerpt={'excerpt' in session && session.excerpt ? { ...session.excerpt, matches: session.matches } : undefined}
 		open={!!session.chatId}
 		ended={!!session.ended}

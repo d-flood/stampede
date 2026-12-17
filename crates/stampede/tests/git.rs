@@ -21,6 +21,8 @@ async fn changes_are_everything_uncommitted_against_head() {
         fs::write(repo.join(format!("{name}.txt")), format!("{name}\none\ntwo\nthree\n")).unwrap();
     }
     fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(repo.join("kept.log"), "still on disk\n").unwrap();
+    git(&repo, &["add", "-f", "kept.log"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "Initial commit"]);
 
@@ -32,6 +34,7 @@ async fn changes_are_everything_uncommitted_against_head() {
     fs::write(repo.join("both.txt"), "unstaged\n").unwrap();
     fs::remove_file(repo.join("deleted.txt")).unwrap();
     git(&repo, &["rm", "-q", "removed.txt"]);
+    git(&repo, &["rm", "-q", "--cached", "kept.log"]);
     git(&repo, &["mv", "renamed.txt", "moved.txt"]);
     fs::write(repo.join("added.txt"), "added\n").unwrap();
     git(&repo, &["add", "added.txt"]);
@@ -58,6 +61,7 @@ async fn changes_are_everything_uncommitted_against_head() {
             { "path": "both.txt", "kind": "modified" },
             { "path": "deleted.txt", "kind": "deleted" },
             { "path": "dir/new file.txt", "kind": "untracked" },
+            { "path": "kept.log", "kind": "modified" },
             { "path": "moved.txt", "kind": "renamed", "from": "renamed.txt" },
             { "path": "removed.txt", "kind": "deleted" },
             { "path": "staged.txt", "kind": "modified" },
@@ -67,6 +71,7 @@ async fn changes_are_everything_uncommitted_against_head() {
             { "path": ".gitignore", "kind": "modified" },
             { "path": "added.txt", "kind": "added" },
             { "path": "both.txt", "kind": "modified" },
+            { "path": "kept.log", "kind": "deleted" },
             { "path": "moved.txt", "kind": "renamed", "from": "renamed.txt" },
             { "path": "removed.txt", "kind": "deleted" },
             { "path": "staged.txt", "kind": "modified" },
@@ -82,11 +87,30 @@ async fn changes_are_everything_uncommitted_against_head() {
         "conflicted": [],
     });
     assert_eq!(get(server.port, &format!("/api/projects/{id}/git")).await, expected);
+    git(&repo, &["config", "core.splitIndex", "true"]);
+    git(&repo, &["update-index", "--split-index"]);
+    let shared = || fs::read_dir(repo.join(".git")).unwrap()
+        .map(Result::unwrap)
+        .filter(|file| file.file_name().to_string_lossy().starts_with("sharedindex."))
+        .count();
+    let before = shared();
     let counted = get(server.port, &format!("/api/projects/{id}/git?totals=true")).await;
+    assert_eq!(shared(), before);
     let totals = &counted["totals"];
     assert_eq!((&totals["added"], &totals["deleted"], &totals["complete"]), (&json!(6), &json!(20), &json!(true)));
     assert_eq!(totals["byPath"]["dir/new file.txt"], json!({ "added": 2, "deleted": 0 }));
     assert_eq!(text(server.port, format!("/api/projects/{id}/git/index?path=both.txt")).await, "staged\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = repo.join("dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0)).unwrap();
+        if fs::read_dir(&dir).is_err() {
+            let blocked = get(server.port, &format!("/api/projects/{id}/git?totals=true")).await;
+            assert_eq!(blocked["totals"]["complete"], false);
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -353,20 +377,24 @@ async fn conflicts_must_be_resolved_before_anything_risky() {
     let server = Server::start("git-conflict").await;
     let repo = repository(&server, "conflict");
     fs::write(repo.join("clash.txt"), "base\n").unwrap();
+    fs::write(repo.join("removed.txt"), "base\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "Base"]);
     git(&repo, &["checkout", "-qb", "other"]);
     fs::write(repo.join("clash.txt"), "theirs\n").unwrap();
+    fs::write(repo.join("removed.txt"), "theirs\n").unwrap();
     git(&repo, &["commit", "-qam", "Theirs"]);
     git(&repo, &["checkout", "-q", "main"]);
     fs::write(repo.join("clash.txt"), "ours\n").unwrap();
+    fs::remove_file(repo.join("removed.txt")).unwrap();
     git(&repo, &["commit", "-qam", "Ours"]);
     let merged = Command::new("git").arg("-C").arg(&repo).args(["merge", "-q", "other"]).output().unwrap();
     assert!(!merged.status.success());
     let id = open(server.port, &repo).await;
     let status = get(server.port, &format!("/api/projects/{id}/git")).await;
     assert_eq!(status["operation"], "merge");
-    assert_eq!(status["conflicted"], json!([{ "path": "clash.txt", "kind": "conflicted" }]));
+    assert_eq!(status["conflicted"], json!([{ "path": "clash.txt", "kind": "conflicted" }, { "path": "removed.txt", "kind": "conflicted" }]));
+    assert_eq!(status["changes"], json!([{ "path": "clash.txt", "kind": "modified" }, { "path": "removed.txt", "kind": "added" }]));
     assert_eq!(status["staged"], json!([]));
 
     let action = |name: &str| format!("/api/projects/{id}/git/{name}");
@@ -380,7 +408,7 @@ async fn conflicts_must_be_resolved_before_anything_risky() {
     assert!(fs::read_to_string(repo.join("clash.txt")).unwrap().contains("<<<<<<<"));
 
     fs::write(repo.join("clash.txt"), "both\n").unwrap();
-    assert_eq!(post(server.port, &action("stage"), json!({ "paths": ["clash.txt"] })).await.0, 204);
+    assert_eq!(post(server.port, &action("stage"), json!({ "paths": ["clash.txt", "removed.txt"] })).await.0, 204);
     assert_eq!(post(server.port, &action("commit"), json!({ "message": "Merge other" })).await, (200, "{\"ok\":true}\n".to_owned()));
     let status = get(server.port, &format!("/api/projects/{id}/git")).await;
     assert!(status.get("operation").is_none());

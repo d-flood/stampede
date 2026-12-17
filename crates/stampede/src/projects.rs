@@ -55,6 +55,8 @@ pub(crate) struct Checkout {
     pub main: PathBuf,
     pub common: PathBuf,
     pub admin: PathBuf,
+    pub project: PathBuf,
+    pub parent: Option<PathBuf>,
     kind: Option<Kind>,
 }
 
@@ -145,6 +147,18 @@ impl Projects {
         nested
     }
 
+    pub(crate) async fn plain_descendant(&self, from: &str, directory: &Path) -> Option<(Project, PathBuf)> {
+        if !directory.is_absolute() || !paths::local(directory) { return None; }
+        let projects = self.list();
+        let source = projects.iter().find(|p| p.id == from && p.worktree.is_none())?;
+        let cwd = paths::canonicalize(directory).ok()?;
+        if !paths::local(&cwd) || !cwd.starts_with(&source.path) || !cwd.is_dir() { return None; }
+        for path in cwd.ancestors() {
+            if path.join(".git").try_exists().ok()? { return None; }
+        }
+        git::common_dir(&cwd).await.is_none().then(|| (source.clone(), cwd))
+    }
+
     pub(crate) async fn checkout(&self, from: &str, directory: &Path) -> Result<Checkout, String> {
         let projects = self.list();
         let source = projects.iter().find(|p| p.id == from).ok_or("The original Project closed.")?;
@@ -152,7 +166,19 @@ impl Projects {
             Some(tree) => projects.iter().find(|p| p.id == tree.parent).ok_or("The parent Project closed.")?,
             None => source,
         };
-        Self::inspect(Path::new(&parent.path), directory).await
+        let mut checkout = Self::inspect(Path::new(&parent.path), directory).await?;
+        if let Some(project) = [source, parent].into_iter().chain(projects.iter()).find(|project| {
+            Path::new(&project.path).starts_with(&checkout.root) && checkout.cwd.starts_with(&project.path)
+        }) {
+            checkout.project = PathBuf::from(&project.path);
+        }
+        if checkout.parent.is_some() && Path::new(&parent.path) != checkout.main && Path::new(&parent.path).starts_with(&checkout.main)
+            && git::run(Path::new(&parent.path), &["rev-parse", "--show-toplevel"]).await
+                .is_ok_and(|root| paths::native(PathBuf::from(root.trim_end())) == checkout.main)
+        {
+            checkout.parent = Some(PathBuf::from(&parent.path));
+        }
+        Ok(checkout)
     }
 
     pub(crate) async fn inspect(repo: &Path, directory: &Path) -> Result<Checkout, String> {
@@ -172,9 +198,9 @@ impl Projects {
             let (path, head) = tree.split_once('\0')?;
             Some((paths::native(PathBuf::from(path.strip_prefix("worktree ")?)), head))
         });
-        let (main, _) = trees.next().ok_or(invalid)?;
-        let main = paths::canonicalize(main).map_err(|_| invalid)?;
-        let kind = if root == main && admin == common {
+        let (main, first) = trees.next().ok_or(invalid)?;
+        let main = if admin == common { root.clone() } else { paths::canonicalize(main).map_err(|_| invalid)? };
+        let kind = if admin == common {
             None
         } else {
             let (_, head) = trees.find(|(path, _)| *path == root).ok_or(invalid)?;
@@ -189,16 +215,18 @@ impl Projects {
             };
             Some(kind)
         };
-        Ok(Checkout { cwd, root, main, common, admin, kind })
+        let parent = (kind.is_some() && !first.split('\0').any(|field| field == "bare")).then(|| main.clone());
+        Ok(Checkout { cwd, project: root.clone(), root, main, common, admin, kind, parent })
     }
 
     pub(crate) fn adopt(&self, checkout: &Checkout) -> Result<Project, String> {
         let invalid = "Path is not UTF-8";
-        let worktree = if let Some(kind) = &checkout.kind {
-            let (parent, _) = self.open(checkout.main.to_str().ok_or(invalid)?)?;
+        let worktree = if let (Some(kind), Some(parent)) = (&checkout.kind, &checkout.parent)
+            && checkout.project == checkout.root {
+            let (parent, _) = self.open(parent.to_str().ok_or(invalid)?)?;
             Some(Worktree { parent, kind: kind.clone() })
         } else { None };
-        let path = checkout.root.to_str().ok_or(invalid)?.to_owned();
+        let path = checkout.project.to_str().ok_or(invalid)?.to_owned();
         let id = id(&path);
         let mut adopted = Project { icon: icon(self.file.parent().unwrap(), &id), id, path, worktree };
         let mut result = Ok(());

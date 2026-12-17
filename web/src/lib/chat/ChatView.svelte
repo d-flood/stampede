@@ -606,7 +606,7 @@
 		{/if}
 		{#if chat.locationError}
 			<InlineWarning role="alert">{chat.locationError}</InlineWarning>
-		{:else if chat.moved && !chat.dormant && prompt >= 0 && !restorable.has(prompt)}
+		{:else if chat.snapshotGap === prompt && !chat.dormant && !restorable.has(prompt)}
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}

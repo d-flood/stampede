@@ -136,12 +136,15 @@ test('only the Device focused on Main follows its checkout through a Split', { t
 	await expect(other.getByRole('tab', { name: 'Checkout tour' })).toHaveCount(0);
 	await expect(rail.getByRole('button', { name: /Checkout tour/ })).toHaveCount(1);
 	await expect(typing).toBeFocused();
+	await page.context().setOffline(true);
+	await expect(page.getByRole('status').filter({ hasText: 'Reconnecting…' })).toBeVisible();
 	writeFileSync(`${root}/opencode/leave`, '');
+	await expect(other.getByRole('tab', { name: 'Checkout tour' })).toHaveCount(1);
+	await page.context().setOffline(false);
 	await expect(page.getByText('Back home.')).toBeVisible();
 	await expect(moving).toHaveAttribute('aria-selected', 'true');
 	await expect(composer).toHaveValue('Keep this draft');
 	await expect(page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab').first()).toHaveAccessibleName('Checkout tour');
-	await expect(other.getByRole('tab', { name: 'Checkout tour' })).toHaveCount(1);
 	await expect(typing).toBeFocused();
 	await expect(typing).toHaveValue('Do not disturb');
 	await other.close();

@@ -333,21 +333,39 @@ async fn main_reports_each_checkout_in_order_and_can_recover_to_the_same_project
     for agent in ["codex", "claude-code", "copilot"] {
         let codex = format!("{}/tests/fixtures/chats/codex/checkout.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
         let fixture = if agent == "codex" { &codex } else { "checkout" };
-        let (_server, mut socket, repo, project, chat) = launch(agent, fixture, false).await;
+        let (mut server, mut socket, repo, project, chat) = launch(agent, fixture, false).await;
         let external = repo.parent().unwrap().join("integration");
         git(&repo, &["worktree", "add", "-q", "-b", "outside", external.to_str().unwrap()]);
+        let destination = if agent == "codex" {
+            fs::create_dir(external.join("inside")).unwrap();
+            external.join("inside")
+        } else { external };
         control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Tour" })).await;
         let mut changes = Vec::new();
+        let mut edit = Value::Null;
         timeout(Duration::from_secs(20), async {
             loop {
                 let mut message = next(&mut socket).await;
                 match message["type"].as_str() {
+                    Some("chat.item") if message["item"]["kind"] == "edit" => edit = message["item"]["path"].take(),
                     Some("chat.relocated") => changes.push(message["chat"].take()),
                     Some("chat.status") if message["status"] == "done" => break,
                     _ => {}
                 }
             }
         }).await.unwrap_or_else(|_| panic!("{agent} did not finish"));
+        if agent == "codex" {
+            assert_eq!(edit, "inside/sample.txt");
+            assert!(changes.pop().unwrap()["locationError"].is_string());
+            server.restart().await;
+            let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+            control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+            let hello = next_control(&mut socket, "hello").await;
+            let blocked = &hello["chats"][0];
+            assert_eq!(blocked["id"], chat["id"]);
+            assert_eq!(blocked["dormant"], true);
+            assert!(blocked["recovery"].as_array().is_some_and(|choices| !choices.is_empty()));
+        }
         assert_eq!(changes.len(), 4, "{agent}: {changes:?}");
         assert!(changes[0]["locationError"].as_str().unwrap().contains("missing"), "{agent}");
         for (index, change) in changes.iter().enumerate() {
@@ -355,7 +373,7 @@ async fn main_reports_each_checkout_in_order_and_can_recover_to_the_same_project
             assert_eq!(change["agentSession"], changes[0]["agentSession"]);
             assert_eq!(change["locationError"].is_null(), index != 0);
             assert_eq!(change["owner"]["project"] == project, index != 2);
-            assert_eq!(change["cwd"], json!(if index == 2 { &external } else { &repo }));
+            assert_eq!(change["cwd"], json!(if index == 2 { &destination } else { &repo }));
         }
     }
 }

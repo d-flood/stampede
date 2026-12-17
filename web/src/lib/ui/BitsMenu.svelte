@@ -16,7 +16,6 @@
 		trigger: Snippet<[Record<string, unknown>]>;
 		row?: Snippet<[unknown]>;
 		open?: boolean;
-		resize?: boolean;
 		loading?: string;
 		side?: 'top' | 'right' | 'bottom' | 'left';
 		align?: 'start' | 'end';
@@ -24,8 +23,7 @@
 		oncloseautofocus?: (event: Event) => void;
 	};
 
-	let { items, context = false, trigger, row: custom, open = $bindable(false), resize = false, loading, side = 'bottom', align = 'start', offset = 4, oncloseautofocus }: Props = $props();
-	let width = $state(0);
+	let { items, context = false, trigger, row: custom, open = $bindable(false), loading, side = 'bottom', align = 'start', offset = 4, oncloseautofocus }: Props = $props();
 </script>
 
 {#snippet row(props: Record<string, unknown>, { label, checked, icon: Icon, hint, shortcut, data }: Item)}
@@ -60,8 +58,8 @@
 
 {#snippet content({ wrapperProps, props }: Layer)}
 	<div {...wrapperProps}>
-		<div {...props} class="menu" class:resizing={resize} style:width={resize && width ? `calc(${width}px + 2 * var(--border-width))` : undefined}>
-			<div class="content" class:measured={resize} bind:offsetWidth={width}>
+		<div {...props} class="menu">
+			<div class="content">
 				{#if loading}
 					<div class="loading"><Loading label={loading} /></div>
 				{/if}
@@ -138,20 +136,9 @@
 		outline: none;
 	}
 
-	.resizing {
-		overflow-x: hidden;
-		transition: width var(--dur-med) ease-out;
-	}
-
 	.content {
 		box-sizing: border-box;
 		padding: var(--space-1);
-	}
-
-	.measured {
-		width: max-content;
-		min-width: calc(10rem - 2 * var(--border-width));
-		max-width: calc(min(24rem, 100vw - 2 * var(--space-2)) - 2 * var(--border-width));
 	}
 
 	.loading {

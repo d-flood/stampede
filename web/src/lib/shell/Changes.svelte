@@ -453,7 +453,7 @@
 			<pre class="log failure" role="alert">{failure.text}</pre>
 		{/if}
 		{#if operation}<p class="operation" role="status">{operation}</p>{/if}
-		<div class="summary" hidden={!groups.length}>
+		<div class="totals" hidden={!groups.length}>
 			<span>Uncommitted changes</span>
 			{#if $totals}<LineTotals totals={$totals} />{/if}
 		</div>
@@ -769,7 +769,7 @@
 		color: var(--muted-fg);
 	}
 
-	.summary:not([hidden]) {
+	.totals:not([hidden]) {
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: space-between;
@@ -869,7 +869,7 @@
 		text-overflow: ellipsis;
 	}
 
-	.summary:not([hidden]) {
+	.summary {
 		flex: none;
 		color: var(--muted-fg);
 		font-size: var(--font-size-sm);

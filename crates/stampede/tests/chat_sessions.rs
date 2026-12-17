@@ -157,6 +157,9 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
     let rows = list(&mut socket, &parent, |rows| rows.len() == 6).await;
     let hit = search(&mut socket, &children[0], "Color naming", |rows| rows.len() == 7).await;
     assert!(hit.as_array().unwrap()[..3].iter().all(|row| row["project"]["id"] == children[0]));
+    assert_eq!(hit.as_array().unwrap().iter().filter(|row| row["project"]["id"] == children[1]).count(), 3);
+    let hit = search(&mut socket, &parent, "Color naming", |rows| rows.len() == 7).await;
+    assert!(hit.as_array().unwrap()[..6].iter().all(|row| children.contains(&row["project"]["id"])));
     let key = &rows[1]["key"];
     assert_eq!(key["sessionId"], "e");
     control(&mut socket, json!({ "type": "chat.open", "projectId": parent, "key": key })).await;
@@ -213,13 +216,33 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     let session = "b811825f-bf23-4b09-820b-f7e01fdbcbae";
     let transcript = fs::read_to_string(sessions(&server).join(format!("{COLOR}.jsonl"))).unwrap()
         .replace(&json_path(&server.root.path().join("home")), &json_path(&worktree)).replace(COLOR, session);
-    fs::write(directory.join(format!("{session}.jsonl")), transcript).unwrap();
+    let file = directory.join(format!("{session}.jsonl"));
+    fs::write(&file, &transcript).unwrap();
     let rows = list(&mut socket, &worktree_id, |rows| rows.len() == 1).await;
     assert_eq!(rows[0]["project"]["id"], worktree_id);
     control(&mut socket, json!({ "type": "chat.open", "projectId": worktree_id, "key": rows[0]["key"] })).await;
     let chat = opened(&mut socket).await;
     assert_eq!((&chat["owner"]["project"], &chat["cwd"], &chat["dormant"]), (&worktree_id, &json!(worktree), &json!(true)));
+    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+    control(&mut socket, json!({ "type": "project.close", "projectId": parent })).await;
+    control(&mut socket, json!({ "type": "project.open", "path": worktree })).await;
+    assert_eq!(next_control(&mut socket, "project.opened").await["projectId"], worktree_id);
+    let subdir = repo.join("inside");
+    fs::create_dir(&subdir).unwrap();
+    fs::write(&file, transcript.replace(&json_path(&worktree), &json_path(&subdir)).replace("Color naming request", "Inside checkout")).unwrap();
+    list(&mut socket, &worktree_id, |rows| rows.iter().any(|row| row["title"] == "Inside checkout")).await;
+    let chat = open(&mut socket, &worktree_id, "claude-code", session).await;
+    assert_eq!(chat["owner"]["project"], worktree_id);
+    assert!(chat["snapshotGap"].is_null());
     let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": worktree_id, "rig": "other claude" })).await;
+    let started = opened(&mut socket).await;
+    let fresh = started["id"].as_str().unwrap();
+    turn(&mut socket, fresh, "Say hello").await;
+    let saved: Value = serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{fresh}.json"))).unwrap()).unwrap();
+    let native = saved["agentSession"].as_str().unwrap();
+    fs::write(directory.join(format!("{native}.jsonl")), transcript.replace(session, native)).unwrap();
+    close_chat(&mut socket, server.root.path(), fresh).await;
     common::git(&repo, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
     common::git(&repo, &["worktree", "add", "-q", worktree.to_str().unwrap(), "history"]);
     control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Check again" })).await;
@@ -241,7 +264,18 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     assert_eq!((&resumed["owner"]["project"], &resumed["id"], &resumed["draft"]), (&json!(parent), &chat["id"], &blocked["draft"]));
     assert_eq!(turn(&mut socket, id, "Check again").await, ["working", "done"]);
     assert!(fs::read_to_string(&launched).unwrap().contains(session));
-    close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
+    close_chat(&mut socket, server.root.path(), id).await;
+
+    let blocked = open(&mut socket, &json!(parent), "claude-code", native).await;
+    assert!(blocked["recovery"].as_array().is_some_and(|options| !options.is_empty()));
+    close_chat(&mut socket, server.root.path(), blocked["id"].as_str().unwrap()).await;
+    common::git(&repo, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+    let legacy = "611c03f5-e643-450b-b7ea-22b75bd6b5a1";
+    fs::write(directory.join(format!("{legacy}.jsonl")), transcript.replace(session, legacy)).unwrap();
+    let missing = open(&mut socket, &json!(parent), "claude-code", legacy).await;
+    assert!(missing["recovery"].as_array().unwrap().iter().any(|choice| choice["path"] == json!(repo)));
+    control(&mut socket, json!({ "type": "chat.continue", "chatId": missing["id"], "rig": "claude", "text": "Continue" })).await;
+    next_control(&mut socket, "chat.continue.error").await;
 }
 
 async fn search(socket: &mut Socket, project_id: &Value, query: &str, expected: impl Fn(&[Value]) -> bool) -> Value {

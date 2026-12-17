@@ -130,6 +130,14 @@ export function grouped(found: FoundSession[], held: Session[], query: string, s
 	return { here: results.filter(here), other: results.filter((session) => !here(session)) };
 }
 
+function older(row: Session, end: Session) {
+	if (row.updatedAt !== end.updatedAt) return row.updatedAt < end.updatedAt;
+	for (const field of ['agent', 'store', 'sessionId'] as const) {
+		if (row.key[field] !== end.key[field]) return row.key[field] < end.key[field];
+	}
+	return false;
+}
+
 export class SessionPages {
 	rows = $state.raw<Session[]>([]);
 	coverage = $state.raw<Coverage>();
@@ -139,7 +147,9 @@ export class SessionPages {
 
 	watch(device: Device, projectId: string) {
 		let first: string;
+		let paged = false;
 		const refresh = () => {
+			paged = false;
 			this.rows = [];
 			this.coverage = undefined;
 			this.next = this.#pending = undefined;
@@ -152,11 +162,22 @@ export class SessionPages {
 				if (message.type === 'hello') refresh();
 				if (message.type !== 'sessions.listed' || message.projectId !== projectId || !message.requestId) return;
 				if (message.requestId !== first && message.requestId !== this.#pending) return;
-				const rows = new Map((message.requestId === first ? [] : this.rows).map((row) => [sessionKey(row), row]));
+				const initial = message.requestId === first;
+				const end = message.sessions.at(-1);
+				const preserve = initial && paged && message.next && end;
+				const rows = new Map((initial ? [] : this.rows).map((row) => [sessionKey(row), row]));
 				for (const row of message.sessions) rows.set(sessionKey(row), row);
+				if (preserve) {
+					for (const row of this.rows) {
+						const key = sessionKey(row);
+						if (!rows.has(key) && older(row, end)) rows.set(key, row);
+					}
+				} else {
+					this.next = message.next ?? undefined;
+					paged = !initial;
+				}
 				this.rows = [...rows.values()];
 				this.coverage = message.coverage;
-				this.next = message.next ?? undefined;
 				this.#pending = undefined;
 				this.reading = false;
 			}

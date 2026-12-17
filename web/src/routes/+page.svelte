@@ -88,6 +88,7 @@
 	import type { Searching } from '#lib/shell/session-search.svelte.ts';
 	import type { Action, Scope } from '#lib/shell/Palette.svelte';
 	import Rail from '#lib/shell/Rail.svelte';
+	import RailTab from '#lib/shell/RailTab.svelte';
 	import Rename from '#lib/shell/Rename.svelte';
 	import Sidebar, { savedSection, type Section } from '#lib/shell/Sidebar.svelte';
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
@@ -97,10 +98,7 @@
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
 	import Button from '#lib/ui/Button.svelte';
-	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
-	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
-	import TabIcon from '#lib/ui/TabIcon.svelte';
 	import TabMarks from '#lib/ui/TabMarks.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
@@ -258,7 +256,7 @@
 	/** A closed worktree's selected Chat, which its parent selects once it lists it. */
 	let adopting: { projectId: string; tabId: string } | undefined;
 	let splits = $state<Record<string, Split>>(restored.splits);
-	let dragging = $state<{ id: string; x: number; y: number; moved: boolean; over?: Side }>();
+	let dragging = $state<{ id: string; x: number; y: number; moved: boolean; over?: Side; dismiss?: () => void }>();
 	let dragged = false;
 	let main: HTMLElement;
 	let sidebar = $state(restored.sidebar?.open ?? form() === 'desktop');
@@ -559,11 +557,22 @@
 		if (!owned.some(({ id }) => id === chat.id)) chats[owner] = [...owned, chat].sort(openedFirst);
 	}
 
+	function afterMove(from: string | undefined, chat: Chat) {
+		const owner = ownerKey(chat);
+		if (!from || from === owner || from === DRAWER || owner === DRAWER) return;
+		if (focused?.id === from && activeTab === chat.id && !drawerOpen) return () => attend(owner, chat.id);
+		if (showing(chat.id) || movedTo?.id === chat.id) {
+			return () => { movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner }; };
+		}
+	}
+
 	function message(message: ServerMessage, host?: string) {
 		servers.message(message, host);
 		switch (message.type) {
 			case 'hello': {
 				const here = projects.filter((project) => project.host === host);
+				const previous = new Map(allChats.filter((chat) => hostOf(ownerKey(chat)) === host).map((chat) => [chat.id, ownerKey(chat)]));
+				const moves = message.chats.map((chat) => afterMove(previous.get(chat.id), chat));
 				readingSessions = elsewhere(readingSessions, host);
 				const owned: Record<string, Terminal[]> = Object.fromEntries(here.map(({ id }) => [id, []]));
 				for (const terminal of message.terminals) {
@@ -581,6 +590,7 @@
 					invalidate(project.id);
 					staleGit.add(project.id);
 				}
+				for (const apply of moves) apply?.();
 				view(host);
 				if (host) break;
 				afterPaint(() => void loadToolkit());
@@ -772,17 +782,12 @@
 			}
 			case 'chat.relocated': {
 				const { from, chat } = message;
-				const owner = ownerKey(chat);
-				const follow = focused?.id === from && activeTab === chat.id && !drawerOpen;
-				const visibleHere = showing(chat.id);
+				const apply = afterMove(from, chat);
 				for (const id in chats) {
 					if (chats[id].some((item) => item.id === chat.id)) chats[id] = chats[id].filter((item) => item.id !== chat.id);
 				}
-				addChat(owner, chat);
-				if (from !== owner) {
-					if (follow) attend(owner, chat.id);
-					else if (visibleHere || movedTo?.id === chat.id) movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner };
-				}
+				addChat(ownerKey(chat), chat);
+				apply?.();
 				break;
 			}
 			case 'chat.moved': {
@@ -1253,9 +1258,9 @@
 		choose(focused.id, tabId);
 	}
 
-	function grab(event: PointerEvent, id = (event.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab) {
+	function grab(event: PointerEvent, id = (event.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab, dismiss?: () => void) {
 		if (!id || event.button !== 0 || form() !== 'desktop') return;
-		dragging = { id, x: event.clientX, y: event.clientY, moved: false };
+		dragging = { id, x: event.clientX, y: event.clientY, moved: false, dismiss };
 		dragged = false;
 		window.addEventListener('pointermove', drag);
 		window.addEventListener('pointerup', drop);
@@ -1264,6 +1269,7 @@
 
 	function drag(event: PointerEvent) {
 		if (!dragging || (!dragging.moved && Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) < 4)) return;
+		if (!dragging.moved) dragging.dismiss?.();
 		dragging.moved = true;
 		const { left, right, top, bottom, width } = main.getBoundingClientRect();
 		const inside = event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
@@ -1333,11 +1339,12 @@
 		};
 	}
 
-	function tabEntry(projectId: string, tab: ProjectTab) {
+	function tabEntry(projectId: string, tab: ProjectTab, dismiss?: () => void) {
 		const display = describe(projectId, tab);
-		const close = () => closeAny(tab);
+		const close = () => { dismiss?.(); closeAny(tab); };
 		const rename = tab instanceof OpenFile && !(tab instanceof OpenDiff || tab instanceof OpenConfig || tab instanceof OpenChanges)
 			? () => {
+				dismiss?.();
 				renameOwner = projectId;
 				renamer?.start(tab.path, false);
 			} : undefined;
@@ -1346,6 +1353,8 @@
 			menu: [{ label: display.ended ? 'Dismiss' : 'Close', onselect: close }, ...(rename ? [{ label: 'Rename', onselect: rename }] : [])],
 			select: () => {
 				if (dragged) return;
+				dismiss?.();
+				if (drawerOpen) drawer?.toggle();
 				if (projectId !== focused?.id) focus(projectId);
 				choose(projectId, tab.id);
 			},
@@ -1797,14 +1806,8 @@
 			<ListLabel>{index ? 'Right' : 'Left'}{#if group.active === activeTab}<span>Focused</span>{/if}</ListLabel>
 		{/if}
 		{#each group.tabs as id (id)}
-			{@const entry = tabEntry(owner, tabs.get(id)!)}
-			{@const tab = entry.display}
-			<ListItem element="button" disabled={tab.closing} aria-current={group.active === id} title={tab.tooltip ?? tab.label}
-				{@attach linkTab(entry.identity)} onclick={() => { dismiss(); entry.select(); }}>
-				<TabIcon variant={tab.variant} agent={tab.agent} label={tab.label} />
-				<span class="tab-name">{tab.label}{#if tab.against} · {tab.against}{/if}</span>
-				<TabMarks status={tab.status} dirty={tab.dirty} fresh={tab.fresh} unseen={tab.unseen} failed={tab.failed} />
-			</ListItem>
+			{@const action = tabEntry(owner, tabs.get(id)!, dismiss)}
+			<RailTab {action} identity={action.identity} active={group.active === id} grab={current ? (event) => grab(event, id, dismiss) : undefined} />
 		{:else}
 			<ListLabel>No open Tabs</ListLabel>
 		{/each}
@@ -2700,12 +2703,6 @@
 		grid-template-columns: minmax(0, 1fr);
 		min-width: 0;
 		min-height: 0;
-	}
-
-	.tab-name {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.strip {

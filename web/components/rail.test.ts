@@ -129,7 +129,10 @@ test('matching entries highlight without opening a Chat and the last Peek keeps 
 	const peek = page.getByRole('dialog', { name: 'Peek' });
 	await expect.element(peek.getByRole('button', { name: 'Close' })).toBeVisible();
 	await peek.hover();
-	await view.rerender({ items: [] });
+	await view.rerender({ chats: [{ ...chats[0], owner: { project: 'q' } }, chats[1]], items: [{ ...items[0], projectId: 'q' }] });
+	await expect.element(peek).toMatchTextContent('beta');
+	expect(row.element()).toBe(anchor);
+	await view.rerender({ chats, items: [] });
 	expect(row.element()).toBe(anchor);
 	expect(anchor.getBoundingClientRect().top).toBe(top);
 	await expect.element(peek).toBeVisible();

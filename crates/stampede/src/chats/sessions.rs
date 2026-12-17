@@ -142,7 +142,7 @@ struct KnownProject {
 struct Row {
     session_id: String,
     directory: String,
-    project: String,
+    project: Option<String>,
     title: String,
     updated_at: i64,
     revision: String,
@@ -305,7 +305,8 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
     index.pragma_update(None, "journal_mode", "WAL").map_err(io::Error::other)?;
     for db in [&index, &archive] {
         db.execute_batch("CREATE INDEX IF NOT EXISTS sessions_history ON sessions(project, updated_at, agent, store, session_id);
-            CREATE INDEX IF NOT EXISTS sessions_checkout ON sessions(project, directory, updated_at, agent, store, session_id);
+            CREATE INDEX IF NOT EXISTS sessions_directory ON sessions(directory, updated_at, agent, store, session_id);
+            DROP INDEX IF EXISTS sessions_checkout;
             DROP INDEX IF EXISTS sessions_project;").map_err(io::Error::other)?;
     }
     Ok((index, archive))
@@ -691,10 +692,12 @@ impl Sessions {
             return receive.await.map_err(io::Error::other)?;
         }
         let rows = tokio::task::spawn_blocking(move || {
-            let known = known_projects(&read_connection(&dir.join("archive.sqlite"))?)?;
+            let archive = read_connection(&dir.join("archive.sqlite"))?;
+            let known = known_projects(&archive)?;
+            let recorded = checkout::records(&archive, &scope)?;
             let data = dir.parent().unwrap();
             let previous = current(&read_connection(&dir.join("index.sqlite"))?, &scope)?;
-            claude_rows(&scope.1, &known, data, &epics, &previous, filter.as_deref())
+            claude_rows(&scope.1, &known, data, &epics, &previous, &recorded, filter.as_deref())
         }).await.map_err(io::Error::other)??;
         let scope = key.clone();
         let filter = target.clone();
@@ -737,7 +740,7 @@ impl Sessions {
             let rows: Vec<Row> = listed.into_iter().filter_map(|session| {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
                 let directory = canonical(Path::new(&session.directory)).to_string_lossy().into_owned();
-                let project = attribute(&directory, &known, data, &self.epics)?;
+                let project = attribute(&directory, &known, data, &self.epics);
                 Some(Row { session_id: session.session_id, directory, project, title: session.title,
                     updated_at: session.updated_at as i64, revision: session.updated_at.to_string() })
             }).collect();
@@ -802,7 +805,7 @@ impl Sessions {
                 if target.is_some_and(|target| target != id) { continue; }
                 let cwd = thread["cwd"].as_str().ok_or_else(|| io::Error::other("Thread without cwd"))?;
                 let directory = canonical(Path::new(cwd)).to_string_lossy().into_owned();
-                let Some(project) = attribute(&directory, &known, data, &self.epics) else { continue };
+                let project = attribute(&directory, &known, data, &self.epics);
                 let title = thread["name"].as_str().filter(|title| !title.trim().is_empty())
                     .or_else(|| thread["preview"].as_str().filter(|preview| !preview.trim().is_empty()));
                 let Some(title) = title else { continue };
@@ -878,7 +881,7 @@ impl Sessions {
         let projects = self.projects.list();
         let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
-            && entry.worktree.as_ref().is_some_and(|worktree| worktree.parent == snapshot.project)) {
+            && snapshot.project != DRAWER && entry.worktree.as_ref().is_none_or(|worktree| worktree.parent == snapshot.project)) {
             return Err(io::Error::other("Session is not in the catalogue."));
         }
         let config = self.config.borrow().clone();
@@ -1045,15 +1048,16 @@ fn history_page(dir: &Path, project: &Project, agents: &[Agent], stores: BTreeSe
     let archive = dir.join("archive.sqlite");
     db.execute("ATTACH DATABASE ? AS archive", [archive.to_string_lossy()]).map_err(io::Error::other)?;
     let (owner, checkout) = match &project.worktree {
-        Some(worktree) => (&worktree.parent, "AND directory = ?2"),
-        None => (&project.id, ""),
+        Some(worktree) => (worktree.parent.as_str(), "directory = ?2 AND project = ?1"),
+        None if linked_checkout(&project.path) => (DRAWER, "directory = ?2 AND project != ?1"),
+        None => (project.id.as_str(), "project = ?1"),
     };
     let (time, agent, store, id): (i64, String, String, String) = match cursor {
         Some(cursor) => serde_json::from_slice(&Base64UrlUnpadded::decode_vec(&cursor).map_err(|_| io::Error::other("Invalid Session cursor"))?)?,
         None => (i64::MAX, "~".into(), String::new(), String::new()),
     };
     // Filter both ordered scans before LIMIT so excluded keys never consume a page slot.
-    let scope = format!("project = ?1 {checkout}
+    let scope = format!("{checkout}
         AND (updated_at, agent, store, session_id) < (?3, ?4, ?5, ?6)
         AND (agent, store, session_id) NOT IN excluded");
     let mut query = db.prepare(&format!("WITH excluded AS (
@@ -1084,6 +1088,14 @@ fn history_page(dir: &Path, project: &Project, agents: &[Agent], stores: BTreeSe
         Some(Base64UrlUnpadded::encode_string(&serde_json::to_vec(&(last.updated_at, last.key.agent, &last.key.store, &last.key.session_id))?))
     } else { None };
     Ok((sessions, next))
+}
+
+fn linked_checkout(path: &str) -> bool {
+    let Some(root) = Path::new(path).ancestors().find(|dir| dir.join(".git").exists()) else { return false };
+    let dot = root.join(".git");
+    dot.is_file() && fs::read_to_string(dot).is_ok_and(|git| {
+        git.trim().strip_prefix("gitdir:").is_some_and(|admin| root.join(admin.trim()).join("commondir").is_file())
+    })
 }
 
 fn around(mut items: Vec<Item>, item: Option<usize>) -> (Vec<Item>, usize) {
@@ -1224,7 +1236,8 @@ fn entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
     }
 }
 
-fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, previous: &HashMap<String, Row>, target: Option<&str>) -> io::Result<Vec<Row>> {
+fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, previous: &HashMap<String, Row>,
+    recorded: &HashMap<String, checkout::Record>, target: Option<&str>) -> io::Result<Vec<Row>> {
     let mut rows = Vec::new();
     for slug in entries(&Path::new(store).join("projects"))?.into_iter().flatten() {
         let slug = slug?;
@@ -1239,9 +1252,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             if !metadata.is_file() { continue; }
             let revision = fingerprint(&path, &metadata);
             if let Some(old) = previous.get(id).filter(|row| row.revision == revision) {
-                if let Some(project) = attribute(&old.directory, known, data, epics) {
-                    rows.push(Row { project, ..old.clone() });
-                }
+                rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });
                 continue;
             }
             let file = fs::File::open(&path)?;
@@ -1254,19 +1265,20 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
                 }
                 line.clear();
             }
-            let directory = directory.or_else(|| {
+            let directory = directory.or_else(|| recorded.get(id).map(|location| location.scope().1)).or_else(|| {
                 let mut matching = known.iter().filter(|project| project.path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>() == slug.file_name().to_string_lossy());
                 let project = matching.next()?;
                 matching.next().is_none().then(|| project.path.clone())
             });
             let Some(directory) = directory else { continue };
             let directory = canonical(Path::new(&directory)).to_string_lossy().into_owned();
-            let Some(project) = attribute(&directory, known, data, epics) else { continue };
+            let project = attribute(&directory, known, data, epics);
+            if project.is_none() && !recorded.contains_key(id) { continue; }
             let Some(title) = claude::catalogue_title(&path)? else { continue };
             let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
             if fingerprint(&path, &fs::metadata(&path)?) != revision {
-                if let Some(old) = previous.get(id) && let Some(project) = attribute(&old.directory, known, data, epics) {
-                    rows.push(Row { project, ..old.clone() });
+                if let Some(old) = previous.get(id) {
+                    rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });
                 }
                 continue;
             }
@@ -1286,8 +1298,11 @@ fn replace(index: &mut Connection, archive: &mut Connection, key: &Store, rows: 
     let locations = checkout::records(archive, key)?;
     for mut row in rows {
         if let Some(location) = locations.get(&row.session_id) {
-            (row.project, row.directory) = location.scope();
+            let (project, directory) = location.scope();
+            row.project = Some(project);
+            row.directory = directory;
         }
+        if row.project.is_none() { continue; }
         seen.insert(row.session_id.clone());
         if previous.get(&row.session_id).is_some_and(|old| old.revision == row.revision && old.project == row.project && old.title == row.title && old.directory == row.directory) { continue; }
         if !previous.contains_key(&row.session_id) { inserted.push(row.session_id.clone()); }
@@ -1533,7 +1548,7 @@ struct Hit {
     best: Option<(i64, usize)>,
 }
 
-fn search_db(db: &Connection, known: &[KnownProject], focus: &str, query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
+fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
     let mut hits = HashMap::<i64, Hit>::new();
     let mut titles = db.prepare("SELECT rowid, bm25(titles_fts) FROM titles_fts WHERE titles_fts MATCH ?").map_err(io::Error::other)?;
     let rows = titles.query_map([query], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))).map_err(io::Error::other)?;
@@ -1562,7 +1577,7 @@ fn search_db(db: &Connection, known: &[KnownProject], focus: &str, query: &str, 
             let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
             let mut project: String = row.get(3)?;
             let directory: String = row.get(7)?;
-            if let Some(checkout) = known.iter().find(|entry| entry.id == focus && entry.parent.as_ref() == Some(&project) && entry.path == directory) {
+            if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
                 project.clone_from(&checkout.id);
             }
             Ok(Session {
@@ -1596,10 +1611,10 @@ impl Sessions {
             index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
             archive.execute_batch("BEGIN").map_err(io::Error::other)?;
             let known = known_projects(&archive)?;
-            let mut found = search_db(&index, &known, &project, &query, false)?;
+            let mut found = search_db(&index, &known, &query, false)?;
             // Prefer the native Session if an archive-first move was interrupted.
             let native: HashSet<_> = found.iter().map(|(found, _, _)| found.session.key.clone()).collect();
-            found.extend(search_db(&archive, &known, &project, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
+            found.extend(search_db(&archive, &known, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
             let live = chats.session_keys();
             let top: HashMap<_, _> = chats.list().into_iter().filter_map(|chat| Some((chat.session_key()?, chat.id))).collect();
             found.retain_mut(|(found, _, _)| {
@@ -1607,7 +1622,8 @@ impl Sessions {
                 session.chat_id = top.get(&session.key).cloned();
                 !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
             });
-            let here = |session: &Session| session.project.as_ref().is_some_and(|owner| owner.id == project);
+            let children: HashSet<_> = known.iter().filter(|entry| entry.parent.as_ref() == Some(&project)).map(|entry| &entry.id).collect();
+            let here = |session: &Session| session.project.as_ref().is_some_and(|owner| owner.id == project || children.contains(&owner.id));
             found.sort_by(|(a, sa, _), (b, sb, _)| here(&b.session).cmp(&here(&a.session))
                 .then_with(|| sb.total_cmp(sa)).then_with(|| b.session.updated_at.cmp(&a.session.updated_at)).then_with(|| a.session.key.cmp(&b.session.key)));
             let mut results = Vec::new();

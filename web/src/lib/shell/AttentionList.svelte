@@ -12,30 +12,17 @@
 	import type Peek from '#lib/shell/Peek.svelte';
 	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import type { Side } from '#lib/split.ts';
-	import type Tab from '#lib/ui/Tab.svelte';
-	import TabIcon from '#lib/ui/TabIcon.svelte';
-	import TabMarks from '#lib/ui/TabMarks.svelte';
-	import Menu from '#lib/ui/Menu.svelte';
-	import IconButton from '#lib/ui/IconButton.svelte';
+	import RailTab, { type Entry } from '#lib/shell/RailTab.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
-	import X from '~icons/ph/x';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
 	import Popover from '#lib/ui/Popover.svelte';
-	import { untrack, type ComponentProps, type Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
-
-	type Entry = {
-		display: ComponentProps<typeof Tab>;
-		menu: ComponentProps<typeof Menu>['items'];
-		select(): void;
-		close(): void;
-		keydown(event: KeyboardEvent): void;
-	};
 
 	type Props = {
 		rail?: RailLayout & {
@@ -89,7 +76,8 @@
 	let card = $state<Peek>();
 
 	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
-	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !sheet });
+	const phone = $derived(!!sheet);
+	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !phone });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
@@ -142,13 +130,6 @@
 			owned.set(id, list.folded.length + list.rows.filter((row) => !rail || row.open || !row.run).length);
 		}
 		return { lists, owned };
-	}
-
-	function dragTab(row: Row) {
-		return (node: HTMLElement) => on(node, 'pointerdown', (event) => {
-			event.stopPropagation();
-			if (rail?.focused === row.projectId && (event.target as Element).closest('.item:not(:disabled)')) rail.grab(event, row.tab);
-		});
 	}
 
 	$effect.pre(() => {
@@ -229,9 +210,10 @@
 		release();
 	}
 
-	function attend(row: Row) {
+	function attend(row: Row, action?: Entry) {
 		peeking = undefined;
-		onattend(row.projectId, row.tab);
+		if (action) action.select();
+		else onattend(row.projectId, row.tab);
 	}
 
 	/** Opens a Peek when a touch rests on a row, and swallows the click its release would send. */
@@ -346,7 +328,7 @@
 		unseen={row.item?.status === 'done'}
 		current={row.active ?? row.identity === shown}
 		label="{title} in {named(row.projectId)}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
-		onselect={action?.select ?? (() => attend(row))}
+		onselect={() => attend(row, action)}
 		onpeek={!sheet && peekable ? () => peek(row) : undefined}
 	/>
 {/snippet}
@@ -355,7 +337,7 @@
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	<ListItem {...trigger} tabindex={0} element="button" aria-current={(row.active ?? row.identity === shown) || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={action?.select ?? (() => attend(row))}>
+	<ListItem {...trigger} tabindex={0} element="button" aria-current={(row.active ?? row.identity === shown) || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row, action)}>
 		<span class="slot"><Article /></span>
 		<span class="run">
 			<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{resolved} of {epic.tickets.length}</span></span>
@@ -365,32 +347,19 @@
 {/snippet}
 
 {#snippet item(row: Row, rows: Row[], index: number, nested = false)}
-	{@const identity = row.identity}
+	{@const peekable = phone && !!row.chat}
 	{@const action = row.open ? rail?.entry(row.projectId, row.tab) : undefined}
 	{#snippet button(props: Record<string, unknown>)}
 		{#if row.run}
 			{@render running(row, action, props)}
 		{:else if row.chat || row.item}
 			{@render entry(row, rows, index, nested, action, props)}
-		{:else if action}
-			{@const tab = action.display}
-			<ListItem {...props} element="button" tabindex={0} disabled={tab.closing} aria-current={row.active || undefined}
-				title={tab.tooltip ?? tab.label} onclick={action.select} onkeydown={action.keydown}>
-				<span class="slot"><TabIcon variant={tab.variant} label={tab.label} /></span>
-				<span class="slug" class:deleted={tab.deleted} class:ended={tab.ended}>{tab.label}{#if tab.against} · {tab.against}{/if}</span>
-				<TabMarks dirty={tab.dirty} />
-			</ListItem>
 		{/if}
 	{/snippet}
-	<li data-row={row.key} class:tab={!!action} {@attach linkTab(identity)} {@attach sheet && !!row.chat && press(() => peek(row))} {@attach !!action && dragTab(row)}>
-		{#if action && !action.display.closing}
-			{@const tab = action.display}
-			<div class="target">
-				<Menu context items={action.menu}>
-					{#snippet trigger(props)}{@render button(props)}{/snippet}
-				</Menu>
-			</div>
-			<span class="close"><IconButton label="{tab.ended ? 'Dismiss' : 'Close'} {tab.label}" onclick={action.close}><X /></IconButton></span>
+	<li data-row={row.key} {@attach linkTab(row.identity)} {@attach peekable && press(() => peek(row))}>
+		{#if action}
+			<RailTab {action} active={row.active} trigger={row.run || row.chat || row.item ? button : undefined}
+				onselect={() => attend(row, action)} grab={rail?.focused === row.projectId ? (event) => rail!.grab(event, row.tab) : undefined} />
 		{:else}
 			{@render button({})}
 		{/if}
@@ -428,7 +397,7 @@
 			{#each zones.attention as group (group.projectId)}
 				<div class="group">
 					<NavList element="ul" aria-label={named(group.projectId)}>
-						{#each group.rows as row, index (row.identity)}
+						{#each group.rows as row, index (row.key)}
 							{@render item(row, group.rows, index)}
 						{/each}
 					</NavList>
@@ -503,7 +472,7 @@
 			onopen={() => attend(row)}
 			onclose={unpeek}
 			onfile={(path, cursor) => {
-				if (onfile?.(row.projectId, path, cursor)) peeking = undefined;
+				if (peekedChat && !peekedChat.locationError && onfile?.(ownerKey(peekedChat), path, cursor)) peeking = undefined;
 			}}
 		/>
 		{/await}
@@ -581,39 +550,9 @@
 		margin-top: var(--space-2);
 	}
 
-	.tab {
-		display: flex;
-		align-items: center;
-	}
-
-	.target {
-		container: rail-tab / inline-size;
-		flex: 1;
-		min-width: 0;
-	}
-
-	.close {
-		display: flex;
-	}
-
-	@media (hover: hover) {
-		.tab:not(:hover, :focus-within) .close {
-			display: none;
-		}
-	}
-
 	.focused {
 		color: var(--color-fg);
 		font-weight: 600;
-	}
-
-	.deleted {
-		text-decoration: line-through;
-	}
-
-	.ended {
-		color: var(--muted-fg);
-		font-style: italic;
 	}
 
 	.slot {

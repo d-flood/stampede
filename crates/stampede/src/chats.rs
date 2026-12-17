@@ -1031,6 +1031,8 @@ pub struct Chat {
     pub recovery: Option<Vec<sessions::Recovery>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_gap: Option<usize>,
     pub created: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
@@ -1249,7 +1251,6 @@ pub fn working(status: Status, background: bool) -> bool {
 #[derive(Clone)]
 #[expect(dead_code, reason = "scheduling needs only which Chat changed; releasing and recovering Chats read what changed")]
 pub enum Lifecycle {
-    Moved(Arc<Chat>),
     Status(String, Status),
     Session(String, String),
     /// An interrupted turn, or one cut off by a usage limit.
@@ -1264,7 +1265,6 @@ impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
             Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) => chat,
-            Lifecycle::Moved(chat) => &chat.id,
             Lifecycle::Ended(chat) => &chat.id,
         }
     }
@@ -2067,15 +2067,19 @@ impl Chats {
         tokio::spawn(Arc::clone(self).follow(Arc::clone(entry), events, caught_up));
         let _ = applied.await;
         // Replay that ends in Done has already delivered the first queued message.
-        let mut transcript = entry.transcript.lock().unwrap();
+        self.send_if_idle(entry, &mut entry.transcript.lock().unwrap());
+        Ok(())
+    }
+
+    fn send_if_idle(&self, entry: &Arc<Entry>, transcript: &mut Transcript) {
+        if transcript.reported != Status::Done || !transcript.requests.is_empty() { return; }
         let mut chat = entry.chat.lock().unwrap();
-        if transcript.reported == Status::Done && !chat.closing && !chat.queued.is_empty() {
+        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() {
             let text = chat.queued.remove(0);
             let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
             self.queued(entry, chat);
-            self.send_prompt(entry, &mut transcript, &text, &images, true);
+            self.send_prompt(entry, transcript, &text, &images, true);
         }
-        Ok(())
     }
 
     /// The Chat driving a Session, if any.
@@ -2132,12 +2136,27 @@ impl Chats {
                 write_record(&self.data_dir, &chat)?;
             }
             sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-            if !chat.closing && (chat.dormant || chat.moved) {
+            if !chat.closing && !chat.dormant && chat.agent == Agent::ClaudeCode && chat.location_error.is_some() {
+                let storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
+                    Ok(storage) => storage,
+                    Err(error) => { eprintln!("cannot restore storage for chat {}: {error}", chat.id); continue }
+                };
+                match claude::reattach(&self.data_dir, &chat, &storage.env, self.cloud.is_some()).await {
+                    Ok((driver, events)) => {
+                        let _ = self.adopt(chat, Box::new(driver), events, storage).await;
+                        continue;
+                    }
+                    Err(error) if crate::ipc::gone(&error) => {}
+                    Err(error) => { eprintln!("cannot reattach chat {}: {error}", chat.id); continue; }
+                }
+            }
+            if !chat.closing && chat.session_key().is_some() {
                 if let Err(error) = sessions.verify(&mut chat, true).await {
                     chat.location_error = Some(error.to_string());
                     chat.recovery = Some(Vec::new());
                 }
-                if chat.recovery.is_some() {
+                if chat.location_error.is_some() {
+                    chat.recovery.get_or_insert_default();
                     chat.dormant = true;
                     chat.status = Status::Done;
                 }
@@ -2254,6 +2273,7 @@ impl Chats {
             location_error: None,
             recovery: None,
             moved: false,
+            snapshot_gap: None,
             created,
             status_since: (created / 1_000_000) as u64,
             viewed_since_done: true,
@@ -2379,6 +2399,7 @@ impl Chats {
             draft_images: Vec::new(),
             shell_context: Vec::new(),
             side_questions: Vec::new(), side_runs: Vec::new(),
+            snapshot_gap: None,
             ..source
         };
         if let Some(rig) = target {
@@ -2434,38 +2455,44 @@ impl Chats {
         applied
     }
 
-    async fn follow_main(&self, entry: &Entry, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
-        let (from, key) = {
+    async fn follow_main(&self, entry: &Arc<Entry>, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
+        let (from, key, previous) = {
             let mut chat = entry.chat.lock().unwrap();
             if self.cloud.is_some() || chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
             let Owner::Project(from) = chat.owner.clone() else { return None };
             if chat.location_error.is_none() && directory.as_ref() == Some(&chat.cwd) { return None; }
             let key = chat.session_key()?;
             chat.location_error = Some("Checking Main’s checkout…".into());
-            (from, key)
+            (from, key, chat.cwd.clone())
         };
         let destination = match directory {
             Some(cwd) => async {
+                if let Some(local) = self.projects.plain_descendant(&from, &cwd).await { return Ok(local); }
                 let checkout = self.projects.checkout(&from, &cwd).await?;
                 let project = self.projects.adopt(&checkout)?;
-                self.catalogue().map_err(|e| e.to_string())?.remember_checkout(key, &checkout).await.map_err(|e| e.to_string())?;
+                self.catalogue().map_err(|e| e.to_string())?.remember_checkout(key.clone(), &checkout).await.map_err(|e| e.to_string())?;
                 Ok::<_, String>((project, checkout.cwd))
             }.await
                 .map_err(|error| format!("Cannot verify Main’s checkout at {}. {}", cwd.display(), error.trim_end_matches('.'))),
             None => Err("Main did not report a local checkout".into()),
         };
+        if destination.is_err() && let Ok(sessions) = self.catalogue()
+            && let Err(error) = sessions.mismatch(key, &from, &previous).await {
+            eprintln!("cannot record unresolved checkout: {error}");
+        }
         let mut transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
         let verified = match destination {
             Ok((project, cwd)) => {
                 chat.moved = true;
+                if project.id != from { chat.snapshot_gap = transcript.running_turn(); }
                 chat.owner = Owner::Project(project.id);
                 chat.cwd.clone_from(&cwd);
                 chat.location_error = None;
                 Some(cwd)
             }
             Err(error) => {
-                chat.location_error = Some(format!("{error}. Project actions are disabled."));
+                chat.location_error = Some(format!("{error}. Project actions are disabled. If Main doesn’t return, close the Chat and reopen it from History to choose a checkout."));
                 None
             }
         };
@@ -2473,20 +2500,26 @@ impl Chats {
         let record = Arc::new(chat.clone());
         self.save(entry, chat);
         let _ = self.changed.send(Change::Relocated { from, chat: record.clone() });
-        if verified.is_some() { let _ = self.lifecycle.send(Lifecycle::Moved(record.clone())); }
         if recheck && !transcript.websites.is_empty() {
             for id in transcript.websites.keys().cloned().collect::<Vec<_>>() {
                 self.resolve(&mut transcript, &record.id, &id);
             }
             self.settle(entry, &transcript);
         }
+        if verified.is_some() { self.send_if_idle(entry, &mut transcript); }
         drop(transcript);
         self.refresh();
         verified
     }
 
     async fn follow(self: Arc<Self>, entry: Arc<Entry>, mut events: UnboundedReceiver<Event>, caught_up: oneshot::Sender<()>) {
-        let (id, mut cwd) = { let chat = entry.chat.lock().unwrap(); (chat.id.clone(), chat.cwd.clone()) };
+        let initial = entry.chat.lock().unwrap().clone();
+        let (id, mut cwd) = (initial.id.clone(), initial.cwd.clone());
+        if initial.session_key().is_some() && let Ok(sessions) = self.catalogue()
+            && let Err(error) = sessions.remember_start(&initial).await {
+            eprintln!("cannot record initial checkout: {error}");
+        }
+        drop(initial);
         let mut caught_up = Some(caught_up);
         let mut auto_allowed_edit = false;
         loop {
@@ -2563,19 +2596,24 @@ impl Chats {
                     self.save(&entry, chat);
                 }
                 Event::Session(session) => {
-                    let mut chat = entry.chat.lock().unwrap();
-                    if chat.agent_session.as_ref() != Some(&session) {
+                    let record = {
+                        let mut chat = entry.chat.lock().unwrap();
+                        if chat.agent_session.as_ref() == Some(&session) { continue; }
                         if chat.agent_session.is_some() && !chat.forking {
                             chat.answered_questions.clear();
                             chat.setting_changes.clear();
                         }
                         chat.agent_session = Some(session.clone());
                         chat.forking = false;
-                        let owner = chat.owner.clone();
+                        let record = chat.clone();
                         self.save(&entry, chat);
-                        let _ = self.changed.send(Change::Chats(owner));
-                        let _ = self.lifecycle.send(Lifecycle::Session(id.clone(), session));
+                        record
+                    };
+                    if let Ok(sessions) = self.catalogue() && let Err(error) = sessions.remember_start(&record).await {
+                        eprintln!("cannot record initial checkout: {error}");
                     }
+                    let _ = self.changed.send(Change::Chats(record.owner));
+                    let _ = self.lifecycle.send(Lifecycle::Session(id.clone(), session));
                 }
                 Event::Status(Status::Waiting) if auto_allowed_edit => {}
                 Event::Status(status) => {
@@ -2677,6 +2715,15 @@ impl Chats {
                 }
                 Event::Item(index, mut item) => {
                     transform_item(&self.data_dir, &cwd, &mut item);
+                    if let Item::Edit { path, .. } = &mut item {
+                        let chat = entry.chat.lock().unwrap();
+                        if chat.agent == Agent::Codex && let Owner::Project(owner) = &chat.owner
+                            && let Some(project) = self.projects.list().iter().find(|project| project.id == *owner)
+                            && cwd != Path::new(&project.path) {
+                            let target = cwd.join(crate::paths::from_wire(path));
+                            *path = relative(Path::new(&project.path), &target.to_string_lossy());
+                        }
+                    }
                     if let Item::User { text, template, .. } = &item {
                         let typed = templates::typed(text, template.as_deref());
                         self.retitle(&entry, typed, false);
@@ -3073,7 +3120,7 @@ impl Chats {
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
         let mut chat = entry.chat.lock().unwrap();
-        if chat.location_error.is_some() || (chat.dormant && (chat.ended.is_some() || chat.gone)) || (chat.closing && chat.dormant) { return; }
+        if chat.dormant && (chat.location_error.is_some() || chat.ended.is_some() || chat.gone || chat.closing) { return; }
         if chat.dormant {
             chat.draft = None;
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
@@ -3092,7 +3139,7 @@ impl Chats {
             let _ = self.changed.send(Change::Chats(owner));
             chat = entry.chat.lock().unwrap();
         }
-        if queue && chat.status != Status::Done {
+        if chat.location_error.is_some() || queue && chat.status != Status::Done {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
@@ -3796,6 +3843,7 @@ impl Chat {
             location_error: None,
             recovery: None,
             moved: false,
+            snapshot_gap: None,
             created,
             agent_session: session.map(str::to_owned),
             session_store,

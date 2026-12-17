@@ -20,6 +20,12 @@ pub(super) struct Record {
     cwd: PathBuf,
     verified: u64,
     sequence: Option<u64>,
+    #[serde(default)]
+    unresolved: bool,
+    #[serde(default)]
+    project: Option<PathBuf>,
+    #[serde(default)]
+    parent: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,11 +43,16 @@ impl Record {
             root: checkout.root.clone(), tree: platform::identity(&checkout.root)?,
             admin: platform::identity(&checkout.admin)?,
         };
-        Ok(Self { identity, cwd: checkout.cwd.clone(), verified: now(), sequence: None })
+        Ok(Self {
+            identity, cwd: checkout.cwd.clone(), verified: now(), sequence: None, unresolved: false,
+            project: Some(checkout.project.clone()), parent: checkout.parent.clone(),
+        })
     }
 
     pub(super) fn scope(&self) -> (String, String) {
-        (projects::id(&self.identity.main.to_string_lossy()), self.identity.root.to_string_lossy().into_owned())
+        let directory = self.project.as_ref().unwrap_or(&self.identity.root);
+        let parent = self.parent.as_ref().unwrap_or_else(|| if self.project.is_some() { directory } else { &self.identity.main });
+        (projects::id(&parent.to_string_lossy()), directory.to_string_lossy().into_owned())
     }
 
     fn local(&self, host: &str) -> bool {
@@ -51,7 +62,16 @@ impl Record {
 
     async fn inspect(&self, host: &str, path: &Path) -> Option<(Checkout, Self)> {
         if !self.local(host) { return None; }
-        let checkout = Projects::inspect(&self.identity.main, path).await.ok()?;
+        let mut checkout = Projects::inspect(&self.identity.main, path).await.ok()?;
+        if let Some(project) = self.project.iter().chain(self.parent.iter())
+            .find(|project| project.starts_with(&checkout.root) && checkout.cwd.starts_with(project)) {
+            checkout.project.clone_from(project);
+        }
+        if checkout.parent.is_some() && let Some(parent) = self.parent.as_ref().or_else(|| {
+            (self.identity.main == self.identity.root).then_some(self.project.as_ref()).flatten()
+        }) && parent.starts_with(&checkout.main) && parent.is_dir() {
+            checkout.parent = Some(parent.clone());
+        }
         let next = Self::capture(host, &checkout).ok()?;
         let id = &next.identity;
         (id.main == self.identity.main && id.common == self.identity.common && id.repository == self.identity.repository)
@@ -106,8 +126,54 @@ impl Sessions {
         self.save_checkout(key, old, record).await
     }
 
+    pub(in crate::chats) async fn remember_start(&self, chat: &Chat) -> io::Result<()> {
+        let Owner::Project(owner) = &chat.owner else { return Ok(()) };
+        if self.cloud || chat.duty.is_some() || chat.parent.is_some() || chat.forking
+            || !chat.cwd.ancestors().any(|path| path.join(".git").is_file()) { return Ok(()); }
+        let Some(key) = chat.session_key() else { return Ok(()) };
+        if self.record(&key).await?.is_some() { return Ok(()); }
+        let checkout = self.projects.checkout(owner, &chat.cwd).await.map_err(io::Error::other)?;
+        if checkout.admin != checkout.common {
+            self.save_checkout(key, None, Record::capture(&self.host, &checkout)?).await?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::chats) async fn mismatch(&self, key: SessionKey, owner: &str, cwd: &Path) -> io::Result<()> {
+        let previous = self.record(&key).await?;
+        let mut record = match &previous {
+            Some(old) => old.clone(),
+            None => {
+                let checkout = self.projects.checkout(owner, cwd).await.map_err(io::Error::other)?;
+                Record::capture(&self.host, &checkout)?
+            }
+        };
+        record.unresolved = true;
+        record.verified = now();
+        record.sequence = None;
+        self.save_checkout(key, previous, record).await
+    }
+
+    async fn missing_source(&self, chat: &Chat) -> io::Result<Record> {
+        let projects = self.projects.list();
+        let owner = projects.iter().find(|project| chat.owner == Owner::Project(project.id.clone()))
+            .ok_or_else(|| io::Error::other("The Project closed."))?;
+        let parent = owner.worktree.as_ref().and_then(|tree| projects.iter().find(|project| project.id == tree.parent)).unwrap_or(owner);
+        let path = Path::new(&parent.path);
+        let checkout = Projects::inspect(path, path).await.map_err(io::Error::other)?;
+        let mut source = Record::capture(&self.host, &checkout)?;
+        source.verified = 0;
+        Ok(source)
+    }
+
     async fn reconcile(&self, catalogue: &opencode::Catalogue, key: &SessionKey, old: Record) -> io::Result<Record> {
-        let Some((seq, created, cwd)) = catalogue.latest_move(&key.session_id, old.sequence).await? else { return Ok(old) };
+        let (sequence, latest) = catalogue.latest_move(&key.session_id, old.sequence).await?;
+        let Some((created, cwd)) = latest else {
+            if sequence == old.sequence { return Ok(old); }
+            let next = Record { sequence, ..old.clone() };
+            self.save_checkout(key.clone(), Some(old), next.clone()).await?;
+            return Ok(next);
+        };
         // Live transitions arrive before the catalogue can anchor them in the native event log.
         let mut next = if old.sequence.is_none() && created <= old.verified {
             if cwd != old.cwd { return Ok(old); }
@@ -120,7 +186,7 @@ impl Sessions {
             }
             next
         };
-        next.sequence = Some(seq);
+        next.sequence = sequence;
         self.save_checkout(key.clone(), Some(old), next.clone()).await?;
         Ok(next)
     }
@@ -134,20 +200,18 @@ impl Sessions {
             if target.is_some_and(|id| id != session_id) { continue; }
             let key = SessionKey { agent: store.0, store: store.1.clone(), session_id };
             let row = match positions.get(&key.session_id) {
-                Some(&index) => &mut listed[index],
+                Some(&index) => &listed[index],
                 None => {
                     let Some(row) = catalogue.by_id(&key.session_id).await? else { continue };
                     listed.push(row);
-                    listed.last_mut().unwrap()
+                    listed.last().unwrap()
                 }
             };
             let changed = previous.get(&key.session_id).is_none_or(|prev| prev.updated_at != row.updated_at as i64);
             if (old.sequence.is_none() || changed || Path::new(&row.directory) != old.cwd) && old.local(&self.host)
-                && let Err(error) = self.reconcile(catalogue, &key, old.clone()).await {
+                && let Err(error) = self.reconcile(catalogue, &key, old).await {
                 eprintln!("cannot verify Session move: {error}");
             }
-            // Attribute even unknown subdirectories before replace applies the latest verified scope.
-            row.directory = old.identity.main.to_string_lossy().into_owned();
         }
         Ok(())
     }
@@ -158,8 +222,17 @@ impl Sessions {
         let Some(key) = chat.session_key() else { return Ok(()) };
         let mut record = match self.record(&key).await? {
             Some(record) => record,
+            None if chat.gone || !chat.cwd.is_dir() => {
+                chat.location_error = Some(format!("This checkout is missing. Choose where to continue. {}", chat.cwd.display()));
+                chat.recovery = Some(match self.missing_source(chat).await {
+                    Ok(source) => self.choices(&source, true).await?,
+                    Err(_) => Vec::new(),
+                });
+                return Ok(());
+            }
             None if opening && chat.ended.is_none() && chat.cwd.join(".git").is_file() => {
                 let checkout = self.projects.checkout(owner, &chat.cwd).await.map_err(io::Error::other)?;
+                if checkout.admin == checkout.common { return Ok(()); }
                 let record = Record::capture(&self.host, &checkout)?;
                 self.save_checkout(key.clone(), None, record.clone()).await?;
                 record
@@ -179,7 +252,8 @@ impl Sessions {
         let valid = record.inspect(&self.host, &record.cwd).await
             .filter(|(_, actual)| actual.identity == record.identity && actual.cwd == record.cwd);
         let supported = chat.ended.is_some() || chat.agent != Agent::Opencode || native.as_ref() == Some(&record.cwd);
-        if let Some((checkout, _)) = &valid && (opening || chat.cwd == checkout.cwd && *owner == projects::id(&checkout.root.to_string_lossy())) {
+        if !record.unresolved && let Some((checkout, _)) = &valid
+            && (opening || chat.cwd == checkout.cwd && *owner == projects::id(&checkout.project.to_string_lossy())) {
             let project = self.projects.adopt(checkout).map_err(io::Error::other)?;
             chat.owner = Owner::Project(project.id);
             chat.cwd.clone_from(&checkout.cwd);
@@ -191,11 +265,13 @@ impl Sessions {
                 return Ok(());
             }
         }
-        if opening && valid.is_none() && let Some(parent) = self.projects.list().iter().find(|p| Path::new(&p.path) == record.identity.main) {
+        if opening && valid.is_none() && let Some(parent) = self.projects.list().iter().find(|p| Path::new(&p.path) == record.parent.as_ref().unwrap_or(&record.identity.main)) {
             chat.owner = Owner::Project(parent.id.clone());
             chat.cwd.clone_from(&record.cwd);
         }
-        chat.location_error = Some(if valid.is_none() {
+        chat.location_error = Some(if record.unresolved {
+            "Stampede couldn’t verify Main’s last location. Choose where to continue.".to_owned()
+        } else if valid.is_none() {
             format!("Stampede can’t verify this checkout. It may have been removed or replaced. {}", record.cwd.display())
         } else if !supported {
             "The Agent can’t resume this Session in its verified checkout.".to_owned()
@@ -239,11 +315,15 @@ impl Sessions {
         let invalid = || io::Error::other("That checkout is no longer available. Reopen the Session to check again.");
         let choice = chat.recovery.as_ref().and_then(|options| options.iter().find(|o| o.token == token && o.fork == fork)).ok_or_else(invalid)?;
         let key = chat.session_key().ok_or_else(invalid)?;
-        let record = self.record(&key).await?.ok_or_else(invalid)?;
+        let record = match self.record(&key).await? {
+            Some(record) => record,
+            None if fork && (chat.gone || !chat.cwd.is_dir()) => self.missing_source(chat).await?,
+            None => return Err(invalid()),
+        };
         let (checkout, next) = record.inspect(&self.host, &choice.path).await.ok_or_else(invalid)?;
         if record.token(&next)? != token || !fork && chat.ended.is_some() { return Err(invalid()); }
         let project = self.projects.adopt(&checkout).map_err(io::Error::other)?;
-        if !fork && (next.identity != record.identity || next.cwd != record.cwd) {
+        if !fork && (record.unresolved || next.identity != record.identity || next.cwd != record.cwd) {
             self.save_checkout(key, Some(record), next).await?;
         }
         Ok((Owner::Project(project.id), checkout.cwd))

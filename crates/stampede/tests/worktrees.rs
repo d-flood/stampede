@@ -61,7 +61,15 @@ async fn an_adhoc_worktree_branches_from_any_ref_beside_its_project_until_delete
 
     let (_, created) = http.create(&project_id, "clean", "master").await;
     let id = created["projectId"].as_str().unwrap().to_owned();
-    assert_eq!(http.delete(&id, "").await, (204, String::new()), "a worktree holding nothing unmerged goes without asking");
+    let clean = path.with_file_name("clean");
+    git(&clean, &["branch", "-m", "renamed"]);
+    git(&clean, &["switch", "-q", "--detach"]);
+    git(&clean, &["commit", "-q", "--allow-empty", "-m", "Tagged"]);
+    git(&clean, &["tag", "-a", "kept", "-m", "Keep"]);
+    let tagged = rev_parse(&clean, "HEAD");
+    assert_eq!(http.delete(&id, "").await, (204, String::new()), "a worktree holding no unique commits goes without asking");
+    assert_eq!(rev_parse(&repo, "kept^{}"), tagged);
+    assert_eq!(rev_parse(&repo, "renamed"), rev_parse(&repo, "master"));
 }
 
 #[tokio::test]
@@ -142,6 +150,28 @@ async fn a_worktree_checks_out_an_existing_branch_and_leaves_it_when_deleted() {
         let next = http.warning(&id, &token).await;
         token = next["confirmation"].as_str().unwrap().to_owned();
     }
+    let sub = path.join("lib");
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "Only here"]);
+    let unique = rev_parse(&sub, "HEAD");
+    git(&sub, &["update-ref", "refs/remotes/old/main", &unique]);
+    git(&sub, &["reset", "-q", "--hard", "HEAD^"]);
+    git(&sub, &["reflog", "expire", "--expire=now", "--all"]);
+    let remote = http.warning(&id, &token).await;
+    assert!(remote["commits"]["examples"].as_array().unwrap().contains(&json!(format!("lib/{}", &unique[..10]))));
+    for value in ["first", "second"] {
+        fs::write(sub.join(".gitignore"), value).unwrap();
+        git(&sub, &["stash", "push", "-q"]);
+    }
+    git(&path, &["submodule", "deinit", "-f", "lib"]);
+    let deinitialized = http.warning(&id, remote["confirmation"].as_str().unwrap()).await;
+    assert!(deinitialized["commits"]["count"].as_u64().unwrap() >= remote["commits"]["count"].as_u64().unwrap() + 3);
+    let clone = init(&path, "clone");
+    git(&clone, &["commit", "-q", "--allow-empty", "-m", "Nested"]);
+    let nested = http.warning(&id, deinitialized["confirmation"].as_str().unwrap()).await;
+    assert_eq!(nested["files"]["count"], deinitialized["files"]["count"].as_u64().unwrap() + 1);
+    fs::write(clone.join("draft"), "new").unwrap();
+    let edited = http.warning(&id, nested["confirmation"].as_str().unwrap()).await;
+    token = edited["confirmation"].as_str().unwrap().to_owned();
     let link = path.join(".git");
     fs::rename(&link, path.join(".broken")).unwrap();
     assert_eq!(http.delete(&id, &token).await.0, 400);

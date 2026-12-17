@@ -522,7 +522,7 @@ impl Catalogue {
         Ok(Some(super::NativeSession::new(directory, session, info["title"].as_str().unwrap_or_default(), info["time"]["updated"].as_u64().unwrap_or_default())))
     }
 
-    pub(super) async fn latest_move(&self, session: &str, after: Option<u64>) -> io::Result<Option<(u64, u64, PathBuf)>> {
+    pub(super) async fn latest_move(&self, session: &str, after: Option<u64>) -> io::Result<(Option<u64>, Option<(u64, PathBuf)>)> {
         let events = self.0.daemon.log(session, after).await?;
         let latest = events.iter().filter(|event| event["type"] == "session.moved" && event["data"]["sessionID"] == session
             && event["durable"]["aggregateID"] == session).filter_map(|event| {
@@ -531,7 +531,9 @@ impl Catalogue {
             if after.is_some_and(|last| seq <= last) || !location["workspaceID"].is_null() { return None; }
             Some((seq, event["created"].as_u64()?, PathBuf::from(location["directory"].as_str()?)))
         }).max_by_key(|(seq, ..)| *seq);
-        Ok(latest)
+        let sequence = events.iter().filter(|event| event["durable"]["aggregateID"] == session)
+            .filter_map(|event| event["durable"]["seq"].as_u64()).chain(after).max();
+        Ok((sequence, latest.map(|(_, created, cwd)| (created, cwd))))
     }
 
     /// The titled Sessions in each of `directories`, forks included, without the Sessions Subagents ran in.

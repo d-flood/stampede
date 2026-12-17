@@ -101,6 +101,10 @@ pub struct Status {
     submodules: Vec<Submodule>,
     #[serde(skip)]
     moved: Vec<String>,
+    #[serde(skip)]
+    ignored_removals: Vec<String>,
+    #[serde(skip)]
+    incomplete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -234,8 +238,11 @@ pub async fn status(
         let new_paths: Vec<_> = files.iter()
             .filter(|file| initial || file.kind == Kind::Untracked)
             .map(|file| &file.path[prefix.len()..])
+            .chain(selected.ignored_removals.iter().map(String::as_str))
             .collect();
-        selected.totals = Some(line_totals(&dir, selected.head.as_deref().as_slice(), selected.changes.len(), &new_paths).await);
+        let mut totals = line_totals(&dir, selected.head.as_deref().as_slice(), selected.changes.len(), &new_paths).await;
+        totals.complete &= !selected.incomplete;
+        selected.totals = Some(totals);
     }
     Ok(Json(status))
 }
@@ -320,7 +327,7 @@ async fn line_totals(dir: &Path, revisions: &[&str], files: usize, new_paths: &[
 async fn numstat(dir: &Path, revisions: &[&str], new_paths: &[&str]) -> Option<LineTotals> {
     let command = || {
         let mut cmd = async_command();
-        cmd.current_dir(dir).kill_on_drop(true).args(["--no-optional-locks", "--literal-pathspecs"]);
+        cmd.current_dir(dir).kill_on_drop(true).args(["--no-optional-locks", "--literal-pathspecs", "-c", "core.splitIndex=false"]);
         cmd
     };
     let mut diff = command();
@@ -579,12 +586,27 @@ impl Repo {
             }
         };
         let args = ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--find-renames", "--", "."];
-        let (output, origin) = tokio::join!(git(dir, &args), origin);
+        let (output, origin) = tokio::join!(git_output(dir, &args), origin);
         let Some(output) = output else {
             *self = Self::default();
             return None;
         };
-        let mut status = parse(&output, prefix);
+        let mut status = parse(&output.stdout, prefix);
+        // Git can skip unreadable directories and still exit successfully.
+        status.incomplete = !output.stderr.is_empty();
+        // Git omits the untracked half of a staged removal when the file is ignored.
+        for removed in status.staged.iter().filter(|change| change.kind == Kind::Deleted) {
+            let Ok(i) = status.changes.binary_search_by(|change| change.path.cmp(&removed.path)) else { continue };
+            if status.changes[i].kind != Kind::Deleted { continue; }
+            match tokio::fs::symlink_metadata(dir.join(crate::paths::from_wire(&removed.path))).await {
+                Ok(meta) if !meta.is_dir() => {
+                    status.changes[i].kind = Kind::Modified;
+                    status.ignored_removals.push(removed.path.clone());
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => status.incomplete = true,
+                _ => {}
+            }
+        }
         status.origin = origin;
         status.operation = operation(git_dir);
         self.origin = Some((configured, origin));
@@ -912,6 +934,10 @@ pub async fn run_alone(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    Some(git_output(dir, args).await?.stdout)
+}
+
+async fn git_output(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
     let output = async_command()
         .envs(crate::cloud_logins::github_environment())
         .arg("--no-optional-locks")
@@ -921,7 +947,7 @@ async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .output()
         .await
         .ok()?;
-    output.status.success().then_some(output.stdout)
+    output.status.success().then_some(output)
 }
 
 fn parse(output: &[u8], prefix: &Path) -> Status {
@@ -977,10 +1003,10 @@ fn parse(output: &[u8], prefix: &Path) -> Status {
                 }
             }
             Some(("u", _)) => {
-                let [.., path] = fields(11)[..] else { continue };
+                let [_, _, _, _, ours, .., path] = fields(11)[..] else { continue };
                 let Some(path) = relative(path) else { continue };
                 status.conflicted.push(Change { path: path.clone(), kind: Kind::Conflicted, from: None, blob: None });
-                (Kind::Modified, path, None)
+                (if ours == "000000" { Kind::Added } else { Kind::Modified }, path, None)
             }
             Some(("?", path)) => {
                 let Some(path) = relative(path) else { continue };

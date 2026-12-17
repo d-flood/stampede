@@ -144,11 +144,11 @@ impl Runs {
             Kind::Epic { epic, role } => self.hold(epic, *role, path)?,
             Kind::Detached { .. } => (None, None, None),
         };
-        let warning = loss::inspect(checkout, path, branch.as_deref()).await?;
-        if let Some(warning) = warning && Some(warning.confirmation.as_str()) != confirmation {
+        let warning = loss::inspect(checkout, path, branch).await?;
+        if !warning.confirmation.is_empty() && Some(warning.confirmation.as_str()) != confirmation {
             return Ok(Some(warning));
         }
-        self.remove(project_id, checkout, &project.path, branch.as_deref()).await?;
+        self.remove(project_id, checkout, &project.path, warning.branch.as_deref()).await?;
         if let (Some(event), Kind::Epic { epic, .. }) = (event, &worktree.kind)
             && let Err(error) = self.epics.record(epic, event)
         {

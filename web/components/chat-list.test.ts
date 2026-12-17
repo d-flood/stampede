@@ -35,20 +35,22 @@ function host(chats: Chat[] = []) {
 test('History loads near the end, deduplicates pages and ignores replies after refresh, search or a Project switch', async () => {
 	const { props, requests, listed } = host();
 	const view = await render(ChatFinder, props);
-	const rows = Array.from({ length: 30 }, (_, i) => session(String(i), `Session ${i}`));
+	const rows = Array.from({ length: 30 }, (_, i) => ({ ...session(String(i), `Session ${i}`), updatedAt: 100 - i }));
 	listed(0, rows, 'older');
 	const options = page.getByRole('option');
 	await expect.element(options.nth(29)).toBeInTheDocument();
 	expect(requests()).toHaveLength(1);
 	options.nth(29).element().scrollIntoView();
 	await expect.poll(() => requests()[1]?.cursor).toBe('older');
-	listed(1, [rows[29], session('30', 'Older')], 'oldest');
+	listed(1, [rows[29], { ...session('30', 'Older'), updatedAt: 70 }], 'oldest');
 	await expect.poll(() => requests()[2]?.cursor).toBe('oldest');
 	expect(options.elements()).toHaveLength(31);
-	listed(0, [rows[0]], 'fresh');
-	await expect.poll(() => requests()[3]?.cursor).toBe('fresh');
+	listed(0, [{ ...rows[0], title: 'Refreshed' }, ...rows.slice(1)], 'fresh');
+	await expect.poll(() => requests()[3]?.cursor).toBe('oldest');
 	listed(2, [session('x', 'Late')]);
-	expect(options.elements()).toHaveLength(1);
+	expect(options.elements()).toHaveLength(31);
+	await expect.element(options.first()).toMatchTextContent('Refreshed');
+	await expect.element(options.nth(30)).toMatchTextContent('Older');
 	await page.getByRole('combobox').fill('Late');
 	listed(3, [session('y', 'Late')]);
 	await expect.element(page.getByText('Late', { exact: true })).not.toBeInTheDocument();
