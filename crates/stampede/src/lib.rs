@@ -83,7 +83,7 @@ use language_servers::LanguageServers;
 use layouts::Layouts;
 use projects::Projects;
 use push::Push;
-use runs::{Refusal, Runs};
+use runs::Runs;
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
@@ -691,11 +691,16 @@ struct Deletion {
     force: bool,
 }
 
-async fn delete_worktree(State(state): State<AppState>, Path(id): Path<String>, Query(query): Query<Deletion>) -> Result<StatusCode, files::Failure> {
-    match state.runs.delete_worktree(&id, query.force).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(Refusal::Unmerged(work)) => Err((StatusCode::CONFLICT, work)),
-        Err(Refusal::Refused(reason)) => Err((StatusCode::BAD_REQUEST, reason)),
+#[derive(Deserialize)]
+struct LocalDeletion {
+    confirmation: Option<String>,
+}
+
+async fn delete_worktree(State(state): State<AppState>, Path(id): Path<String>, Query(query): Query<LocalDeletion>) -> Result<Response, files::Failure> {
+    match state.runs.delete_worktree(&id, query.confirmation.as_deref()).await {
+        Ok(None) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Ok(Some(warning)) => Ok((StatusCode::CONFLICT, Json(warning)).into_response()),
+        Err(reason) => Err((StatusCode::BAD_REQUEST, reason)),
     }
 }
 

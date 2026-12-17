@@ -321,7 +321,9 @@ async fn open_as_worktree_detaches_at_the_source_without_a_branch_and_deletes_by
     git(&path, &["commit", "-q", "--allow-empty", "-m", "Local work"]);
     let delete = |project: &str| format!("/api/projects/{project}/worktree?force=false");
     let (code, refused) = request(reqwest::Method::DELETE, server.port, &delete(&worktree), None).await;
-    assert_eq!((code, refused), (409, json!("It has 1 commit no other branch has. Deleting it discards them.")));
+    assert_eq!(code, 409, "{refused}");
+    assert_eq!(refused["commits"]["count"], 1);
+    assert!(refused["branch"].is_null());
     git(&path, &["reset", "-q", "--hard", &pr]);
     assert_eq!(request(reqwest::Method::DELETE, server.port, &delete(&worktree), None).await.0, 204);
     listed(&mut socket, |projects| !projects.iter().any(|project| project["id"] == worktree)).await;

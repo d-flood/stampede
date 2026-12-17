@@ -701,8 +701,9 @@ test('a Run’s worktree Projects sit beside their Project, open on a tap, and s
 
 	await integration.click({ button: 'right' });
 	await page.getByRole('menuitem', { name: 'Delete worktree' }).click();
-	const dialog = page.getByRole('dialog', { name: `Delete Integration ${slug}?` });
-	await expect(dialog).toContainText(`commits no other branch has. Deleting it and stampede/${slug}/epic discards them.`);
+	const dialog = page.getByRole('dialog', { name: 'Delete worktree?' });
+	await expect(dialog).toContainText('commits at risk');
+	await expect(dialog).toContainText(`stampede/${slug}/epic`);
 	await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
 	await expect(worktrees).toHaveCount(0);
 	expect(existsSync(`${data}/worktrees/${slug}/integration`)).toBe(false);

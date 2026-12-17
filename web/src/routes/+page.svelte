@@ -38,9 +38,9 @@
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
-	import { comparing, documentKind, image, invalidate, listing, mediaKind, OpenConfig, OpenDiff, OpenFile, OpenChanges, RequestError, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
+	import { comparing, documentKind, image, invalidate, listing, mediaKind, OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { deleteWorktree, status, type Change, type Git, type Trunk, type Update } from '#lib/git.ts';
+	import { deleteWorktree, status, type Change, type DeletionWarning, type Losses, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
 	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { supports } from '#lib/host-features.ts';
@@ -265,7 +265,7 @@
 	let closingProject = $state<string>();
 	let closingChat = $state<Chat>();
 	let closingTerminal = $state<Terminal>();
-	let deletion = $state<{ projectId: string; unmerged?: string; error?: string }>();
+	let deletion = $state<{ projectId: string; warning?: DeletionWarning; changed?: boolean; error?: string }>();
 	let deleting = $state(false);
 	const closingTicket = $derived(closingChat && heldBy(epics[ownerKey(closingChat)] ?? [], closingChat.id));
 	const closingWork = $derived(closingChat && { working: 'Its Agent is working. ', waiting: 'Its Agent is waiting on you. ', background: '', done: '' }[chatStatus(closingChat)]);
@@ -302,6 +302,7 @@
 	);
 
 	const projectLabels = $derived(labels(projects));
+	const deletionTarget = $derived(deletion && hostOf(deletion.projectId) ? projectLabels.get(deletion.projectId) : 'worktree');
 	const ownProjects = $derived(projects.filter((project) => !project.worktree));
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
@@ -1058,14 +1059,15 @@
 		home.send({ type: 'project.close', projectId });
 	}
 
-	async function removeWorktree(projectId: string, force = false) {
+	async function removeWorktree(projectId: string, previous?: DeletionWarning) {
+		if (deleting) return;
 		deleting = true;
 		try {
-			await deleteWorktree(projectId, force);
-			deletion = undefined;
+			const warning = await deleteWorktree(projectId, previous);
+			deletion = warning && { projectId, warning, changed: !!previous && 'confirmation' in warning };
 		} catch (cause) {
-			const message = cause instanceof Error ? cause.message : String(cause);
-			deletion = cause instanceof RequestError && cause.status === 409 ? { projectId, unmerged: message } : { ...deletion, projectId, error: message };
+			const warning = previous && 'cloud' in previous ? previous : undefined;
+			deletion = { projectId, warning, error: cause instanceof Error ? cause.message : String(cause) };
 		} finally {
 			deleting = false;
 		}
@@ -2388,16 +2390,46 @@
 	{/await}
 {/if}
 
+{#snippet losses(group: Losses, singular: string, plural: string)}
+	{#if group.count}
+		<div>
+			<strong>{group.count} {group.count === 1 ? singular : plural}</strong>
+			{#each group.examples as example}
+				<code>{example}</code>
+			{/each}
+			{#if group.count > group.examples.length}
+				<span>and {group.count - group.examples.length} more</span>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
 <Dialog
 	bind:open={() => !!deletion, (open) => !open && (deletion = undefined)}
-	title={deletion?.unmerged ? `Delete ${projectLabels.get(deletion.projectId)}?` : `Could not delete ${deletion && projectLabels.get(deletion.projectId)}`}
-	description={deletion?.unmerged}
+	dismissible={!deleting}
+	title={deletion?.warning ? `Delete ${deletionTarget}?` : `Could not delete ${deletionTarget}`}
+	description={deletion?.warning && 'cloud' in deletion.warning ? deletion.warning.cloud : undefined}
 >
-	{#if deletion?.error}<p role="alert">{deletion.error}</p>{/if}
+	{#if deletion?.error}<p class="deletion-error" role="alert">{deletion.error}</p>{/if}
+	{#if deletion?.warning && 'path' in deletion.warning}
+		{@const warning = deletion.warning}
+		<div class="losses">
+			{#if deletion.changed}<strong role="alert">The worktree changed. Review the losses again.</strong>{/if}
+			<code>{warning.path}</code>
+			{#if warning.branch}
+				<div>Deleting this checkout also deletes the branch <strong>{warning.branch}</strong>.</div>
+			{:else}
+				<div>All branches will be kept.</div>
+			{/if}
+			{@render losses(warning.commits, 'commit at risk', 'commits at risk')}
+			{@render losses(warning.files, 'uncommitted change', 'uncommitted changes')}
+			{@render losses(warning.ignored, 'ignored file', 'ignored files')}
+		</div>
+	{/if}
 	{#snippet actions()}
-		{#if deletion?.unmerged}
+		{#if deletion?.warning}
 			<Button disabled={deleting} onclick={() => (deletion = undefined)}>Cancel</Button>
-			<Button variant="primary" tone="danger" disabled={deleting} onclick={() => deletion && removeWorktree(deletion.projectId, true)}>{deleting ? 'Deleting…' : 'Delete'}</Button>
+			<Button variant="primary" tone="danger" disabled={deleting} onclick={() => deletion && removeWorktree(deletion.projectId, deletion.warning)}>{deleting ? 'Deleting…' : 'Delete'}</Button>
 		{:else}
 			<Button variant="primary" onclick={() => (deletion = undefined)}>OK</Button>
 		{/if}
@@ -2405,6 +2437,28 @@
 </Dialog>
 
 <style>
+	.deletion-error {
+		white-space: pre-wrap;
+	}
+
+	.losses, .deletion-error {
+		overflow-wrap: anywhere;
+	}
+
+	.losses {
+		display: grid;
+		gap: var(--space-3);
+		line-height: 1.5;
+	}
+
+	.losses code {
+		display: block;
+		color: var(--muted-fg);
+		font-family: var(--font-mono);
+		font-size: var(--font-size-sm);
+		white-space: pre-wrap;
+	}
+
 	.html-preview {
 		inset: 0;
 		width: 100%;
