@@ -1,3 +1,8 @@
+## 0.14.2
+
+- A Cloud Setup that you run again no longer stays marked as running after it finishes.
+- A command you opened in a Chat keeps showing its output after Stampede reconnects.
+
 ## 0.14.1
 
 - On a phone, Stampede fits the screen exactly, so the page no longer scrolls a little up and down.
