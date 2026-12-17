@@ -232,6 +232,7 @@
 	const subscribed = new Set<string>();
 	const git = new SvelteMap<string, Git>();
 	const staleGit = new SvelteSet<string>();
+	const fetchingGit = new Map<string, AbortController>();
 	let chosen = $state(restored.chosen);
 	let chosenTabs = $state<Record<string, string>>(restored.chosenTabs);
 	const KEEP_RECENT = 2;
@@ -1016,7 +1017,12 @@
 	async function freshen(projectId: string) {
 		if (!staleGit.has(projectId)) return;
 		staleGit.delete(projectId);
-		const loaded = await status(projectId).catch(() => undefined);
+		fetchingGit.get(projectId)?.abort();
+		const request = new AbortController();
+		fetchingGit.set(projectId, request);
+		const loaded = await status(projectId, request.signal).catch(() => undefined);
+		if (request.signal.aborted) return;
+		fetchingGit.delete(projectId);
 		if (loaded && projects.some((project) => project.id === projectId)) git.set(projectId, loaded);
 	}
 
@@ -1607,7 +1613,7 @@
 		bind:this={sidebarView}
 		activePath={fileTabs.find((file) => file.id === activeTab)?.path}
 		open={phone || (sidebar && !!focused)}
-		visible={phone ? panel === 'sidebar' || pull < 0 : sidebar && !!focused}
+		visible={visible && (phone ? panel === 'sidebar' || pull < 0 : sidebar && !!focused)}
 		project={focused}
 		{label}
 		git={focused && git.get(focused.id)}

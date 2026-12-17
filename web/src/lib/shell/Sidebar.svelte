@@ -209,7 +209,7 @@
 					{#if git}
 						{#await Promise.all([loadChanges(), loadHistory()]) then [{ default: Changes }, { default: History }]}
 							{#key project.id}
-								<Changes projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>
+								<Changes {visible} projectId={project.id} name={label ?? project.path} {git} {trunk} {device} onopen={(path) => onopen(path)} {ondiff} onchanges={() => onchanges(project.id)}>
 									{#snippet children(repo, shown)}<History projectId={project.id} {repo} git={shown} {device} onopen={ondiff} />{/snippet}
 								</Changes>
 							{/key}
@@ -219,7 +219,7 @@
 					{#if git}
 						{#await loadCompare() then { default: Compare }}
 							{#key project.id}
-								<Compare projectId={project.id} {git} {device} selection={comparison} {reviews} {activeDiff} onselect={oncompare} onopen={ondiff} {onfocus} />
+								<Compare {visible} projectId={project.id} {git} {device} selection={comparison} {reviews} {activeDiff} onselect={oncompare} onopen={ondiff} {onfocus} />
 							{/key}
 						{/await}
 					{/if}

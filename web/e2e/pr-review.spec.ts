@@ -217,6 +217,8 @@ test('Viewed & next advances to the file being reviewed, and retrying Send prese
 	let compare = await openPr(page);
 	const files = compare.getByRole('list', { name: 'Compared files' });
 	await expect(compare.getByText('0/2 viewed')).toBeVisible();
+	const summary = compare.locator('.summary');
+	await expect(summary).toContainText('+2 −1');
 	await files.getByRole('button', { name: 'gadget.ts', exact: true }).click();
 	const diff = page.locator('.diff:not([hidden])');
 	await expect(diff.locator('.path')).toHaveText('src/gadget.ts');
@@ -225,6 +227,7 @@ test('Viewed & next advances to the file being reviewed, and retrying Send prese
 	await expect(diff.locator('.path')).toHaveText('src/list.ts');
 	compare = await comparePanel(page);
 	await expect(compare.getByText('1/2 viewed')).toBeVisible();
+	await expect(summary).toContainText('+2 −1');
 	const boxes = files.getByRole('checkbox', { name: 'Viewed' });
 	await expect(boxes).toHaveCount(2);
 	await expect(boxes.first()).toBeChecked();

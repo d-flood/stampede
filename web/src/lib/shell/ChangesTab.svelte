@@ -1,42 +1,46 @@
 <script lang="ts">
-	import { diffConfig, diffCounts, diffRows, diffSigns, originalNumbers } from '#lib/editor/changes.ts';
+	import type { Device } from '#lib/device.svelte.ts';
+	import { diffConfig, diffRows, diffSigns, originalNumbers } from '#lib/editor/changes.ts';
 	import { language } from '#lib/editor/languages.ts';
 	import { diffTheme, theme } from '#lib/editor/theme.ts';
 	import { indentedWrap } from '#lib/editor/wrap.ts';
 	import { read, type OpenChanges } from '#lib/files.svelte.ts';
-	import { baseline, split, stage, type Change, type Git } from '#lib/git.ts';
+	import { show, split, stage, type Change, type Git } from '#lib/git.ts';
+	import LineTotals from '#lib/shell/LineTotals.svelte';
+	import { uncommitted } from '#lib/uncommitted.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import FileIcon from '#lib/ui/FileIcon.svelte';
-	import { getChunks, getOriginalDoc, unifiedMergeView } from '@codemirror/merge';
+	import { unifiedMergeView } from '@codemirror/merge';
 	import { EditorState, type Extension } from '@codemirror/state';
 	import { EditorView } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
 	import Plus from '~icons/ph/plus';
 
-	type Side = { text: string; binary?: undefined } | { binary: true };
+	type Side = { text: string; note?: undefined } | { note: 'Binary file' | 'File unavailable' };
 	type Loaded = { change: Change; before: Side; after: Side; syntax: Extension };
 
-	let { tab, git, active, onopen }: { tab: OpenChanges; git?: Git; active: boolean; onopen(path: string): void } = $props();
+	let { tab, git, device, active, onopen }: { tab: OpenChanges; device: Device; git?: Git; active: boolean; onopen(path: string): void } = $props();
 
 	let loaded = $state.raw<Loaded[]>([]);
-	let counts = $state<Record<string, { added: number; removed: number }>>({});
+	const totals = $derived(uncommitted(tab.projectId, active && git?.changes.length ? git : undefined, device));
 	let staging = $state<string>();
 	let folded = $state<Record<string, boolean>>({});
 	const unstaged = $derived((git?.unstaged ?? []).map(({ path }) => path));
 	const changes = $derived(git?.changes ?? []);
 	const key = $derived(changes.map(({ path, kind }) => `${kind}:${path}`).join('\n'));
-	const totals = $derived(Object.values(counts).reduce((sum, { added, removed }) => ({ added: sum.added + added, removed: sum.removed + removed }), { added: 0, removed: 0 }));
 
 	async function before(change: Change): Promise<Side> {
 		if (change.kind === 'added' || change.kind === 'untracked') return { text: '' };
-		return { text: await baseline(tab.projectId, git?.head, change.from ?? change.path).catch(() => '') };
+		if (!git?.head) return { text: '' };
+		const text = await show(tab.projectId, git.head, change.from ?? change.path, true);
+		return text.includes('\0') ? { note: 'Binary file' } : { text };
 	}
 
 	async function after(change: Change): Promise<Side> {
 		if (change.kind === 'deleted') return { text: '' };
-		const contents = await read(tab.projectId, change.path).catch(() => undefined);
-		return contents?.binary ? { binary: true } : { text: contents?.content ?? '' };
+		const contents = await read(tab.projectId, change.path);
+		return contents.binary ? { note: 'Binary file' } : { text: contents.content };
 	}
 
 	$effect(() => {
@@ -44,14 +48,20 @@
 		if (!active) return;
 		const listed = changes;
 		let stale = false;
-		Promise.all(listed.map(async (change) => ({ change, before: await before(change), after: await after(change), syntax: await language(change.path) }))).then((all) => {
+		const unavailable = (): Side => ({ note: 'File unavailable' });
+		Promise.all(listed.map(async (change) => ({
+			change,
+			before: await before(change).catch(unavailable),
+			after: await after(change).catch(unavailable),
+			syntax: await language(change.path)
+		}))).then((all) => {
 			if (!stale) loaded = all;
 		});
 		return () => (stale = true);
 	});
 
-	function build(node: HTMLElement, { change, before, after, syntax }: Loaded) {
-		if (before.binary || after.binary) return;
+	function build(node: HTMLElement, { before, after, syntax }: Loaded) {
+		if (before.note || after.note) return;
 		const whole = !before.text.length !== !after.text.length;
 		const view = new EditorView({
 			parent: node,
@@ -70,7 +80,6 @@
 				unifiedMergeView({ original: before.text, mergeControls: false, highlightChanges: !whole, gutter: whole, collapseUnchanged: {}, diffConfig })
 			]
 		});
-		counts[change.path] = diffCounts(getChunks(view.state)?.chunks ?? [], getOriginalDoc(view.state), view.state.doc);
 		return () => view.destroy();
 	}
 
@@ -88,28 +97,28 @@
 <section class="stack" aria-label="Changes">
 	<header class="summary">
 		<h2>{changes.length} changed {changes.length === 1 ? 'file' : 'files'}</h2>
-		{#if totals.added}<span class="added">+{totals.added}</span>{/if}
-		{#if totals.removed}<span class="removed">−{totals.removed}</span>{/if}
+		{#if $totals}<LineTotals totals={$totals} />{/if}
 		<span class="fill"></span>
 		{#if unstaged.length}<Button variant="ghost" size="sm" disabled={staging !== undefined} onclick={() => stageFiles(unstaged)}><Plus />Stage all</Button>{/if}
 	</header>
 	{#each loaded as item (item.change.path)}
 		{@const { dir, name } = split(item.change.path)}
-		{@const count = counts[item.change.path]}
+		{@const note = item.before.note ?? item.after.note}
+		{@const count = note ? undefined : $totals?.byPath?.[item.change.path]}
 		<article class="file" aria-label={item.change.path}>
 			<header>
 				<button class="fold" aria-expanded={!folded[item.change.path]} aria-label="{folded[item.change.path] ? 'Expand' : 'Collapse'} {item.change.path}" onclick={() => (folded[item.change.path] = !folded[item.change.path])}><Caret /></button>
 				<FileIcon path={item.change.path} />
 				<button class="path" title="Open {item.change.path}" onclick={() => onopen(item.change.path)}>{dir}<span class="name">{name}</span></button>
 				{#if count?.added}<span class="added">+{count.added}</span>{/if}
-				{#if count?.removed}<span class="removed">−{count.removed}</span>{/if}
+				{#if count?.deleted}<span class="removed">−{count.deleted}</span>{/if}
 				<span class="fill"></span>
 				{#if unstaged.includes(item.change.path)}
 					<Button variant="ghost" size="sm" aria-label="Stage {item.change.path}" disabled={staging !== undefined} onclick={() => stageFiles([item.change.path])}><Plus />Stage</Button>
 				{/if}
 			</header>
-			{#if item.before.binary || item.after.binary}
-				<p class="binary" hidden={folded[item.change.path]}>Binary file</p>
+			{#if note}
+				<p class="binary" hidden={folded[item.change.path]}>{note}</p>
 			{:else if !folded[item.change.path]}
 				<div class="body" {@attach (node) => build(node, item)}></div>
 			{/if}
@@ -130,6 +139,7 @@
 	/* Last baselines line up the title with a button's label rather than its leading icon. */
 	.summary {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: last baseline;
 		gap: var(--space-2);
 		max-width: var(--measure);

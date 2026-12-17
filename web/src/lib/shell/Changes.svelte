@@ -38,6 +38,8 @@
 		type Submodule,
 		type Trunk
 	} from '#lib/git.ts';
+	import LineTotals from '#lib/shell/LineTotals.svelte';
+	import { uncommitted } from '#lib/uncommitted.ts';
 	import { treeRows } from '#lib/shell/tree.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
@@ -76,6 +78,7 @@
 	type Section = 'conflicted' | 'staged' | 'unstaged';
 	type Target = { section: Section; changes: Change[]; label: string; change?: Change };
 	type Props = {
+		visible: boolean;
 		projectId: string;
 		name: string;
 		git: Git;
@@ -87,7 +90,7 @@
 		children: Snippet<[repo: string | undefined, git: Git]>;
 	};
 
-	let { projectId, name, git: project, trunk, device, onopen, ondiff, onchanges, children }: Props = $props();
+	let { visible, projectId, name, git: project, trunk, device, onopen, ondiff, onchanges, children }: Props = $props();
 
 	const LARGE = 200;
 	const collapsed = new SvelteSet<string>();
@@ -120,6 +123,7 @@
 			.filter(({ changes }) => changes.length)
 			.map((group) => ({ ...group, rows: treeRows(group.changes, group.section, shown, repo && `${repo}/`) }))
 	);
+	const totals = $derived(uncommitted(projectId, visible && groups.length ? git : undefined, device, repo));
 	const targets = $derived(
 		new Map<string, Target>(
 			groups.flatMap(({ section, label, changes, rows }) => [
@@ -449,6 +453,10 @@
 			<pre class="log failure" role="alert">{failure.text}</pre>
 		{/if}
 		{#if operation}<p class="operation" role="status">{operation}</p>{/if}
+		<div class="summary" hidden={!groups.length}>
+			<span>Uncommitted changes</span>
+			{#if $totals}<LineTotals totals={$totals} />{/if}
+		</div>
 		<!-- svelte-ignore a11y_no_static_element_interactions (Keys act on the focused row.) -->
 		<div bind:this={list} onkeydown={key} aria-busy={busy}>
 			{#each groups as { section, label, changes, rows } (section)}
@@ -559,6 +567,8 @@
 	header {
 		position: relative;
 		display: flex;
+		flex: none;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-1);
 		min-height: var(--target-min);
@@ -662,6 +672,7 @@
 
 	.commit {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-2);
 		padding: var(--space-2) var(--space-3) var(--space-6);
 	}
@@ -677,6 +688,7 @@
 
 	.buttons {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: flex-end;
 		gap: var(--space-2);
@@ -755,6 +767,17 @@
 		display: inline-flex;
 		flex: none;
 		color: var(--muted-fg);
+	}
+
+	.summary:not([hidden]) {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: var(--space-1) var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
 	}
 
 	.heading {
@@ -846,7 +869,7 @@
 		text-overflow: ellipsis;
 	}
 
-	.summary {
+	.summary:not([hidden]) {
 		flex: none;
 		color: var(--muted-fg);
 		font-size: var(--font-size-sm);

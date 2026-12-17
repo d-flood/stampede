@@ -8,6 +8,17 @@ export class Compared {
 	result = $state.raw<Comparison>();
 	error = $state.raw<{ status: number; message: string }>();
 	#loads = 0;
+	#counting = false;
+	totals = $state.raw<Comparison['totals']>();
+
+	showTotals() {
+		this.#counting = true;
+		this.load();
+		return () => {
+			this.#counting = false;
+			this.totals = undefined;
+		};
+	}
 
 	constructor(projectId: string, selection: Selection) {
 		this.projectId = projectId;
@@ -18,14 +29,16 @@ export class Compared {
 	async load() {
 		const generation = ++this.#loads;
 		try {
-			const next = await compare(this.projectId, this.selection.target, this.selection.source);
+			const next = await compare(this.projectId, this.selection.target, this.selection.source, this.#counting);
 			if (generation !== this.#loads) return;
 			this.error = undefined;
 			const now = this.result;
 			if (now?.target !== next.target || now.source !== next.source || now.mergeBase !== next.mergeBase) this.result = next;
+			if (this.#counting) this.totals = next.totals;
 		} catch (error) {
 			if (generation !== this.#loads) return;
 			this.result = undefined;
+			this.totals = undefined;
 			this.error = { status: error instanceof RequestError ? error.status : 0, message: error instanceof Error ? error.message : String(error) };
 		}
 	}

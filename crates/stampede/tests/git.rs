@@ -36,8 +36,12 @@ async fn changes_are_everything_uncommitted_against_head() {
     fs::write(repo.join("added.txt"), "added\n").unwrap();
     git(&repo, &["add", "added.txt"]);
     fs::create_dir(repo.join("dir")).unwrap();
-    fs::write(repo.join("dir/new file.txt"), "new\n").unwrap();
+    fs::write(repo.join("dir/new file.txt"), "new\nlast").unwrap();
     fs::write(repo.join("debug.log"), "ignored\n").unwrap();
+    fs::write(repo.join("binary"), b"\0data\n").unwrap();
+    fs::write(repo.join(".gitignore"), "*.log\n*.tmp\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
 
     let id = open(server.port, &repo).await;
     let expected = json!({
@@ -48,7 +52,9 @@ async fn changes_are_everything_uncommitted_against_head() {
         "ahead": 0,
         "behind": 0,
         "changes": [
+            { "path": ".gitignore", "kind": "modified" },
             { "path": "added.txt", "kind": "added" },
+            { "path": "binary", "kind": "untracked" },
             { "path": "both.txt", "kind": "modified" },
             { "path": "deleted.txt", "kind": "deleted" },
             { "path": "dir/new file.txt", "kind": "untracked" },
@@ -58,6 +64,7 @@ async fn changes_are_everything_uncommitted_against_head() {
             { "path": "unstaged.txt", "kind": "modified" },
         ],
         "staged": [
+            { "path": ".gitignore", "kind": "modified" },
             { "path": "added.txt", "kind": "added" },
             { "path": "both.txt", "kind": "modified" },
             { "path": "moved.txt", "kind": "renamed", "from": "renamed.txt" },
@@ -65,6 +72,8 @@ async fn changes_are_everything_uncommitted_against_head() {
             { "path": "staged.txt", "kind": "modified" },
         ],
         "unstaged": [
+            { "path": ".gitignore", "kind": "modified" },
+            { "path": "binary", "kind": "untracked" },
             { "path": "both.txt", "kind": "modified" },
             { "path": "deleted.txt", "kind": "deleted" },
             { "path": "dir/new file.txt", "kind": "untracked" },
@@ -73,6 +82,10 @@ async fn changes_are_everything_uncommitted_against_head() {
         "conflicted": [],
     });
     assert_eq!(get(server.port, &format!("/api/projects/{id}/git")).await, expected);
+    let counted = get(server.port, &format!("/api/projects/{id}/git?totals=true")).await;
+    let totals = &counted["totals"];
+    assert_eq!((&totals["added"], &totals["deleted"], &totals["complete"]), (&json!(6), &json!(20), &json!(true)));
+    assert_eq!(totals["byPath"]["dir/new file.txt"], json!({ "added": 2, "deleted": 0 }));
     assert_eq!(text(server.port, format!("/api/projects/{id}/git/index?path=both.txt")).await, "staged\n");
 }
 
@@ -783,6 +796,8 @@ async fn a_comparison_shows_only_what_the_source_changed_since_it_split_off() {
     git(&repo, &["switch", "-q", "feature"]);
     git(&repo, &["mv", "moved.txt", "renamed.txt"]);
     fs::write(repo.join("edited.txt"), "two\n").unwrap();
+    fs::write(repo.join("binary"), b"\0data\n").unwrap();
+    git(&repo, &["add", "binary"]);
     git(&repo, &["commit", "-qam", "Feature"]);
     git(&repo, &["rm", "-q", "other.txt"]);
     git(&repo, &["commit", "-qm", "Feature deletes"]);
@@ -794,11 +809,13 @@ async fn a_comparison_shows_only_what_the_source_changed_since_it_split_off() {
     let compare = |target: &str, source: &str| format!("/api/projects/{id}/git/compare?target={target}&source={source}");
     let comparison = get(server.port, &compare("main", "feature")).await;
     let expected = json!([
+        { "path": "binary", "kind": "added", "blob": rev_parse(&repo, "feature:binary") },
         { "path": "edited.txt", "kind": "modified", "blob": rev_parse(&repo, "feature:edited.txt") },
         { "path": "other.txt", "kind": "deleted" },
         { "path": "renamed.txt", "kind": "renamed", "from": "moved.txt", "blob": rev_parse(&repo, "feature:renamed.txt") },
     ]);
     assert_eq!(comparison["files"], expected);
+    assert_eq!(comparison["totals"], json!({ "added": 1, "deleted": 2, "complete": true }));
     assert_eq!(comparison["mergeBase"], rev_parse(&repo, "main^"));
     assert_eq!((&comparison["target"], &comparison["source"]), (&json!(rev_parse(&repo, "main")), &json!(rev_parse(&repo, "feature"))));
     assert_eq!(get(server.port, &compare("feature", "feature")).await["files"], json!([]));
@@ -809,6 +826,12 @@ async fn a_comparison_shows_only_what_the_source_changed_since_it_split_off() {
     assert_eq!(request(server.port, &compare(&sha, "feature")).await.0, 400);
     assert_eq!(request(server.port, &compare("main", "feature~1")).await.0, 400);
     assert_eq!(request(server.port, &compare("main", "unrelated")).await.0, 409);
+
+    let blob = rev_parse(&repo, "feature:edited.txt");
+    fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let incomplete = get(server.port, &compare("main", "feature")).await;
+    assert_eq!(incomplete["files"], expected);
+    assert_eq!(incomplete["totals"]["complete"], false);
 }
 
 async fn request(port: u16, path: &str) -> (u16, String) {

@@ -7,6 +7,7 @@
 	import { letters, refs, split, type Change, type Git, type Refs } from '#lib/git.ts';
 	import { deleteDraft, discardReview, openWorktree, prs, refreshReview, setViewed, viewedState, type Availability, type DraftComment, type PrReview } from '#lib/pr-reviews.ts';
 	import BranchPicker from '#lib/shell/BranchPicker.svelte';
+	import LineTotals from '#lib/shell/LineTotals.svelte';
 	import PrPicker from '#lib/shell/PrPicker.svelte';
 	import SendReview from '#lib/shell/SendReview.svelte';
 	import { treeRows } from '#lib/shell/tree.ts';
@@ -30,6 +31,7 @@
 
 	type Side = 'target' | 'source';
 	type Props = {
+		visible: boolean;
 		projectId: string;
 		git: Git;
 		device: Device;
@@ -41,7 +43,7 @@
 		onfocus(projectId: string): void;
 	};
 
-	let { projectId, git, device, selection, reviews, activeDiff, onselect, onopen, onfocus }: Props = $props();
+	let { visible, projectId, git, device, selection, reviews, activeDiff, onselect, onopen, onfocus }: Props = $props();
 
 	const collapsed = new SvelteSet<string>();
 	const reviewable = $derived(!hostOf(projectId));
@@ -84,6 +86,7 @@
 		if (reviewable) prs(projectId).then((found) => (availability = found), () => {});
 		return device.listen({
 			message(message) {
+				if (!visible) return;
 				if (message.type === 'hello' || (message.type === 'git.changed' && message.projectId === projectId)) compared?.load();
 				if (message.type === 'pr-reviews.changed' && message.projectId === projectId && reviewing !== undefined) compared?.load();
 			}
@@ -92,7 +95,8 @@
 
 	$effect(() => {
 		const current = compared;
-		untrack(() => current?.load());
+		if (!visible || !current) return;
+		return untrack(() => current.showTotals());
 	});
 
 	function pick(side: Side, name: string) {
@@ -309,13 +313,14 @@
 	{:else if files?.length === 0}
 		<p class="note" role="status">No changes</p>
 	{:else if files}
-		<div class="heading">
+		<div class="heading summary">
 			<span class="name">Changed files</span>
 			{#if review}
 				<span class="count">{viewedCount}/{files.length} viewed</span>
 			{:else}
 				<span class="count">{files.length} {files.length === 1 ? 'file' : 'files'}</span>
 			{/if}
+			{#if compared?.totals}<LineTotals totals={compared.totals} />{/if}
 		</div>
 		<ul class="list" aria-label="Compared files">
 			{#each rows as row (row.key)}
@@ -463,6 +468,17 @@
 		border-top: var(--border-width) solid var(--border);
 	}
 
+	.summary {
+		flex: none;
+		flex-wrap: wrap;
+		gap: var(--space-1) var(--space-2);
+		padding-block: var(--space-1);
+	}
+
+	.summary .name {
+		flex: 1 0 auto;
+	}
+
 	.heading .name {
 		font-weight: 600;
 	}
@@ -599,13 +615,14 @@
 
 	.actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-1);
 	}
 
 	.github {
 		display: inline-flex;
-		flex: 1;
+		flex: 1 0 auto;
 		align-items: center;
 		gap: var(--space-1);
 		min-height: var(--target-min);
