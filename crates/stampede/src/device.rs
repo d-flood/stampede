@@ -102,7 +102,7 @@ enum Control {
     #[serde(rename = "chat.open")]
     OpenChat { project_id: Option<String>, owner: Option<Owner>, key: SessionKey, item: Option<usize>, query: Option<String> },
     #[serde(rename = "sessions.list")]
-    ListSessions { project_id: String },
+    ListSessions { project_id: String, request_id: Option<String>, limit: Option<usize>, cursor: Option<String> },
     #[serde(rename = "sessions.search")]
     SearchSessions { search_id: String, project_id: String, query: String },
     #[serde(rename = "sessions.dismiss")]
@@ -245,7 +245,7 @@ struct Device {
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
-    session_requests: HashMap<String, Arc<Notify>>,
+    session_requests: HashMap<Option<String>, AbortHandle>,
     session_search: Option<tokio::task::AbortHandle>,
     attached: HashMap<String, u64>,
     expanded: HashMap<(String, usize), u64>,
@@ -791,7 +791,7 @@ impl Device {
                     if let Err(error) = chats.choose_rig(&chat_id, &rig).await { eprintln!("cannot switch chat {chat_id} to Rig {rig}: {error}"); }
                 });
             }
-            Control::ListSessions { project_id } => self.list_sessions(project_id),
+            Control::ListSessions { project_id, request_id, limit, cursor } => self.list_sessions(project_id, request_id, limit.unwrap_or(30), cursor),
             Control::SearchSessions { search_id, project_id, query } => self.search_sessions(search_id, project_id, query),
             Control::DismissSession { key } => {
                 let sessions = self.sessions.clone();
@@ -1218,30 +1218,29 @@ impl Device {
         self.attached.insert(chat_id, seq);
     }
 
-    fn list_sessions(&mut self, project_id: String) {
-        self.sessions.refresh();
-        if let Some(request) = self.session_requests.get(&project_id) {
-            request.notify_one();
-            return;
+    fn list_sessions(&mut self, project_id: String, request_id: Option<String>, limit: usize, cursor: Option<String>) {
+        // History watches one first page per Device, independently of each Project's recents.
+        let watch = request_id.is_none().then(|| project_id.clone());
+        let first = cursor.is_none();
+        if first {
+            if let Some(previous) = self.session_requests.remove(&watch) { previous.abort(); }
+            if limit == 0 { return; }
+            self.sessions.refresh();
         }
-        let request = Arc::new(Notify::new());
-        self.session_requests.insert(project_id.clone(), request.clone());
         let sessions = self.sessions.clone();
         let chats = self.chats.clone();
         let outgoing = self.outgoing.clone();
         let mut updated = sessions.subscribe();
-        self.attachments.spawn(async move {
+        let task = self.attachments.spawn(async move {
             loop {
                 updated.mark_unchanged();
-                let (listed, coverage) = sessions.list(project_id.clone(), chats.clone()).await;
-                send(&outgoing, json!({ "type": "sessions.listed", "projectId": project_id, "sessions": listed, "coverage": coverage }));
-                tokio::select! {
-                    _ = request.notified() => (),
-                    Ok(()) = updated.changed() => (),
-                    else => break,
-                }
+                let (listed, next, coverage) = sessions.list(project_id.clone(), chats.clone(), limit, cursor.clone()).await;
+                send(&outgoing, json!({ "type": "sessions.listed", "projectId": project_id, "requestId": request_id,
+                    "sessions": listed, "next": next, "coverage": coverage }));
+                if !first || updated.changed().await.is_err() { break; }
             }
         });
+        if first { self.session_requests.insert(watch, task); }
     }
 
     fn search_sessions(&mut self, search_id: String, project_id: String, query: String) {

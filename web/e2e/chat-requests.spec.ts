@@ -25,8 +25,8 @@ test('past Claude questions reopen with their full options, previews and answers
 	];
 	writeFileSync(`${sessions}/${session}.jsonl`, entries.map((entry) => JSON.stringify(entry)).join('\n'));
 	await openProject(page, name);
-	await page.getByRole('button', { name: 'New Tab' }).click();
-	await page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem').filter({ hasText: 'Review previous choices' }).click();
+	await page.getByRole('button', { name: 'History', exact: true }).click();
+	await page.getByRole('dialog', { name: 'History' }).getByRole('option').filter({ hasText: 'Review previous choices' }).click();
 	const history = page.getByRole('group', { name: 'Answered questions', exact: true });
 	await expect(history).toHaveCount(1);
 	await expect(history.locator('summary')).toContainText('Distinct icons');

@@ -27,10 +27,8 @@
 	}
 
 	$effect(() => {
-		if (!key) {
-			shown = latest = undefined;
-			return;
-		}
+		shown = latest = undefined;
+		if (!key) return;
 		const target = untrack(() => session)!;
 		const timer = setTimeout(() => request(target), 120);
 		return () => clearTimeout(timer);

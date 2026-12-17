@@ -214,8 +214,8 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 	writeFileSync(`${sessions}/${session}.jsonl`, longSession(session, 500));
 	await openProject(page, name);
 	const terminal = page.locator(`[data-tab="${await newTerminal(page)}"]`);
-	await page.getByRole('button', { name: 'New Tab' }).click();
-	const opened = await startClick(page, page.getByRole('group', { name: 'Sessions' }).getByRole('menuitem').filter({ hasText: 'Turn 0:' }));
+	await page.getByRole('button', { name: 'History', exact: true }).click();
+	const opened = await startClick(page, page.getByRole('dialog', { name: 'History' }).getByRole('option').filter({ hasText: 'Turn 0:' }));
 	const id = (await page.getByRole('tab', { name: /^Turn 0:/ }).getAttribute('data-tab'))!;
 	const chat = page.locator(`[data-tab="${id}"]`);
 	async function latestReply() {

@@ -75,7 +75,7 @@
 			<section class="recent" aria-labelledby="{id}-recent">
 				<h3 id="{id}-recent">Recent sessions</h3>
 				{#await loadChatFinder() then { default: ChatFinder }}
-					<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} steady {onsession} />
+					<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} {onchat} {onsession} />
 				{/await}
 			</section>
 		{/if}
