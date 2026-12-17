@@ -47,6 +47,7 @@ if (state / 'store.json').exists():
     seeded = json.loads((state / 'store.json').read_text())
     sessions.update({session['id']: session for session in seeded['sessions']})
     messages.update(seeded['messages'])
+    logs.update(seeded.get('logs', {}))
     for session_id in sessions:
         messages.setdefault(session_id, [])
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))

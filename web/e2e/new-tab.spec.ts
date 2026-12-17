@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { closeTab, expectCurrent, openProject } from './shell.ts';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeTab, expectCurrent, newTab, openProject } from './shell.ts';
 
 test.use({ starterRigs: true });
 
@@ -128,5 +129,43 @@ test.describe('with the fake Agents', () => {
 		await panel.getByRole('button', { name: 'Send' }).click();
 		await expect(panel.getByText(/^Hello and welcome!/)).toBeVisible();
 		await expect.poll(marked).toEqual([]);
+	});
+
+	test('a Dormant Session with a missing checkout stays intact on cancel and Fork', { tag: '@desktop' }, async ({ page, request }) => {
+		const root = process.env.STAMPEDE_E2E_ROOT!;
+		appendFileSync(join(root, 'config.toml'), '\n[[rig]]\nname = "Fake OpenCode"\nagent = "opencode"\nenv = { STAMPEDE_FAKE_FIXTURE = "stay" }\n');
+		await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Fake OpenCode')).toBe(true);
+		const git = (...args: string[]) => execFileSync('git', ['-C', join(root, 'projects', 'alpha'), ...args]);
+		git('worktree', 'add', '-q', '-b', 'outside', '../external');
+		mkdirSync(join(root, 'projects', 'external', 'inside'));
+		await openProject(page, 'alpha');
+		await newTab(page, 'Fake OpenCode');
+		await page.getByRole('textbox', { name: 'Composer' }).fill('Review the manuscript');
+		await page.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
+		await expect(page.getByRole('tab', { name: 'Checkout tour' }).getByTitle('done')).toBeVisible();
+		await closeTab(page, 'Checkout tour');
+		await expect(page.getByRole('option', { name: /Checkout tour/ })).toBeVisible();
+		git('worktree', 'remove', '--force', '../external');
+		await page.reload();
+		await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'alpha', exact: true }).click();
+		await page.getByRole('option', { name: /Checkout tour/ }).click();
+		const choose = page.getByRole('button', { name: 'Choose checkout…' });
+		const dialog = page.getByRole('dialog', { name: 'Choose checkout' });
+		const select = async () => {
+			await choose.click();
+			await dialog.getByRole('combobox', { name: 'Checkout' }).selectOption({ index: 1 });
+			await expect(dialog.getByText(/can’t resume/)).toBeVisible();
+		};
+		await select();
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
+		await expect(page.getByRole('tab')).toHaveCount(1);
+		await select();
+		await dialog.getByRole('button', { name: 'Fork with context' }).click();
+		await expect(page.getByRole('tab')).toHaveCount(2);
+		await page.getByRole('tab', { name: 'Checkout tour' }).click();
+		await expect(choose).toBeVisible();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
 	});
 });

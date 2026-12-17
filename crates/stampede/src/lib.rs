@@ -373,7 +373,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;
     cloud_setup.interrupted(&terminals)?;
-    let sessions = chats::sessions::Sessions::new(&args.data_dir, projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
+    let sessions = chats::sessions::Sessions::new(&args.data_dir, cloud_hosts.home_id.clone(), projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     if let Some(cloud::Service::Sprite) = args.cloud {

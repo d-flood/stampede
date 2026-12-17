@@ -511,6 +511,29 @@ impl Catalogue {
         Ok(Self(pool::acquire(data_dir, env).await?))
     }
 
+    pub(super) async fn by_id(&self, session: &str) -> io::Result<Option<super::NativeSession>> {
+        let result = match self.0.daemon.call(Method::GET, &format!("/api/session/{session}"), &[], None).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let info = &result["data"];
+        if info["id"] != session || !info["location"]["workspaceID"].is_null() { return Ok(None); }
+        let Some(directory) = info["location"]["directory"].as_str() else { return Ok(None) };
+        Ok(Some(super::NativeSession::new(directory, session, info["title"].as_str().unwrap_or_default(), info["time"]["updated"].as_u64().unwrap_or_default())))
+    }
+
+    pub(super) async fn latest_move(&self, session: &str, after: Option<u64>) -> io::Result<Option<(u64, u64, PathBuf)>> {
+        let events = self.0.daemon.log(session, after).await?;
+        let latest = events.iter().filter(|event| event["type"] == "session.moved" && event["data"]["sessionID"] == session
+            && event["durable"]["aggregateID"] == session).filter_map(|event| {
+            let seq = event["durable"]["seq"].as_u64()?;
+            let location = &event["data"]["location"];
+            if after.is_some_and(|last| seq <= last) || !location["workspaceID"].is_null() { return None; }
+            Some((seq, event["created"].as_u64()?, PathBuf::from(location["directory"].as_str()?)))
+        }).max_by_key(|(seq, ..)| *seq);
+        Ok(latest)
+    }
+
     /// The titled Sessions in each of `directories`, forks included, without the Sessions Subagents ran in.
     pub(super) async fn list(&self, directories: &HashSet<String>) -> io::Result<Vec<super::NativeSession>> {
         let mut sessions = Vec::new();

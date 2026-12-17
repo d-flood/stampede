@@ -49,6 +49,15 @@ pub enum Role {
 
 pub type List = Arc<Vec<Project>>;
 
+pub(crate) struct Checkout {
+    pub cwd: PathBuf,
+    pub root: PathBuf,
+    pub main: PathBuf,
+    pub common: PathBuf,
+    pub admin: PathBuf,
+    kind: Option<Kind>,
+}
+
 pub struct Projects {
     file: PathBuf,
     list: watch::Sender<List>,
@@ -136,18 +145,21 @@ impl Projects {
         nested
     }
 
-    pub(crate) async fn checkout(&self, from: &str, directory: &Path) -> Result<(Project, PathBuf), String> {
-        let invalid = "The destination is not a local checkout of this repository.";
-        if !directory.is_absolute() || !paths::local(directory) { return Err(invalid.into()); }
-        let cwd = paths::canonicalize(directory).map_err(|error| error.to_string())?;
-        if !paths::local(&cwd) || !cwd.is_dir() { return Err(invalid.into()); }
+    pub(crate) async fn checkout(&self, from: &str, directory: &Path) -> Result<Checkout, String> {
         let projects = self.list();
         let source = projects.iter().find(|p| p.id == from).ok_or("The original Project closed.")?;
         let parent = match &source.worktree {
             Some(tree) => projects.iter().find(|p| p.id == tree.parent).ok_or("The parent Project closed.")?,
             None => source,
         };
-        let repo = Path::new(&parent.path);
+        Self::inspect(Path::new(&parent.path), directory).await
+    }
+
+    pub(crate) async fn inspect(repo: &Path, directory: &Path) -> Result<Checkout, String> {
+        let invalid = "The destination is not a local checkout of this repository.";
+        if !directory.is_absolute() || !paths::local(directory) { return Err(invalid.into()); }
+        let cwd = paths::canonicalize(directory).map_err(|error| error.to_string())?;
+        if !paths::local(&cwd) || !cwd.is_dir() { return Err(invalid.into()); }
         let common = git::common_dir(repo).await.ok_or(invalid)?;
         let location = git::run(&cwd, &["rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"]).await?;
         let mut lines = location.lines();
@@ -162,7 +174,7 @@ impl Projects {
         });
         let (main, _) = trees.next().ok_or(invalid)?;
         let main = paths::canonicalize(main).map_err(|_| invalid)?;
-        let worktree = if root == main && admin == common {
+        let kind = if root == main && admin == common {
             None
         } else {
             let (_, head) = trees.find(|(path, _)| *path == root).ok_or(invalid)?;
@@ -175,10 +187,18 @@ impl Projects {
                 let commit = head.split('\0').find_map(|line| line.strip_prefix("HEAD ")).ok_or(invalid)?;
                 Kind::Detached { commit: commit.to_owned() }
             };
-            let (parent, _) = self.open(main.to_str().ok_or(invalid)?)?;
-            Some(Worktree { parent, kind })
+            Some(kind)
         };
-        let path = root.into_os_string().into_string().map_err(|_| invalid)?;
+        Ok(Checkout { cwd, root, main, common, admin, kind })
+    }
+
+    pub(crate) fn adopt(&self, checkout: &Checkout) -> Result<Project, String> {
+        let invalid = "Path is not UTF-8";
+        let worktree = if let Some(kind) = &checkout.kind {
+            let (parent, _) = self.open(checkout.main.to_str().ok_or(invalid)?)?;
+            Some(Worktree { parent, kind: kind.clone() })
+        } else { None };
+        let path = checkout.root.to_str().ok_or(invalid)?.to_owned();
         let id = id(&path);
         let mut adopted = Project { icon: icon(self.file.parent().unwrap(), &id), id, path, worktree };
         let mut result = Ok(());
@@ -201,7 +221,7 @@ impl Projects {
             true
         });
         result.map_err(|error| error.to_string())?;
-        Ok((adopted, cwd))
+        Ok(adopted)
     }
 
     pub fn close(&self, id: &str) {
@@ -300,7 +320,7 @@ fn nested_path(path: &str) -> String {
 #[cfg(not(windows))]
 fn nested_path(path: &str) -> String { path.to_owned() }
 
-fn id(path: &str) -> String {
+pub(crate) fn id(path: &str) -> String {
     Sha256::digest(path)[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

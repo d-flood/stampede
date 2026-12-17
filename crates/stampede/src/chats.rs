@@ -1021,6 +1021,8 @@ pub struct Chat {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Vec<sessions::Recovery>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
     pub created: u128,
@@ -1140,6 +1142,7 @@ pub(crate) enum Unresumable {
     Missing,
     /// The Session's directory no longer exists.
     Gone,
+    Checkout(String, Vec<sessions::Recovery>),
 }
 
 impl std::fmt::Display for Unresumable {
@@ -1147,6 +1150,7 @@ impl std::fmt::Display for Unresumable {
         formatter.write_str(match self {
             Unresumable::Missing => "its Agent no longer has this Session's history",
             Unresumable::Gone => "this Session's worktree no longer exists",
+            Unresumable::Checkout(message, _) => message,
         })
     }
 }
@@ -1653,6 +1657,46 @@ impl Chats {
         self.start(source.owner.clone(), Some(&source.cwd), rig, None, Seed { handoff_from: Some(source.id.clone()), draft: Some(text), ..Seed::default() }, None, None).await
     }
 
+    fn catalogue(&self) -> io::Result<Arc<sessions::Sessions>> {
+        self.sessions.get().and_then(std::sync::Weak::upgrade).ok_or_else(|| io::Error::other("Session catalogue unavailable."))
+    }
+
+    pub async fn recover(self: &Arc<Self>, id: &str, token: &str, fork: bool) -> io::Result<Chat> {
+        let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
+        let source = entry.chat.lock().unwrap().clone();
+        if !source.dormant || source.closing || source.recovery.is_none() { return Err(io::Error::other("This Session is no longer awaiting a checkout.")); }
+        let (owner, cwd) = self.catalogue()?.choose_checkout(&source, token, fork).await?;
+        if fork {
+            let rig = sessions::matching_rig(&self.config.borrow().rigs, source.agent, &source.session_store, Some(&source.rig))
+                .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
+            let items = entry.transcript.lock().unwrap().full_items();
+            if items.is_empty() { return Err(io::Error::other("The conversation has not loaded yet.")); }
+            let seed = self.continuation(&source, &items, source.draft.clone(), source.draft_images.clone());
+            return self.start(owner, Some(&cwd), &rig, None, seed, None, None).await;
+        }
+        let mut chat = entry.chat.lock().unwrap();
+        let Owner::Project(from) = chat.owner.clone() else { return Err(io::Error::other("No Project.")) };
+        if chat.closing || !chat.dormant || chat.ended.is_some() { return Err(io::Error::other("This Session can’t resume.")); }
+        chat.owner = owner;
+        chat.cwd = cwd;
+        chat.gone = false;
+        chat.moved = true;
+        chat.rigs = sessions::eligible_rigs(&self.config.borrow().rigs, chat.agent, &chat.session_store, &chat.rig);
+        chat.recovery = None;
+        chat.location_error = None;
+        let record = chat.clone();
+        self.save(&entry, chat);
+        let _ = self.changed.send(Change::Relocated { from, chat: Arc::new(record.clone()) });
+        self.reoffer(&entry, &entry.transcript.lock().unwrap());
+        Ok(record)
+    }
+
+    fn continuation(&self, source: &Chat, items: &[Item], draft: Option<String>, draft_images: Vec<String>) -> Seed {
+        let title = source.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "an earlier Session".to_owned());
+        let context = context(&title, source.agent, items, &self.data_dir);
+        Seed { forked_from: Some(source.id.clone()), continued_from: Some(title), draft, draft_images, context: Some(context), ..Seed::default() }
+    }
+
     /// Starts a Chat on `rig` that receives an Ended or gone Session's messages as context: those before its user message at `index`,
     /// which waits in the new Chat's Composer, or else all of them, with `text` sent after.
     pub async fn continue_session(self: &Arc<Self>, id: &str, rig: &Rig, projects: &[Project], index: Option<usize>, text: &str, images: &[Image]) -> io::Result<Chat> {
@@ -1662,6 +1706,9 @@ impl Chats {
             let chat = entry.chat.lock().unwrap();
             (chat.clone(), transcript.full_items())
         };
+        let mut checked = source.clone();
+        self.catalogue()?.verify(&mut checked, false).await?;
+        if checked.location_error.is_some() || source.recovery.is_some() { return Err(io::Error::other("Choose a verified checkout first.")); }
         let gone = source.gone || !tokio::fs::metadata(&source.cwd).await.is_ok_and(|metadata| metadata.is_dir());
         if !source.dormant || source.closing || (source.ended.is_none() && !gone) {
             return Err(io::Error::other("Only an Ended Session, or one whose worktree is gone, continues in a new Chat."));
@@ -1688,9 +1735,7 @@ impl Chats {
                 (Owner::Drawer, source.cwd.clone())
             }
         };
-        let title = source.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "an earlier Session".to_owned());
-        let context = context(&title, source.agent, &items[..cut], &self.data_dir);
-        let seed = Seed { forked_from: Some(source.id.clone()), continued_from: Some(title), draft, draft_images, context: Some(context), ..Seed::default() };
+        let seed = self.continuation(&source, &items[..cut], draft, draft_images);
         let chat = self.start(owner, Some(&cwd), rig, None, seed, None, None).await?;
         if index.is_none() { self.send(&chat.id, text, false, images); }
         Ok(chat)
@@ -1752,12 +1797,13 @@ impl Chats {
     }
 
     /// Opens a Dormant Chat on a past Session, showing `items` without starting its Agent.
-    fn open_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, selection: Option<sessions::Selection>, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
+    async fn open_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, rigs: Vec<String>, key: &sessions::SessionKey, snapshot: sessions::Snapshot, selection: Option<sessions::Selection>, landing: Option<Landing>, gone: bool, sessions: &Arc<sessions::Sessions>) -> io::Result<Chat> {
         if self.session_keys().contains(key) {
             return Err(io::Error::other("Another Chat is still running that conversation."));
         }
         let title = Some(snapshot.title).filter(|title| !title.trim().is_empty());
         let mut chat = Chat { title, dormant: true, rigs, ended: snapshot.ended, gone, answered_questions: snapshot.answered, landing, ..Chat::new(owner, cwd, rig, key.store.clone(), Some(&key.session_id))? };
+        sessions.verify(&mut chat, true).await?;
         if let Some(saved) = selection {
             chat.setting_changes = saved.changes;
             if saved.rig == rig.name {
@@ -1858,7 +1904,7 @@ impl Chats {
             let mut transcript = entry.transcript.lock().unwrap();
             let chat = entry.chat.lock().unwrap();
             if !chat.dormant { return Ok(index); }
-            if chat.ended.is_some() || chat.gone || chat.closing { return Err(io::Error::other("This Session can't resume.")); }
+            if chat.location_error.is_some() || chat.ended.is_some() || chat.gone || chat.closing { return Err(io::Error::other("This Session can't resume.")); }
             if index.is_some_and(|index| !matches!(transcript.items.get(index), Some(Item::User { .. }))) { return Err(io::Error::other("Choose a user message to fork from.")); }
             let ordinal = index.map(|index| transcript.items[..index].iter().filter(|item| matches!(item, Item::User { .. })).count());
             drop(chat);
@@ -1914,8 +1960,12 @@ impl Chats {
         match reason {
             Unresumable::Missing => chat.ended = Some(sessions::Ended::Missing),
             Unresumable::Gone => chat.gone = true,
+            Unresumable::Checkout(message, choices) => {
+                chat.location_error = Some(message.clone());
+                chat.recovery = Some(choices.clone());
+            }
         }
-        chat.rigs.clear();
+        if chat.recovery.is_none() { chat.rigs.clear(); }
         let waiting: Vec<String> = chat.queued.drain(..).filter(|text| !text.trim().is_empty()).collect();
         let images: Vec<String> = std::mem::take(&mut chat.queued_images).into_iter().flatten().filter_map(|image| crate::media::cache_image(&self.data_dir, &format!("data:{};base64,{}", image.media_type, image.data))
             .inspect_err(|error| eprintln!("cannot cache a queued image: {error}")).ok()).collect();
@@ -1927,6 +1977,15 @@ impl Chats {
         let _ = self.changed.send(Change::Chats(owner));
         if let (Unresumable::Missing, Some(key)) = (reason, key) {
             let _ = self.lifecycle.send(Lifecycle::Missing(id, key));
+        }
+    }
+
+    async fn check_launch(&self, source: &Chat) -> io::Result<()> {
+        let mut checked = source.clone();
+        self.catalogue()?.verify(&mut checked, false).await?;
+        match checked.location_error {
+            Some(message) => Err(io::Error::other(Unresumable::Checkout(message, checked.recovery.unwrap_or_default()))),
+            None => Ok(()),
         }
     }
 
@@ -1947,6 +2006,7 @@ impl Chats {
         }
         let mut env = rig.env.clone();
         sessions::apply_store(source.agent, &source.session_store, &mut env);
+        self.check_launch(&source).await?;
         if !tokio::fs::metadata(&source.cwd).await.is_ok_and(|metadata| metadata.is_dir()) {
             return Err(io::Error::other(Unresumable::Gone));
         }
@@ -1958,7 +2018,11 @@ impl Chats {
         }
         let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&source.id, &source.cwd, &env).await?;
         let chat = entry.chat.lock().unwrap().clone();
-        let (driver, mut events) = self.resume(&chat, &storage.env).await?;
+        let (driver, mut events) = match self.resume(&chat, &storage.env).await {
+            Ok(driver) => driver,
+            Err(error) if unresumable(&error).is_some() => return Err(error),
+            Err(error) => return Err(self.catalogue()?.resume_failure(&chat, error).await),
+        };
         let committed = {
             let mut chat = entry.chat.lock().unwrap();
             let _ = entry.driver.set(driver);
@@ -2051,11 +2115,29 @@ impl Chats {
                 (lost.state, lost.error) = (SideState::Failed, Some("Stampede restarted before the answer arrived".to_owned()));
                 if let Err(error) = write_record(&self.data_dir, &chat) { eprintln!("cannot save chat {}: {error}", chat.id); }
             }
-            if chat.dormant {
-                if chat.closing {
-                    if chat.side_runs.is_empty() { let _ = fs::remove_file(record_path(&self.data_dir, &chat.id)); }
-                    continue;
+            if chat.dormant && chat.closing {
+                if chat.side_runs.is_empty() { let _ = fs::remove_file(record_path(&self.data_dir, &chat.id)); }
+                continue;
+            }
+            let mut env = rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
+            if chat.session_store.is_empty() {
+                let (agent, cloned) = (chat.agent, env.clone());
+                chat.session_store = tokio::task::spawn_blocking(move || sessions::store(agent, &cloned)).await.map_err(io::Error::other)?;
+                write_record(&self.data_dir, &chat)?;
+            }
+            sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+            if !chat.closing && (chat.dormant || chat.moved) {
+                if let Err(error) = sessions.verify(&mut chat, true).await {
+                    chat.location_error = Some(error.to_string());
+                    chat.recovery = Some(Vec::new());
                 }
+                if chat.recovery.is_some() {
+                    chat.dormant = true;
+                    chat.status = Status::Done;
+                }
+                write_record(&self.data_dir, &chat)?;
+            }
+            if chat.dormant {
                 let Some(key) = chat.session_key() else { continue };
                 if chat.ended.is_none() && !chat.gone {
                     let (rigs, agent, store, current) = (rigs.to_vec(), chat.agent, chat.session_store.clone(), chat.rig.clone());
@@ -2067,13 +2149,6 @@ impl Chats {
                 if !filled { self.fill(entry, key, Arc::clone(sessions), false); }
                 continue;
             }
-            let mut env = rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
-            if chat.session_store.is_empty() {
-                let (agent, cloned) = (chat.agent, env.clone());
-                chat.session_store = tokio::task::spawn_blocking(move || sessions::store(agent, &cloned)).await.map_err(io::Error::other)?;
-                write_record(&self.data_dir, &chat)?;
-            }
-            sessions::apply_store(chat.agent, &chat.session_store, &mut env);
             let storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
                 Ok(storage) => storage,
                 Err(error) => { eprintln!("cannot restore storage for chat {}: {error}", chat.id); continue }
@@ -2171,6 +2246,7 @@ impl Chats {
             owner: Owner::Project(project_id.to_owned()),
             cwd: cwd.to_owned(),
             location_error: None,
+            recovery: None,
             moved: false,
             created,
             status_since: (created / 1_000_000) as u64,
@@ -2180,7 +2256,12 @@ impl Chats {
             side_runs: Vec::new(),
             ..source.clone()
         };
-        self.reopen(chat, rigs, continuation).await
+        let chat = self.reopen(chat, rigs, continuation).await?;
+        if source.owner != Owner::Drawer && self.cloud.is_none() && let Some(key) = chat.session_key()
+            && let Ok(checkout) = self.projects.checkout(project_id, cwd).await {
+            self.catalogue()?.remember_checkout(key, &checkout).await?;
+        }
+        Ok(chat)
     }
 
     /// Reopens a stopped Chat, rewriting into its scratch directory the context its first message has yet to name.
@@ -2348,15 +2429,21 @@ impl Chats {
     }
 
     async fn follow_main(&self, entry: &Entry, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
-        let from = {
+        let (from, key) = {
             let mut chat = entry.chat.lock().unwrap();
             if self.cloud.is_some() || chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
             let Owner::Project(from) = chat.owner.clone() else { return None };
+            let key = chat.session_key()?;
             chat.location_error = Some("Checking Main’s checkout…".into());
-            from
+            (from, key)
         };
         let destination = match directory {
-            Some(cwd) => self.projects.checkout(&from, &cwd).await
+            Some(cwd) => async {
+                let checkout = self.projects.checkout(&from, &cwd).await?;
+                let project = self.projects.adopt(&checkout)?;
+                self.catalogue().map_err(|e| e.to_string())?.remember_checkout(key, &checkout).await.map_err(|e| e.to_string())?;
+                Ok::<_, String>((project, checkout.cwd))
+            }.await
                 .map_err(|error| format!("Cannot verify Main’s checkout at {}. {}", cwd.display(), error.trim_end_matches('.'))),
             None => Err("Main did not report a local checkout".into()),
         };
@@ -3166,6 +3253,10 @@ impl Chats {
     }
 
     async fn run_side_question(&self, entry: &Entry, source: &Chat, input: side_run::Input, run: Option<u64>, mut cancelled: oneshot::Receiver<()>) -> SideOutcome {
+        if source.dormant && let Err(error) = self.check_launch(source).await {
+            if let Some(reason) = unresumable(&error) { self.unresumable(entry, reason); }
+            return SideOutcome::Failed(error.to_string());
+        }
         let side_run::Input { strategy, question, history, conversation, checkpoint } = input;
         match strategy {
             Strategy::DisposableFork => {
@@ -3694,6 +3785,7 @@ impl Chat {
             agent: rig.agent,
             cwd: cwd.to_owned(),
             location_error: None,
+            recovery: None,
             moved: false,
             created,
             agent_session: session.map(str::to_owned),

@@ -18,6 +18,7 @@
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import Select from '#lib/ui/Select.svelte';
 	import Queued from '#lib/chat/Queued.svelte';
 	import Rewind from '#lib/chat/Rewind.svelte';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
@@ -279,8 +280,18 @@
 		if (shelling) return 'Wait for running commands to finish, or interrupt first.';
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
-	const resumable = $derived(!!chat.dormant && !chat.ended && !chat.gone);
-	const continuable = $derived(!!chat.dormant && (!!chat.ended || !!chat.gone));
+	let choosing = $state(false);
+	let token = $state('');
+	const checkout = $derived(chat.recovery?.find((option) => option.token === token));
+
+	function recover() {
+		if (!checkout) return;
+		device.send({ type: 'chat.recover', chatId: chat.id, token, fork: checkout.fork });
+		choosing = false;
+	}
+
+	const resumable = $derived(!chat.recovery && !!chat.dormant && !chat.ended && !chat.gone);
+	const continuable = $derived(!chat.recovery && !!chat.dormant && (!!chat.ended || !!chat.gone));
 	const targets = $derived(configured().filter(({ agent }) => runsOn(host, agent)));
 	let chosenTarget = $state<string>();
 	const target = $derived(targets.find(({ name }) => name === chosenTarget) ?? targets.find(({ agent }) => agent === chat.agent) ?? targets[0]);
@@ -565,7 +576,7 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length && !chat.settingChanges?.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -595,7 +606,7 @@
 		{/if}
 		{#if chat.locationError}
 			<InlineWarning role="alert">{chat.locationError}</InlineWarning>
-		{:else if chat.moved && prompt >= 0 && !restorable.has(prompt)}
+		{:else if chat.moved && !chat.dormant && prompt >= 0 && !restorable.has(prompt)}
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
@@ -622,7 +633,7 @@
 			{/key}
 		{/if}
 		{#if !selected}
-			{#if continuable}
+			{#if continuable || chat.ended}
 				<div class="ended">
 					<p role="status">{chat.ended ? causes[chat.ended] : "This Session's worktree no longer exists"}</p>
 					{#if chat.ended && chat.agentSession && chat.sessionStore !== undefined}
@@ -631,7 +642,15 @@
 					{/if}
 				</div>
 			{/if}
-			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			{#if chat.recovery}
+				{#if chat.recovery.length}
+					<Button disabled={!live || !attached} onclick={() => { token = ''; choosing = true; }}>Choose checkout…</Button>
+				{:else}
+					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
+				{/if}
+			{:else}
+				<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			{/if}
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
 		{/if}
@@ -640,6 +659,26 @@
 {#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
 <Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && prompt >= 0} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
+{#if chat.recovery && active}
+	<Dialog bind:open={choosing} title="Choose checkout" closeButton={false}>
+		<Select aria-label="Checkout" bind:value={token}>
+			<option disabled value="">Select a checkout…</option>
+			{#each chat.recovery as option (option.token)}
+				<option value={option.token}>{option.path.split(/[\\/]/).slice(-2).join('/')}</option>
+			{/each}
+		</Select>
+		{#if checkout}
+			<p class="destination">{checkout.path}</p>
+			{#if checkout.fork}
+				<p>{chat.ended ? 'This Session has ended.' : `${agent} can’t resume this Session here.`} A Fork starts a new Chat with the earlier messages. The original stays unchanged.</p>
+			{/if}
+		{/if}
+		{#snippet actions()}
+			<Button onclick={() => (choosing = false)}>Cancel</Button>
+			<Button variant="primary" disabled={!checkout || !live} onclick={recover}>{checkout?.fork ? 'Fork with context' : 'Use checkout'}</Button>
+		{/snippet}
+	</Dialog>
+{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>
 	{#snippet actions()}<Button onclick={() => (forkFailed = false)}>Close</Button>{/snippet}
@@ -650,6 +689,7 @@
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }
 	.subagent { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--font-size-sm); }
 	.subagent span, .failure { color: var(--muted-fg); }
+	.destination { overflow-wrap: anywhere; color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended p { margin: 0; }
 	.failure { margin: 0; overflow-wrap: anywhere; }
