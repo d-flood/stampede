@@ -34,7 +34,7 @@
 						next.push({ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` });
 					}
 				}
-				prevItems = list.slice();
+				prevItems = list;
 				prevMessages = next;
 				return next;
 			}
@@ -44,7 +44,7 @@
 			const item = list[index];
 			if (item.kind === 'user') next.push({ index, text: item.text.trim() || `${item.images} attached image${item.images === 1 ? '' : 's'}` });
 		}
-		prevItems = list.slice();
+		prevItems = list;
 		prevMessages = next;
 		return next;
 	});
@@ -144,28 +144,41 @@
 	function watch(element: HTMLElement) {
 		inset = parseFloat(getComputedStyle(element).paddingTop);
 		let frame = 0;
+		let lastCount = -1;
+		let lastWidth = -1;
+		let lastScrollTop = -1;
 		const measure = () => {
 			away = element.scrollTop < element.scrollHeight - element.clientHeight - 2;
 			atTop = element.scrollTop < bottom();
 		};
-		const schedule = () => {
+		const schedule = (fromResize = false) => {
 			if (frame) return;
 			frame = requestAnimationFrame(() => {
 				frame = 0;
 				measure();
+				// Streaming grows the bottom turn while pinned: skip DOM queries when scrollTop, width, and message count didn't change.
+				if (fromResize && !away && messages.length === lastCount && element.clientWidth === lastWidth && Math.abs(element.scrollTop - lastScrollTop) < 1 && below === false) {
+					return;
+				}
+				lastCount = messages.length;
+				lastWidth = element.clientWidth;
+				lastScrollTop = element.scrollTop;
 				update();
 			});
 		};
-		const observer = new ResizeObserver(schedule);
+		const observer = new ResizeObserver(() => schedule(true));
 		observer.observe(element);
 		if (element.firstElementChild) observer.observe(element.firstElementChild);
 		const off = on(element, 'scroll', () => {
 			measure();
-			schedule();
+			schedule(false);
 		});
 		untrack(() => {
 			measure();
 			update();
+			lastCount = messages.length;
+			lastWidth = element.clientWidth;
+			lastScrollTop = element.scrollTop;
 		});
 		return () => {
 			cancelAnimationFrame(frame);

@@ -153,6 +153,7 @@
 		width: calc(var(--tile) + var(--space-4) + var(--space-3));
 		padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
 		overflow: hidden;
+		contain: layout style paint;
 		user-select: none;
 		transition: width var(--dur-med) var(--ease-out);
 	}
@@ -240,6 +241,7 @@
 		flex: 0 1 auto;
 		gap: var(--space-1);
 		overscroll-behavior: contain;
+		contain: layout style;
 	}
 
 	.phone .tree {
@@ -259,9 +261,6 @@
 		color: var(--muted-fg);
 		font: inherit;
 		cursor: pointer;
-		transition:
-			background var(--dur-fast),
-			color var(--dur-fast);
 	}
 
 	.add:hover {

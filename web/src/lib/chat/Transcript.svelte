@@ -21,7 +21,7 @@
 	setCopyDelegate();
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange };
-	let { host, onrendererror, items, continued, main, active = true, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { host, onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const annotations = $derived.by(() => {
 		const byIndex = new Map<number, Entry[]>();
@@ -85,13 +85,13 @@
 		const list = items;
 		const hasAnnotations = annotations.size > 0;
 		if (!hasAnnotations && !prevAnnotated && prevItems.length > 0 && list.length >= prevItems.length && prevLayout.turns.length > 0) {
-			let samePrefix = 0;
 			const minLen = prevItems.length;
+			let samePrefix = 0;
 			while (samePrefix < minLen && list[samePrefix] === prevItems[samePrefix]) samePrefix++;
 			if (samePrefix === minLen && list.length === minLen) {
-				prevItems = list;
 				return prevLayout;
 			}
+			const tailOnly = list.length === minLen && samePrefix === minLen - 1;
 			const lastTurnStart = prevLayout.turns.at(-1)![0].indices[0];
 			if (samePrefix >= lastTurnStart) {
 				const positions = prevLayout.positions;
@@ -110,7 +110,8 @@
 				for (let index = lastTurnStart; index < list.length; index++) {
 					pushEntry(nextTurns, list[index], index);
 				}
-				prevItems = list.slice();
+				if (tailOnly) prevItems[minLen - 1] = list[minLen - 1];
+				else prevItems = list.slice();
 				prevAnnotated = false;
 				prevLayout = { positions, prompts, turns: nextTurns };
 				return prevLayout;
@@ -242,11 +243,17 @@
 	}
 
 	function isHydrated(turn: Block[], shownIndex: number, key: number): boolean {
+		if (interacted.has(key) || turnHasLive(turn)) return true;
+		if (hidden) return false;
 		if (turns.length <= hydrateAllUnder) return true;
 		if (shownIndex >= shown.length - keepRecent) return true;
-		if (near.has(key) || pinned.has(key) || interacted.has(key)) return true;
-		if (turnHasOutlined(turn) || turnHasLive(turn)) return true;
+		if (near.has(key) || pinned.has(key)) return true;
+		if (turnHasOutlined(turn)) return true;
 		return false;
+	}
+
+	export function hasInteracted() {
+		return interacted.size > 0;
 	}
 
 	function turnPreview(turn: Block[]): string {
@@ -376,7 +383,7 @@
 					{@const artifacts = made?.get(prompts.get(first)!.index)}
 					{#if artifacts?.length}<div class="block" style:margin-top="var(--space-4)"><Made {artifacts} {onartifact} /></div>{/if}
 				{/if}
-			{:else}
+			{:else if !hidden}
 				{#if first.kind === 'user'}
 					{@const prompt = prompts.get(first)!}
 					<section class="shell-user" aria-label="User message {prompt.number}">{first.text}</section>
@@ -390,9 +397,11 @@
 
 <style>
 	.turns {
-		display: flex;
-		flex-direction: column;
-		gap: 44px;
+		display: block;
+	}
+
+	.turn + .turn {
+		margin-top: 44px;
 	}
 
 	.turn,
@@ -451,8 +460,8 @@
 	}
 
 	@media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
-		.turns {
-			gap: 32px;
+		.turn + .turn {
+			margin-top: 32px;
 		}
 	}
 </style>

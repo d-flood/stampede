@@ -38,8 +38,9 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SelectTrigger from '#lib/ui/SelectTrigger.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
+	import { redoDepth, undoDepth } from '@codemirror/commands';
 	import { setDiagnostics } from '@codemirror/lint';
-	import { Compartment, EditorState, Prec } from '@codemirror/state';
+	import { Compartment, EditorState, Prec, Text } from '@codemirror/state';
 	import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
 	import { flushSync, onMount, untrack } from 'svelte';
@@ -57,15 +58,21 @@
 		active: boolean;
 		displayed: boolean;
 		focused: boolean;
+		keepView?: boolean;
 		markdownMode: MarkdownMode;
 		documentTheme: DocumentTheme;
 		onshowdiff(disk: string, buffer: string): void;
 	};
 
-	let { file, device, servers, git, active, displayed, focused, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff }: Props = $props();
+	let { file, device, servers, git, active, displayed, focused, keepView = true, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff }: Props = $props();
 
 	let container: HTMLDivElement;
 	let view = $state.raw<EditorView>();
+	let savedState: EditorState | undefined;
+	let savedScroll = 0;
+	let savedAnchor = 0;
+	let hibernated = false;
+	let loadGeneration = 0;
 	let note = $state<string>();
 	let narrow = $state(false);
 	let wrapOverride = $state<boolean>();
@@ -98,7 +105,7 @@
 	const pathLabel = $derived(markdown && edition() === 'work' ? documentName(file.path) : file.path);
 	const themeName = $derived(documentThemes.find(({ id }) => id === documentTheme)!.name);
 	const themeItems = $derived([{ heading: 'Document theme', items: documentThemes.map(({ id, name }) => ({ label: name, checked: id === documentTheme, onselect: () => (documentTheme = id) })) }]);
-	const sync = new Sync(() => file, () => view);
+	const sync = new Sync(() => file, () => view, { get: () => savedState, set: (state) => (savedState = state) });
 	const keys = new Compartment();
 	const wrapping = new Compartment();
 	const spelling = new Compartment();
@@ -133,8 +140,68 @@
 		};
 	});
 
+	function mountEditor(restoreScroll = false) {
+		const gen = ++loadGeneration;
+		loaded = file.path;
+		Promise.all([file.read(), language(loaded)]).then(
+			([contents, highlighting]) => {
+				if (gen !== loadGeneration) return;
+				file.deleted = false;
+				if (contents.binary) {
+					note = 'binary file';
+					return;
+				}
+				if (previewable) content = contents.content;
+				appliedWrap = wrapKind;
+				serverEnabled = lsp;
+				appliedKeymap = 'standard';
+				const doc = Text.of(contents.content.split(/\r\n?|\n/));
+				const anchor = Math.min(savedAnchor, doc.length);
+				const initial = EditorState.create({
+					doc,
+					selection: restoreScroll && anchor > 0 ? { anchor } : undefined,
+					extensions: [
+						keys.of([]),
+						wrapping.of(wrapExtension(appliedWrap)),
+						measureWidth,
+						spelling.of([]),
+						keymap.of([{ key: 'Mod-s', run: () => (sync.write(), true) }]),
+						basicSetup,
+						find,
+						changeMarkers,
+						syntax.of(highlighting),
+						theme,
+						sync.listener,
+						previewable ? EditorView.updateListener.of((update) => {
+							if (update.docChanged) content = update.state.doc.toString();
+						}) : [],
+						server.of(languageServer(servers, file.projectId, loaded, true)),
+						writing.of(writingExtension())
+					]
+				});
+				if (active || keepView) {
+					const created = new EditorView({ parent: container, state: initial });
+					view = created;
+					if (restoreScroll && savedScroll) {
+						const top = savedScroll;
+						requestAnimationFrame(() => { if (view === created) created.scrollDOM.scrollTop = top; });
+					}
+				} else if (file.dirty) {
+					savedState = initial;
+				} else {
+					hibernated = true;
+				}
+				sync.start(contents, initial.doc);
+			},
+			(error: Error) => {
+				if (gen !== loadGeneration) return;
+				if (error instanceof RequestError && error.status === 404) file.deleted = true;
+				note = error.message;
+			}
+		);
+	}
+
 	onMount(() => {
-		let disposed = false;
 		if (markdown) {
 			void loadMarkdownToolbar();
 			if (rendered) void loadMarkdownPreview();
@@ -144,54 +211,13 @@
 		} else if (svg && rendered) {
 			void loadImagePreview();
 		}
-		loaded = file.path;
-		Promise.all([file.read(), language(loaded)]).then(
-			([contents, highlighting]) => {
-				if (disposed) return;
-				file.deleted = false;
-				if (contents.binary) {
-					note = 'binary file';
-					return;
-				}
-				if (previewable) content = contents.content;
-				appliedWrap = wrapKind;
-				serverEnabled = lsp;
-				view = new EditorView({
-					parent: container,
-					state: EditorState.create({
-						doc: contents.content,
-						extensions: [
-							keys.of([]),
-							wrapping.of(wrapExtension(appliedWrap)),
-							measureWidth,
-							spelling.of([]),
-							keymap.of([{ key: 'Mod-s', run: () => (sync.write(), true) }]),
-							basicSetup,
-							find,
-							changeMarkers,
-							syntax.of(highlighting),
-							theme,
-							sync.listener,
-							previewable ? EditorView.updateListener.of((update) => {
-								if (update.docChanged) content = update.state.doc.toString();
-							}) : [],
-							server.of(languageServer(servers, file.projectId, loaded, true)),
-							writing.of(writingExtension())
-						]
-					})
-				});
-				sync.start(contents, view.state.doc);
-			},
-			(error: Error) => {
-				if (disposed) return;
-				if (error instanceof RequestError && error.status === 404) file.deleted = true;
-				note = error.message;
-			}
-		);
+		mountEditor(false);
 		const unlisten = sync.listen(device);
 		return () => {
-			disposed = true;
+			loadGeneration++;
 			unlisten();
+			savedState = undefined;
+			hibernated = false;
 			view?.destroy();
 		};
 	});
@@ -295,10 +321,11 @@
 		const current = view;
 		const next = settings.keymap;
 		if (!current || next === appliedKeymap) return;
-		appliedKeymap = next;
 		let stale = false;
 		keybindings(next).then((extension) => {
-			if (!stale) current.dispatch({ effects: keys.reconfigure(extension) });
+			if (stale) return;
+			current.dispatch({ effects: keys.reconfigure(extension) });
+			appliedKeymap = next;
 		});
 		return () => {
 			stale = true;
@@ -349,6 +376,42 @@
 		current.dispatch({ effects: server.reconfigure(enabled ? languageServer(servers, file.projectId, loaded, true) : []) });
 		if (enabled) servers.displayed(current, displayed && !rendered);
 		else current.dispatch(setDiagnostics(current.state, []));
+	});
+
+	$effect(() => {
+		const live = active || keepView;
+		if (!live) {
+			untrack(() => {
+				if (!view) return;
+				savedScroll = view.scrollDOM.scrollTop;
+				savedAnchor = view.state.selection.main.head;
+				if (file.dirty || undoDepth(view.state) > 0 || redoDepth(view.state) > 0) {
+					savedState = view.state;
+					hibernated = false;
+				} else {
+					savedState = undefined;
+					hibernated = true;
+				}
+				servers.displayed(view, false);
+				view.destroy();
+				view = undefined;
+			});
+			return;
+		}
+		untrack(() => {
+			if (view || !container) return;
+			if (savedState) {
+				if (previewable) content = savedState.doc.toString();
+				const restored = new EditorView({ parent: container, state: savedState });
+				savedState = undefined;
+				view = restored;
+				const top = savedScroll;
+				if (top) requestAnimationFrame(() => { if (view === restored) restored.scrollDOM.scrollTop = top; });
+			} else if (hibernated) {
+				hibernated = false;
+				mountEditor(true);
+			}
+		});
 	});
 
 	$effect(() => {

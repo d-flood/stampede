@@ -354,6 +354,13 @@ test('inactive Editor Tabs keep Undo history and track deleted files after reope
 	await expect(doc).toHaveText('original 0');
 	await page.keyboard.press('ControlOrMeta+s');
 	await expect.poll(() => readFileSync(`${root}/file0.txt`, 'utf8')).toBe('original 0');
+	await visit(1);
+	await visit(2);
+	await visit(0);
+	await doc.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y');
+	await expect(doc).toHaveText('original 0 changed');
+	await doc.press('ControlOrMeta+z');
+	await expect(doc).toHaveText('original 0');
 	await expect.poll(() => page.evaluate(async () => {
 		const layout = await (await fetch(`/api/devices/${sessionStorage.getItem('deviceId')}/layout`)).json();
 		const project = layout?.projects[layout.focusedProject];

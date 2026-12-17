@@ -4,7 +4,7 @@
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { chatMarks } from '#lib/attention.ts';
-	import { clock, same, subagents } from '#lib/chat/agents.ts';
+	import { clock, same, subagents, unfinished } from '#lib/chat/agents.ts';
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
@@ -31,6 +31,7 @@
 		type ResetCredits,
 		type ServerMessage,
 		type Session,
+		type Status,
 		type Terminal,
 		type CloudSetup
 	} from '#lib/device.svelte.ts';
@@ -104,7 +105,7 @@
 	import Sheet from '#lib/ui/Sheet.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
 	import Plus from '~icons/ph/plus';
@@ -124,7 +125,78 @@
 	let terminals = $state<Record<string, Terminal[]>>({});
 	let chats = $state<Record<string, Chat[]>>({});
 	let cloudChats = $state<Record<string, ChatSummary[]>>({});
-	let chatItems = $state.raw<Record<string, Item[]>>({});
+	const EMPTY_ITEMS: Item[] = [];
+	class ChatBox {
+		items = $state.raw<Item[]>(EMPTY_ITEMS);
+	}
+	const chatBoxes = new SvelteMap<string, ChatBox>();
+	function chatBox(chatId: string): ChatBox {
+		let box = chatBoxes.get(chatId);
+		if (!box) chatBoxes.set(chatId, (box = new ChatBox()));
+		return box;
+	}
+	function itemsOf(chatId: string): Item[] {
+		return chatBoxes.get(chatId)?.items ?? EMPTY_ITEMS;
+	}
+	let subagentStatuses = $state.raw<Partial<Record<string, Status>>>({});
+	function syncSubagentStatus(chatId: string, items?: Item[]) {
+		const status = items ? unfinished(items) : undefined;
+		if (subagentStatuses[chatId] === status) return;
+		const next = { ...subagentStatuses };
+		if (status) next[chatId] = status;
+		else delete next[chatId];
+		subagentStatuses = next;
+	}
+	let pendingAppends = new Map<string, Map<number, string>>();
+	let appendFrame = 0;
+	function applyAppends(chatId: string, queued: Map<number, string>) {
+		const box = chatBoxes.get(chatId);
+		const current = box?.items;
+		if (!box || !current?.length) return;
+		let items: Item[] | undefined;
+		for (const [index, delta] of queued) {
+			const item = current[index];
+			if (item?.kind === 'text') {
+				items ??= current.slice();
+				items[index] = { ...item, text: item.text + delta };
+			} else if (item?.kind === 'command') {
+				items ??= current.slice();
+				items[index] = { ...item, output: item.output + delta };
+			}
+		}
+		if (items) box.items = items;
+	}
+	function flushAppends(only?: string) {
+		if (!pendingAppends.size) return;
+		if (only !== undefined) {
+			const queued = pendingAppends.get(only);
+			if (!queued) return;
+			pendingAppends.delete(only);
+			applyAppends(only, queued);
+			if (!pendingAppends.size && appendFrame) {
+				cancelAnimationFrame(appendFrame);
+				appendFrame = 0;
+			}
+			return;
+		}
+		if (appendFrame) {
+			cancelAnimationFrame(appendFrame);
+			appendFrame = 0;
+		}
+		const batch = pendingAppends;
+		pendingAppends = new Map();
+		for (const [chatId, queued] of batch) applyAppends(chatId, queued);
+	}
+	function dropChatItems(chatId: string): boolean {
+		pendingAppends.delete(chatId);
+		syncSubagentStatus(chatId, undefined);
+		const box = chatBoxes.get(chatId);
+		if (!box) return false;
+		const had = box.items.length > 0;
+		box.items = EMPTY_ITEMS;
+		chatBoxes.delete(chatId);
+		return had;
+	}
 	let transcripts = $state<Record<string, HTMLElement | null>>({});
 	const chatViews: Record<string, ChatViewInstance> = {};
 	let htmlPreview = $state<{ item: HtmlItem; onerror?: (message: string) => void }>();
@@ -162,6 +234,13 @@
 	const staleGit = new SvelteSet<string>();
 	let chosen = $state(restored.chosen);
 	let chosenTabs = $state<Record<string, string>>(restored.chosenTabs);
+	const KEEP_RECENT = 2;
+	let recentTabs = $state.raw<string[]>([]);
+	function remember(list: string[], id: string, limit: number): { next: string[]; evicted: string[] } {
+		if (list[0] === id) return { next: list, evicted: [] };
+		const merged = [id, ...list.filter((other) => other !== id)];
+		return { next: merged.slice(0, limit), evicted: merged.slice(limit) };
+	}
 	let setups = $state<Record<string, CloudSetup>>({});
 	/** A closed worktree's selected Chat, which its parent selects once it lists it. */
 	let adopting: { projectId: string; tabId: string } | undefined;
@@ -371,6 +450,33 @@
 		view();
 		for (const host of devices.hosts) view(host);
 	});
+	$effect(() => {
+		const visibleIds = [
+			...(focused ? (split ? [split.left.active, split.right.active].filter((id): id is string => !!id) : activeTab ? [activeTab] : []) : []),
+			...(drawerShown ? [drawerShown] : [])
+		];
+		if (!visibleIds.length) return;
+		untrack(() => {
+			let list = recentTabs;
+			const evicted: string[] = [];
+			for (const id of visibleIds) {
+				const res = remember(list, id, Math.max(KEEP_RECENT, visibleIds.length));
+				list = res.next;
+				evicted.push(...res.evicted);
+			}
+			if (list !== recentTabs) {
+				recentTabs = list;
+				let dropped = false;
+				for (const oldId of evicted) {
+					const old = allChats.find((chat) => chat.id === oldId);
+					if (old && !showing(oldId) && drawerShown !== oldId && peeked?.id !== oldId && !old.running?.some(({ kind }) => kind === 'subagent') && !chatViews[oldId]?.hasTransientState()) {
+						if (dropChatItems(oldId)) dropped = true;
+					}
+				}
+				if (dropped) clearMarkdownCache();
+			}
+		});
+	});
 	$effect(() => saveLayout(deviceLayout));
 	$effect(() => {
 		if (window.stampedeWork && runningVersion && updateCheck()) return scheduleDesktopChecks();
@@ -402,6 +508,7 @@
 		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));
 		navigator.serviceWorker?.addEventListener('message', notified);
 		return () => {
+			if (appendFrame) cancelAnimationFrame(appendFrame);
 			clearTimeout(stable);
 			unlisten();
 			navigator.serviceWorker?.removeEventListener('message', notified);
@@ -517,21 +624,16 @@
 				}
 				chats[owner] = message.chats;
 				let dropped = false;
-				let nextItems: Record<string, Item[]> | undefined;
 				for (const chat of gone) {
 					if (Object.values(chats).flat().some(({ id }) => id === chat.id)) continue;
-					if (chat.id in chatItems) {
-						nextItems ??= { ...chatItems };
-						delete nextItems[chat.id];
-						dropped = true;
-					}
+					if (dropChatItems(chat.id)) dropped = true;
 					delete openSubagents[chat.id];
 				}
-				if (nextItems) chatItems = nextItems;
 				if (dropped) clearMarkdownCache();
 				break;
 			}
 			case 'chat.status':
+				flushAppends(message.chatId);
 				for (const chat of Object.values(chats).flat()) {
 					if (chat.id === message.chatId) {
 						chat.status = message.status;
@@ -554,33 +656,33 @@
 				}
 				break;
 			case 'chat.items': {
-				chatItems = { ...chatItems, [message.chatId]: message.items };
+				pendingAppends.delete(message.chatId);
+				chatBox(message.chatId).items = message.items;
+				syncSubagentStatus(message.chatId, message.items);
 				const opened = openSubagents[message.chatId];
 				const elided = message.items.some((item) => item.kind === 'subagent' && item.id === opened?.[0] && item.elided);
 				if (opened && !elided && !subagents(message.items).some(({ path }) => same(path, opened))) delete openSubagents[message.chatId];
 				break;
 			}
 			case 'chat.item': {
-				const current = chatItems[message.chatId];
-				const before = current?.[message.index];
-				const items = current ? current.slice() : [];
+				flushAppends(message.chatId);
+				const box = chatBoxes.get(message.chatId);
+				// An item already in flight when its Chat was evicted has no transcript to join.
+				if (!box) break;
+				const current = box.items;
+				const before = current[message.index];
+				const items = current.length ? current.slice() : [];
 				items[message.index] = message.item;
-				chatItems = { ...chatItems, [message.chatId]: items };
+				box.items = items;
+				if (before?.kind === 'subagent' || message.item.kind === 'subagent') syncSubagentStatus(message.chatId, items);
 				follow(message.chatId, message.index, before, message.item);
 				break;
 			}
 			case 'chat.append': {
-				const current = chatItems[message.chatId];
-				const item = current?.[message.index];
-				if (item?.kind === 'text') {
-					const items = current.slice();
-					items[message.index] = { ...item, text: item.text + message.text };
-					chatItems = { ...chatItems, [message.chatId]: items };
-				} else if (item?.kind === 'command') {
-					const items = current.slice();
-					items[message.index] = { ...item, output: item.output + message.text };
-					chatItems = { ...chatItems, [message.chatId]: items };
-				}
+				let queued = pendingAppends.get(message.chatId);
+				if (!queued) pendingAppends.set(message.chatId, (queued = new Map()));
+				queued.set(message.index, (queued.get(message.index) ?? '') + message.text);
+				if (!appendFrame) appendFrame = requestAnimationFrame(() => flushAppends());
 				break;
 			}
 			case 'chat.meters':
@@ -739,23 +841,17 @@
 			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
 			chosen = parent;
 		}
-		let droppedItems: Record<string, Item[]> | undefined;
+		let droppedItems = false;
 		for (const projectId in terminals) {
 			if (!hostOf(projectId) || projects.some((project) => project.id === projectId)) continue;
 			for (const { id } of chats[projectId] ?? []) {
-				if (id in chatItems) {
-					droppedItems ??= { ...chatItems };
-					delete droppedItems[id];
-				}
+				if (dropChatItems(id)) droppedItems = true;
 				delete openSubagents[id];
 			}
 			delete terminals[projectId];
 			delete chats[projectId];
 		}
-		if (droppedItems) {
-			chatItems = droppedItems;
-			clearMarkdownCache();
-		}
+		if (droppedItems) clearMarkdownCache();
 		for (const projectId in browsers) {
 			if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
 		}
@@ -814,15 +910,39 @@
 	}
 
 	function mountChat(chat: Chat, active: boolean) {
-		// Keep drafts and scroll positions after first use. Background Subagents supply their status through the transcript.
-		return active || !!chatViews[chat.id] || (warm() && chat.running?.some(({ kind }) => kind === 'subagent'));
+		// Keep active, recently used, and transient-state Chats mounted; evict older inactive ones to bound DOM and memory.
+		return active || recentTabs.includes(chat.id) || !!chatViews[chat.id]?.hasTransientState() || (warm() && chat.running?.some(({ kind }) => kind === 'subagent'));
+	}
+
+	/** Tracks tablist horizontal overflow to toggle lightweight edge fades without CSS mask-image or scroll-timeline animations. */
+	function trackTabFade(list: HTMLElement) {
+		const update = () => {
+			const wrap = list.parentElement;
+			if (!wrap) return;
+			const overflow = list.scrollWidth - list.clientWidth;
+			const start = overflow > 1 && list.scrollLeft > 1;
+			const end = overflow > 1 && list.scrollLeft < overflow - 1;
+			wrap.toggleAttribute('data-fade-start', start);
+			wrap.toggleAttribute('data-fade-end', end);
+		};
+		const observer = new ResizeObserver(update);
+		observer.observe(list);
+		const mutations = new MutationObserver(update);
+		mutations.observe(list, { childList: true });
+		list.addEventListener('scroll', update, { passive: true });
+		update();
+		return () => {
+			observer.disconnect();
+			mutations.disconnect();
+			list.removeEventListener('scroll', update);
+		};
 	}
 
 	function chatStatus(chat: ChatSummary) {
 		if (chat.dormant) return 'done';
 		const polling = chat.status === 'working' && waits(chat.activity);
 		if (chat.status !== 'done' && !polling) return chat.status;
-		return subagents(chatItems[chat.id] ?? []).find(({ subagent }) => subagent.status !== 'done')?.subagent.status ?? (polling || chat.background ? 'background' : 'done');
+		return subagentStatuses[chat.id] ?? (polling || chat.background ? 'background' : 'done');
 	}
 
 	function next() {
@@ -1271,7 +1391,7 @@
 			const id = new OpenArtifact(projectId, artifact).id;
 			changers.set(id, chatId);
 			if (path !== `${artifact}/index.html` || offered.has(id) || !turning.has(chatId) || !showing(chatId)) continue;
-			if ((before && wrote(path)(before)) || chatItems[chatId].slice(0, index).some(wrote(path))) continue;
+			if ((before && wrote(path)(before)) || itemsOf(chatId).slice(0, index).some(wrote(path))) continue;
 			offered.add(id);
 			openBeside(projectId, artifact, chatId);
 		}
@@ -1433,7 +1553,7 @@
 		tiles={nested}
 		{epics}
 		status={chatStatus}
-		transcripts={chatItems}
+		transcript={itemsOf}
 		device={(projectId) => devices.of(projectId)}
 		shown={activeTab}
 		visible={visible && (!phone || panel === 'projects')}
@@ -1561,14 +1681,16 @@
 					{#if !phone && !sidebar && focused && sidebarPosition.side === 'left' && index === 0}
 						{@render sidebarToggle(false)}
 					{/if}
-					<div
-						role="tablist"
-						aria-label={split ? `${index ? 'Right' : 'Left'} Tabs` : 'Tabs'}
-						onwheel={(event) => {
-							if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
-						}}
-						{@attach phone && liftsTabs}
-					>
+					<div class="tablist-wrap">
+						<div
+							role="tablist"
+							aria-label={split ? `${index ? 'Right' : 'Left'} Tabs` : 'Tabs'}
+							onwheel={(event) => {
+								if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
+							}}
+							{@attach trackTabFade}
+							{@attach phone && liftsTabs}
+						>
 						{#if focused}
 							{@const projectId = focused.id}
 							{@const others = group.tabs.findIndex((id) => !chatIds.has(id))}
@@ -1680,6 +1802,7 @@
 								{/if}
 							{/each}
 						{/if}
+						</div>
 					</div>
 					{#if focused && phone}
 						<IconButton label="New Tab" onclick={() => (starting = true)}><Plus /></IconButton>
@@ -1697,7 +1820,7 @@
 					{/if}
 					<span class="fill"></span>
 					{#if !phone && group.active && chatIds.has(group.active) && !openSubagents[group.active]?.length}
-						<MessageNav items={chatItems[group.active] ?? []} scroller={transcripts[group.active]} reveal={(item, land) => chatViews[group.active!]?.reveal(item, land)} />
+						<MessageNav items={itemsOf(group.active)} scroller={transcripts[group.active]} reveal={(item, land) => chatViews[group.active!]?.reveal(item, land)} />
 					{/if}
 					{#if focused && index === groups.length - 1}
 						{@const projectId = focused.id}
@@ -1796,7 +1919,7 @@
 						style:grid-column={column(terminal.id)}
 						onfocusin={() => choose(projectId, terminal.id)}
 					>
-						<LazyTab active={showing(terminal.id)}>
+						{#if showing(terminal.id) || recentTabs.includes(terminal.id) || !!terminal.pending}
 							{#await loadTerminalView() then { default: TerminalView }}
 								<TerminalView
 									device={devices.of(projectId)}
@@ -1831,7 +1954,7 @@
 									{/if}
 								</TerminalView>
 							{/await}
-						</LazyTab>
+						{/if}
 					</div>
 				{/each}
 			{/each}
@@ -1852,7 +1975,7 @@
 									chats={allChats}
 									movable={!hostOf(projectId) && !chat.dormant}
 									onchat={openChat}
-									items={chatItems[chat.id] ?? []}
+									items={itemsOf(chat.id)}
 									opened={openSubagents[chat.id] ?? []}
 									bind:scroller={transcripts[chat.id]}
 									onopen={(path) => (openSubagents[chat.id] = path)}
@@ -1894,6 +2017,7 @@
 								{active}
 								displayed={active && foreground}
 								focused={file.id === activeTab}
+								keepView={recentTabs.includes(file.id)}
 								bind:markdownMode={markdownModes[edition()]}
 								bind:documentTheme
 								{onshowdiff}
@@ -2073,7 +2197,7 @@
 					movable={false}
 					onmoveproject={() => (movingDrawerChat = chat.id)}
 					onchat={openChat}
-					items={chatItems[chat.id] ?? []}
+					items={itemsOf(chat.id)}
 					opened={openSubagents[chat.id] ?? []}
 					bind:scroller={transcripts[chat.id]}
 					onopen={(path) => (openSubagents[chat.id] = path)}
@@ -2303,9 +2427,15 @@
 	}
 
 	.shell {
+		isolation: isolate;
 		display: flex;
 		flex: 1;
 		min-height: 0;
+	}
+
+	/* Paints the rail last: Chrome checks everything painted after a moving status mark for overlap, on every hover. */
+	.shell > :global(.rail) {
+		z-index: 1;
 	}
 
 	.shell.adjacent {
@@ -2493,6 +2623,41 @@
 		inset: 0 calc(-1 * var(--space-1));
 	}
 
+	.tablist-wrap {
+		position: relative;
+		display: flex;
+		flex: 0 1 auto;
+		align-self: stretch;
+		min-width: 0;
+	}
+
+	.tablist-wrap::before,
+	.tablist-wrap::after {
+		content: '';
+		position: absolute;
+		z-index: 1;
+		top: 0;
+		bottom: 0;
+		width: 1.5rem;
+		pointer-events: none;
+		opacity: 0;
+	}
+
+	.tablist-wrap::before {
+		left: 0;
+		background: linear-gradient(to right, var(--color-bg), transparent);
+	}
+
+	.tablist-wrap::after {
+		right: 0;
+		background: linear-gradient(to left, var(--color-bg), transparent);
+	}
+
+	.tablist-wrap:global([data-fade-start])::before,
+	.tablist-wrap:global([data-fade-end])::after {
+		opacity: 1;
+	}
+
 	[role='tablist'] {
 		display: flex;
 		flex: 0 1 auto;
@@ -2530,40 +2695,6 @@
 		min-height: 0;
 		overscroll-behavior-x: contain;
 		touch-action: pan-x;
-	}
-
-	@property --fade-start {
-		syntax: '<length>';
-		inherits: false;
-		initial-value: 0px;
-	}
-
-	@property --fade-end {
-		syntax: '<length>';
-		inherits: false;
-		initial-value: 0px;
-	}
-
-	@supports (animation-timeline: scroll()) {
-		[role='tablist'] {
-			mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
-			animation: edges linear both;
-			animation-timeline: scroll(self inline);
-		}
-	}
-
-	@keyframes edges {
-		from {
-			--fade-end: 1.5rem;
-		}
-		10%,
-		90% {
-			--fade-start: 1.5rem;
-			--fade-end: 1.5rem;
-		}
-		to {
-			--fade-start: 1.5rem;
-		}
 	}
 
 	.tabs {

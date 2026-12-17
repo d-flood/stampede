@@ -229,6 +229,10 @@
 		device.send({ type: 'chat.interrupt', chatId: chat.id });
 	}
 
+	export function hasImages() {
+		return images.length > 0;
+	}
+
 	export function take() {
 		const taken = images.map(({ mediaType, data }) => ({ mediaType, data }));
 		images = [];

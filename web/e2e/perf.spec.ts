@@ -8,6 +8,7 @@ import { newTab, openProject, screen, showSidebar } from './shell.ts';
 declare global {
 	interface Window {
 		clicked?: number;
+		measured?: number;
 		loaded?: { id: string; count: number; received: number; painted: number; latest?: string | null };
 		received?: number;
 		shown?: Promise<number>;
@@ -288,6 +289,62 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 		additions.push(await page.evaluate(() => window.shown!));
 	}
 	check('Long Chat new item', additions, 80);
+});
+
+test('a working Chat moves its marks without layout, and its streamed text leaves the Project rail alone', async ({ page }, { project }) => {
+	let route: WebSocketRoute;
+	const chatIds: string[] = [];
+	await page.routeWebSocket('**/ws', (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((data) => {
+			if (typeof data === 'string') {
+				const message: ServerMessage = JSON.parse(data);
+				if (message.type === 'chat.created') { route = socket; chatIds.push(message.chat.id); }
+			}
+			socket.send(data);
+		});
+	});
+	const name = `working-${project.name}`;
+	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
+	await openProject(page, name);
+	for (const created of [1, 2]) {
+		await newTab(page, 'Fake Claude');
+		await expect.poll(() => chatIds.length).toBe(created);
+	}
+	const rail = page.getByRole('navigation', { name: 'Projects' });
+	await rail.getByRole('button', { name: 'Expand project rail' }).click();
+	await expect(rail.locator('[data-row]')).toHaveCount(2);
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	const send = (message: ServerMessage) => route.send(JSON.stringify(message));
+	const [done, chatId] = chatIds;
+	send({ type: 'chat.items', chatId: done, items: [] });
+	send({ type: 'chat.item', chatId, index: 0, item: { kind: 'text', text: 'Start', streaming: true, phase: 'final' } });
+	for (const id of chatIds) send({ type: 'chat.status', chatId: id, status: 'working' });
+	await expect(rail.locator('[data-row] [title="working"]')).toHaveCount(2);
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send('Performance.enable');
+	const layouts = async () => (await cdp.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'LayoutCount')!.value;
+	await page.waitForTimeout(1000);
+	const before = await layouts();
+	await page.waitForTimeout(1000);
+	const moved = (await layouts()) - before;
+	console.log(`${project.name} working marks: ${moved} layouts in 1 s`);
+	expect(moved).toBeLessThan(10);
+
+	send({ type: 'chat.status', chatId: done, status: 'done' });
+	await expect(rail.locator('[data-row] [title="working"]')).toHaveCount(1);
+	await page.waitForTimeout(500);
+	await page.evaluate(() => {
+		const measure = Element.prototype.getBoundingClientRect;
+		window.measured = 0;
+		Element.prototype.getBoundingClientRect = function () {
+			if (this.matches('[data-row], [data-flip]')) window.measured!++;
+			return measure.call(this);
+		};
+	});
+	for (let index = 0; index < 20; index++) send({ type: 'chat.append', chatId, index: 0, text: ` word${index}` });
+	await expect(page.locator('.panel:visible .text')).toContainText('word19');
+	expect(await page.evaluate(() => window.measured)).toBe(0);
 });
 
 for (const streaming of [true, false]) {

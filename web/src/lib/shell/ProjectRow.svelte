@@ -127,7 +127,7 @@
 	</Menu>
 {/snippet}
 
-<li class:wide data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
+<li class:wide class:counted={tiles.length > 0} class:branched={wide && tiles.length > 0} class:shut={wide && !shown} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
 	<div class="head">
 		<Menu context items={named(label, [
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
@@ -141,7 +141,8 @@
 				<button
 					{...props}
 					tabindex={0}
-					class="project squircle"
+					class="project"
+					class:squircle={!wide}
 					class:focused={project.id === focused}
 					style:--hue="var(--ansi-{tint})"
 					aria-label={label}
@@ -169,12 +170,12 @@
 		{/if}
 	</div>
 	{#if wide}
-		<div class="nested" class:shut={!shown}>
+		<div class="nested" class:branched={tiles.length > 0} class:shut={!shown}>
 			{#if owned.get(project.id)}{@render children?.(project.id)}{/if}
 			{#if tiles.length}
 				<div class="branches" role="group" aria-label="Worktrees of {label}">
 					{#each tiles as tile (tile.id)}
-						<div class="branch" data-flip="worktree:{tile.id}">
+						<div class="branch" class:has-leaves={!!owned.get(tile.id)} data-flip="worktree:{tile.id}">
 							{@render worktree(tile)}
 							{#if owned.get(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
 						</div>
@@ -219,6 +220,7 @@
 	.wide {
 		position: relative;
 		gap: 0;
+		contain: layout style;
 	}
 
 	.wide .head {
@@ -267,21 +269,19 @@
 		color: var(--muted-fg);
 		font: inherit;
 		cursor: pointer;
-		transition:
-			background var(--dur-fast),
-			border-color var(--dur-fast),
-			color var(--dur-fast);
-	}
-
-	.project:has(:global(.monogram)) {
-		border-color: var(--border);
 	}
 
 	.project:hover {
-		--tile-base: var(--hover);
-		--badge-ring: var(--hover);
 		background: var(--hover);
 		color: var(--color-fg);
+	}
+
+	.project:not(.focused):hover :global(.monogram) {
+		background: var(--hover);
+	}
+
+	.project:hover :is(.attention, .behind, .count, .spinner, .shell) {
+		box-shadow: 0 0 0 calc(2 * var(--border-width)) var(--hover);
 	}
 
 	.tile::before {
@@ -351,7 +351,6 @@
 		height: calc(var(--square) - 2 * var(--border-width));
 		border-radius: calc(var(--radius-tile) - var(--border-width));
 		font-weight: 600;
-		transition: background var(--dur-med);
 	}
 
 	@supports (corner-shape: squircle) {
@@ -452,7 +451,7 @@
 		color: var(--muted-fg);
 	}
 
-	li:has(.count) {
+	li.counted {
 		margin-bottom: var(--space-1);
 	}
 
@@ -526,7 +525,6 @@
 		color: var(--color-fg);
 		font: inherit;
 		cursor: pointer;
-		transition: background var(--dur-fast);
 	}
 
 	.tile {
@@ -542,7 +540,6 @@
 		background: var(--surface-1);
 		font-size: var(--font-size-sm);
 		font-weight: 700;
-		transition: background var(--dur-fast);
 	}
 
 	.worktree:hover .tile {
@@ -610,8 +607,11 @@
 	}
 
 	.wide .project:hover {
-		--badge-ring: var(--hover);
 		background: var(--hover);
+	}
+
+	.wide .project:hover :is(.attention, .behind, .count, .spinner, .shell) {
+		box-shadow: 0 0 0 calc(2 * var(--border-width)) var(--hover);
 	}
 
 	.wide .square {
@@ -687,12 +687,12 @@
 			visibility var(--dur-med);
 	}
 
-	.nested:has(> .branches) {
+	.nested.branched {
 		padding-left: calc(var(--square) + var(--space-3));
 	}
 
-	.wide:has(> .nested > .branches)::before,
-	.branch:has(> .leaves)::before {
+	.wide.branched::before,
+	.branch.has-leaves::before {
 		content: '';
 		position: absolute;
 		top: calc(var(--square) + var(--space-1));
@@ -702,7 +702,7 @@
 		transition: opacity var(--dur-med);
 	}
 
-	.wide:has(> .nested.shut)::before {
+	.wide.branched.shut::before {
 		opacity: 0;
 	}
 
@@ -710,7 +710,7 @@
 		position: relative;
 	}
 
-	.branch:has(> .leaves)::before {
+	.branch.has-leaves::before {
 		top: calc(var(--target-min) + var(--space-1));
 		left: calc(var(--target-min) / 2 - var(--border-width) / 2);
 	}

@@ -1,5 +1,5 @@
 import { count } from '#lib/chat/count.ts';
-import type { Item, Subagent } from '#lib/device.svelte.ts';
+import type { Item, Status, Subagent } from '#lib/device.svelte.ts';
 import { createSubscriber } from 'svelte/reactivity';
 
 export type Placed = { path: string[]; subagent: Subagent };
@@ -10,6 +10,15 @@ export function subagents(items: Item[], parent: string[] = []): Placed[] {
 		const path = [...parent, item.id];
 		return [{ path, subagent: item }, ...subagents(item.items, path)];
 	});
+}
+
+/** The status of the first unfinished Subagent, a parent before its children. */
+export function unfinished(items: Item[]): Status | undefined {
+	for (const item of items) {
+		if (item.kind !== 'subagent') continue;
+		const status = item.status === 'done' ? unfinished(item.items) : item.status;
+		if (status) return status;
+	}
 }
 
 export function color(main: Item[], path: string[]) {

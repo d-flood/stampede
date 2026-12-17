@@ -33,8 +33,8 @@
 		tiles: Map<string, Tile[]>;
 		epics: Record<string, Epic[]>;
 		status(chat: ChatSummary): Status;
-		/** Each Chat's transcript, as far as the Device has it. */
-		transcripts: Record<string, Item[]>;
+		/** Reads a Chat's transcript on demand when Peek opens. */
+		transcript(chatId: string): Item[];
 		device(projectId: string): Device;
 		/** The Tab shown in the Focused Project's current pane. */
 		shown?: string;
@@ -47,7 +47,7 @@
 		onpeek?(chat?: ChatSummary): void;
 	};
 
-	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcripts, device, shown, variant = 'rail', visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, variant = 'rail', visible = true, onattend, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -71,7 +71,7 @@
 	let card = $state<Peek>();
 
 	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
-	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status, shown });
+	const arrangement = () => arrange({ items, chats, projects, tiles, epics, status });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
@@ -401,7 +401,7 @@
 			bind:this={card}
 			device={device(ownerKey(peekedChat))}
 			chat={peekedChat}
-			items={transcripts[peekedChat.id] ?? []}
+			items={transcript(peekedChat.id)}
 			status={markOf(row)}
 			failed={row.item?.failed}
 			project={named(row.projectId)}
@@ -447,6 +447,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-3);
+	}
+
+	li[data-row] {
+		contain: layout style;
 	}
 
 	.zone {

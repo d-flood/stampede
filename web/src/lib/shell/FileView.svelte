@@ -27,13 +27,14 @@
 		active: boolean;
 		displayed: boolean;
 		focused: boolean;
+		keepView?: boolean;
 		markdownMode: MarkdownMode;
 		documentTheme: DocumentTheme;
 		onshowdiff(disk: string, buffer: string): void;
 		onopen(path: string): void;
 	};
 
-	let { file, device, git, reviews, servers, active, displayed, focused, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff, onopen }: Props = $props();
+	let { file, device, git, reviews, servers, active, displayed, focused, keepView = true, markdownMode = $bindable(), documentTheme = $bindable(), onshowdiff, onopen }: Props = $props();
 </script>
 
 {#if file instanceof OpenChanges}
@@ -58,6 +59,6 @@
 	{/await}
 {:else}
 	{#await loadEditor() then { default: Editor }}
-		<Editor {file} {device} {servers} {git} {active} {displayed} {focused} bind:markdownMode bind:documentTheme {onshowdiff} />
+		<Editor {file} {device} {servers} {git} {active} {displayed} {focused} {keepView} bind:markdownMode bind:documentTheme {onshowdiff} />
 	{/await}
 {/if}

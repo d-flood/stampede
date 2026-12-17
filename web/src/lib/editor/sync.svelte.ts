@@ -1,14 +1,16 @@
 import type { Device } from '#lib/device.svelte.ts';
 import { OpenConfig, RequestError, type OpenFile } from '#lib/files.svelte.ts';
-import { Text } from '@codemirror/state';
+import { EditorState, Text } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
 export type Disk = { content: string; hash: string };
+type Suspended = { get: () => EditorState | undefined; set: (state: EditorState) => void };
 
 export class Sync {
 	conflict = $state<Disk>();
 	#file: () => OpenFile;
 	#view: () => EditorView | undefined;
+	#suspended?: Suspended;
 	#device?: Device;
 	#hash = '';
 	#lineSeparator = '\n';
@@ -18,9 +20,14 @@ export class Sync {
 	#queued = false;
 	#generation = 0;
 
-	constructor(file: () => OpenFile, view: () => EditorView | undefined) {
+	constructor(file: () => OpenFile, view: () => EditorView | undefined, suspended?: Suspended) {
 		this.#file = file;
 		this.#view = view;
+		this.#suspended = suspended;
+	}
+
+	get #state() {
+		return this.#view()?.state ?? this.#suspended?.get();
 	}
 
 	listener = EditorView.updateListener.of((update) => {
@@ -48,13 +55,13 @@ export class Sync {
 
 	async write() {
 		const file = this.#file();
-		const view = this.#view();
-		if (!view || !file.dirty || this.#saving) return;
+		const state = this.#state;
+		if (!state || !file.dirty || this.#saving) return;
 		if (this.#device?.connection === 'reconnecting') {
 			this.#queued = true;
 			return;
 		}
-		const doc = view.state.doc;
+		const { doc } = state;
 		this.#saving = true;
 		this.#generation++;
 		try {
@@ -67,7 +74,7 @@ export class Sync {
 			this.#hash = result.hash;
 			this.#saved = doc;
 			this.conflict = undefined;
-			file.dirty = !(this.#view() ?? view).state.doc.eq(doc);
+			file.dirty = !(this.#state ?? state).doc.eq(doc);
 		} finally {
 			this.#saving = false;
 			if (this.#stale) {
@@ -87,7 +94,6 @@ export class Sync {
 
 	async refresh() {
 		const file = this.#file();
-		if (!this.#view()) return;
 		if (this.#saving) {
 			this.#stale = true;
 			return;
@@ -98,6 +104,10 @@ export class Sync {
 			if (current !== this.#generation) return;
 			file.deleted = false;
 			if (contents.binary) return;
+			if (!this.#view() && !this.#suspended?.get()) {
+				this.#hash = contents.hash;
+				return;
+			}
 			if (contents.hash === this.#hash) this.conflict = undefined;
 			else if (file.dirty) this.conflict = contents;
 			else this.load(contents);
@@ -106,22 +116,30 @@ export class Sync {
 				file.deleted = true;
 				const disk = { content: '', hash: '' };
 				if (file.dirty) this.conflict = disk;
-				else this.load(disk);
+				else if (this.#view() || this.#suspended?.get()) this.load(disk);
 			}
 		}
 	}
 
 	load(disk: Disk) {
 		const view = this.#view();
-		if (!view) return;
-		const doc = view.state.doc.toString();
-		const next = view.state.toText(disk.content).toString();
+		const state = this.#state;
+		if (!state) return;
+		const doc = state.doc.toString();
+		const next = state.toText(disk.content).toString();
 		let from = 0;
 		while (from < doc.length && from < next.length && doc[from] === next[from]) from++;
 		let end = 0;
 		while (end < doc.length - from && end < next.length - from && doc.at(-1 - end) === next.at(-1 - end)) end++;
-		view.dispatch({ changes: { from, to: doc.length - end, insert: next.slice(from, next.length - end) } });
-		this.start(disk, view.state.doc);
+		const changes = { from, to: doc.length - end, insert: next.slice(from, next.length - end) };
+		if (view) {
+			view.dispatch({ changes });
+			this.start(disk, view.state.doc);
+		} else if (this.#suspended) {
+			const updated = state.update({ changes }).state;
+			this.#suspended.set(updated);
+			this.start(disk, updated.doc);
+		}
 		this.conflict = undefined;
 		this.#file().dirty = false;
 	}

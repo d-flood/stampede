@@ -18,6 +18,24 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import { animate, pulseOpacity } from '#lib/ui/pace.ts';
+
+	function pulse(active: boolean) {
+		return (node: HTMLElement) => {
+			if (!active) {
+				node.style.opacity = '';
+				return;
+			}
+			let last = '';
+			return animate(node, (now, reset) => {
+				const next = reset ? '1' : pulseOpacity(now).toFixed(2);
+				if (next !== last) {
+					node.style.opacity = next;
+					last = next;
+				}
+			});
+		};
+	}
 
 	const host = chatHost();
 
@@ -58,8 +76,8 @@
 	<span class="name">{chip.canvas ? canvasName(chip.path) : basename(chip.path, host())}</span>{#if chip.added}<span class="added">+{chip.added}</span>{/if}{#if chip.removed}<span class="removed">−{chip.removed}</span>{/if}
 {/snippet}
 
-{#snippet marker(Icon: ReturnType<typeof icon>)}
-	{#if Icon}<span class="marker"><Icon /></span>{/if}
+{#snippet marker(Icon: ReturnType<typeof icon>, running = false)}
+	{#if Icon}<span class="marker" {@attach pulse(running)}><Icon /></span>{/if}
 {/snippet}
 
 <div class="calls">
@@ -89,8 +107,9 @@
 			{#each rail as item, index (index)}
 				{#if item.kind === 'tools'}
 					{#each (watching && tool && index === items.length - 1 ? item.calls.slice(0, -1) : item.calls) as call, number (number)}
-						<div class="step" data-dot={call.status ?? (call.kind === 'approval' && call.name !== 'approved' ? 'failed' : 'done')}>
-							{@render marker(toolIcon(call))}
+						{@const state = call.status ?? (call.kind === 'approval' && call.name !== 'approved' ? 'failed' : 'done')}
+						<div class="step" data-dot={state}>
+							{@render marker(toolIcon(call), state === 'running')}
 							{#if call.kind === 'mcp' || call.kind === 'other' || call.kind === 'swarm'}
 								<Tool {call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />
 							{:else if call.kind === 'approval'}
@@ -101,8 +120,9 @@
 						</div>
 					{/each}
 				{:else}
-					<div class="step" data-dot={dot(item)}>
-						{@render marker(icon(item))}
+					{@const state = dot(item)}
+					<div class="step" data-dot={state}>
+						{@render marker(icon(item), state === 'running')}
 						{#if item.kind === 'thinking'}
 							<Thinking {item} />
 						{:else if item.kind === 'command'}
@@ -315,12 +335,5 @@
 
 	[data-dot='running'] > .marker {
 		color: var(--status-working);
-		animation: fade 1.6s ease-in-out var(--pulse);
-	}
-
-	@keyframes fade {
-		50% {
-			opacity: 0.3;
-		}
 	}
 </style>
