@@ -11,7 +11,7 @@
 	import CaretDown from '~icons/ph/caret-down';
 	import CaretUp from '~icons/ph/caret-up';
 
-	let { items, scroller, reveal }: { items: Item[]; scroller?: HTMLElement | null; reveal(item: number, land: (node: HTMLElement) => void): void } = $props();
+	let { items, scroller, reveal, floating = false }: { floating?: boolean; items: Item[]; scroller?: HTMLElement | null; reveal(item: number, land: (node: HTMLElement) => void): void } = $props();
 	type Entry = { index: number; text: string };
 	let prevItems: Item[] = [];
 	let prevMessages: Entry[] = [];
@@ -69,7 +69,7 @@
 	}
 
 	function edge() {
-		return phone ? (nav?.offsetParent ?? scroller!).getBoundingClientRect().top + bottom() : scroller!.getBoundingClientRect().top + inset;
+		return floating ? (nav?.offsetParent ?? scroller!).getBoundingClientRect().top + bottom() : scroller!.getBoundingClientRect().top + inset;
 	}
 
 	/** Binary searches monotonically ordered user-message nodes for the last node with `top <= threshold` (or `<` when strict). */
@@ -230,13 +230,13 @@
 	</Popover>
 {/snippet}
 
-{#if phone && messages.length && scroller}
+{#if floating && messages.length && scroller}
 	<nav bind:this={nav} aria-label="User messages" class="pill" class:shown style:--gutter="{gutter}px" inert={!shown} {@attach () => watch(scroller!)}>
 		<IconButton label="Previous message" disabled={!above} onclick={() => step(-1)}><CaretUp /></IconButton>
 		{@render picker()}
 		<IconButton label="Next message" disabled={!below} onclick={() => step(1)}><CaretDown /></IconButton>
 	</nav>
-{:else if !phone && messages.length > 1 && scroller}
+{:else if !floating && messages.length > 1 && scroller}
 	<nav aria-label="User messages" class="controls" {@attach () => watch(scroller!)}>
 		{@render picker()}
 		<span class="steps">

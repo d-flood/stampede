@@ -52,7 +52,7 @@
 	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, closePhonePeek, initializePhone, openPanel, openPhonePeek, panel as phonePanel, phonePeek } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
-	import { finePointer, listDensity, sidebarPosition, tabPlacement } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, projectPlacement, sidebarPosition } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import HistoryButton from '#lib/shell/HistoryButton.svelte';
@@ -97,6 +97,10 @@
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
 	import Button from '#lib/ui/Button.svelte';
+	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
+	import ListItem from '#lib/ui/ListItem.svelte';
+	import ListLabel from '#lib/ui/ListLabel.svelte';
+	import TabIcon from '#lib/ui/TabIcon.svelte';
 	import TabMarks from '#lib/ui/TabMarks.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
@@ -109,6 +113,8 @@
 	import { onMount, tick, untrack, type ComponentProps, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Folders from '~icons/ph/folders';
+	import FilePlus from '~icons/ph/file-plus';
+	import PlusCircle from '~icons/ph/plus-circle';
 	import Plus from '~icons/ph/plus';
 	import Power from '~icons/ph/power';
 	import SidebarSimple from '~icons/ph/sidebar-simple';
@@ -402,12 +408,19 @@
 	const side: Side = $derived(layout && layout.right.active === activeTab ? 'right' : 'left');
 	const split = $derived(form() === 'desktop' ? layout : undefined);
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
+	const phone = $derived(form() === 'phone');
+	const placement = $derived(projectPlacement());
+	const railActions = $derived(!phone && placement.railActions);
+	const strips = $derived(groups.map((group, index) => ({
+		index, active: group.active, tabs: railActions ? placement.strip(group.tabs, chatIds) : group.tabs
+	})).filter(({ tabs }) => !railActions || tabs.length));
+	const uneven = $derived(!!split && strips.length === 1);
 	const backgroundTabs = $derived(new Map(projects.filter(({ id }) => id !== focused?.id).map(({ id }) => {
-		const tabs = tabPlacement.others === 'both' ? otherTabs(id) : [];
+		const tabs = placement.rail.others ? otherTabs(id) : [];
 		return [id, new Map(tabs.map((tab) => [tab.id, tab]))];
 	})));
 	const railTabs = $derived({
-		focused: focused?.id, groups, side, chats: tabPlacement.chats === 'both', others: tabPlacement.others === 'both',
+		focused: focused?.id, groups, side, ...placement.rail,
 		otherIds: (id: string) => [...(backgroundTabs.get(id)?.keys() ?? [])],
 		entry: (owner: string, id: string) => {
 			const tab = owner === focused?.id ? openTabs.get(id) : backgroundTabs.get(owner)?.get(id) ?? chats[owner]?.find((chat) => chat.id === id);
@@ -415,7 +428,6 @@
 		},
 		grab
 	});
-	const phone = $derived(form() === 'phone');
 	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
 	const drawerShown = $derived(visible ? drawer?.shownChat() : undefined);
 	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
@@ -1194,8 +1206,11 @@
 		return !unavailable && groups.some((group) => group.active === tabId);
 	}
 
-	function column(tabId: string) {
-		return split?.right.tabs.includes(tabId) ? 3 : 1;
+	function area(tabId: string) {
+		const index = split?.right.tabs.includes(tabId) ? 1 : 0;
+		const column = index ? 3 : 1;
+		if (!uneven) return `1 / ${column}`;
+		return `${strips[0].index === index ? 2 : 1} / ${column} / -1`;
 	}
 
 	function place(projectId: string, tabId: string) {
@@ -1712,6 +1727,7 @@
 {#snippet sidebarToggle(inside: boolean)}
 	<IconButton
 		label="Sidebar"
+		title="Sidebar"
 		aria-expanded={sidebar}
 		onclick={() => ((handoff = true), (sidebar = !sidebar))}
 		{@attach (node) => {
@@ -1723,6 +1739,55 @@
 	>
 		<SidebarSimple style={sidebarPosition.side === 'right' ? 'transform: scaleX(-1)' : undefined} />
 	</IconButton>
+{/snippet}
+
+{#snippet newTabButton(projectId: string, text: boolean)}
+	<Menu items={menuItems(newTab(projectId))}>
+		{#snippet trigger(props)}
+			{#if railActions && !rail}
+				<IconButton {...props} label="New Tab" title="New Tab (Ctrl/Cmd+T)"><PlusCircle /></IconButton>
+			{:else if text}
+				<Button {...props} variant="ghost" size="sm" title="New tab (Ctrl/Cmd+T)"><Plus />New Tab</Button>
+			{:else}
+				<Button {...props} variant="ghost" size="sm" aria-label="New Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></Button>
+			{/if}
+		{/snippet}
+	</Menu>
+{/snippet}
+
+{#snippet projectActions()}
+	{#if focused}
+		{@const projectId = focused.id}
+		{@render newTabButton(projectId, true)}
+		<HistoryButton compact={!rail} onclick={openHistory} />
+		{#if work}
+			<IconButton label="New document" title="New document" onclick={() => creator.start(projectId, '', 'document')}><FilePlus /></IconButton>
+		{/if}
+		{#if !sidebar}{@render sidebarToggle(false)}{/if}
+	{/if}
+{/snippet}
+
+{#snippet tabList(owner: string, dismiss: () => void)}
+	{@const current = owner === focused?.id}
+	{@const tabs = current ? openTabs : projectTabs(owner)}
+	{@const sides = current ? groups : [{ tabs: [...tabs.keys()], active: chosenTabs[owner] }]}
+	{#each sides as group, index}
+		{#if sides.length > 1}
+			<ListLabel>{index ? 'Right' : 'Left'}{#if group.active === activeTab}<span>Focused</span>{/if}</ListLabel>
+		{/if}
+		{#each group.tabs as id (id)}
+			{@const entry = tabEntry(owner, tabs.get(id)!)}
+			{@const tab = entry.display}
+			<ListItem element="button" disabled={tab.closing} aria-current={group.active === id} title={tab.tooltip ?? tab.label}
+				{@attach linkTab(entry.identity)} onclick={() => { dismiss(); entry.select(); }}>
+				<TabIcon variant={tab.variant} agent={tab.agent} label={tab.label} />
+				<span class="tab-name">{tab.label}{#if tab.against} · {tab.against}{/if}</span>
+				<TabMarks status={tab.status} dirty={tab.dirty} fresh={tab.fresh} unseen={tab.unseen} failed={tab.failed} />
+			</ListItem>
+		{:else}
+			<ListLabel>No open Tabs</ListLabel>
+		{/each}
+	{/each}
 {/snippet}
 
 {#snippet workspace()}
@@ -1743,19 +1808,19 @@
 			</div>
 		{:else}
 		<TooltipGroup>
-			{#each focused || phone ? groups : [] as group, index (index)}
+			{#each focused || phone ? strips : [] as { index, active, tabs } (index)}
 				<div
 					class="strip"
-					class:current={!phone && group.active === activeTab}
+					class:current={!phone && active === activeTab}
 					role="presentation"
 					style:grid-column={index * 2 + 1}
 					onfocusin={(event) => {
-						if (!(event.target as Element).closest('[role="tablist"]') && focused && group.active) choose(focused.id, group.active);
+						if (!(event.target as Element).closest('[role="tablist"]') && focused && active) choose(focused.id, active);
 					}}
 					onpointerdown={grab}
 					{@attach phone && blocksTabStripHistory}
 				>
-					{#if !phone && !sidebar && focused && sidebarPosition.side === 'left' && index === 0}
+					{#if !railActions && !phone && !sidebar && focused && sidebarPosition.side === 'left' && index === 0}
 						{@render sidebarToggle(false)}
 					{/if}
 					<div class="tablist-wrap">
@@ -1770,8 +1835,8 @@
 						>
 						{#if focused}
 							{@const projectId = focused.id}
-							{@const others = group.tabs.findIndex((id) => !chatIds.has(id))}
-							{#each group.tabs as id, position (id)}
+							{@const others = tabs.findIndex((id) => !chatIds.has(id))}
+							{#each tabs as id, position (id)}
 								{#if position && position === others}<span class="separator" aria-hidden="true"></span>{/if}
 								{@const entry = tabEntry(projectId, openTabs.get(id)!)}
 								{#if entry.display.closing}
@@ -1785,7 +1850,7 @@
 												identity={entry.identity}
 												data-tab={id}
 												bottom={phone}
-												active={id === group.active}
+												active={id === active}
 												onclose={entry.close}
 												onclick={entry.select}
 												onkeydown={entry.keydown}
@@ -1797,35 +1862,28 @@
 						{/if}
 						</div>
 					</div>
-					{#if focused && phone}
-						<IconButton label="New Tab" onclick={() => (starting = true)}><Plus /></IconButton>
-					{:else if focused}
-						{@const projectId = focused.id}
-						<Menu items={menuItems(newTab(projectId))}>
-							{#snippet trigger(props)}
-								{#if group.tabs.length}
-									<Button {...props} variant="ghost" size="sm" aria-label="New Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></Button>
-								{:else}
-									<Button {...props} variant="ghost" size="sm" title="New tab (Ctrl/Cmd+T)"><Plus />New Tab</Button>
-								{/if}
-							{/snippet}
-						</Menu>
-					{/if}
-					<span class="fill"></span>
-					{#if !phone && group.active && chatIds.has(group.active) && !openSubagents[group.active]?.length}
-						<MessageNav items={itemsOf(group.active)} scroller={transcripts[group.active]} reveal={(item, land) => chatViews[group.active!]?.reveal(item, land)} />
-					{/if}
-					{#if focused && index === groups.length - 1}
-						{@const projectId = focused.id}
-						{#if work && group.tabs.length && !phone && !split}
-							<span class="new-document">
-								<Button variant="ghost" onclick={() => creator.start(projectId, '', 'document')}><Plus />New document</Button>
-							</span>
+					{#if !railActions}
+						{#if focused && phone}
+							<IconButton label="New Tab" onclick={() => (starting = true)}><Plus /></IconButton>
+						{:else if focused}
+							{@render newTabButton(focused.id, !tabs.length)}
 						{/if}
-						<HistoryButton onclick={openHistory} />
-					{/if}
-					{#if !phone && !sidebar && focused && sidebarPosition.side === 'right' && index === groups.length - 1}
-						{@render sidebarToggle(false)}
+						<span class="fill"></span>
+						{#if !phone && active && chatIds.has(active) && !openSubagents[active]?.length}
+							<MessageNav items={itemsOf(active)} scroller={transcripts[active]} reveal={(item, land) => chatViews[active]?.reveal(item, land)} />
+						{/if}
+						{#if focused && index === groups.length - 1}
+							{@const projectId = focused.id}
+							{#if work && tabs.length && !phone && !split}
+								<span class="new-document">
+									<Button variant="ghost" onclick={() => creator.start(projectId, '', 'document')}><Plus />New document</Button>
+								</span>
+							{/if}
+							<HistoryButton onclick={openHistory} />
+						{/if}
+						{#if !phone && !sidebar && focused && sidebarPosition.side === 'right' && index === groups.length - 1}
+							{@render sidebarToggle(false)}
+						{/if}
 					{/if}
 				</div>
 			{/each}
@@ -1846,10 +1904,10 @@
 			></div>
 		{/if}
 		{/if}
-		<div class="tabs" class:unavailable>
+		<div class="tabs" class:unavailable class:uneven={uneven && !unavailable}>
 			{#each Object.values(browsers).flat() as browser (browser.id)}
 				{#if supports(projectHost(browser.projectId), 'dev-browser')}
-					<div class="view" hidden={!showing(browser.id)} style:grid-column={column(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
+					<div class="view" hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
 						<LazyTab active={showing(browser.id)}>
 							{#await loadBrowser() then { default: Browser }}
 								<Browser {browser} focused={browser.id === activeTab} />
@@ -1859,7 +1917,7 @@
 				{/if}
 			{/each}
 			{#each Object.values(openArtifacts).flat() as artifact (artifact.id)}
-				<div class="view" hidden={!showing(artifact.id)} style:grid-column={column(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
+				<div class="view" hidden={!showing(artifact.id)} style:grid-area={area(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
 					<LazyTab active={showing(artifact.id)}>
 						{#await loadArtifactView() then { default: ArtifactView }}
 							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
@@ -1868,7 +1926,7 @@
 				</div>
 			{/each}
 			{#each Object.values(epicTabs).flat() as epic (epic.id)}
-				<div class="view" hidden={!showing(epic.id)} style:grid-column={column(epic.id)} onfocusin={() => choose(epic.projectId, epic.id)}>
+				<div class="view" hidden={!showing(epic.id)} style:grid-area={area(epic.id)} onfocusin={() => choose(epic.projectId, epic.id)}>
 					<LazyTab active={showing(epic.id)}>
 						{#await loadEpicView() then { default: EpicView }}
 							<EpicView
@@ -1896,7 +1954,7 @@
 					<div
 						class="view"
 						hidden={!showing(terminal.id)}
-						style:grid-column={column(terminal.id)}
+						style:grid-area={area(terminal.id)}
 						onfocusin={() => choose(projectId, terminal.id)}
 					>
 						{#if showing(terminal.id) || recentTabs.includes(terminal.id) || !!terminal.pending}
@@ -1943,13 +2001,14 @@
 					<div
 						class="view"
 						hidden={!showing(chat.id)}
-						style:grid-column={column(chat.id)}
+						style:grid-area={area(chat.id)}
 						onfocusin={() => choose(projectId, chat.id)}
 					>
 						{#if mountChat(chat, showing(chat.id))}
 							{#await loadChatView() then { default: ChatView }}
 								<ChatView
 									bind:this={chatViews[chat.id]}
+									floatingNav={railActions}
 									device={devices.of(projectId)}
 									{chat}
 									chats={allChats}
@@ -1984,7 +2043,7 @@
 					<div
 						class="view"
 						hidden={!active}
-						style:grid-column={column(file.id)}
+						style:grid-area={area(file.id)}
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
 						<LazyTab {active} pending={() => warm() && known(projectId) ? file.watchPresence(device) : undefined}>
@@ -2120,6 +2179,8 @@
 		<div class="shell" class:adjacent>
 			<Rail
 				{meters}
+				actions={railActions && focused && !unavailable ? projectActions : undefined}
+				{tabList}
 				{adjacent}
 				bind:open={rail}
 				bind:folded
@@ -2617,6 +2678,12 @@
 		min-height: 0;
 	}
 
+	.tab-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.strip {
 		display: flex;
 		grid-row: 1;
@@ -2753,6 +2820,15 @@
 		grid-column: 1 / -1;
 		grid-template-rows: minmax(0, 1fr);
 		grid-template-columns: subgrid;
+	}
+
+	/* Let each side span the main grid rows its strip leaves free. */
+	.tabs.uneven {
+		display: contents;
+	}
+
+	.uneven .zones {
+		grid-row: 1 / -1;
 	}
 
 	.bottom .tabs {

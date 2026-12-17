@@ -415,7 +415,7 @@
 		{ role: 'code', description: 'The editor, terminals, file names, code blocks and inline code.' }
 	];
 	const sizes = Array.from({ length: 19 }, (_, index) => index + 10);
-	const placements: { value: Placement; label: string }[] = [{ value: 'top', label: 'Top' }, { value: 'both', label: 'Both' }];
+	const placements: { value: Placement; label: string }[] = [{ value: 'top', label: 'Top' }, { value: 'rail', label: 'Project rail' }, { value: 'both', label: 'Both' }];
 	const schemes: { value: Scheme; label: string }[] = [
 		{ value: 'system', label: 'System' },
 		{ value: 'light', label: 'Light' },
