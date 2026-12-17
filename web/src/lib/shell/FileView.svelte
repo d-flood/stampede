@@ -39,7 +39,7 @@
 
 {#if file instanceof OpenChanges}
 	{#await loadChangesTab() then { default: ChangesTab }}
-		<ChangesTab tab={file} {git} {active} {onopen} />
+		<ChangesTab tab={file} {git} {device} active={displayed} {onopen} />
 	{/await}
 {:else if file instanceof OpenDiff}
 	{#await loadDiff() then { default: Diff }}

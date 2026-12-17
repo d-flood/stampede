@@ -91,6 +91,8 @@ pub struct Status {
     operation: Option<Operation>,
     /// Everything uncommitted against HEAD, one entry per path.
     changes: Vec<Change>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    totals: Option<LineTotals>,
     staged: Vec<Change>,
     unstaged: Vec<Change>,
     conflicted: Vec<Change>,
@@ -132,10 +134,19 @@ pub struct Comparison {
     source: String,
     merge_base: String,
     files: Vec<Change>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    totals: Option<LineTotals>,
+}
+
+#[derive(Deserialize)]
+pub struct StatusQuery {
+    totals: Option<bool>,
+    repo: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct CompareQuery {
+    totals: Option<bool>,
     target: String,
     source: String,
 }
@@ -196,13 +207,37 @@ pub struct LogQuery {
 
 #[derive(Deserialize)]
 pub struct ShowQuery {
+    required: Option<bool>,
     sha: String,
     path: String,
 }
 
-pub async fn status(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Status>, Failure> {
+pub async fn status(
+    State(state): State<AppState>,
+    Param(id): Param<String>,
+    Query(query): Query<StatusQuery>,
+) -> Result<Json<Status>, Failure> {
     let dir = root(&state, &id)?;
-    Ok(Json(state.git.status(&id, &dir).await))
+    let mut status = state.git.status(&id, &dir).await;
+    if query.totals == Some(true) && status.is_repo {
+        let (dir, selected) = match query.repo.as_deref() {
+            Some(repo) => {
+                let nested = status.submodules.iter_mut().find(|sub| sub.path == repo)
+                    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("{repo} is not a checked-out submodule")))?;
+                (repository(&state, &id, Some(repo))?, &mut nested.status)
+            }
+            None => (dir, &mut status),
+        };
+        let prefix = query.repo.map(|repo| format!("{repo}/")).unwrap_or_default();
+        let initial = selected.head.is_none();
+        let files = if initial { &selected.changes } else { &selected.unstaged };
+        let new_paths: Vec<_> = files.iter()
+            .filter(|file| initial || file.kind == Kind::Untracked)
+            .map(|file| &file.path[prefix.len()..])
+            .collect();
+        selected.totals = Some(line_totals(&dir, selected.head.as_deref().as_slice(), selected.changes.len(), &new_paths).await);
+    }
+    Ok(Json(status))
 }
 
 pub async fn refs(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Refs>, Failure> {
@@ -248,7 +283,100 @@ pub async fn compare(
     let args = ["diff", "-z", "--raw", "--no-abbrev", "--find-renames", "--relative", &merge_base, &source, "--"];
     let output = git(&dir, &args).await.ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "git diff failed".to_owned()))?;
     let files = name_status(&output).unwrap_or_default();
-    Ok(Json(Comparison { target, source, merge_base, files }))
+    let totals = if query.totals == Some(false) {
+        None
+    } else {
+        Some(line_totals(&dir, &[&merge_base, &source], files.len(), &[]).await)
+    };
+    Ok(Json(Comparison { target, source, merge_base, files, totals }))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+struct LineCount {
+    added: u64,
+    deleted: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LineTotals {
+    #[serde(flatten)]
+    count: LineCount,
+    complete: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    by_path: BTreeMap<String, LineCount>,
+}
+
+async fn line_totals(dir: &Path, revisions: &[&str], files: usize, new_paths: &[&str]) -> LineTotals {
+    if files == 0 {
+        return LineTotals { complete: true, ..LineTotals::default() };
+    }
+    if files > 5000 {
+        return LineTotals::default();
+    }
+    tokio::time::timeout(Duration::from_secs(5), numstat(dir, revisions, new_paths)).await.ok().flatten().unwrap_or_default()
+}
+
+async fn numstat(dir: &Path, revisions: &[&str], new_paths: &[&str]) -> Option<LineTotals> {
+    let command = || {
+        let mut cmd = async_command();
+        cmd.current_dir(dir).kill_on_drop(true).args(["--no-optional-locks", "--literal-pathspecs"]);
+        cmd
+    };
+    let mut diff = command();
+    // Give Git intent-to-add entries for new paths without touching the user's index.
+    let scratch;
+    if !new_paths.is_empty() {
+        scratch = tempfile::tempdir().ok()?;
+        let index = scratch.path().join("index");
+        if !revisions.is_empty() {
+            let (_, git_dir, _) = locate(dir).await?;
+            tokio::fs::copy(git_dir.join("index"), &index).await.ok()?;
+        }
+        let add = command()
+            .env("GIT_INDEX_FILE", &index)
+            .arg("-c")
+            .arg(format!("core.hooksPath={}", scratch.path().display()))
+            .args(["add", "-N", "-f", "--"])
+            .args(new_paths)
+            .output().await.ok()?;
+        if !add.status.success() {
+            return None;
+        }
+        diff.env("GIT_INDEX_FILE", index);
+    }
+    let output = diff
+        .args(["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--find-renames", "--relative", "--ignore-submodules=all"])
+        .args(revisions)
+        .args(["--", "."])
+        .output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut totals = LineTotals { complete: true, ..LineTotals::default() };
+    let mut records = output.stdout.split(|&byte| byte == 0);
+    while let Some(record) = records.next().filter(|record| !record.is_empty()) {
+        let mut fields = record.splitn(3, |&byte| byte == b'\t');
+        let (added, deleted, mut path) = (fields.next()?, fields.next()?, fields.next()?);
+        // A rename puts both paths in the next two records.
+        if path.is_empty() {
+            records.next()?;
+            path = records.next()?;
+        }
+        if added == b"-" && deleted == b"-" {
+            continue;
+        }
+        let count = LineCount {
+            added: std::str::from_utf8(added).ok()?.parse().ok()?,
+            deleted: std::str::from_utf8(deleted).ok()?.parse().ok()?,
+        };
+        totals.count.added += count.added;
+        totals.count.deleted += count.deleted;
+        if revisions.len() < 2 {
+            totals.by_path.insert(String::from_utf8_lossy(path).into_owned(), count);
+        }
+    }
+    Some(totals)
 }
 
 /// The commit a local branch, remote branch or PR review's hidden ref names; anything else git could resolve is refused.
@@ -316,7 +444,11 @@ pub async fn show(
         return Err((StatusCode::BAD_REQUEST, format!("{} is not a sha", query.sha)));
     }
     let (repo, path) = owner(&dir, &query.path);
-    Ok(content_at(&repo, &query.sha, &path).await)
+    match content_at(&repo, &query.sha, &path).await {
+        Some(bytes) => Ok(bytes),
+        None if query.required == Some(true) => Err((StatusCode::NOT_FOUND, format!("Cannot read {path}"))),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub async fn index(
@@ -327,7 +459,7 @@ pub async fn index(
     let dir = root(&state, &id)?;
     inside(&query.path)?;
     let (repo, path) = owner(&dir, &query.path);
-    Ok(content_at(&repo, "", &path).await)
+    Ok(content_at(&repo, "", &path).await.unwrap_or_default())
 }
 
 pub async fn message(
@@ -595,8 +727,8 @@ pub(crate) fn name_status(output: &[u8]) -> Option<Vec<Change>> {
     Some(files)
 }
 
-pub async fn content_at(dir: &Path, rev: &str, path: &str) -> Vec<u8> {
-    git(dir, &["show", &format!("{rev}:./{path}")]).await.unwrap_or_default()
+async fn content_at(dir: &Path, rev: &str, path: &str) -> Option<Vec<u8>> {
+    git(dir, &["show", &format!("{rev}:./{path}")]).await
 }
 
 pub fn inside(path: &str) -> Result<(), Failure> {
