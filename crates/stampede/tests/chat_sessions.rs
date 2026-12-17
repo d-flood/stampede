@@ -196,7 +196,9 @@ async fn both_agents_past_sessions_are_listed_newest_first() {
 
 #[tokio::test]
 async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
-    let (server, mut socket, _) = start(RIGS, Vec::new()).await;
+    let args = tempfile::tempdir().unwrap();
+    let launched = args.path().join("launched.jsonl");
+    let (server, mut socket, _) = start(RIGS, vec![("STAMPEDE_FAKE_ARGS", launched.clone().into())]).await;
     let repo = common::init(server.root.path(), "repo");
     common::git(&repo, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
     control(&mut socket, json!({ "type": "project.open", "path": repo })).await;
@@ -217,6 +219,28 @@ async fn a_session_listed_in_a_worktree_opens_in_that_worktree() {
     control(&mut socket, json!({ "type": "chat.open", "projectId": worktree_id, "key": rows[0]["key"] })).await;
     let chat = opened(&mut socket).await;
     assert_eq!((&chat["owner"]["project"], &chat["cwd"], &chat["dormant"]), (&worktree_id, &json!(worktree), &json!(true)));
+    let id = chat["id"].as_str().unwrap();
+    common::git(&repo, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+    common::git(&repo, &["worktree", "add", "-q", worktree.to_str().unwrap(), "history"]);
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Check again" })).await;
+    let blocked = timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(&mut socket, "chats.changed").await;
+            if let Some(chat) = changed["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == id && chat["recovery"].is_array()) {
+                break chat.clone();
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(blocked["draft"], "Check again");
+    control(&mut socket, json!({ "type": "chat.recover", "chatId": id, "token": parent, "fork": false })).await;
+    next_control(&mut socket, "chat.continue.error").await;
+    assert!(!fs::read_to_string(&launched).unwrap_or_default().contains(session));
+    let choice = blocked["recovery"].as_array().unwrap().iter().find(|choice| choice["path"] == json!(repo)).unwrap();
+    control(&mut socket, json!({ "type": "chat.recover", "chatId": id, "token": choice["token"], "fork": false })).await;
+    let resumed = next_control(&mut socket, "chat.relocated").await["chat"].clone();
+    assert_eq!((&resumed["owner"]["project"], &resumed["id"], &resumed["draft"]), (&json!(parent), &chat["id"], &blocked["draft"]));
+    assert_eq!(turn(&mut socket, id, "Check again").await, ["working", "done"]);
+    assert!(fs::read_to_string(&launched).unwrap().contains(session));
     close_chat(&mut socket, server.root.path(), chat["id"].as_str().unwrap()).await;
 }
 
@@ -319,6 +343,19 @@ async fn snapshot_reconciliation_and_archive_survive_restart() {
     search(&mut socket, &project_id, "backdatedword", |results| results.first().is_some_and(|result| result["ended"] == "aged")).await;
     server.stop().await;
     let archive = rusqlite::Connection::open(server.root.path().join("data/sessions/archive.sqlite")).unwrap();
+    archive.execute_batch("DROP TABLE checkouts; PRAGMA user_version = 4;").unwrap();
+    drop(archive);
+    server.restart().await;
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+    next_control(&mut socket, "hello").await;
+    let ended = open(&mut socket, &project_id, "claude-code", GRILL).await;
+    assert_eq!(ended["ended"], "aged");
+    control(&mut socket, json!({ "type": "chat.recover", "chatId": ended["id"], "token": "invalid", "fork": false })).await;
+    next_control(&mut socket, "chat.continue.error").await;
+    close_chat(&mut socket, server.root.path(), ended["id"].as_str().unwrap()).await;
+    server.stop().await;
+    let archive = rusqlite::Connection::open(server.root.path().join("data/sessions/archive.sqlite")).unwrap();
     archive.execute("UPDATE sessions SET ended_at = ended_at - 2 * 86400000", []).unwrap();
     drop(archive);
     fs::write(server.root.path().join("config.toml"), format!("{RIGS}\n[storage]\nkeep_ended_days = 1\n")).unwrap();
@@ -327,6 +364,60 @@ async fn snapshot_reconciliation_and_archive_survive_restart() {
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
     search(&mut socket, &project_id, "backdatedword", |results| results.is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_verified_move_survives_rebuilding_until_a_later_tui_move() {
+    let (mut server, mut socket, repo, project, chat, external) = crate::chat_move::tour("stay").await;
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Tour" })).await;
+    let moved = next_control(&mut socket, "chat.relocated").await["chat"].clone();
+    let nested = &moved["owner"]["project"];
+    let session = moved["agentSession"].as_str().unwrap();
+    let parent = json!(project);
+    while next_control(&mut socket, "chat.status").await["status"] != "done" {}
+    close_chat(&mut socket, server.root.path(), id).await;
+    list(&mut socket, nested, |rows| rows.len() == 1).await;
+    let later = repo.parent().unwrap().join("later");
+    common::git(&repo, &["worktree", "add", "-q", "-b", "later", later.to_str().unwrap()]);
+    for (seq, cwd) in [(0, &repo), (1000, &later)] {
+        server.stop().await;
+        common::reboot(server.root.path());
+        fs::remove_file(server.root.path().join("data/sessions/index.sqlite")).unwrap();
+        let store = json!({
+            "sessions": [{ "id": session, "title": "Checkout tour", "time": { "updated": 2_000_000_000_000u64 }, "location": { "directory": cwd } }],
+            "messages": { (session): [{ "type": "user", "id": "user", "text": "Tour", "files": [], "time": { "created": 1 } }] },
+            "logs": { (session): [{ "type": "session.moved", "created": 1, "durable": { "aggregateID": session, "seq": seq },
+                "data": { "sessionID": session, "location": { "directory": cwd } } }] }
+        });
+        fs::write(server.root.path().join("opencode/store.json"), store.to_string()).unwrap();
+        server.restart().await;
+        (socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+        control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+        next_control(&mut socket, "hello").await;
+        let rows = list(&mut socket, &parent, |rows| rows.len() == 1).await;
+        let expected = if seq == 0 { external.join("inside") } else { later.clone() };
+        list(&mut socket, nested, |rows| rows.len() == usize::from(seq == 0)).await;
+        let found = search(&mut socket, nested, "Checkout tour", |rows| rows.len() == 1).await;
+        assert_eq!(found[0]["key"], rows[0]["key"]);
+        assert_eq!(found[0]["project"]["id"] == *nested, seq == 0);
+        let reopened = open(&mut socket, &parent, "opencode", session).await;
+        assert_eq!(reopened["cwd"], json!(expected));
+        assert_eq!(reopened["recovery"].is_array(), seq == 0);
+        control(&mut socket, json!({ "type": "chat.open", "projectId": parent, "key": rows[0]["key"] })).await;
+        assert_eq!(opened(&mut socket).await["id"], reopened["id"]);
+        if seq == 0 {
+            let choice = reopened["recovery"].as_array().unwrap().iter().find(|choice| choice["path"] == json!(external)).unwrap();
+            control(&mut socket, json!({ "type": "chat.recover", "chatId": reopened["id"], "token": choice["token"], "fork": true })).await;
+            let fork = opened(&mut socket).await;
+            assert_eq!((&fork["forkedFrom"], &fork["cwd"]), (&reopened["id"], &json!(external)));
+            assert!(fs::read_to_string(fork["continuation"].as_str().unwrap()).unwrap().contains("Tour"));
+            close_chat(&mut socket, server.root.path(), fork["id"].as_str().unwrap()).await;
+        }
+        close_chat(&mut socket, server.root.path(), reopened["id"].as_str().unwrap()).await;
+        let closed = list(&mut socket, &reopened["owner"]["project"], |rows| rows.len() == 1).await;
+        assert_eq!(closed[0]["key"], rows[0]["key"]);
+    }
 }
 
 #[tokio::test]

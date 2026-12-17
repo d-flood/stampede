@@ -99,6 +99,8 @@ enum Control {
     RigChat { chat_id: String, rig: String },
     #[serde(rename = "chat.continue")]
     ContinueChat { chat_id: String, rig: String, index: Option<usize>, #[serde(default)] text: String, #[serde(default)] images: Vec<chats::Image> },
+    #[serde(rename = "chat.recover")]
+    RecoverChat { chat_id: String, token: String, fork: bool },
     #[serde(rename = "chat.open")]
     OpenChat { project_id: Option<String>, owner: Option<Owner>, key: SessionKey, item: Option<usize>, query: Option<String> },
     #[serde(rename = "sessions.list")]
@@ -769,6 +771,17 @@ impl Device {
                 tokio::spawn(async move {
                     match chats.continue_session(&chat_id, &rig, &projects, index, &text, &images).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
+                        Err(error) => send(&outgoing, json!({ "type": "chat.continue.error", "chatId": chat_id, "error": error.to_string() })),
+                    }
+                });
+            }
+            Control::RecoverChat { chat_id, token, fork } => {
+                let chats = self.chats.clone();
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match chats.recover(&chat_id, &token, fork).await {
+                        Ok(chat) if fork => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
+                        Ok(_) => (),
                         Err(error) => send(&outgoing, json!({ "type": "chat.continue.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });

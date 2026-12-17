@@ -130,6 +130,7 @@ export type Chat = {
 	cwd?: string;
 	moved?: boolean;
 	locationError?: string;
+	recovery?: { path: string; token: string; fork: boolean }[];
 	id: string;
 	owner: Owner;
 	rig: string;
@@ -338,6 +339,7 @@ export type ClientMessage =
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
 	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }
+	| { type: 'chat.recover'; chatId: string; token: string; fork: boolean }
 	| { type: 'chat.continue'; chatId: string; rig: string; index?: number; text?: string; images?: Image[] }
 	| ({ type: 'chat.open'; key: SessionKey; item?: number; query?: string } & ({ projectId: string } | { owner: 'drawer' }))
 	| { type: 'sessions.list'; projectId: string; requestId?: string; limit: number; cursor?: string }

@@ -21,11 +21,13 @@ const DRAWER: &str = "drawer";
 #[cfg_attr(unix, path = "sessions/unix.rs")]
 #[cfg_attr(windows, path = "sessions/windows.rs")]
 mod platform;
+mod checkout;
+pub(super) use checkout::Recovery;
 use platform::fingerprint;
 
 const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
-const ARCHIVE_VERSION: i32 = 4;
+const ARCHIVE_VERSION: i32 = 5;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Selection {
@@ -159,6 +161,7 @@ struct Flight {
 
 pub struct Sessions {
     dir: PathBuf,
+    host: String,
     writer: mpsc::Sender<Job>,
     changed: watch::Sender<u64>,
     running: Mutex<BTreeMap<Store, Flight>>,
@@ -263,9 +266,18 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
             COMMIT;").map_err(io::Error::other)?;
     }
     if archive_version < 4 {
-        archive.execute_batch(&format!("BEGIN;
+        archive.execute_batch("BEGIN;
             CREATE TABLE selections (
                 agent TEXT NOT NULL, store TEXT NOT NULL, session_id TEXT NOT NULL, selection BLOB NOT NULL,
+                PRIMARY KEY(agent, store, session_id)
+            );
+            PRAGMA user_version = 4;
+            COMMIT;").map_err(io::Error::other)?;
+    }
+    if archive_version < 5 {
+        archive.execute_batch(&format!("BEGIN;
+            CREATE TABLE checkouts (
+                agent TEXT NOT NULL, store TEXT NOT NULL, session_id TEXT NOT NULL, checkout BLOB NOT NULL,
                 PRIMARY KEY(agent, store, session_id)
             );
             PRAGMA user_version = {ARCHIVE_VERSION};
@@ -362,7 +374,7 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
 }
 
 impl Sessions {
-    pub async fn new(data: &Path, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
+    pub async fn new(data: &Path, host: String, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
         let dir = data.join("sessions");
         #[cfg(windows)]
         let dir = canonical(&dir);
@@ -381,7 +393,7 @@ impl Sessions {
         })?;
         opened.await.map_err(io::Error::other)??;
         let service = Arc::new(Self {
-            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
+            dir, host, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
             pending_selections: Default::default(), selection_seq: Default::default(),
             side_forks: Default::default(), side_runs: Default::default(),
             projects, epics, config, cloud,
@@ -532,7 +544,10 @@ impl Sessions {
         let deleted = self.write(move |_, archive| {
             let key = params![archived.agent.name(), archived.store, archived.session_id];
             let deleted = archive.execute("DELETE FROM sessions WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
-            if deleted > 0 { archive.execute("DELETE FROM selections WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?; }
+            if deleted > 0 {
+                archive.execute("DELETE FROM selections WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
+                archive.execute("DELETE FROM checkouts WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
+            }
             Ok(deleted)
         }).await?;
         let dormant = chats.driving(&key).filter(|chat| chat.dormant);
@@ -713,7 +728,11 @@ impl Sessions {
             let listed = match &mut catalogue {
                 Catalogue::Copilot(connection) => connection.list(&directories).await?,
                 Catalogue::Antigravity(connection) => connection.list().await?,
-                Catalogue::OpenCode(connection) => connection.list(&directories).await?,
+                Catalogue::OpenCode(connection) => {
+                    let mut listed = connection.list(&directories).await?;
+                    self.reconcile_catalogue(connection, &key, target, &mut listed, &previous).await?;
+                    listed
+                }
             };
             let rows: Vec<Row> = listed.into_iter().filter_map(|session| {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
@@ -897,7 +916,7 @@ impl Sessions {
             (Some(positions), Some(item)) => Landing { item: positions.iter().position(|&at| at >= item), ..landing },
             _ => landing,
         });
-        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self)
+        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self).await
     }
 
     /// Fast path for opening a Session: for an unindexed Claude Session, replays the transcript once at normal
@@ -1148,6 +1167,7 @@ fn stored_with_meta(dir: &Path, key: &SessionKey, decode_stale: bool) -> io::Res
 fn prune(archive: &Connection, keep_days: Option<u64>) -> io::Result<bool> {
     let Some(days) = keep_days else { return Ok(false) };
     let cutoff = (super::now() as i64).saturating_sub(days.saturating_mul(86_400_000).min(i64::MAX as u64) as i64);
+    archive.execute("DELETE FROM checkouts WHERE (agent, store, session_id) IN (SELECT agent, store, session_id FROM sessions WHERE ended_at < ?)", [cutoff]).map_err(io::Error::other)?;
     archive.execute("DELETE FROM selections WHERE (agent, store, session_id) IN (SELECT agent, store, session_id FROM sessions WHERE ended_at < ?)", [cutoff]).map_err(io::Error::other)?;
     Ok(archive.execute("DELETE FROM sessions WHERE ended_at < ?", [cutoff]).map_err(io::Error::other)? > 0)
 }
@@ -1263,7 +1283,11 @@ fn replace(index: &mut Connection, archive: &mut Connection, key: &Store, rows: 
     let mut seen = HashSet::new();
     let mut inserted = Vec::new();
     let mut changed = false;
-    for row in rows {
+    let locations = checkout::records(archive, key)?;
+    for mut row in rows {
+        if let Some(location) = locations.get(&row.session_id) {
+            (row.project, row.directory) = location.scope();
+        }
         seen.insert(row.session_id.clone());
         if previous.get(&row.session_id).is_some_and(|old| old.revision == row.revision && old.project == row.project && old.title == row.title && old.directory == row.directory) { continue; }
         if !previous.contains_key(&row.session_id) { inserted.push(row.session_id.clone()); }
