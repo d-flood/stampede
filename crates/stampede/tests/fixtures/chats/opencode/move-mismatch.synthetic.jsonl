@@ -1,0 +1,9 @@
+{"title":"Checkout tour"}
+{"wait":"enter"}
+{"move":"{cwd}/missing"}
+{"wait":"recover"}
+{"move":"{cwd}/../external/inside"}
+{"text":["Inside checkout."]}
+{"wait":"leave"}
+{"move":"{cwd}"}
+{"text":["Back home."]}

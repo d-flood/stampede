@@ -1432,9 +1432,7 @@ impl Live {
             "session.moved" if data["sessionID"] == session => {
                 let location = &data["location"];
                 let directory = location["directory"].as_str().filter(|_| location["workspaceID"].is_null()).map(PathBuf::from);
-                let (verified, result) = oneshot::channel();
-                let _ = self.transcript.events.send(Event::Moved { session, directory, verified });
-                if let Ok(cwd) = result.await {
+                if let Some(cwd) = super::moved(&self.transcript.events, &session, directory).await {
                     self.transcript.cwd = cwd;
                     self.register();
                 }

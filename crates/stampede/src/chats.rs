@@ -725,6 +725,12 @@ impl Image {
     }
 }
 
+async fn moved(events: &UnboundedSender<Event>, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
+    let (verified, result) = oneshot::channel();
+    events.send(Event::Moved { session: session.to_owned(), directory, verified }).ok()?;
+    result.await.ok()
+}
+
 pub enum Event {
     Moved { session: String, directory: Option<PathBuf>, verified: oneshot::Sender<PathBuf> },
     Recoverable,
@@ -2352,6 +2358,7 @@ impl Chats {
             let mut chat = entry.chat.lock().unwrap();
             if self.cloud.is_some() || chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
             let Owner::Project(from) = chat.owner.clone() else { return None };
+            if chat.location_error.is_none() && directory.as_ref() == Some(&chat.cwd) { return None; }
             chat.location_error = Some("Checking Main’s checkout…".into());
             from
         };
@@ -2497,7 +2504,7 @@ impl Chats {
                         let items = &transcript.items[after..];
                         let failed = items.iter().any(|item| matches!(item, Item::Notice { notice: Notice::Error | Notice::Interrupted | Notice::Limit, .. }));
                         let finished = items.iter().any(|item| matches!(item, Item::Text { text, streaming: false, phase: Phase::Final } if !text.trim().is_empty()));
-                        let advance = finished && !failed && !chat.closing;
+                        let advance = finished && !failed && !chat.closing && chat.location_error.is_none();
                         self.save(&entry, chat);
                         if advance {
                             transcript.reported = Status::Working;
@@ -3486,8 +3493,10 @@ impl Chats {
                 transcript.selections.retain(|(other, _)| *other != key);
                 transcript.selections.push((key, value.to_owned()));
             } else if entry.driver.get().is_none() { return; }
-            if matches!(builtin, Builtin::Rewind(_) | Builtin::Compact)
-                && entry.chat.lock().unwrap().status != Status::Done { return; }
+            if matches!(builtin, Builtin::Rewind(_) | Builtin::Compact) {
+                let chat = entry.chat.lock().unwrap();
+                if chat.location_error.is_some() || chat.status != Status::Done { return; }
+            }
             if let Builtin::Rewind(rewind) = &builtin {
                 let transcript = entry.transcript.lock().unwrap();
                 let chat = entry.chat.lock().unwrap();

@@ -565,7 +565,7 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length && !chat.settingChanges?.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -604,7 +604,7 @@
 			<SideQuestions
 				{...attachment.side}
 				chatId={chat.id}
-				disabled={!live}
+				disabled={!live || !!chat.locationError}
 				forkable={!!handoff?.enabled()}
 				oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })}
 				ondismiss={(focus) => {
@@ -638,7 +638,7 @@
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && prompt >= 0} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={!chat.locationError && attached && prompt >= 0} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>

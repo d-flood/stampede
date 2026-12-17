@@ -327,3 +327,61 @@ async fn an_unrelated_checkout_blocks_project_tools_until_main_returns() {
     let returned = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.relocated")).await.unwrap();
     assert!(returned["chat"]["locationError"].is_null());
 }
+
+#[tokio::test]
+async fn main_reports_each_checkout_in_order_and_can_recover_to_the_same_project() {
+    for agent in ["codex", "claude-code", "copilot"] {
+        let codex = format!("{}/tests/fixtures/chats/codex/checkout.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let fixture = if agent == "codex" { &codex } else { "checkout" };
+        let (_server, mut socket, repo, project, chat) = launch(agent, fixture, false).await;
+        let external = repo.parent().unwrap().join("integration");
+        git(&repo, &["worktree", "add", "-q", "-b", "outside", external.to_str().unwrap()]);
+        control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Tour" })).await;
+        let mut changes = Vec::new();
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let mut message = next(&mut socket).await;
+                match message["type"].as_str() {
+                    Some("chat.relocated") => changes.push(message["chat"].take()),
+                    Some("chat.status") if message["status"] == "done" => break,
+                    _ => {}
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("{agent} did not finish"));
+        assert_eq!(changes.len(), 4, "{agent}: {changes:?}");
+        assert!(changes[0]["locationError"].as_str().unwrap().contains("missing"), "{agent}");
+        for (index, change) in changes.iter().enumerate() {
+            assert_eq!(change["id"], chat["id"]);
+            assert_eq!(change["agentSession"], changes[0]["agentSession"]);
+            assert_eq!(change["locationError"].is_null(), index != 0);
+            assert_eq!(change["owner"]["project"] == project, index != 2);
+            assert_eq!(change["cwd"], json!(if index == 2 { &external } else { &repo }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn drawer_and_active_ticket_chats_ignore_main_checkout_changes() {
+    let (server, mut socket, repo, _, drawer) = launch("copilot", "checkout", true).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": drawer["id"], "text": "Tour" })).await;
+    let cli = common::Cli { data_dir: server.root.path().join("data") };
+    cli.ok(&repo, &["epic", "add", "work", "--title", "Work", "--brief", "-"], "The Brief.");
+    cli.ok(&repo, &["ticket", "add", "work", "1", "--title", "Ticket", "--body", "-"], "Do the work.");
+    cli.ok(&repo, &["epic", "set-setup", "work", ""], "");
+    reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/epics/work", server.port))
+        .header("content-type", "application/json").body(json!({ "kind": "run.started", "rig": "rig", "parallel": 1 }).to_string())
+        .send().await.unwrap().error_for_status().unwrap();
+    let mut finished = Vec::new();
+    timeout(Duration::from_secs(20), async {
+        while finished.len() < 2 {
+            let message = next(&mut socket).await;
+            assert_ne!(message["type"], "chat.relocated", "{message}");
+            if message["type"] == "chat.status" && message["status"] == "done" {
+                finished.push(message["chatId"].clone());
+            }
+        }
+    }).await.unwrap();
+    assert!(finished.contains(&drawer["id"]));
+    let ticket = finished.iter().find(|id| **id != drawer["id"]).unwrap();
+    assert_eq!(record(&server, ticket.as_str().unwrap())["cwd"], json!(repo.parent().unwrap().join("data/worktrees/work/1")));
+}

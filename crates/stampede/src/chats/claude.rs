@@ -331,6 +331,7 @@ pub async fn reattach(
         if delta {
             pending = message;
         } else if !input {
+            transcript.worktree(&message);
             transcript.read(&message);
         } else {
             match message["type"].as_str() {
@@ -515,6 +516,12 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     if let Ok(Some(Message::Line(line))) = protocol::decode(&frame)
                         && let Ok(message) = serde_json::from_slice(&line)
                     {
+                        if let Some(directory) = transcript.worktree(&message)
+                            && let Some(session) = transcript.session.as_deref()
+                            && let Some(cwd) = super::moved(&transcript.events, session, Some(directory)).await
+                        {
+                            transcript.cwd = cwd;
+                        }
                         transcript.read(&message);
                     }
                     if transcript.stale && transcript.status == Status::Done {
@@ -1412,7 +1419,10 @@ struct Running {
     stop: Option<oneshot::Sender<()>>,
 }
 
+enum Worktree { Enter, Exit }
+
 struct Transcript {
+    worktrees: HashMap<String, Worktree>,
     running: HashMap<usize, Running>,
     shell_context: Vec<(usize, Item, String)>,
     shell: Option<(usize, Item)>,
@@ -1617,6 +1627,7 @@ enum Asked {
 impl Transcript {
     fn new(events: UnboundedSender<Event>, cwd: &Path) -> Self {
         Self {
+            worktrees: HashMap::new(),
             running: HashMap::new(),
             shell_context: Vec::new(),
             shell: None,
@@ -2725,6 +2736,38 @@ impl Transcript {
         }
     }
 
+    fn worktree(&mut self, message: &Value) -> Option<PathBuf> {
+        if !message["parent_tool_use_id"].is_null() || message["isReplay"] == true
+            || message["session_id"].as_str()? != self.session.as_deref()? { return None; }
+        let blocks = message["message"]["content"].as_array()?;
+        match message["type"].as_str()? {
+            "assistant" => {
+                for block in blocks.iter().filter(|block| block["type"] == "tool_use") {
+                    let action = match block["name"].as_str() {
+                        Some("EnterWorktree") => Worktree::Enter,
+                        Some("ExitWorktree") => Worktree::Exit,
+                        _ => continue,
+                    };
+                    self.worktrees.insert(block["id"].as_str()?.to_owned(), action);
+                }
+                None
+            }
+            "user" => {
+                let [block] = blocks.as_slice() else { return None };
+                if block["type"] != "tool_result" { return None; }
+                let action = self.worktrees.remove(block["tool_use_id"].as_str()?)?;
+                if block["is_error"] == true { return None; }
+                let result = &message["tool_use_result"];
+                let path = match action {
+                    Worktree::Enter => &result["worktreePath"],
+                    Worktree::Exit => result.get("restoredCwd").unwrap_or(&result["originalCwd"]),
+                };
+                path.as_str().map(PathBuf::from)
+            }
+            _ => None,
+        }
+    }
+
     fn read(&mut self, message: &Value) {
         self.task_notification(message);
         let top = message["parent_tool_use_id"].is_null();
@@ -2759,7 +2802,7 @@ impl Transcript {
                 self.stale = !self.replaying;
             }
             Some("system") => {
-                if message["subtype"] == "init"
+                if top && message["subtype"] == "init"
                     && let Some(session) = message["session_id"].as_str()
                 {
                     self.session = Some(session.to_owned());

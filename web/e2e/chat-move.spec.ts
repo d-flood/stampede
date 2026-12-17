@@ -93,7 +93,7 @@ test.describe('Drawer Chat', () => {
 
 test('only the Device focused on Main follows its checkout through a Split', { tag: '@desktop' }, async ({ page, browser, baseURL, request }) => {
 	const root = process.env.STAMPEDE_E2E_ROOT!;
-	appendFileSync(`${root}/config.toml`, '\n[[rig]]\nname = "Fake OpenCode"\nagent = "opencode"\nenv = { STAMPEDE_FAKE_FIXTURE = "move" }\n');
+	appendFileSync(`${root}/config.toml`, '\n[[rig]]\nname = "Fake OpenCode"\nagent = "opencode"\nenv = { STAMPEDE_FAKE_FIXTURE = "move-mismatch" }\n');
 	await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Fake OpenCode')).toBe(true);
 	git(alpha(), 'worktree', 'add', '-q', '-b', 'outside', '../external');
 	mkdirSync(`${root}/projects/external/inside`);
@@ -119,6 +119,15 @@ test('only the Device focused on Main follows its checkout through a Split', { t
 	const typing = other.getByRole('textbox', { name: 'Composer' }).last();
 	await typing.fill('Do not disturb');
 	writeFileSync(`${root}/opencode/enter`, '');
+	const warning = page.getByRole('alert').filter({ hasText: 'Cannot verify Main’s checkout' });
+	await expect(warning).toContainText('missing');
+	await expect(warning).toContainText('Project actions are disabled');
+	const steer = page.getByRole('button', { name: 'Steer', exact: true });
+	await expect(steer).toBeDisabled();
+	await expect(other.getByRole('alert').filter({ hasText: 'Cannot verify Main’s checkout' })).toBeVisible();
+	writeFileSync(`${root}/opencode/recover`, '');
+	await expect(warning).toBeHidden();
+	await expect(steer).toBeEnabled();
 	await expect(page.getByRole('button', { name: /^outside/ })).toHaveAttribute('aria-current', 'true');
 	await expect(moving).toHaveAttribute('aria-selected', 'true');
 	await expect(composer).toHaveValue('Keep this draft');
