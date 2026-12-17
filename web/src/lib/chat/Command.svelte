@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import Code from '#lib/chat/Code.svelte';
 	import CommandCode from '#lib/chat/CommandCode.svelte';
 	import Elapsed from '#lib/chat/Elapsed.svelte';
@@ -9,6 +10,11 @@
 	const outcomes = { running: 'running…', ok: '✓', failed: '✗ failed' };
 
 	const output = $derived(item.output.replace(/\x1b\[[\d;]*m/g, ''));
+
+	// Attaching again sends the item in brief while it is still open, so a toggle alone would miss it.
+	$effect(() => {
+		if (open && item.elided) untrack(() => onexpand?.());
+	});
 </script>
 
 {#snippet outcome()}
@@ -24,7 +30,7 @@
 		<CommandCode code={item.command} powershell={item.powershell} />
 	{/if}
 	{#if !full || output || item.elided}
-		<details class={item.status} bind:open ontoggle={(event) => event.currentTarget.open && item.elided && onexpand?.()}>
+		<details class={item.status} bind:open>
 			<summary>
 				<span class="command">{#if full}Output{:else if open}Command{:else}$ <Code code={item.command} path={item.powershell ? 'command.ps1' : 'command.sh'} />{/if}</span>
 				{#if !full}{@render outcome()}{/if}

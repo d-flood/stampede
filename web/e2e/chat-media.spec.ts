@@ -67,7 +67,8 @@ test('chat media survives source removal and reload, plays recordings, and fits 
 	await expect(video).toHaveAttribute('playsinline');
 	await expect(video).not.toHaveAttribute('autoplay');
 	await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(1);
-	await video.evaluate((node: HTMLVideoElement) => node.play());
+	// The short clip can end before play() resolves, which rejects it.
+	await video.evaluate((node: HTMLVideoElement) => { node.play().catch(() => {}); });
 	await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThan(0);
 	await video.evaluate((node: HTMLVideoElement) => { node.pause(); node.currentTime = 0.1; });
 	await expect.poll(() => video.evaluate((node: HTMLVideoElement) => !node.seeking && Math.abs(node.currentTime - 0.1) < 0.05)).toBe(true);

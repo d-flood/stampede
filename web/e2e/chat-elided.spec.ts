@@ -45,9 +45,14 @@ test('a finished subagent and a long command output arrive in brief and load whe
 	await panel.locator('.calls .summary').click();
 	const command = panel.locator('details.ok');
 	await expect(command.locator('.output')).toContainText('a line of build output');
-	expect(expanded).toEqual([0]);
+	const asked = expanded.length;
+	// Attaching again, as after a reconnect, sends every item in brief.
+	route!.send(JSON.stringify({ type: 'chat.items', chatId: chatId!, items } satisfies ServerMessage));
+	await expect.poll(() => expanded.length).toBeGreaterThan(asked);
+	await expect(command.locator('.output')).toContainText('a line of build output');
+	expect(new Set(expanded)).toEqual(new Set([0]));
 
 	await panel.locator('button.spawn').click();
 	await expect(panel.getByText('Inner work.', { exact: true })).toBeVisible();
-	expect(expanded).toEqual([0, 1]);
+	expect(expanded).toContain(1);
 });
