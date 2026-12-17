@@ -1,8 +1,10 @@
 import ProjectRow from '#lib/shell/ProjectRow.svelte';
 import type { ChatSummary, Device, Project } from '#lib/device.svelte.ts';
 import { labels, worktrees } from '#lib/projects.ts';
+import { arrange, railRows } from '#lib/shell/attention-list.ts';
+import { tabKey } from '#lib/tabs.ts';
 import Rail from '#lib/shell/Rail.svelte';
-import { loadSidebarPreferences, projectRail } from '#lib/sidebar.svelte.ts';
+import { loadSidebarPreferences, projectPlacement, projectRail, tabPlacement } from '#lib/sidebar.svelte.ts';
 import { expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import RailTabs from './RailTabs.svelte';
@@ -159,4 +161,38 @@ test('background Tab counts expand in place and Top leaves waiting Chats in Need
 	await expect.element(view.getByRole('button', { name: '2 Tabs' })).not.toBeInTheDocument();
 	await expect.element(view.getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: /Claude/ })).toBeVisible();
 	await expect.element(view.getByRole('list', { name: 'Chats in beta' })).not.toBeInTheDocument();
+});
+
+test('each placement covers the same Split Tabs in shortcut order and recovers each preference independently', () => {
+	const groups = [{ tabs: ['a', 'file'], active: 'a' }, { tabs: ['b', 'tool'], active: 'tool' }];
+	const chats: ChatSummary[] = ['a', 'b'].map((id) => ({ id, owner: { project: 'p' }, agent: 'claude-code', rig: 'Claude', status: 'done', created: 1 }));
+	const { others } = arrange({ projects: [parent], tiles: new Map(), items: [], chats });
+	const choices = ['top', 'rail', 'both'];
+	const ids = groups.flatMap((group) => group.tabs);
+	const key = (id: string) => tabKey('p', id);
+	const chatIds = new Set(chats.map(({ id }) => id));
+	const chatKey = 'stampede.tab-placement.chats';
+	const otherKey = 'stampede.tab-placement.others';
+	for (const chat of choices) for (const other of choices) {
+		localStorage.setItem(chatKey, chat);
+		localStorage.setItem(otherKey, other);
+		loadSidebarPreferences();
+		const { strip, rail } = projectPlacement();
+		const top = groups.flatMap((group) => strip(group.tabs, chatIds));
+		const { rows } = railRows('p', 'p', others, { ...rail, focused: 'p', groups, otherIds: () => [] });
+		const choice = (id: string) => chatIds.has(id) ? chat : other;
+		expect(top).toEqual(ids.filter((id) => choice(id) !== 'rail'));
+		expect(rows.map((row) => row.identity)).toEqual(ids.filter((id) => choice(id) !== 'top').map(key));
+		expect(new Set([...top.map(key), ...rows.map((row) => row.identity)])).toEqual(new Set(ids.map(key)));
+	}
+	localStorage.setItem(chatKey, 'invalid');
+	localStorage.setItem(otherKey, 'rail');
+	loadSidebarPreferences();
+	expect(tabPlacement).toEqual({ chats: 'both', others: 'rail' });
+	localStorage.setItem(chatKey, 'rail');
+	localStorage.removeItem(otherKey);
+	loadSidebarPreferences();
+	expect(tabPlacement).toEqual({ chats: 'rail', others: 'top' });
+	localStorage.removeItem(chatKey);
+	loadSidebarPreferences();
 });

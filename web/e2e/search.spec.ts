@@ -84,7 +84,9 @@ test('Search keeps the query and results across Sidebar switches and remembers i
 	await page.close();
 	const fresh = await context.newPage();
 	await fresh.goto('/');
-	await (await showProjects(fresh)).getByRole('button', { name: 'alpha', exact: true }).click();
+	const alpha = (await showProjects(fresh)).getByRole('button', { name: 'alpha', exact: true });
+	if (project.name === 'pixel') await alpha.click();
+	else await expect(alpha).toHaveAttribute('aria-current', 'true');
 	const reopened = await showSidebar(fresh);
 	const ignored = reopened.getByRole('button', { name: 'ignored', exact: true });
 	await expect(ignored).toBeVisible();

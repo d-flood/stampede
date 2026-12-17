@@ -9,6 +9,9 @@
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import ListItem from '#lib/ui/ListItem.svelte';
+	import ListLabel from '#lib/ui/ListLabel.svelte';
+	import Popover from '#lib/ui/Popover.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import type { Snippet } from 'svelte';
 	import ArrowDown from '~icons/ph/arrow-down';
@@ -37,6 +40,7 @@
 		onfold?(shown: boolean): void;
 		/** Renders the rows a Project or worktree owns. */
 		children?: Snippet<[string]>;
+		tabList?: Snippet<[string, () => void]>;
 		onfocus(id: string): void;
 		onclose(id: string): void;
 		ondelete(id: string): void;
@@ -46,7 +50,7 @@
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
@@ -72,9 +76,22 @@
 		return phone ? [{ heading, items }] : items;
 	}
 
+	let anchor = $state<HTMLElement>();
+	let browsing = $state(false);
+	let outside = false;
+
+	function dismiss() {
+		browsing = false;
+	}
+
 	function select(event: MouseEvent & { currentTarget: HTMLElement }, id: string) {
 		// A long-press opens the menu on a timer, and its release still clicks.
-		if (event.currentTarget.dataset.state !== 'open') onfocus(id);
+		if (event.currentTarget.dataset.state === 'open') return;
+		if (!wide && tabList && id === focused) {
+			outside = false;
+			anchor = event.currentTarget;
+			browsing = true;
+		} else onfocus(id);
 	}
 
 	function key(event: KeyboardEvent) {
@@ -112,6 +129,7 @@
 				class:focused={tile.id === focused}
 				aria-label={description}
 				aria-current={tile.id === focused}
+				aria-haspopup={!wide && tile.id === focused ? 'dialog' : undefined}
 				title={cloud ? description : tile.status ? `${name} ${tile.status}` : name}
 				onclick={(event) => select(event, tile.id)}
 			>
@@ -147,6 +165,7 @@
 					style:--hue="var(--ansi-{tint})"
 					aria-label={label}
 					aria-current={project.id === focused}
+					aria-haspopup={!wide && project.id === focused ? 'dialog' : undefined}
 					title={`${label}\n${project.path}`}
 					data-project={project.id}
 					onclick={(event) => select(event, project.id)}
@@ -192,6 +211,25 @@
 			{/if}
 			{@render resolved()}
 		</div>
+	{/if}
+	{#if tabList && anchor && !wide}
+		<Popover bind:open={browsing} {anchor} label="Tabs in {label}" side="right" align="start" width="calc(var(--measure) / 2)"
+			oninteractoutside={() => (outside = true)}
+			oncloseautofocus={(event) => {
+				event.preventDefault();
+				if (!outside && (document.activeElement === document.body || document.activeElement?.closest('[role="dialog"]'))) anchor?.focus();
+				anchor = undefined;
+			}}>
+			{#each [project.id, ...tiles.map((tile) => tile.id)] as owner (owner)}
+				{@const name = labels.get(owner) ?? label}
+				{#if owner === focused}
+					<ListLabel>{name}</ListLabel>
+				{:else}
+					<ListItem element="button" onclick={() => { dismiss(); onfocus(owner); }}><span class="name">{name}</span></ListItem>
+				{/if}
+				{@render tabList(owner, dismiss)}
+			{/each}
+		</Popover>
 	{/if}
 </li>
 

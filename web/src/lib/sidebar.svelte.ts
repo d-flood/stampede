@@ -13,10 +13,19 @@ export const listDensity = $state({ compact: false });
 export const sidebarPosition = $state<{ side: SidebarSide; width?: number }>({ side: 'left' });
 export const projectRail = $state<{ width?: number }>({});
 
-export type Placement = 'top' | 'both';
+export type Placement = 'top' | 'rail' | 'both';
 const defaults = { chats: 'both', others: 'top' } as const;
 type TabGroup = keyof typeof defaults;
 export const tabPlacement = $state<Record<TabGroup, Placement>>({ ...defaults });
+
+export function projectPlacement() {
+	const { chats, others } = tabPlacement;
+	return {
+		railActions: chats === 'rail' || others === 'rail',
+		rail: { chats: chats !== 'top', others: others !== 'top' },
+		strip: (tabs: string[], chatIds: Set<string>) => tabs.filter((id) => (chatIds.has(id) ? chats : others) !== 'rail')
+	};
+}
 
 function placementKey(group: TabGroup) {
 	return `stampede.tab-placement.${group}`;
@@ -33,7 +42,7 @@ export function loadSidebarPreferences() {
 	try {
 		for (const group of ['chats', 'others'] as const) {
 			const value = localStorage.getItem(placementKey(group));
-			tabPlacement[group] = value === 'top' || value === 'both' ? value : defaults[group];
+			tabPlacement[group] = value === 'top' || value === 'rail' || value === 'both' ? value : defaults[group];
 		}
 		fileVisibility.includeIgnored = localStorage.getItem(ignoredKey) === 'true';
 		listDensity.compact = localStorage.getItem(compactKey) === 'true';
