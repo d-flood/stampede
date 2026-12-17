@@ -1,3 +1,7 @@
+## 0.14.1
+
+- On a phone, Stampede fits the screen exactly, so the page no longer scrolls a little up and down.
+
 ## 0.14.0
 
 - Reopening Chats with long command output or nested Subagents uses less memory and loads faster.
