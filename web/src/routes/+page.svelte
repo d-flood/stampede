@@ -52,7 +52,7 @@
 	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, closePhonePeek, initializePhone, openPanel, openPhonePeek, panel as phonePanel, phonePeek } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
-	import { finePointer, listDensity, sidebarPosition } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, sidebarPosition, tabPlacement } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import HistoryButton from '#lib/shell/HistoryButton.svelte';
@@ -289,6 +289,7 @@
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer = $state<Drawer>();
+	let renameOwner = $state('');
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
 	let movingDrawerChat = $state<string>();
@@ -363,20 +364,27 @@
 		const owned = terminals[projectId] ?? [];
 		return supports(projectHost(projectId), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false || terminal.id === setups[projectId]?.terminalId);
 	}
-	const tabs = $derived(focused ? visibleTerminals(focused.id) : []);
+	function otherTabs(id: string) {
+		const browser = supports(projectHost(id), 'dev-browser') ? browsers[id] ?? [] : [];
+		return [...visibleTerminals(id), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
+	}
+
+	function projectTabs(id: string) {
+		return new Map([...(chats[id] ?? []), ...otherTabs(id)].map((tab) => [tab.id, tab]));
+	}
+
 	const chatTabs = $derived((focused && chats[focused.id]) || []);
 	afterPaint(() => { if (chatTabs.length) void loadChatView(); });
 	const fileTabs = $derived((focused && files[focused.id]) || []);
 	const fileLabel = $derived(work ? documentLabels(fileTabs) : undefined);
-	const browserTabs = $derived((focused && supports(projectHost(focused.id), 'dev-browser') && browsers[focused.id]) || []);
-	const artifactTabs = $derived((focused && openArtifacts[focused.id]) || []);
 	const openEpics = $derived((focused && epicTabs[focused.id]) || []);
 	const chatIds = $derived(new Set(chatTabs.map((chat) => chat.id)));
-	const openTabs = $derived(new Map(
-		[...chatTabs, ...tabs, ...browserTabs, ...artifactTabs, ...openEpics, ...fileTabs].map((tab) => [tab.id, tab])
-	));
+	const openTabs = $derived(focused ? projectTabs(focused.id) : new Map<string, ProjectTab>());
 	const tabIds = $derived([...openTabs.keys()]);
-	const closingTabs = $derived(new Set([...tabs.filter((tab) => tab.state === 'closing'), ...chatTabs.filter((chat) => chat.closing)].map(({ id }) => id)));
+	function closingIds(tabs: Iterable<ProjectTab>) {
+		return new Set([...tabs].filter((tab) => 'state' in tab ? tab.state === 'closing' : 'closing' in tab && tab.closing).map(({ id }) => id));
+	}
+	const closingTabs = $derived(closingIds(openTabs.values()));
 	const activeTab = $derived.by(() => {
 		const tabId = chosenTabs[focused?.id ?? ''];
 		const open = (id: string) => !closingTabs.has(id);
@@ -394,6 +402,19 @@
 	const side: Side = $derived(layout && layout.right.active === activeTab ? 'right' : 'left');
 	const split = $derived(form() === 'desktop' ? layout : undefined);
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
+	const backgroundTabs = $derived(new Map(projects.filter(({ id }) => id !== focused?.id).map(({ id }) => {
+		const tabs = tabPlacement.others === 'both' ? otherTabs(id) : [];
+		return [id, new Map(tabs.map((tab) => [tab.id, tab]))];
+	})));
+	const railTabs = $derived({
+		focused: focused?.id, groups, side, chats: tabPlacement.chats === 'both', others: tabPlacement.others === 'both',
+		otherIds: (id: string) => [...(backgroundTabs.get(id)?.keys() ?? [])],
+		entry: (owner: string, id: string) => {
+			const tab = owner === focused?.id ? openTabs.get(id) : backgroundTabs.get(owner)?.get(id) ?? chats[owner]?.find((chat) => chat.id === id);
+			return tab && tabEntry(owner, tab);
+		},
+		grab
+	});
 	const phone = $derived(form() === 'phone');
 	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
 	const drawerShown = $derived(visible ? drawer?.shownChat() : undefined);
@@ -1005,7 +1026,7 @@
 				tab!.style.opacity = String(Math.max(0.4, 1 + distance / (2 * list.clientHeight)));
 			},
 			release: (distance, committed) => {
-				if (committed && closeAny(id!)) return;
+				if (committed && closeAny(openTabs.get(id!))) return;
 				tab!.style.translate = tab!.style.opacity = '';
 				settleInto(tab, [{ translate: `0 ${distance}px` }, { translate: '0' }]);
 			}
@@ -1196,8 +1217,7 @@
 		choose(focused.id, tabId);
 	}
 
-	function grab(event: PointerEvent) {
-		const id = (event.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab;
+	function grab(event: PointerEvent, id = (event.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab) {
 		if (!id || event.button !== 0 || form() !== 'desktop') return;
 		dragging = { id, x: event.clientX, y: event.clientY, moved: false };
 		dragged = false;
@@ -1233,31 +1253,40 @@
 	}
 
 	function leave(projectId: string, tabId: string) {
-		const halves = layout ? [layout.left, layout.right] : [whole];
+		const current = projectId === focused?.id;
+		const tabs = current ? openTabs : projectTabs(projectId);
+		const ids = current ? tabIds : [...tabs.keys()];
+		const closing = current ? closingTabs : closingIds(tabs.values());
+		const active = current ? activeTab : chosenTabs[projectId];
+		const stored = current ? layout : arrange(splits[projectId], ids, active, closing, new Set(chats[projectId]?.map((chat) => chat.id)));
+		const halves = stored ? [stored.left, stored.right] : [{ tabs: ids, active }];
 		const group = halves.find((group) => group.tabs.includes(tabId));
 		if (!group) return;
 		if (group.tabs.length === 1) delete splits[projectId];
 		if (tabId !== group.active) return;
-		const next = neighbor(group.tabs, tabId, closingTabs) ?? halves.find((other) => other !== group)?.active;
-		if (next && tabId === activeTab) choose(projectId, next);
+		const next = neighbor(group.tabs, tabId, closing) ?? halves.find((other) => other !== group)?.active;
+		if (next && tabId === active) choose(projectId, next);
 		else if (next) show(projectId, next);
 	}
 
-	function describe(tab: Chat | Terminal | OpenFile | OpenBrowser | OpenArtifact | OpenEpic): ComponentProps<typeof Tab> {
+	type ProjectTab = Chat | Terminal | OpenFile | OpenBrowser | OpenArtifact | OpenEpic;
+
+	function describe(projectId: string, tab: ProjectTab): ComponentProps<typeof Tab> {
 		if (tab instanceof OpenBrowser) return { variant: 'browser', label: tab.name };
 		if (tab instanceof OpenArtifact) return { variant: 'artifact', label: tab.name, tooltip: tab.path };
 		if (tab instanceof OpenEpic) return { variant: 'epic', label: tab.name };
 		if (tab instanceof OpenFile) {
+			const labels = projectId === focused?.id ? fileLabel : work ? documentLabels(files[projectId]) : undefined;
 			const against = tab instanceof OpenDiff ? tab.versus : undefined;
 			const path = tab instanceof OpenChanges ? 'Uncommitted changes' : tab.deleted ? `${tab.path} (deleted on disk)` : tab.path;
 			return {
 				variant: tab instanceof OpenDiff || tab instanceof OpenChanges ? 'diff' : 'editor',
-				label: fileLabel?.(tab.name) ?? tab.name, against, tooltip: against ? `${path}\n${against}` : path,
+				label: labels?.(tab.name) ?? tab.name, against, tooltip: against ? `${path}\n${against}` : path,
 				dirty: tab.dirty, deleted: tab.deleted
 			};
 		}
 		if ('state' in tab) return {
-			variant: 'terminal', label: tab.id === focused?.cloud?.setupTerminal ? 'Cloud Setup' : tab.label,
+			variant: 'terminal', label: tab.id === projects.find((project) => project.id === projectId)?.cloud?.setupTerminal ? 'Cloud Setup' : tab.label,
 			ended: tab.state === 'ended', closing: tab.state === 'closing'
 		};
 		const agent = { variant: 'agent', label: tab.title ?? tab.rig, agent: tab.agent } as const;
@@ -1268,12 +1297,27 @@
 		};
 	}
 
-	function tabEntry(projectId: string, id: string) {
-		const display = describe(openTabs.get(id)!);
+	function tabEntry(projectId: string, tab: ProjectTab) {
+		const display = describe(projectId, tab);
+		const close = () => closeAny(tab);
+		const rename = tab instanceof OpenFile && !(tab instanceof OpenDiff || tab instanceof OpenConfig || tab instanceof OpenChanges)
+			? () => {
+				renameOwner = projectId;
+				renamer?.start(tab.path, false);
+			} : undefined;
 		return {
-			identity: tabKey(projectId, id), display, menu: tabMenu(id),
-			select: () => { if (!dragged) choose(projectId, id); },
-			close: () => closeAny(id)
+			identity: tabKey(projectId, tab.id), display, close,
+			menu: [{ label: display.ended ? 'Dismiss' : 'Close', onselect: close }, ...(rename ? [{ label: 'Rename', onselect: rename }] : [])],
+			select: () => {
+				if (dragged) return;
+				if (projectId !== focused?.id) focus(projectId);
+				choose(projectId, tab.id);
+			},
+			keydown: (event: KeyboardEvent) => {
+				if (event.key !== 'F2' || !rename || event.ctrlKey || event.metaKey) return;
+				event.preventDefault();
+				rename();
+			}
 		};
 	}
 
@@ -1321,32 +1365,19 @@
 
 	function closeActiveTab() {
 		if (drawer?.ownsFocus()) return drawer.closeActiveTab();
-		if (activeTab) closeAny(activeTab);
+		if (activeTab) closeAny(openTabs.get(activeTab));
 	}
 
 	/** Closes a Tab, returning false when it asks to confirm first. */
-	function closeAny(tabId: string, confirmed = false) {
-		if (!focused) return false;
-		const file = fileTabs.find((file) => file.id === tabId);
-		const browser = browserTabs.find((browser) => browser.id === tabId);
-		const artifact = artifactTabs.find((artifact) => artifact.id === tabId);
-		const epic = openEpics.find((epic) => epic.id === tabId);
-		const chat = chatTabs.find((chat) => chat.id === tabId);
-		if (file) closeFile(file, confirmed);
-		else if (browser) closeBrowser(browser);
-		else if (artifact) closeArtifact(artifact);
-		else if (epic) closeEpic(epic);
-		else if (chat) closeChat(chat, confirmed);
-		else closeTab(focused.id, tabId, confirmed);
+	function closeAny(tab: ProjectTab | undefined) {
+		if (!tab) return false;
+		if (tab instanceof OpenFile) closeFile(tab);
+		else if (tab instanceof OpenBrowser) closeBrowser(tab);
+		else if (tab instanceof OpenArtifact) closeArtifact(tab);
+		else if (tab instanceof OpenEpic) closeEpic(tab);
+		else if ('state' in tab) closeTab(ownerKey(tab), tab.id);
+		else closeChat(tab);
 		return !(closing || closingChat || closingTerminal);
-	}
-
-	function tabMenu(id: string) {
-		const terminal = tabs.find((tab) => tab.id === id);
-		const file = fileTabs.find((file) => file.id === id);
-		const close = { label: terminal && terminal.state !== 'live' ? 'Dismiss' : 'Close', onselect: () => closeAny(id) };
-		if (!file || file instanceof OpenDiff || file instanceof OpenConfig || file instanceof OpenChanges) return [close];
-		return [close, { label: 'Rename', onselect: () => renamer?.start(file.path, false) }];
 	}
 
 	function openChat(chat: Chat) {
@@ -1588,6 +1619,7 @@
 
 {#snippet list(projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>, order: Project[])}
 	<AttentionList
+		rail={phone ? undefined : railTabs}
 		items={attentionList}
 		chats={attentionChats}
 		projects={order}
@@ -1741,7 +1773,7 @@
 							{@const others = group.tabs.findIndex((id) => !chatIds.has(id))}
 							{#each group.tabs as id, position (id)}
 								{#if position && position === others}<span class="separator" aria-hidden="true"></span>{/if}
-								{@const entry = tabEntry(projectId, id)}
+								{@const entry = tabEntry(projectId, openTabs.get(id)!)}
 								{#if entry.display.closing}
 									<Tab {...entry.display} identity={entry.identity} bottom={phone} />
 								{:else}
@@ -1756,6 +1788,7 @@
 												active={id === group.active}
 												onclose={entry.close}
 												onclick={entry.select}
+												onkeydown={entry.keydown}
 											/>
 										{/snippet}
 									</Menu>
@@ -2170,8 +2203,7 @@
 {/if}
 
 {#if focused}
-	{@const projectId = focused.id}
-	<Rename bind:this={renamer} {projectId} onrename={(from, to) => retarget(projectId, from, to)} />
+	<Rename bind:this={renamer} projectId={renameOwner} onrename={(from, to) => retarget(renameOwner, from, to)} />
 {/if}
 
 {#if htmlPreview}

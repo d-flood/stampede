@@ -1,6 +1,6 @@
 import type { Attention, Chat, Epic, Project, Status } from '#lib/device.svelte.ts';
 import type { Tile } from '#lib/projects.ts';
-import { arrange, nextAttention, steady } from '#lib/shell/attention-list.ts';
+import { arrange, nextAttention, railRows, steady } from '#lib/shell/attention-list.ts';
 import { tabKey } from '#lib/tabs.ts';
 import { expect, test } from 'vitest';
 
@@ -62,4 +62,22 @@ test('a held Attention list keeps its rows in place and still shows Chats it lac
 	const zones = steady(held, live);
 	expect(zones.attention.map((group) => [group.projectId, group.rows.map(({ tab }) => tab)])).toEqual([['a', ['c1']], ['b', ['c3']]]);
 	expect(zones.others.map(({ tab }) => tab)).toEqual(['c1', 'c2', 'c3', 'c4']);
+});
+
+test('a live Run shares the Epic tab position, stays out of counts and survives Top only', () => {
+	const id = 'epic:a:tiles';
+	const { others } = arrange({
+		items: [{ projectId: 'a', epic: 'tiles', status: 'waiting', label: 'Paused' }],
+		chats: [], projects: [{ id: 'a', path: '/a' }], tiles: new Map(), epics: { a: [epic('tiles')] }, includeWaitingRuns: true
+	});
+	const layout = { focused: 'a', groups: [{ tabs: ['file'] }, { tabs: [id], active: id }], chats: false, others: true, otherIds: () => [id, 'file'] };
+	const focused = railRows('a', 'a', others, layout);
+	expect(focused.rows.map((row) => row.tab)).toEqual(['file', id]);
+	expect(focused.rows[1]).toMatchObject({ side: 'right', active: true, open: true, run: { slug: 'tiles' } });
+	const background = railRows('a', 'a', others, { ...layout, focused: 'b' });
+	expect(background.rows.map((row) => row.tab)).toEqual([id]);
+	expect(background.folded.map((row) => row.tab)).toEqual(['file']);
+	const top = railRows('a', 'a', others, { ...layout, others: false });
+	expect(top.rows.map((row) => row.tab)).toEqual([id]);
+	expect(top.rows[0].run?.slug).toBe('tiles');
 });

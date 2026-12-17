@@ -9,7 +9,7 @@
 	import type { Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
-	import { finePointer, listDensity, selectCompactLists, selectSidebarSide, sidebarPosition, type SidebarSide } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import { checkDesktop, desktop } from '#lib/work-update.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
@@ -415,6 +415,7 @@
 		{ role: 'code', description: 'The editor, terminals, file names, code blocks and inline code.' }
 	];
 	const sizes = Array.from({ length: 19 }, (_, index) => index + 10);
+	const placements: { value: Placement; label: string }[] = [{ value: 'top', label: 'Top' }, { value: 'both', label: 'Both' }];
 	const schemes: { value: Scheme; label: string }[] = [
 		{ value: 'system', label: 'System' },
 		{ value: 'light', label: 'Light' },
@@ -967,6 +968,19 @@
 								<Segmented aria-labelledby="scheme-label" options={schemes} bind:value={() => colorScheme.choice, selectScheme} />
 							</div>
 						</section>
+						{#if !phone}
+							{#each (['chats', 'others'] as const) as group}
+								<section class="row" aria-labelledby="{group}-tabs-label">
+									<div class="text">
+										<span class="label" id="{group}-tabs-label">{group === 'chats' ? 'Chat tabs' : 'Other tabs'}</span>{@render scope(false)}
+										{#if group === 'chats'}<p>Both shows Tabs on top and in the Project rail.</p>{/if}
+									</div>
+									<div class="control">
+										<Segmented aria-labelledby="{group}-tabs-label" options={placements} bind:value={() => tabPlacement[group], (value) => selectPlacement(group, value)} />
+									</div>
+								</section>
+							{/each}
+						{/if}
 						<section class="row" aria-labelledby="sidebar-side-label">
 							<div class="text">
 								<label id="sidebar-side-label" for="sidebar-side">Sidebar position</label>{@render scope(false)}

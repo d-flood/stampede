@@ -2,6 +2,7 @@ import { tabOf, type Attention } from '#lib/attention.ts';
 import type { ChatSummary, Epic, Project } from '#lib/device.svelte.ts';
 import { DRAWER, ownerKey } from '#lib/owner.ts';
 import type { Tile } from '#lib/projects.ts';
+import type { Side, TabGroup } from '#lib/split.ts';
 import { openedFirst, tabKey } from '#lib/tabs.ts';
 
 export type Status = 'working' | 'waiting' | 'background' | 'done';
@@ -20,6 +21,9 @@ export type Row = {
 	tile?: Tile;
 	/** The Epic whose live Run the row shows. */
 	run?: Epic;
+	open?: boolean;
+	side?: Side;
+	active?: boolean;
 };
 
 /** One root Project's rows in Needs attention, or the Drawer's. */
@@ -36,6 +40,7 @@ export type Sources = {
 	tiles: Map<string, Tile[]>;
 	epics?: Record<string, Epic[]>;
 	shown?: string;
+	includeWaitingRuns?: boolean;
 };
 
 function urgency(a: Attention, b: Attention): number {
@@ -48,7 +53,7 @@ export function nextAttention(sources: Sources): Row | undefined {
 	return rows[(rows.findIndex((row) => row.identity === sources.shown) + 1) % rows.length];
 }
 
-export function arrange({ items, chats, projects, tiles, epics = {} }: Sources): Zones {
+export function arrange({ items, chats, projects, tiles, epics = {}, includeWaitingRuns }: Sources): Zones {
 	const places = new Map<string, { root: string; slot: number; tile: Tile }>();
 	for (const [root, list] of tiles) list.forEach((tile, index) => places.set(tile.id, { root, slot: index + 1, tile }));
 	const place = (projectId: string) => places.get(projectId) ?? { root: projectId, slot: 0, tile: undefined };
@@ -80,9 +85,9 @@ export function arrange({ items, chats, projects, tiles, epics = {} }: Sources):
 			.filter((epic) => epic.run && !epic.archived)
 			.map((run) => {
 				const tab = `epic:${id}:${run.slug}`;
-				return { key: tab, identity: tabKey(id, tab), tab, projectId: id, root: id, run };
+				return { key: `run:${tab}`, identity: tabKey(id, tab), tab, projectId: id, root: id, run };
 			})
-			.filter(({ identity }) => !listed.has(identity))
+			.filter(({ identity }) => includeWaitingRuns || !listed.has(identity))
 	);
 	const others = chats.toSorted(openedFirst).flatMap((chat) => {
 		const projectId = ownerKey(chat);
@@ -114,4 +119,47 @@ export function steady(held: Zones, live: Zones): Zones {
 		.map((projectId) => ({ projectId, rows: keep(before.get(projectId), after.get(projectId)) }))
 		.filter(({ rows }) => rows.length);
 	return { attention, others: keep(held.others, live.others) };
+}
+
+export type RailLayout = {
+	focused?: string;
+	groups: TabGroup[];
+	chats: boolean;
+	others: boolean;
+	otherIds(projectId: string): string[];
+};
+
+export function railRows(projectId: string, root: string, rows: Row[], layout?: RailLayout) {
+	if (!layout) return { rows, folded: [] };
+	const { chats, others, groups, focused } = layout;
+	const runs = new Map(rows.filter((row) => row.run).map((row) => [row.tab, row]));
+	function other(tab: string): Row {
+		const identity = tabKey(projectId, tab);
+		const run = runs.get(tab);
+		runs.delete(tab);
+		return run ? { ...run, open: true } : { projectId, root, tab, identity, key: identity, open: true };
+	}
+	if (projectId !== focused) {
+		const folded: Row[] = [];
+		const visible: Row[] = chats ? rows.filter((row) => row.chat).map((row) => ({ ...row, open: true })) : [];
+		for (const id of others ? layout.otherIds(projectId) : []) {
+			const row = other(id);
+			(row.run ? visible : folded).push(row);
+		}
+		return { rows: [...visible, ...runs.values()], folded };
+	}
+	const byId = new Map(rows.filter((row) => row.chat).map((row) => [row.tab, row]));
+	const visible: Row[] = [];
+	for (const [index, group] of groups.entries()) {
+		for (const tab of group.tabs) {
+			const chat = byId.get(tab);
+			if (chat ? !chats : !others) continue;
+			const row = chat ? { ...chat, open: true } : other(tab);
+			visible.push({ ...row, active: group.active === tab, side: groups.length > 1 ? (index ? 'right' : 'left') : undefined });
+			byId.delete(tab);
+		}
+	}
+	// Disconnected Cloud Hosts can still supply Chat summaries before their Tabs reconnect.
+	if (chats) visible.push(...byId.values());
+	return { rows: [...visible, ...runs.values()], folded: [] };
 }

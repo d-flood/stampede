@@ -4,9 +4,10 @@
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { tabKey } from '#lib/tabs.ts';
 	import Tab from '#lib/ui/Tab.svelte';
-	import type { Snippet } from 'svelte';
+	import type { ComponentProps, Snippet } from 'svelte';
 
-	let { chats, items, device, onattend, onpeek }: {
+	let { chats, items, rail, device, onattend, onpeek }: {
+		rail?: ComponentProps<typeof AttentionList>['rail'];
 		chats: ChatSummary[];
 		items: Attention[];
 		device: Device;
@@ -23,6 +24,6 @@
 
 <Tab identity={tabKey('p', chats[0].id)} variant="agent" label={chats[0].rig} />
 <AttentionList
-	{items} {chats} {projects} {projectRow} labels={labels(projects)} tiles={new Map()} epics={{}}
+	{rail} {items} {chats} {projects} {projectRow} labels={labels(projects)} tiles={new Map()} epics={{}}
 	status={(chat) => chat.status} device={() => device} transcript={() => []} {onattend} {onpeek}
 />

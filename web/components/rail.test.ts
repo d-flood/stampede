@@ -135,3 +135,28 @@ test('matching entries highlight without opening a Chat and the last Peek keeps 
 	await expect.element(alert).not.toBeInTheDocument();
 	await expect.element(alpha).toBeVisible();
 });
+
+test('background Tab counts expand in place and Top leaves waiting Chats in Needs attention', async () => {
+	const chats: ChatSummary[] = [{ id: 'chat', owner: { project: 'q' }, agent: 'claude-code', rig: 'Claude', status: 'waiting', created: 1 }];
+	const items = [{ projectId: 'q', chatId: 'chat', label: 'Claude', status: 'waiting' as const }];
+	const onattend = vi.fn();
+	const rail = {
+		focused: 'p', groups: [], side: 'left' as const, chats: true, others: true,
+		otherIds: () => ['notes.txt', 'draft.txt'], grab: vi.fn(),
+		entry: (_owner: string, id: string) => ({
+			display: { variant: 'editor' as const, label: id }, menu: [], select: onattend, close: vi.fn(), keydown: vi.fn()
+		})
+	};
+	const view = await render(RailTabs, { chats, items, rail, device: {} as Device, onattend, onpeek: vi.fn() });
+	const beta = view.getByRole('list', { name: 'Tabs in beta' });
+	await expect.element(beta.getByRole('button', { name: /Claude/ })).toBeVisible();
+	const notes = beta.getByRole('button', { name: 'notes.txt', exact: true });
+	await expect.element(notes).not.toBeInTheDocument();
+	await beta.getByRole('button', { name: '2 Tabs' }).click();
+	await expect.element(notes).toBeVisible();
+	expect(onattend).not.toHaveBeenCalled();
+	await view.rerender({ rail: { ...rail, chats: false, others: false } });
+	await expect.element(view.getByRole('button', { name: '2 Tabs' })).not.toBeInTheDocument();
+	await expect.element(view.getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: /Claude/ })).toBeVisible();
+	await expect.element(view.getByRole('list', { name: 'Chats in beta' })).not.toBeInTheDocument();
+});

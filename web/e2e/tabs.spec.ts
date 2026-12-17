@@ -2,7 +2,7 @@ import { expect, test } from './fixtures.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { closeProject, closeTab, expectCurrent, newTab, openProject, pinned, showSidebar } from './shell.ts';
+import { closeProject, closeTab, expectCurrent, newTab, openProject, openSettings, pinned, showSidebar } from './shell.ts';
 
 async function chooseNewTab(page: Page, label: string) {
 	await page.keyboard.press('Control+T');
@@ -260,6 +260,7 @@ test('the Open File shortcut and New Tab picker focus the selected content', { t
 test('History focuses an Open Chat on its existing Split side', { tag: '@desktop' }, async ({ page }) => {
 	const folder = 'chats-list';
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}`, { recursive: true });
+	writeFileSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}/draft.txt`, 'draft');
 	await openProject(page, folder);
 	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
 	const opened = [];
@@ -290,6 +291,41 @@ test('History focuses an Open Chat on its existing Split side', { tag: '@desktop
 	await expect(list).toBeHidden();
 	await expect(page.getByRole('tablist', { name: 'Left Tabs' }).locator(`[data-tab="${await chat.getAttribute('data-tab')}"]`)).toHaveAttribute('aria-selected', 'true');
 	await expect(page.getByRole('textbox', { name: 'Composer' }).first()).toBeFocused();
+
+	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: 'draft.txt', exact: true }).click();
+	const editor = page.locator('.editor:not([hidden]) .cm-content');
+	await editor.click();
+	await page.keyboard.type('unsaved');
+	const settings = await openSettings(page, 'Appearance');
+	await settings.getByRole('radiogroup', { name: 'Other tabs' }).getByRole('radio', { name: 'Both' }).click();
+	await settings.getByRole('button', { name: 'Close', exact: true }).click();
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
+	const rail = page.getByRole('list', { name: `Tabs in ${folder}` });
+	const draft = rail.getByRole('button', { name: 'draft.txt Unsaved changes', exact: true });
+	await draft.dragTo(page.getByRole('tablist', { name: 'Right Tabs' }));
+	await expect(page.getByRole('tablist', { name: 'Right Tabs' }).getByRole('tab', { name: 'draft.txt' })).toHaveAttribute('aria-selected', 'true');
+	await expect(rail.locator('[aria-current=true]')).toHaveCount(2);
+	await expect(rail.getByRole('listitem').filter({ hasText: /Right\s*Focused/ })).toBeVisible();
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('1');
+	await expect(rail.getByRole('listitem').filter({ hasText: /Left\s*Focused/ })).toBeVisible();
+	await draft.click();
+	await expect(editor).toContainText('unsaved');
+	await draft.press('F2');
+	const rename = page.getByRole('dialog', { name: 'Rename File' });
+	await rename.getByRole('textbox').fill('notes.txt');
+	await rename.getByRole('button', { name: 'Rename' }).click();
+	const notes = rail.getByRole('button', { name: 'notes.txt Unsaved changes', exact: true });
+	await notes.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Close' }).click();
+	const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+	await discard.getByRole('button', { name: 'Cancel' }).click();
+	await expect(editor).toContainText('unsaved');
+	await notes.hover();
+	await rail.getByRole('button', { name: 'Close notes.txt' }).click();
+	await discard.getByRole('button', { name: 'Discard', exact: true }).click();
+	await expect(notes).toHaveCount(0);
 	await closeProject(page, folder);
 });
 

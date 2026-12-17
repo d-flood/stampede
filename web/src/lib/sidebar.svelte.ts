@@ -13,8 +13,28 @@ export const listDensity = $state({ compact: false });
 export const sidebarPosition = $state<{ side: SidebarSide; width?: number }>({ side: 'left' });
 export const projectRail = $state<{ width?: number }>({});
 
+export type Placement = 'top' | 'both';
+const defaults = { chats: 'both', others: 'top' } as const;
+type TabGroup = keyof typeof defaults;
+export const tabPlacement = $state<Record<TabGroup, Placement>>({ ...defaults });
+
+function placementKey(group: TabGroup) {
+	return `stampede.tab-placement.${group}`;
+}
+
+export function selectPlacement(group: TabGroup, value: Placement) {
+	tabPlacement[group] = value;
+	try {
+		localStorage.setItem(placementKey(group), value);
+	} catch {}
+}
+
 export function loadSidebarPreferences() {
 	try {
+		for (const group of ['chats', 'others'] as const) {
+			const value = localStorage.getItem(placementKey(group));
+			tabPlacement[group] = value === 'top' || value === 'both' ? value : defaults[group];
+		}
 		fileVisibility.includeIgnored = localStorage.getItem(ignoredKey) === 'true';
 		listDensity.compact = localStorage.getItem(compactKey) === 'true';
 		sidebarPosition.side = localStorage.getItem(key) === 'right' ? 'right' : 'left';
