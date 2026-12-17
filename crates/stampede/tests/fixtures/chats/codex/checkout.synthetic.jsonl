@@ -1,0 +1,16 @@
+{"stdin":{"method":"initialize","id":0}}
+{"stdout":{"id":0,"result":{}}}
+{"stdin":{"method":"initialized"}}
+{"stdin":{"method":"thread/start","id":1}}
+{"stdout":{"id":1,"result":{"thread":{"id":"main","cwd":"/tmp/stampede-chat/launch","turns":[]}}}}
+{"stdin":{"method":"turn/start","id":2}}
+{"stdout":{"id":2,"result":{"turn":{"id":"turn","status":"inProgress","items":[]}}}}
+{"stdout":{"method":"turn/started","params":{"threadId":"main","turn":{"id":"turn","status":"inProgress","items":[]}}}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"child","threadSettings":{"cwd":"/tmp/stampede-chat/child"}}}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat","model":"gpt-6"}}}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat/missing"}},"emittedAtMs":101}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat"}},"emittedAtMs":102}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat/../integration"}},"emittedAtMs":103}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat"}},"emittedAtMs":104}}
+{"stdout":{"method":"thread/settings/updated","params":{"threadId":"main","threadSettings":{"cwd":"/tmp/stampede-chat/../integration"}},"emittedAtMs":103}}
+{"stdout":{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"turn","status":"completed"}}}}

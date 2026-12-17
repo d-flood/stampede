@@ -244,7 +244,7 @@ pub async fn resume(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>
     transcript.status = chat.status;
     transcript.settings = chat.settings.clone();
     transcript.plan_resolved = chat.plan_resolved.clone();
-    let (connection, proxy) = rejoin(data_dir, &chat.cwd, env, &mut transcript, chat.restore_settings).await?;
+    let (connection, proxy) = rejoin(data_dir, env, &mut transcript, chat.restore_settings).await?;
     Ok((run(connection, proxy, transcript, data_dir, &chat.cwd, env), received))
 }
 
@@ -300,12 +300,11 @@ pub async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, 
 
 async fn rejoin(
     data_dir: &Path,
-    cwd: &Path,
     env: &BTreeMap<String, String>,
     transcript: &mut Transcript,
     restore_settings: bool,
 ) -> io::Result<(Connection, Child)> {
-    let (mut connection, proxy, mut params) = transcript.chat_tools.connect(data_dir, cwd, env).await?;
+    let (mut connection, proxy, mut params) = transcript.chat_tools.connect(data_dir, &transcript.cwd, env).await?;
     params["threadId"] = json!(transcript.thread);
     params["excludeTurns"] = json!(true);
     let id = connection.request("thread/resume", params).await?;
@@ -368,7 +367,7 @@ async fn rejoin(
         })
         .await;
     }
-    let _ = timeout(REPLAY, connection.shells(transcript)).await;
+    let _ = timeout(REPLAY, connection.shells(transcript, true)).await;
     transcript.report(transcript.status);
     if transcript.turn.is_none() { transcript.propose(); }
     Ok((connection, proxy))
@@ -404,13 +403,12 @@ fn stale(message: &Value, done: &HashSet<String>) -> bool {
 
 async fn reconnect(
     data_dir: &Path,
-    cwd: &Path,
     env: &BTreeMap<String, String>,
     transcript: &mut Transcript,
 ) -> Option<(Connection, Child)> {
     let deadline = Instant::now() + RECONNECTING;
     loop {
-        match rejoin(data_dir, cwd, env, transcript, false).await {
+        match rejoin(data_dir, env, transcript, false).await {
             Ok(rejoined) => return Some(rejoined),
             Err(_) if Instant::now() < deadline => sleep(Duration::from_secs(1)).await,
             Err(error) => {
@@ -591,7 +589,7 @@ async fn drive(
         while !transcript.lists.is_empty() && queued.iter().any(EarlyRequest::turn) {
             tokio::select! {
                 message = connection.next() => match message {
-                    Some(message) => transcript.read(&message),
+                    Some(message) => transcript.live(&message).await,
                     None => break,
                 },
                 request = pending.recv() => if !early(&mut transcript, &mut queued, request) {
@@ -745,12 +743,10 @@ async fn drive(
                     }
                 },
                 message = connection.next() => match message {
-                    Some(message) => {
-                        transcript.read(&message);
-                    }
+                    Some(message) => transcript.live(&message).await,
                     None => {
                         let _ = proxy.kill().await;
-                        match reconnect(&data_dir, &cwd, &env, &mut transcript).await {
+                        match reconnect(&data_dir, &env, &mut transcript).await {
                             Some(rejoined) => (connection, proxy) = rejoined,
                             None => return,
                         }
@@ -758,7 +754,7 @@ async fn drive(
                 },
                 _ = heartbeat.tick() => {
                     let _ = connection.ping().await;
-                    let _ = timeout(HEARTBEAT, connection.shells(&mut transcript)).await;
+                    let _ = timeout(HEARTBEAT, connection.shells(&mut transcript, false)).await;
                 }
             }
             if let Some(input) = transcript.unsteered.take() {
@@ -994,7 +990,7 @@ impl Connection {
         self.write(json!({ "id": message["id"], "result": result })).await
     }
 
-    async fn shells(&mut self, transcript: &mut Transcript) -> io::Result<()> {
+    async fn shells(&mut self, transcript: &mut Transcript, replaying: bool) -> io::Result<()> {
         let mut threads = Vec::new();
         transcript.shell_threads(&mut threads);
         for (thread, candidates) in threads {
@@ -1008,7 +1004,7 @@ impl Connection {
                         if let Some(error) = message.get("error") { return Err(io::Error::other(error.to_string())); }
                         break message["result"].clone();
                     }
-                    transcript.read(&message);
+                    if replaying { transcript.read(&message); } else { transcript.live(&message).await; }
                 };
                 let data = listed["data"].as_array().ok_or_else(|| io::Error::other("background terminals list gave no data"))?;
                 live.extend(data.iter().filter_map(|item| item["itemId"].as_str().map(str::to_owned)));
@@ -1120,7 +1116,7 @@ impl Connection {
     async fn started(&mut self, transcript: &mut Transcript) -> io::Result<()> {
         while transcript.starting.is_some() {
             let message = self.next().await.ok_or(io::ErrorKind::UnexpectedEof)?;
-            transcript.read(&message);
+            transcript.live(&message).await;
         }
         Ok(())
     }
@@ -1175,6 +1171,7 @@ struct Transcript {
     thread: String,
     chat_tools: ChatTools,
     cwd: PathBuf,
+    settings_at: Option<u64>,
     storage_roots: Vec<String>,
     events: UnboundedSender<Event>,
     len: usize,
@@ -1304,6 +1301,7 @@ impl Transcript {
             thread: thread.to_owned(),
             chat_tools: ChatTools::default(),
             cwd: cwd.to_owned(),
+            settings_at: None,
             storage_roots: Vec::new(),
             events,
             len: 0,
@@ -1638,6 +1636,23 @@ impl Transcript {
         {
             subagent.status = status;
             let _ = self.events.send(Event::Item(subagent.index, subagent.item()));
+        }
+    }
+
+    async fn live(&mut self, message: &Value) {
+        let params = &message["params"];
+        if message["method"] == "thread/settings/updated" && params["threadId"] == self.thread
+            && let Some(directory) = params["threadSettings"]["cwd"].as_str()
+        {
+            if let Some(at) = message["emittedAtMs"].as_u64() {
+                if self.settings_at.is_some_and(|last| at < last) { return; }
+                self.settings_at = Some(at);
+            }
+            if let Some(cwd) = super::moved(&self.events, &self.thread, Some(directory.into())).await {
+                self.cwd = cwd;
+            }
+        } else {
+            self.read(message);
         }
     }
 

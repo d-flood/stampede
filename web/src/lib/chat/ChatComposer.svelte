@@ -313,7 +313,8 @@
 		{/if}
 	{/snippet}
 	{#snippet actions(text: string, clear: () => void)}
-		{@const hasDraft = !chat.locationError && (!!text.trim() || !!images.length)}
+		{@const hasDraft = !!text.trim() || !!images.length}
+		{@const canSend = hasDraft && !chat.locationError && live && !reading}
 		{@const interruptOnly = stoppable && !hasDraft && !launching}
 		{@const question = sideQuestion(text) ?? text.trim()}
 		{@const chatItems = [
@@ -374,25 +375,25 @@
 					{#if phone}<span class="divider" aria-hidden="true"></span>{/if}
 				{/if}
 				{#if sideQuestion(text) !== undefined}
-					<Button variant="primary" disabled={!hasDraft || !sideQuestion(text) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend || !sideQuestion(text)} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<ChatCircleDots /> Ask
 					</Button>
 				{:else if !continuing && text.trimStart().startsWith('!')}
-					<Button variant="primary" disabled={!hasDraft || !text.trim().slice(1).trim() || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend || !text.trim().slice(1).trim()} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Terminal /> Run
 					</Button>
 				{:else if !continuing && !request && !images.length && command(text)?.builtin}
-					<Button variant="primary" disabled={!hasDraft || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Play /> Run
 					</Button>
 				{:else if working && !launching}
-					<Button aria-label={phone ? 'Queue' : undefined} disabled={!hasDraft || !live || reading} onmousedown={keepFocus} onclick={() => send(text, true) && clear()}>
+					<Button aria-label={phone ? 'Queue' : undefined} disabled={!canSend} onmousedown={keepFocus} onclick={() => send(text, true) && clear()}>
 						<ListPlus />{#if !phone} Queue{/if}
 					</Button>
 					<Button
 						variant="primary"
 						aria-label={phone ? 'Steer' : undefined}
-						disabled={!hasDraft || !live || reading}
+						disabled={!canSend}
 						onmousedown={keepFocus}
 						onclick={() => send(text, false) && clear()}
 					>
@@ -404,7 +405,7 @@
 						round
 						aria-label="Send"
 						tip={phone ? undefined : 'Send'}
-						disabled={!hasDraft || !live || reading}
+						disabled={!canSend}
 						onmousedown={keepFocus}
 						onclick={() => send(text, false) && clear()}
 					>
