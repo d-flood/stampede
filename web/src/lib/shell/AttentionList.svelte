@@ -6,27 +6,47 @@
 	import { counts } from '#lib/epics.svelte.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
-	import { arrange, steady, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
+	import { arrange, railRows, steady, type RailLayout, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import { loadPeek } from '#lib/shell/lazy.ts';
 	import type Peek from '#lib/shell/Peek.svelte';
 	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
+	import type { Side } from '#lib/split.ts';
+	import type Tab from '#lib/ui/Tab.svelte';
+	import TabIcon from '#lib/ui/TabIcon.svelte';
+	import TabMarks from '#lib/ui/TabMarks.svelte';
+	import Menu from '#lib/ui/Menu.svelte';
+	import IconButton from '#lib/ui/IconButton.svelte';
+	import Caret from '#lib/ui/Caret.svelte';
+	import X from '~icons/ph/x';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
 	import Popover from '#lib/ui/Popover.svelte';
-	import { untrack, type Snippet } from 'svelte';
+	import { untrack, type ComponentProps, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
 
+	type Entry = {
+		display: ComponentProps<typeof Tab>;
+		menu: ComponentProps<typeof Menu>['items'];
+		select(): void;
+		close(): void;
+		keydown(event: KeyboardEvent): void;
+	};
+
 	type Props = {
+		rail?: RailLayout & {
+			side: Side;
+			entry(owner: string, id: string): Entry | undefined;
+			grab(event: PointerEvent, id: string): void;
+		};
 		items: Attention[];
 		chats: ChatSummary[];
 		/** Root Projects in rail order. */
 		projects: Project[];
-		/** Renders a Project's row with the Chats and live Runs it and each of its worktrees own nested under it, given how many each owns. */
 		projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>;
 		labels: Map<string, string>;
 		tiles: Map<string, Tile[]>;
@@ -45,7 +65,7 @@
 		onpeek?(chat?: ChatSummary): void;
 	};
 
-	let { items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -69,7 +89,7 @@
 	let card = $state<Peek>();
 
 	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
-	const arrangement = () => arrange({ items, chats, projects, tiles, epics });
+	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !sheet });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
@@ -110,8 +130,25 @@
 		return [...region.querySelectorAll<HTMLElement>(moving)].map((node) => ({ node, key: (node.dataset.row ?? node.dataset.flip)! }));
 	}
 
-	function owners(rows: Row[]) {
-		return rows.reduce((owned, { projectId }) => owned.set(projectId, (owned.get(projectId) ?? 0) + 1), new Map<string, number>());
+	let expanded = $state<string[]>([]);
+
+	function tree(project: Project) {
+		const owned = new Map<string, number>();
+		const lists = new Map<string, ReturnType<typeof railRows>>();
+		for (const { id } of [project, ...(tiles.get(project.id) ?? [])]) {
+			const list = railRows(id, project.id, zones.others.filter((row) => row.projectId === id), rail);
+			if (!list.rows.length && !list.folded.length) continue;
+			lists.set(id, list);
+			owned.set(id, list.folded.length + list.rows.filter((row) => !rail || row.open || !row.run).length);
+		}
+		return { lists, owned };
+	}
+
+	function dragTab(row: Row) {
+		return (node: HTMLElement) => on(node, 'pointerdown', (event) => {
+			event.stopPropagation();
+			if (rail?.focused === row.projectId && (event.target as Element).closest('.item:not(:disabled)')) rail.grab(event, row.tab);
+		});
 	}
 
 	$effect.pre(() => {
@@ -239,7 +276,7 @@
 
 	function keydown(event: KeyboardEvent) {
 		const target = event.target as HTMLElement;
-		if (event.key === ' ' && target.matches('[data-row] button:not([tabindex="-1"])')) {
+		if (event.key === ' ' && target.matches('[data-row] button.item:not([tabindex="-1"])')) {
 			const row = rows.find(({ key }) => key === target.closest<HTMLElement>('[data-row]')!.dataset.row);
 			if (!row?.chat) return;
 			event.preventDefault();
@@ -249,7 +286,7 @@
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		const active = document.activeElement;
 		if (!active || !region) return;
-		const buttons = [...region.querySelectorAll<HTMLElement>('li button:not([tabindex="-1"])')].filter((button) => button.checkVisibility({ visibilityProperty: true }));
+		const buttons = [...region.querySelectorAll<HTMLElement>('li button:not([tabindex="-1"], .close button, :disabled)')].filter((button) => button.checkVisibility({ visibilityProperty: true }));
 		const next =
 			event.key === 'ArrowDown'
 				? buttons.find((button) => active.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -271,8 +308,7 @@
 	}
 </script>
 
-{#snippet entry(row: Row, rows: Row[], index: number, nested = false)}
-	{@const identity = row.identity}
+{#snippet entry(row: Row, rows: Row[], index: number, nested = false, action?: Entry, trigger?: Record<string, unknown>)}
 	{@const chat = row.chat}
 	{@const mark = markOf(row)}
 	{@const why = nested ? undefined : row.item?.why}
@@ -292,42 +328,72 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
-	<li data-row={row.key} {@attach linkTab(identity)} {@attach sheet && peekable && press(() => peek(row))}>
-		<ChatItem
-			plain
-			value={row.tab}
-			agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
-			lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
-			{title}
-			project={nested ? undefined : named(row.root)}
-			detail={why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
-			code={why?.code}
-			failed={row.item?.failed}
-			age={ageOf(row)}
-			status={mark}
-			fresh={!!chat && !chat.title}
-			unseen={row.item?.status === 'done'}
-			current={row.identity === shown}
-			label="{title} in {named(row.projectId)}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
-			onselect={() => attend(row)}
-			onpeek={!sheet && peekable ? () => peek(row) : undefined}
-		/>
-	</li>
+	<ChatItem
+		{trigger}
+		disabled={action?.display.closing}
+		plain
+		value={row.tab}
+		agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
+		lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
+		{title}
+		project={nested ? undefined : named(row.root)}
+		detail={why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
+		code={why?.code}
+		failed={row.item?.failed}
+		age={ageOf(row)}
+		status={mark}
+		fresh={!!chat && !chat.title}
+		unseen={row.item?.status === 'done'}
+		current={row.active ?? row.identity === shown}
+		label="{title} in {named(row.projectId)}{row.item?.failed ? ' · failed' : mark ? ` · ${mark}` : ''}"
+		onselect={action?.select ?? (() => attend(row))}
+		onpeek={!sheet && peekable ? () => peek(row) : undefined}
+	/>
 {/snippet}
 
-{#snippet running(row: Row)}
-	{@const identity = row.identity}
+{#snippet running(row: Row, action?: Entry, trigger?: Record<string, unknown>)}
 	{@const epic = row.run!}
 	{@const tally = counts(epic)}
 	{@const resolved = tally.merged + tally.skipped}
-	<li data-row={row.key} {@attach linkTab(identity)}>
-		<ListItem element="button" aria-current={row.identity === shown || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={() => attend(row)}>
-			<span class="slot"><Article /></span>
-			<span class="run">
-				<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{resolved} of {epic.tickets.length}</span></span>
-				<Progress {epic} />
-			</span>
-		</ListItem>
+	<ListItem {...trigger} tabindex={0} element="button" aria-current={(row.active ?? row.identity === shown) || undefined} aria-label="Run {epic.slug} in {named(row.root)} · {resolved} of {epic.tickets.length} resolved" onclick={action?.select ?? (() => attend(row))}>
+		<span class="slot"><Article /></span>
+		<span class="run">
+			<span class="caption"><span class="slug">Run {epic.slug}</span><span class="resolved">{resolved} of {epic.tickets.length}</span></span>
+			<Progress {epic} />
+		</span>
+	</ListItem>
+{/snippet}
+
+{#snippet item(row: Row, rows: Row[], index: number, nested = false)}
+	{@const identity = row.identity}
+	{@const action = row.open ? rail?.entry(row.projectId, row.tab) : undefined}
+	{#snippet button(props: Record<string, unknown>)}
+		{#if row.run}
+			{@render running(row, action, props)}
+		{:else if row.chat || row.item}
+			{@render entry(row, rows, index, nested, action, props)}
+		{:else if action}
+			{@const tab = action.display}
+			<ListItem {...props} element="button" tabindex={0} disabled={tab.closing} aria-current={row.active || undefined}
+				title={tab.tooltip ?? tab.label} onclick={action.select} onkeydown={action.keydown}>
+				<span class="slot"><TabIcon variant={tab.variant} label={tab.label} /></span>
+				<span class="slug" class:deleted={tab.deleted} class:ended={tab.ended}>{tab.label}{#if tab.against} · {tab.against}{/if}</span>
+				<TabMarks dirty={tab.dirty} />
+			</ListItem>
+		{/if}
+	{/snippet}
+	<li data-row={row.key} class:tab={!!action} {@attach linkTab(identity)} {@attach sheet && !!row.chat && press(() => peek(row))} {@attach !!action && dragTab(row)}>
+		{#if action && !action.display.closing}
+			{@const tab = action.display}
+			<div class="target">
+				<Menu context items={action.menu}>
+					{#snippet trigger(props)}{@render button(props)}{/snippet}
+				</Menu>
+			</div>
+			<span class="close"><IconButton label="{tab.ended ? 'Dismiss' : 'Close'} {tab.label}" onclick={action.close}><X /></IconButton></span>
+		{:else}
+			{@render button({})}
+		{/if}
 	</li>
 {/snippet}
 
@@ -363,7 +429,7 @@
 				<div class="group">
 					<NavList element="ul" aria-label={named(group.projectId)}>
 						{#each group.rows as row, index (row.identity)}
-							{@render entry(row, group.rows, index)}
+							{@render item(row, group.rows, index)}
 						{/each}
 					</NavList>
 				</div>
@@ -375,23 +441,45 @@
 			<ListLabel element="h3">Drawer</ListLabel>
 			<NavList element="ul" aria-label="Chats in Drawer">
 				{#each drawerRows as row, index (row.identity)}
-					{@render entry(row, drawerRows, index, true)}
+					{@render item(row, drawerRows, index, true)}
 				{/each}
 			</NavList>
 		</div>
 	{/if}
 	<ol class="projects">
 		{#each projects as project (project.id)}
-			{@const own = zones.others.filter((row) => row.root === project.id)}
+			{@const branch = tree(project)}
 			{#snippet nested(owner: string)}
-				{@const rows = own.filter((row) => row.projectId === owner)}
-				<NavList element="ul" aria-label="Chats in {labels.get(owner) ?? owner}">
-					{#each rows as row, index (row.identity)}
-						{#if row.run}{@render running(row)}{:else}{@render entry(row, rows, index, true)}{/if}
-					{/each}
-				</NavList>
+				{@const list = branch.lists.get(owner)}
+				{#if list}
+					{@const { rows, folded } = list}
+					{@const open = expanded.includes(owner)}
+					<NavList element="ul" aria-label="{rail?.others ? 'Tabs' : 'Chats'} in {named(owner)}">
+						{#each rows as row, index (row.identity)}
+							{#if row.side && row.side !== rows[index - 1]?.side}
+								<ListLabel element="li">
+									<span class:focused={row.side === rail?.side}>{row.side === 'left' ? 'Left' : 'Right'}</span>
+									{#if row.side === rail?.side}<span>Focused</span>{/if}
+								</ListLabel>
+							{/if}
+							{@render item(row, rows, index, true)}
+						{/each}
+						{#if folded.length}
+							<li>
+								<ListItem element="button" aria-expanded={open} onclick={() => expanded = open ? expanded.filter((id) => id !== owner) : [...expanded, owner]}>
+									<Caret />{folded.length} {folded.length === 1 ? 'Tab' : 'Tabs'}
+								</ListItem>
+							</li>
+							{#if open}
+								{#each folded as row, index (row.identity)}
+									{@render item(row, folded, index, true)}
+								{/each}
+							{/if}
+						{/if}
+					</NavList>
+				{/if}
 			{/snippet}
-			{@render projectRow(project, nested, owners(own))}
+			{@render projectRow(project, nested, branch.owned)}
 		{/each}
 	</ol>
 </section>
@@ -493,6 +581,41 @@
 		margin-top: var(--space-2);
 	}
 
+	.tab {
+		display: flex;
+		align-items: center;
+	}
+
+	.target {
+		container: rail-tab / inline-size;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.close {
+		display: flex;
+	}
+
+	@media (hover: hover) {
+		.tab:not(:hover, :focus-within) .close {
+			display: none;
+		}
+	}
+
+	.focused {
+		color: var(--color-fg);
+		font-weight: 600;
+	}
+
+	.deleted {
+		text-decoration: line-through;
+	}
+
+	.ended {
+		color: var(--muted-fg);
+		font-style: italic;
+	}
+
 	.slot {
 		display: inline-grid;
 		flex: none;
@@ -512,6 +635,7 @@
 
 	.caption {
 		display: flex;
+		flex-wrap: wrap;
 		gap: var(--space-2);
 	}
 
@@ -521,6 +645,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.caption .slug {
+		flex-basis: calc(2 * var(--space-8));
 	}
 
 	.resolved {

@@ -32,7 +32,7 @@
 		wide?: boolean;
 		/** Whether a wide row shows what it nests. */
 		shown?: boolean;
-		/** How many rows `children` renders for the Project and for each of its worktrees, by Project id. */
+		/** Owners with nested rows, counting only Tabs when a Run can stand alone. */
 		owned?: Map<string, number>;
 		onfold?(shown: boolean): void;
 		/** Renders the rows a Project or worktree owns. */
@@ -53,7 +53,7 @@
 	const active = $derived(project.id === focused || tiles.some((tile) => tile.id === focused));
 	const listed = $derived(tiles.length > 0 && active);
 	const count = $derived([...owned.values()].reduce((sum, rows) => sum + rows, 0));
-	const folds = $derived(wide && (count > 0 || tiles.length > 0));
+	const folds = $derived(wide && (owned.size > 0 || tiles.length > 0));
 	const phone = $derived(form() === 'phone');
 	const tint = $derived(hue(project.path));
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
@@ -171,13 +171,13 @@
 	</div>
 	{#if wide}
 		<div class="nested" class:branched={tiles.length > 0} class:shut={!shown}>
-			{#if owned.get(project.id)}{@render children?.(project.id)}{/if}
+			{#if owned.has(project.id)}{@render children?.(project.id)}{/if}
 			{#if tiles.length}
 				<div class="branches" role="group" aria-label="Worktrees of {label}">
 					{#each tiles as tile (tile.id)}
-						<div class="branch" class:has-leaves={!!owned.get(tile.id)} data-flip="worktree:{tile.id}">
+						<div class="branch" class:has-leaves={owned.has(tile.id)} data-flip="worktree:{tile.id}">
 							{@render worktree(tile)}
-							{#if owned.get(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
+							{#if owned.has(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
 						</div>
 					{/each}
 				</div>
@@ -218,6 +218,7 @@
 	}
 
 	.wide {
+		container-type: inline-size;
 		position: relative;
 		gap: 0;
 		contain: layout style;
@@ -743,6 +744,16 @@
 
 	.leaves {
 		padding-left: calc(var(--target-min) + var(--space-2));
+	}
+
+	@container (width < 15em) {
+		.nested.branched {
+			padding-left: calc(var(--square) / 2 + var(--space-2));
+		}
+
+		.leaves {
+			padding-left: calc(var(--target-min) / 2 + var(--space-2));
+		}
 	}
 
 	.nested.shut {

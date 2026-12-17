@@ -46,6 +46,7 @@
 		disabled?: boolean;
 		/** Renders a button for lists outside a Command menu. */
 		plain?: boolean;
+		trigger?: Record<string, unknown>;
 		onselect?(): void;
 		/** Reveals a Peek control on hover and focus, for plain rows. */
 		onpeek?(): void;
@@ -53,7 +54,7 @@
 		ondismiss?(): void;
 	};
 
-	let { value, chat, highlighted, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
+	let { value, chat, highlighted, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, trigger = {}, onselect, onpeek, ondismiss }: Props = $props();
 
 	const identity = $derived(chat && tabKey(ownerKey(chat), chat.id));
 	const Icon = $derived(agent && logos[agent]);
@@ -105,7 +106,7 @@
 
 {#snippet item(context: Record<string, unknown>)}
 	{#if plain}
-		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label, 'aria-describedby': label ? description : undefined }))}
+		{@render row(mergeProps(context, { element: 'button', tabindex: 0, onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label, 'aria-describedby': label ? description : undefined }))}
 	{:else}
 		<Command.Item {value} {disabled} onSelect={onselect}>
 			{#snippet child({ props })}
@@ -123,11 +124,11 @@
 	</Menu>
 {:else if onpeek}
 	<span class="peekable">
-		{@render item({})}
+		{@render item(trigger)}
 		<span class="peek"><IconButton label="Peek" title="Peek · Space" tabindex={-1} onclick={onpeek}><Eye /></IconButton></span>
 	</span>
 {:else}
-	{@render item({})}
+	{@render item(trigger)}
 {/if}
 
 <style>
@@ -290,6 +291,22 @@
 
 		.peekable:hover :is(.age, .status:last-child) {
 			visibility: hidden;
+		}
+	}
+
+	@container rail-tab (width < 10em) {
+		.age {
+			display: none;
+		}
+
+		.peekable:has(:focus-visible) .status {
+			visibility: hidden;
+		}
+
+		@media (hover: hover) {
+			.peekable:hover .status {
+				visibility: hidden;
+			}
 		}
 	}
 
