@@ -247,8 +247,8 @@
 		disposeView();
 		const element = document.createElement('div');
 		container.replaceChildren(element);
-		// ghostty-web measures scrollback in bytes; reserve 512 B per configured row to bound per-terminal WASM memory.
-		const next = new Terminal({ ...size, ghostty, theme, fontFamily, fontSize, disableStdin: ended, scrollback: scrollback * 512 });
+		// Allow 4 KiB per row because ghostty-web caps scrollback in bytes and wide rows cost more.
+		const next = new Terminal({ ...size, ghostty, theme, fontFamily, fontSize, disableStdin: ended, scrollback: scrollback * 4096 });
 		fit = new FitAddon();
 		next.loadAddon(fit);
 		// ghostty-web's open() takes focus; only the focused effect may.

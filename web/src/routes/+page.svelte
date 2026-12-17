@@ -665,7 +665,9 @@
 			}
 			case 'chat.item': {
 				flushAppends(message.chatId);
-				const box = chatBox(message.chatId);
+				const box = chatBoxes.get(message.chatId);
+				// An item already in flight when its Chat was evicted has no transcript to join.
+				if (!box) break;
 				const current = box.items;
 				const before = current[message.index];
 				const items = current.length ? current.slice() : [];

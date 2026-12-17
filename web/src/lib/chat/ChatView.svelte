@@ -1,5 +1,8 @@
 <script lang="ts" module>
-	const savedScrolls = new Map<string, { top: number; pinned: boolean }>();
+	/** The item at the top edge of a transcript and how far from that edge it starts. */
+	type Spot = { item: number; offset: number };
+	/** Where each unmounted Chat was scrolled, unless it was following the bottom. */
+	const savedScrolls = new Map<string, Spot>();
 
 	export function forgetChatScroll(chatId: string) {
 		savedScrolls.delete(chatId);
@@ -148,6 +151,7 @@
 	let transcript = $state<Transcript>();
 
 	export function reveal(item: number, land: (node: HTMLElement) => void) {
+		restoring = false;
 		transcript?.reveal(item, land);
 	}
 
@@ -157,6 +161,35 @@
 
 	let unmark: (() => void) | undefined;
 	let pinMain: ((bottom: boolean) => void) | undefined;
+	const saved = untrack(() => savedScrolls.get(chat.id));
+	let spot = saved;
+	let restoring = $state(!!saved);
+
+	$effect(() => {
+		if (!restoring || !active || selected || !items.length || !transcript) return;
+		const { item, offset } = spot!;
+		let current = true;
+		let laidOut: ResizeObserver | undefined;
+		const place = (node: Element, offset: number) => {
+			if (scroller) scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+		};
+		untrack(() => transcript!.reveal(Math.min(item, items.length - 1), (node) => {
+			if (!current || !restoring) return;
+			// A skipped turn only has a placeholder height, so bring it into view and place its item once that has a real size.
+			place(node.closest('.turn')!, 0);
+			laidOut = new ResizeObserver(() => {
+				laidOut!.disconnect();
+				if (!restoring) return;
+				place(node, offset);
+				restoring = false;
+			});
+			laidOut.observe(node);
+		}));
+		return () => {
+			current = false;
+			laidOut?.disconnect();
+		};
+	});
 
 	$effect(() => {
 		const landing = chat.landing;
@@ -431,10 +464,30 @@
 		scroller.scrollTo({ top: scrollHeight, behavior: nearby && !prefersReducedMotion.current ? 'smooth' : 'instant' });
 	}
 
+	/** The last of `nodes`, which run down the page, to start at or above `edge`, else the first. */
+	function lastAbove(nodes: ArrayLike<Element>, edge: number): Element | undefined {
+		let low = 0;
+		let high = nodes.length - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (nodes[middle].getBoundingClientRect().top <= edge) low = middle;
+			else high = middle - 1;
+		}
+		return nodes[low];
+	}
+
+	function locate(scroller: HTMLElement): Spot | undefined {
+		const edge = scroller.getBoundingClientRect().top;
+		// Measuring blocks of every turn would force layout of the skipped ones.
+		const turn = lastAbove(scroller.querySelector('.turns')!.children, edge);
+		const block = turn && lastAbove(turn.querySelectorAll('[data-item]'), edge);
+		const item = block?.getAttribute('data-item') ?? turn?.getAttribute('data-user-message');
+		return item ? { item: Number(item), offset: (block ?? turn)!.getBoundingClientRect().top - edge } : undefined;
+	}
+
 	function follow(scroller: HTMLElement, onpin?: (bottom: boolean) => void) {
-		const saved = onpin ? savedScrolls.get(chat.id) : undefined;
-		let pinned = saved ? saved.pinned : true;
-		let top = saved ? saved.top : 0;
+		let pinned = !onpin || !saved;
+		let top = 0;
 		let visible = false;
 		// Scroll anchoring nudges a pinned transcript off the bottom when web fonts swap in.
 		const pin = (bottom: boolean) => {
@@ -443,12 +496,17 @@
 			onpin?.(bottom);
 		};
 		pin(pinned);
-		if (onpin) pinMain = pin;
+		if (onpin) {
+			pinMain = (bottom) => {
+				restoring = false;
+				pin(bottom);
+			};
+		}
 		const observer = new ResizeObserver(() => {
 			if (!scroller.clientHeight) { visible = false; return; }
 			if (pinned) {
 				if (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1) scroller.scrollTop = scroller.scrollHeight;
-			} else if (!visible) {
+			} else if (!visible && !(onpin && restoring)) {
 				scroller.scrollTop = top;
 			}
 			top = scroller.scrollTop;
@@ -457,16 +515,17 @@
 		observer.observe(scroller);
 		observer.observe(scroller.firstElementChild!);
 		const off = on(scroller, 'scroll', () => {
-			if (!scroller.getClientRects().length) return;
+			if (!scroller.getClientRects().length || (onpin && restoring)) return;
 			const next = scroller.scrollTop;
 			const bottom = scroller.scrollHeight - next - scroller.clientHeight < 2;
+			if (onpin && !bottom) spot = locate(scroller) ?? spot;
 			if (next < top || bottom) pin(bottom);
 			top = scroller.scrollTop;
 		});
 		return () => {
 			if (onpin) {
 				savedScrolls.delete(chat.id);
-				savedScrolls.set(chat.id, { top, pinned });
+				if (!pinned && spot) savedScrolls.set(chat.id, spot);
 				if (savedScrolls.size > 50) savedScrolls.delete(savedScrolls.keys().next().value!);
 			}
 			off();

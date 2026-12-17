@@ -58,7 +58,8 @@ test('the phone scroll rail scrolls a shell and sends a mouse app wheel reports'
 
 test('the desktop wheel scrolls a shell and sends a mouse app wheel reports, not arrows', { tag: '@desktop' }, async ({ page }) => {
 	await newTerminal(page, 'scroll-desktop');
-	await scrollback(page);
+	await terminalCommand(page, hostCommand('seq 1 5000', '1..5000'));
+	await expect.poll(() => page.evaluate(() => window.terminal?.buffer.active.length)).toBeGreaterThanOrEqual(5000);
 	const canvas = page.locator('.terminal canvas').filter({ visible: true });
 	const box = (await canvas.boundingBox())!;
 	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

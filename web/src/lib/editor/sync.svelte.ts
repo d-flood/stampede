@@ -26,6 +26,10 @@ export class Sync {
 		this.#suspended = suspended;
 	}
 
+	get #state() {
+		return this.#view()?.state ?? this.#suspended?.get();
+	}
+
 	listener = EditorView.updateListener.of((update) => {
 		if (update.docChanged) this.#file().dirty = !update.state.doc.eq(this.#saved);
 	});
@@ -51,13 +55,13 @@ export class Sync {
 
 	async write() {
 		const file = this.#file();
-		const view = this.#view();
-		if (!view || !file.dirty || this.#saving) return;
+		const state = this.#state;
+		if (!state || !file.dirty || this.#saving) return;
 		if (this.#device?.connection === 'reconnecting') {
 			this.#queued = true;
 			return;
 		}
-		const doc = view.state.doc;
+		const { doc } = state;
 		this.#saving = true;
 		this.#generation++;
 		try {
@@ -70,7 +74,7 @@ export class Sync {
 			this.#hash = result.hash;
 			this.#saved = doc;
 			this.conflict = undefined;
-			file.dirty = !(this.#view() ?? view).state.doc.eq(doc);
+			file.dirty = !(this.#state ?? state).doc.eq(doc);
 		} finally {
 			this.#saving = false;
 			if (this.#stale) {
@@ -119,7 +123,7 @@ export class Sync {
 
 	load(disk: Disk) {
 		const view = this.#view();
-		const state = view?.state ?? this.#suspended?.get();
+		const state = this.#state;
 		if (!state) return;
 		const doc = state.doc.toString();
 		const next = state.toText(disk.content).toString();

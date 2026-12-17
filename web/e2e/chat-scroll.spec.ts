@@ -2,7 +2,7 @@ import type { Item, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { closeProject, newTab, openProject, openSettings, closeSheet } from './shell.ts';
+import { closeProject, expectShown, newTab, openProject, openSettings, closeSheet, showTab } from './shell.ts';
 
 test('chat follows messages until scrolled up and resumes at the bottom', { tag: '@desktop' }, async ({ page }, { project, repeatEachIndex }) => {
 	let route: WebSocketRoute;
@@ -60,6 +60,66 @@ test('chat follows messages until scrolled up and resumes at the bottom', { tag:
 		}), bottom);
 	}
 
+	await closeProject(page, name);
+});
+
+test('an evicted Chat ignores late items and restores its reading position', { tag: '@desktop' }, async ({ page }, { project, repeatEachIndex }) => {
+	const items = Array.from({ length: 12 }, (_, index): Item[] => [
+		{ kind: 'user', text: `Question ${index + 1}`, images: 0 },
+		{ kind: 'text', text: 'A paragraph of conversation.\n\n'.repeat(60), streaming: false, phase: 'final' }
+	]).flat();
+	const ids: string[] = [];
+	let detached = 0;
+	await page.routeWebSocket('**/ws', (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((data) => {
+			if (typeof data !== 'string') return socket.send(data);
+			const message: ServerMessage = JSON.parse(data);
+			if (message.type === 'chat.created') ids.push(message.chat.id);
+			if (message.type !== 'chat.items' || message.chatId !== ids[0]) return socket.send(data);
+			const snapshot = JSON.stringify({ ...message, items });
+			if (detached) setTimeout(() => socket.send(snapshot), 150);
+			else socket.send(snapshot);
+		});
+		socket.onMessage((data) => {
+			server.send(data);
+			if (typeof data !== 'string') return;
+			const message = JSON.parse(data);
+			if (message.type !== 'chat.detach' || message.chatId !== ids[0]) return;
+			const item: Item = { kind: 'text', text: 'Late', streaming: false, phase: 'final' };
+			socket.send(JSON.stringify({ type: 'chat.item', chatId: ids[0], index: items.length, item }));
+			detached++;
+		});
+	});
+	const name = `chat-evict-${project.name}-${repeatEachIndex}`;
+	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${name}`);
+	await openProject(page, name);
+	await newTab(page, 'Fake Claude');
+	const transcript = page.locator('.panel[role="tabpanel"]:visible .transcript');
+	const turn = (item: number) => transcript.locator(`[data-user-message="${item}"]`);
+	const past = (item: number, target?: number) => turn(item).evaluate(async (node, target) => {
+		const scroller = node.closest('.transcript')!;
+		const measure = () => scroller.getBoundingClientRect().top - node.getBoundingClientRect().top;
+		if (target !== undefined) scroller.scrollTop += target - measure();
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		return Math.abs(measure() - 600);
+	}, target);
+	for (const [round, item] of [4, items.length - 2].entries()) {
+		await expect(turn(0)).toBeAttached();
+		await turn(item).scrollIntoViewIfNeeded();
+		await expect.poll(() => turn(item).evaluate((node) => node.clientHeight)).toBeGreaterThan(1200);
+		await expect.poll(() => past(item, 600)).toBeLessThan(2);
+		for (const index of [1, 2]) {
+			if (round) await showTab(page, ids[index]);
+			else await newTab(page, 'Fake Claude');
+			await expect.poll(() => ids.length).toBeGreaterThan(index);
+			await expectShown(page, ids[index]);
+		}
+		await expect.poll(() => detached).toBe(round + 1);
+		await showTab(page, ids[0]);
+		await expect(turn(0)).toBeAttached();
+		await expect.poll(() => past(item)).toBeLessThan(2);
+	}
 	await closeProject(page, name);
 });
 

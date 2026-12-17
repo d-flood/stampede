@@ -38,9 +38,9 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import SelectTrigger from '#lib/ui/SelectTrigger.svelte';
 	import Toolbar from '#lib/ui/Toolbar.svelte';
-	import { undoDepth } from '@codemirror/commands';
+	import { redoDepth, undoDepth } from '@codemirror/commands';
 	import { setDiagnostics } from '@codemirror/lint';
-	import { Compartment, EditorState, Prec } from '@codemirror/state';
+	import { Compartment, EditorState, Prec, Text } from '@codemirror/state';
 	import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
 	import { flushSync, onMount, untrack } from 'svelte';
@@ -154,9 +154,11 @@
 				if (previewable) content = contents.content;
 				appliedWrap = wrapKind;
 				serverEnabled = lsp;
-				const anchor = Math.min(savedAnchor, contents.content.length);
+				appliedKeymap = 'standard';
+				const doc = Text.of(contents.content.split(/\r\n?|\n/));
+				const anchor = Math.min(savedAnchor, doc.length);
 				const initial = EditorState.create({
-					doc: contents.content,
+					doc,
 					selection: restoreScroll && anchor > 0 ? { anchor } : undefined,
 					extensions: [
 						keys.of([]),
@@ -319,10 +321,11 @@
 		const current = view;
 		const next = settings.keymap;
 		if (!current || next === appliedKeymap) return;
-		appliedKeymap = next;
 		let stale = false;
 		keybindings(next).then((extension) => {
-			if (!stale) current.dispatch({ effects: keys.reconfigure(extension) });
+			if (stale) return;
+			current.dispatch({ effects: keys.reconfigure(extension) });
+			appliedKeymap = next;
 		});
 		return () => {
 			stale = true;
@@ -382,7 +385,7 @@
 				if (!view) return;
 				savedScroll = view.scrollDOM.scrollTop;
 				savedAnchor = view.state.selection.main.head;
-				if (file.dirty || undoDepth(view.state) > 0) {
+				if (file.dirty || undoDepth(view.state) > 0 || redoDepth(view.state) > 0) {
 					savedState = view.state;
 					hibernated = false;
 				} else {
@@ -398,6 +401,7 @@
 		untrack(() => {
 			if (view || !container) return;
 			if (savedState) {
+				if (previewable) content = savedState.doc.toString();
 				const restored = new EditorView({ parent: container, state: savedState });
 				savedState = undefined;
 				view = restored;
