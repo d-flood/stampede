@@ -1,50 +1,33 @@
-# Stampede Work desktop app
+# Stampede Work system tray
 
-GitHub Releases include the macOS DMG and Windows NSIS installers, and
-`install-work.sh` and `install-work.ps1` for command-line installation.
+A native Rust tray starts the bundled Host and opens its loopback address in a
+browser. It reuses a separate Host on port 4580 without taking ownership of it.
+Closing the browser leaves the service running.
 
-Settings → General checks the signed Release manifest. The desktop updater verifies the
-package signature, version and SHA-256 before installing the macOS app archive or Windows
-NSIS installer. Work restarts its bundled Host and leaves an independently running Host
-alone. The window connects to loopback only. Open a remote Host's HTTPS address in a browser.
-
-Build locally on macOS or Windows with the Tauri 2 CLI and its platform prerequisites
-(see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)).
-The desktop shell is independent of Stampede's Cargo workspace.
-
-Build Stampede for the intended target, including its web client, then copy
-that executable into `app/binaries/` named `stampede-<target-triple>` (with
-`.exe` on Windows). The sidecar must be from the same source revision as the app.
-
-For example, from the repository root on Apple Silicon:
+Use Rust, pnpm and the platform toolchain from the Release workflow. Windows
+also needs NSIS 3. On macOS, run these commands from the repository root.
 
 ```sh
-pnpm -C web install --frozen-lockfile
-pnpm -C web build
-cargo build --release --target aarch64-apple-darwin
-mkdir -p app/binaries
-cp target/aarch64-apple-darwin/release/stampede app/binaries/stampede-aarch64-apple-darwin
-cd app
-cargo tauri build --target aarch64-apple-darwin
+python3 scripts/release_build.py out --work
+python3 scripts/release_work.py out
 ```
 
-On Windows x64 (PowerShell):
+On Windows x64, use PowerShell.
 
 ```powershell
-pnpm -C web install --frozen-lockfile
-pnpm -C web build
-cargo build --release --target x86_64-pc-windows-msvc
-New-Item -ItemType Directory -Force app/binaries
-Copy-Item target/x86_64-pc-windows-msvc/release/stampede.exe app/binaries/stampede-x86_64-pc-windows-msvc.exe
-python scripts/conpty.py app/binaries
-Copy-Item licenses/ConPTY.txt app/binaries/ConPTY-LICENSE.txt
-Set-Location app
-cargo tauri build --target x86_64-pc-windows-msvc
+python scripts/release_build.py out --work
+python scripts/release_work.py out
 ```
 
-If Cargo uses a custom target directory, copy the sidecar from there instead.
-The output is a macOS DMG containing an ad hoc-signed app or an unsigned Windows NSIS installer.
-Install the bundle to exercise native notifications. Release builds use
-`scripts/release_build.py out --work` and `scripts/release_work.py out` with the Tauri CLI.
+The first step builds the Host with the web client and the Release verifier.
+The second builds the tray and packages them for distribution. The verifier
+ships separately for the command-line installers. The macOS DMG and update
+archive contain the same ad hoc-signed app. Windows uses a per-user NSIS
+installer for both installation and updates.
 
-See the Desktop app section of `docs/manual-checklist.md` for verification.
+Direct installs enable **Start at login** on the first bundled Host start.
+The tray checks the signed Release manifest, package signature, version and
+SHA-256. Local Settings requests travel over the bundled Host's standard
+streams. When a separate Host is running, use the tray to update Work.
+
+See the desktop checklist in `docs/manual-checklist.md` for verification.

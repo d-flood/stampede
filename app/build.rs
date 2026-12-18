@@ -14,5 +14,10 @@ fn main() {
             value.strip_suffix("\";").unwrap()
         );
     }
-    tauri_build::build()
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string("../web/package.json").unwrap()).unwrap();
+    println!(
+        "cargo:rustc-env=WORK_VERSION={}",
+        package["version"].as_str().unwrap()
+    );
 }

@@ -13,7 +13,7 @@ A Host must be a single-user computer: Stampede does not ask for a sign-in, and 
 
 ## Install Stampede Work
 
-Stampede Work is a desktop app with the Host included. Install it on macOS 13+
+Stampede Work installs the Host and a system tray icon. Install it on macOS 13+
 or Windows 11 24H2+ (x64), without administrator rights:
 
 macOS:
@@ -34,16 +34,29 @@ its bundled Host. If a separate Stampede Host is already running on this compute
 on port 4580, Work connects to it instead. To use a Host on another computer,
 open its [HTTPS address](#other-devices) in a browser.
 
+**Open Stampede** starts the service if needed and looks for an installed
+Stampede web app. Otherwise it tries Chrome, Edge, Brave, Vivaldi, Chromium
+and finally your default browser. We recommend Chrome. Choose **Install Stampede**
+to get a separate window and desktop shortcut, or continue in the browser.
+You can also install later from your browser’s menu.
+
+Closing the window keeps Chats running. The tray can stop or restart its own
+service. Quitting the tray stops that service and ends running Chats and Terminals.
+Direct installs enable **Start at login** the first time the bundled Host starts.
+If you turn it off, open Stampede Work before launching the web app after login.
+To receive notifications, enable them in **Settings → General** in your browser.
+
 On first launch, choose ChatGPT (Codex), Claude (Claude Code) or Google (Antigravity).
 Work checks for existing Agents and sign-ins. If an Agent needs setup, select it to install
 or update it and finish signing in with your provider in the browser on the Host.
 You can skip setup and return to **Settings → Agents**. A desktop app alone may still
 require a separate Agent installation or sign-in.
 
-In **Settings → General**, choose **Update and restart** to update the desktop app
-and its bundled Host together. Save edits and finish active Chats first. **Update
+In **Settings → General**, choose **Update and restart** to update the tray and
+its bundled Host together. Save edits and finish active Chats first. **Update
 everything** applies available Agent updates before restarting Work. A separately
-installed Host has its own Update button. Select **Check now** to check manually.
+installed Host has its own Update button. In that case, use **Check for updates**
+in the tray to update Stampede Work. Select **Check now** to check manually.
 
 If you have an older desktop app without in-app updates, quit from the tray menu
 and reinstall the latest version once. If you use a separate Host, update it too

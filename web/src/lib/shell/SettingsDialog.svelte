@@ -386,7 +386,7 @@
 	const work = $derived(hostInfo().edition === 'work');
 	const installed = $derived(toolkit()?.filter((entry) => entry.installed && entry.work) ?? []);
 	const updates = $derived(installed.filter((entry) => entry.work?.update));
-	const app = window.stampedeWork;
+	const app = $derived(desktop.tray);
 	const offer = $derived(desktop.offer);
 	const blocked = $derived(offer && restartBlocked?.());
 	const busy = $derived(setupBusy() || !!desktop.progress || desktop.checking || checkingNow);
@@ -588,8 +588,8 @@
 		try {
 			await Promise.all([checkDesktop(), installed.length && loadToolkit({ action: 'check' })]);
 			if (running?.bundled || !running?.released) {
-				if (app && !desktop.error && !offer) checkResult = 'Stampede Work is up to date.';
-				else if (!app && !setupError()) checkResult = 'Checked installed Agents.';
+				if (app === 'direct' && !desktop.error && !offer) checkResult = 'Stampede Work is up to date.';
+				else if (app !== 'direct' && !setupError()) checkResult = 'Checked installed Agents.';
 				return;
 			}
 			const response = await fetch('/api/update-check', { method: 'POST' });
@@ -747,7 +747,7 @@
 							<div class="row">
 								<div class="text">
 									<span class="label">Stampede Work {offer.version} is available</span>
-									<p>{blocked || (app?.bundled ? 'Updates the app and its Host, then restarts Stampede Work.' : 'Restarts the app. Your separate Host stays running.')}</p>
+									<p>{blocked || 'Updates the tray and its Host, then restarts Stampede Work.'}</p>
 									{#if desktop.error}<p role="alert">{desktop.error}</p>{/if}
 								</div>
 								<div class="control">
@@ -836,8 +836,7 @@
 							<div class="row">
 								<div class="text">
 									{#if app}
-										<span class="label">Stampede Work {app.version}</span>
-										{#if !app.bundled}<p>Separate Host · Stampede {running.version}</p>{/if}
+										<span class="label">Stampede Work {running.version}</span>
 										{#if !offer && desktop.error}<p role="alert">{desktop.error}</p>{/if}
 									{:else}
 										<span class="label">Stampede {running.version}{running.released ? '' : ' (source build)'}</span>
@@ -894,7 +893,7 @@
 							<section class="row" aria-labelledby="update-check-label">
 								<div class="text">
 									<span class="label" id="update-check-label">Check for Updates</span>{@render scope(true)}
-									<p id="update-check-help">Looks for {!installed.length && !work ? 'a newer Release' : !app && (running?.bundled || !running?.released) ? 'Agent updates' : 'Stampede and Agent updates'} every half hour while a device is connected. Never updates without your click.</p>
+									<p id="update-check-help">Looks for {!installed.length && !work ? 'a newer Release' : app !== 'direct' && (running?.bundled || !running?.released) ? 'Agent updates' : 'Stampede and Agent updates'} every half hour while a device is connected. Never updates without your click.</p>
 									{#if checkRefusal}<p role="alert">{checkRefusal}</p>{/if}
 								</div>
 								<div class="control">

@@ -11,7 +11,7 @@
 	import { waits } from '#lib/chat/shells.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
-	import { scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
+	import { desktop, scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
 	import { edition, hostName, rigs, runsOn, updateCheck, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
@@ -320,7 +320,7 @@
 	const allChats = $derived(Object.values(chats).flat());
 	function restartBlocked() {
 		if (dirty) return 'Save your edits before restarting.';
-		if (!window.stampedeWork?.bundled) return '';
+		if (!runningVersion?.bundled) return '';
 		if (home.connection !== 'connected') return 'Wait for the Host to reconnect.';
 		if (allChats.some((chat) => !hostOf(ownerKey(chat)) && chatStatus(chat) !== 'done')) return 'Finish active Chats before restarting.';
 		if (Object.entries(terminals).some(([id, tabs]) => !hostOf(id) && tabs.some((tab) => tab.state !== 'ended'))) return 'Close running Terminals before restarting.';
@@ -515,7 +515,7 @@
 	});
 	$effect(() => saveLayout(deviceLayout));
 	$effect(() => {
-		if (window.stampedeWork && runningVersion && updateCheck()) return scheduleDesktopChecks();
+		if (desktop.tray === 'direct' && runningVersion && updateCheck()) return scheduleDesktopChecks();
 	});
 	$effect(() => {
 		if (!visible) return;
@@ -530,6 +530,9 @@
 	});
 
 	const query = new URLSearchParams(location.search);
+	const install = query.get('install');
+	const suggestInstall = (install === 'chrome' || install === 'browser')
+		&& !matchMedia('(display-mode: standalone)').matches && !localStorage.getItem('stampede-install-dismissed');
 	const [queryProject, queryTab] = [query.get('project'), query.get('tab')];
 	const launching = sessionStorage.getItem('launched') !== deviceId();
 	sessionStorage.setItem('launched', deviceId());
@@ -594,6 +597,12 @@
 				view(host);
 				if (host) break;
 				afterPaint(() => void loadToolkit());
+				desktop.tray = message.tray ?? null;
+				if (runningVersion && runningVersion.version !== message.version) {
+					desktop.progress = '';
+					desktop.error = '';
+					desktop.offer = null;
+				}
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();
@@ -2286,6 +2295,12 @@
 		{/if}
 	{/snippet}
 </Drawer>
+
+{#if suggestInstall}
+	{#await import('#lib/shell/InstallApp.svelte') then { default: InstallApp }}
+		<InstallApp chrome={install === 'chrome'} />
+	{/await}
+{/if}
 
 {#if movingDrawerChat}
 	{#await loadMoveToProject() then { default: MoveToProject }}

@@ -52,6 +52,7 @@ mod usage;
 mod update;
 mod watcher;
 mod website_access;
+mod work_update;
 
 use std::{net::Ipv4Addr, path::{Path as FsPath, PathBuf}, sync::{Arc, LazyLock}, time::UNIX_EPOCH};
 
@@ -204,6 +205,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/config", get(config_bundle))
         .route("/api/version", get(version))
+        .route("/api/work-update", post(work_update::request))
         .route("/api/toolkit", get(toolkit_report).post(toolkit::work::run))
         .route("/api/artifacts", post(artifacts::serve::open))
         .route("/api/artifacts/internet", put(artifacts::serve::internet))

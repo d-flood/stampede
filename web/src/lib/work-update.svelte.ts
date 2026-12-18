@@ -4,15 +4,18 @@ import { loadToolkit, setupBusy } from '#lib/toolkit.svelte.ts';
 
 type Offer = { version: string; entries: { version: string; notes: string[] }[] };
 
-export interface WorkApp {
-	version: string;
-	bundled: boolean;
-	check(): Promise<Offer | null>;
-	download(version: string): Promise<void>;
-	finish(install: boolean): Promise<void>;
+async function request(action: string, args: { version?: string; install?: boolean } = {}) {
+	const response = await fetch('/api/work-update', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ action, ...args })
+	});
+	if (!response.ok) throw new Error(await response.text());
+	return response.json();
 }
 
 export const desktop = $state({
+	tray: null as 'direct' | 'store' | null,
 	offer: null as Offer | null,
 	checking: false,
 	progress: '',
@@ -20,14 +23,13 @@ export const desktop = $state({
 });
 
 export async function checkDesktop() {
-	const app = window.stampedeWork;
-	if (!app || desktop.checking || desktop.progress) return;
+	if (desktop.tray !== 'direct' || desktop.checking || desktop.progress) return;
 	desktop.checking = true;
 	desktop.error = '';
 	try {
-		desktop.offer = await app.check();
+		desktop.offer = await request('check');
 	} catch (error) {
-		desktop.error = String(error);
+		desktop.error = error instanceof Error ? error.message : String(error);
 	} finally {
 		desktop.checking = false;
 	}
@@ -40,9 +42,8 @@ export function scheduleDesktopChecks() {
 }
 
 export async function updateDesktop(agents: Agent[], blocked: () => string, save: () => Promise<void>) {
-	const app = window.stampedeWork;
 	const version = desktop.offer?.version;
-	if (!app || !version || desktop.progress || desktop.checking || setupBusy() || blocked()) return;
+	if (desktop.tray !== 'direct' || !version || desktop.progress || desktop.checking || setupBusy() || blocked()) return;
 	desktop.error = '';
 	try {
 		if (agents.length) {
@@ -53,15 +54,15 @@ export async function updateDesktop(agents: Agent[], blocked: () => string, save
 			}
 		}
 		desktop.progress = 'Downloading and verifying…';
-		await app.download(version);
+		await request('download', { version });
 		await save();
 		const reason = blocked() || (setupBusy() ? 'Agent setup is in progress.' : '');
 		if (reason) {
-			await app.finish(false);
+			await request('finish', { install: false });
 			throw new Error('Update paused. ' + reason);
 		}
 		desktop.progress = 'Installing and restarting…';
-		await app.finish(true);
+		await request('finish', { install: true });
 	} catch (error) {
 		desktop.progress = '';
 		desktop.error = error instanceof Error ? error.message : String(error);

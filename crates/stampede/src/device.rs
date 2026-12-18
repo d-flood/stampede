@@ -609,6 +609,7 @@ impl Device {
                     "buildId": env!("STAMPEDE_BUILD_ID"),
                     "released": crate::released(),
                     "bundled": crate::release::bundled(),
+                    "tray": if self.local { crate::work_update::tray() } else { None },
                     "host": self.host_info(self.config.borrow().edition),
                     "projects": self.projects_json(),
                     "terminals": self.terminals.list(),

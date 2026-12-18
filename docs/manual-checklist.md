@@ -204,7 +204,7 @@ Run on a macOS computer and on a Windows computer that have no Agent installed, 
 
 Build and install the platform bundle from `app/README.md`. Use a fresh OS
 user or a disposable Host configuration and storage; do not overwrite a
-working Host. Grant native notifications if the OS asks. Repeat the entire
+working Host. Enable notifications in Settings and allow them in the browser. Repeat the entire
 checklist on both platforms.
 
 | Check | macOS | Windows |
@@ -212,12 +212,13 @@ checklist on both platforms.
 | Install from the DMG or NSIS installer and launch normally, without a Terminal or Stampede account. | [ ] | [ ] |
 | First start creates a Work Host; an explicitly set Edition survives a later start. | [ ] | [ ] |
 | Start a Chat; close the window and verify the Chat keeps running. | [ ] | [ ] |
-| The tray menu's Open Stampede Work restores the window and Quit stops the owned Host, with its running Chats and Terminals. | [ ] | [ ] |
-| Launch a second instance with the window hidden; it focuses the first without launching a second Host. | [ ] | [ ] |
-| Hide the window while a Chat works. Its native notification names the Chat and its reason for needing attention; clicking it restores the window on that Chat. Repeat for a different Chat while the window is open, and confirm no notification for the Chat being shown. | [ ] | [ ] |
+| Stop service and confirm. Open Stampede starts the service again. Restart it and check that the address stays the same. Quit stops the owned Host and ends Chats and Terminals. | [ ] | [ ] |
+| Launch Stampede Work twice. Check for one tray icon and one Host. Toggle Start at login and check that a new login starts the service quietly when enabled. | [ ] | [ ] |
+| Hide the window while a Chat works. Click its browser notification and verify it opens the right Chat. Repeat for a different Chat while the window is open, and confirm no notification for the Chat being shown. | [ ] | [ ] |
 | Start with an ordinary Stampede Host already running on loopback; the app attaches without changing its Edition and Quit leaves it running. | [ ] | [ ] |
 | From a previous updater-enabled build, check for updates in Settings → General. Save edits, finish active Chats and choose Update and restart. Verify the new app and bundled Host versions after relaunch. | [ ] | [ ] |
 | Repeat with a separately installed Host. Verify its process stays running and its version stays the same. | [ ] | [ ] |
 | Occupy port 4580 with a non-Stampede server; the app opens its own Host on another loopback port and leaves the other server alone. | [ ] | [ ] |
-| No Web Push permission or subscription is requested in the app. | [ ] | [ ] |
+| Check the install prompt in Chrome. Dismiss it and reopen from the tray. Install via Chrome’s menu, rename the app, then check Open Stampede launches that app. Uninstall it and check the browser fallback. | [ ] | [ ] |
+| With Chrome absent, check Edge, Brave, Vivaldi, Chromium and the default browser in turn. Check the Chrome recommendation is dismissible. | [ ] | [ ] |
 | Inspect the web client in light and dark themes, at desktop and phone widths and in a Split. | [ ] | [ ] |

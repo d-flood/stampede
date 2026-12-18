@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import tarfile
 
@@ -16,38 +17,48 @@ def build(out):
     windows = platform == "windows"
     target = f"{arch}-pc-windows-msvc" if windows else f"{arch}-apple-darwin"
     app = ROOT / "app"
-    binaries = app / "binaries"
-    binaries.mkdir(exist_ok=True)
-    program = "stampede.exe" if windows else "stampede"
-    sidecar = binaries / f"stampede-{target}{'.exe' if windows else ''}"
-    with tarfile.open(out / f"stampede-{arch}-{platform}.tar.gz") as archive:
-        with archive.extractfile(program) as source, sidecar.open("wb") as destination:
-            shutil.copyfileobj(source, destination)
-        sidecar.chmod(0o755)
-        if windows:
-            for name in ("conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"):
-                archive.extract(name, binaries, filter="data")
-
-    extension, kind = ("exe", "nsis") if windows else ("dmg", "dmg")
-    bundle = app / "target" / target / "release" / "bundle" / kind
-    environment = os.environ | {"CARGO_TARGET_DIR": str(app / "target")}
-    run(shutil.which("tauri") or "tauri", "build", "--ci", "--target", target, "--", "--locked", cwd=app, env=environment)
     version = json.loads((ROOT / "web/package.json").read_text())["version"]
-    candidates = list(bundle.glob(f"*_{version}_*.{extension}"))
-    if len(candidates) != 1:
-        raise RuntimeError(f"expected one {version} installer in {bundle}, found {candidates}")
-    destination = out / f"stampede-work-{arch}-{platform}.{extension}"
-    shutil.copy2(candidates[0], destination)
-    print(destination)
-    if not windows:
-        application = bundle.parent / "macos" / "Stampede Work.app"
+    environment = os.environ | {"CARGO_TARGET_DIR": str(app / "target"), "MACOSX_DEPLOYMENT_TARGET": "13.0"}
+    run("cargo", "build", "--release", "--locked", "--target", target, cwd=app, env=environment)
+    stage = app / "target" / "installer"
+    shutil.rmtree(stage, ignore_errors=True)
+    application = stage / "Stampede Work.app"
+    binaries = stage if windows else application / "Contents/MacOS"
+    binaries.mkdir(parents=True)
+    tray = "stampede-work.exe" if windows else "stampede-work"
+    shutil.copy2(app / "target" / target / "release" / tray, binaries / tray)
+    names = ("stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt") if windows else ("stampede",)
+    with tarfile.open(out / f"stampede-{arch}-{platform}.tar.gz") as archive:
+        for name in names:
+            archive.extract(name, binaries, filter="data")
+    if windows:
+        compiler = shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
+        destination = out / f"stampede-work-{arch}-windows.exe"
+        run(compiler, f"/DOUTPUT={destination}", f"/DVERSION={version}", "installer.nsi", cwd=app)
+    else:
+        contents = application / "Contents"
+        (contents / "Resources").mkdir()
+        shutil.copy2(app / "icons/icon.icns", contents / "Resources/icon.icns")
+        with (contents / "Info.plist").open("wb") as file:
+            plistlib.dump(dict(CFBundleIdentifier="com.stampede.work", CFBundleExecutable=tray,
+                              CFBundleName="Stampede Work", CFBundleIconFile="icon.icns", CFBundlePackageType="APPL",
+                              CFBundleVersion=version, CFBundleShortVersionString=version,
+                              LSMinimumSystemVersion="13.0", LSUIElement=True), file)
+        run("codesign", "--force", "--sign", "-", binaries / "stampede")
+        run("codesign", "--force", "--sign", "-", application)
+        run("codesign", "--verify", "--deep", "--strict", application)
         destination = out / f"stampede-work-{arch}-macos.tgz"
         with tarfile.open(destination, "w:gz") as archive:
             archive.add(application, arcname=application.name)
         print(destination)
+        (stage / "Applications").symlink_to("/Applications")
+        destination = out / f"stampede-work-{arch}-macos.dmg"
+        run("hdiutil", "create", "-ov", "-volname", "Stampede Work", "-srcfolder", stage, "-format", "UDZO", destination)
+    print(destination)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Bundle the built Stampede Release into a Work desktop installer.")
     parser.add_argument("out", type=Path)
-    build(parser.parse_args().out.resolve())
+    arguments = parser.parse_args()
+    build(arguments.out.resolve())

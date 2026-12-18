@@ -7,22 +7,24 @@ import { render } from 'vitest-browser-svelte';
 import { page } from 'vitest/browser';
 
 test('Work discards a verified update if restarting becomes unsafe during download', async () => {
-	const finish = vi.fn();
 	let reason = '';
-	window.stampedeWork = {
-		version: '1.0.0',
-		bundled: true,
-		check: async () => ({ version: '1.1.0', entries: [] }),
-		download: async () => { reason = 'Save your edits before restarting.'; },
-		finish
-	};
+	desktop.tray = 'direct';
+	const request = vi.spyOn(window, 'fetch').mockImplementation(async (_, init) => {
+		const { action } = JSON.parse(String(init?.body));
+		if (action === 'check') return Response.json({ version: '1.1.0', entries: [] });
+		if (action === 'download') reason = 'Save your edits before restarting.';
+		return Response.json(null);
+	});
 	try {
 		await checkDesktop();
 		await updateDesktop([], () => reason, async () => {});
-		expect(finish).toHaveBeenCalledExactlyOnceWith(false);
+		expect(request).toHaveBeenLastCalledWith('/api/work-update', expect.objectContaining({
+			body: JSON.stringify({ action: 'finish', install: false })
+		}));
 		expect(desktop.error).toContain(reason);
 	} finally {
-		delete window.stampedeWork;
+		request.mockRestore();
+		desktop.tray = null;
 		desktop.error = '';
 		desktop.offer = null;
 	}

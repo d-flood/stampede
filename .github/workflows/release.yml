@@ -173,7 +173,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal || rustup toolchain install stable --profile minimal
           rustup default stable
-          npm install --global pnpm @tauri-apps/cli@2.12.5
+          npm install --global pnpm
           if [ ! -x "$HOME/.local/zig-0.17/zig" ]; then
             read -r url sha < <(curl -fsSL --retry 4 --retry-all-errors https://ziglang.org/download/index.json | python3 -c '
             import json, platform, sys
@@ -200,7 +200,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install stable --profile minimal
           rustup default stable
-          npm install --global pnpm @tauri-apps/cli@2.12.5
+          npm install --global pnpm
+          choco install nsis -y --no-progress
           rustc --version
           cargo --version
           rustup show active-toolchain
