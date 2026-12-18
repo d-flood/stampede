@@ -141,7 +141,7 @@ test('matching entries highlight without opening a Chat and the last Peek keeps 
 	await expect.element(alpha).toBeVisible();
 });
 
-test('background Tabs start listed, fold into their count and Top leaves waiting Chats in Needs attention', async () => {
+test('background Tabs are listed and Top leaves waiting Chats in Needs attention', async () => {
 	const chats: ChatSummary[] = [{ id: 'chat', owner: { project: 'q' }, agent: 'claude-code', rig: 'Claude', status: 'waiting', created: 1 }];
 	const items = [{ projectId: 'q', chatId: 'chat', label: 'Claude', status: 'waiting' as const }];
 	const onattend = vi.fn();
@@ -157,11 +157,8 @@ test('background Tabs start listed, fold into their count and Top leaves waiting
 	await expect.element(beta.getByRole('button', { name: /Claude/ })).toBeVisible();
 	const notes = beta.getByRole('button', { name: 'notes.txt', exact: true });
 	await expect.element(notes).toBeVisible();
-	await beta.getByRole('button', { name: '2 Tabs' }).click();
-	await expect.element(notes).not.toBeInTheDocument();
-	expect(onattend).not.toHaveBeenCalled();
 	await view.rerender({ rail: { ...rail, chats: false, others: false } });
-	await expect.element(view.getByRole('button', { name: '2 Tabs' })).not.toBeInTheDocument();
+	await expect.element(view.getByRole('button', { name: 'notes.txt', exact: true })).not.toBeInTheDocument();
 	await expect.element(view.getByRole('group', { name: 'Needs attention' }).getByRole('button', { name: /Claude/ })).toBeVisible();
 	await expect.element(view.getByRole('list', { name: 'Chats in beta' })).not.toBeInTheDocument();
 });
@@ -182,7 +179,7 @@ test('each placement covers the same Split Tabs in shortcut order and recovers e
 		loadSidebarPreferences();
 		const { strip, rail } = projectPlacement();
 		const top = groups.flatMap((group) => strip(group.tabs, chatIds));
-		const { rows } = railRows('p', 'p', others, { ...rail, focused: 'p', groups, otherIds: () => [] });
+		const rows = railRows('p', 'p', others, { ...rail, focused: 'p', groups, otherIds: () => [] });
 		const choice = (id: string) => chatIds.has(id) ? chat : other;
 		expect(top).toEqual(ids.filter((id) => choice(id) !== 'rail'));
 		expect(rows.map((row) => row.identity)).toEqual(ids.filter((id) => choice(id) !== 'top').map(key));

@@ -13,7 +13,6 @@
 	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import type { Side } from '#lib/split.ts';
 	import RailTab, { type Entry } from '#lib/shell/RailTab.svelte';
-	import Caret from '#lib/ui/Caret.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -118,18 +117,14 @@
 		return [...region.querySelectorAll<HTMLElement>(moving)].map((node) => ({ node, key: (node.dataset.row ?? node.dataset.flip)! }));
 	}
 
-	let collapsed = $state<string[]>([]);
-
 	function tree(project: Project) {
 		const owned = new Map<string, number>();
 		const lists = new Map<string, ReturnType<typeof railRows>>();
-		const family = [project, ...(tiles.get(project.id) ?? [])];
-		const active = family.some(({ id }) => id === rail?.focused);
-		for (const { id } of family) {
-			const list = railRows(id, project.id, zones.others.filter((row) => row.projectId === id), rail, active);
-			if (!list.rows.length && !list.folded.length) continue;
+		for (const { id } of [project, ...(tiles.get(project.id) ?? [])]) {
+			const list = railRows(id, project.id, zones.others.filter((row) => row.projectId === id), rail);
+			if (!list.length) continue;
 			lists.set(id, list);
-			owned.set(id, list.folded.length + list.rows.filter((row) => !rail || row.open || !row.run).length);
+			owned.set(id, list.filter((row) => !rail || row.open || !row.run).length);
 		}
 		return { lists, owned };
 	}
@@ -421,10 +416,8 @@
 		{#each projects as project (project.id)}
 			{@const branch = tree(project)}
 			{#snippet nested(owner: string)}
-				{@const list = branch.lists.get(owner)}
-				{#if list}
-					{@const { rows, folded } = list}
-					{@const open = !collapsed.includes(owner)}
+				{@const rows = branch.lists.get(owner)}
+				{#if rows}
 					<NavList element="ul" aria-label="{rail?.others ? 'Tabs' : 'Chats'} in {named(owner)}">
 						{#each rows as row, index (row.identity)}
 							{#if row.side && row.side !== rows[index - 1]?.side}
@@ -435,18 +428,6 @@
 							{/if}
 							{@render item(row, rows, index, true)}
 						{/each}
-						{#if folded.length}
-							<li>
-								<ListItem element="button" aria-expanded={open} onclick={() => collapsed = open ? [...collapsed, owner] : collapsed.filter((id) => id !== owner)}>
-									<Caret />{folded.length} {folded.length === 1 ? 'Tab' : 'Tabs'}
-								</ListItem>
-							</li>
-							{#if open}
-								{#each folded as row, index (row.identity)}
-									{@render item(row, folded, index, true)}
-								{/each}
-							{/if}
-						{/if}
 					</NavList>
 				{/if}
 			{/snippet}

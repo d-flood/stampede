@@ -129,8 +129,8 @@ export type RailLayout = {
 	otherIds(projectId: string): string[];
 };
 
-export function railRows(projectId: string, root: string, rows: Row[], layout?: RailLayout, unfolded = false) {
-	if (!layout) return { rows, folded: [] };
+export function railRows(projectId: string, root: string, rows: Row[], layout?: RailLayout) {
+	if (!layout) return rows;
 	const { chats, others, groups, focused } = layout;
 	const runs = new Map(rows.filter((row) => row.run).map((row) => [row.tab, row]));
 	function other(tab: string): Row {
@@ -140,13 +140,9 @@ export function railRows(projectId: string, root: string, rows: Row[], layout?: 
 		return run ? { ...run, open: true } : { projectId, root, tab, identity, key: identity, open: true };
 	}
 	if (projectId !== focused) {
-		const folded: Row[] = [];
 		const visible: Row[] = chats ? rows.filter((row) => row.chat).map((row) => ({ ...row, open: true })) : [];
-		for (const id of others ? layout.otherIds(projectId) : []) {
-			const row = other(id);
-			(unfolded || row.run ? visible : folded).push(row);
-		}
-		return { rows: [...visible, ...runs.values()], folded };
+		if (others) visible.push(...layout.otherIds(projectId).map(other));
+		return [...visible, ...runs.values()];
 	}
 	const byId = new Map(rows.filter((row) => row.chat).map((row) => [row.tab, row]));
 	const visible: Row[] = [];
@@ -161,5 +157,5 @@ export function railRows(projectId: string, root: string, rows: Row[], layout?: 
 	}
 	// Disconnected Cloud Hosts can still supply Chat summaries before their Tabs reconnect.
 	if (chats) visible.push(...byId.values());
-	return { rows: [...visible, ...runs.values()], folded: [] };
+	return [...visible, ...runs.values()];
 }
