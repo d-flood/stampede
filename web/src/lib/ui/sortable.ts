@@ -209,7 +209,7 @@ export function sortable(options: SortableOptions): Attachment<HTMLElement> {
 			if (!item || !container.contains(item)) return;
 			const handle = handleOf(event.target);
 			if (event.pointerType !== 'mouse' && !(handle && item.contains(handle))) return;
-			if ((event.target as Element).closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+			if ((event.target as Element).closest('[data-sort-ignore], input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
 			pending = { item, x: event.clientX, y: event.clientY, pointer: event.pointerId };
 			addEventListener('pointermove', pointermove);
 			addEventListener('pointerup', pointerup);

@@ -2,6 +2,8 @@
 	import type { Marks } from '#lib/attention.ts';
 	import { rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
+	import { DRAWER } from '#lib/owner.ts';
+	import { tabKey } from '#lib/tabs.ts';
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -202,12 +204,13 @@
 	<div class="strip">
 		<div role="tablist" aria-label="Drawer Tabs">
 			{#each tabs as tab (tab.id)}
+				{@const identity = tabKey(DRAWER, tab.id)}
 				{#if 'chat' in tab}
 					{@const chat = tab.chat}
 					{#if selectable(tab)}
 						<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
 							{#snippet trigger(props)}
-								<Tab
+								<Tab {identity}
 									{...props}
 									variant="agent"
 									agent={chat.agent}
@@ -224,12 +227,12 @@
 							{/snippet}
 						</Menu>
 					{:else}
-						<Tab variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} closing />
+						<Tab {identity} variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} closing />
 					{/if}
 				{:else if selectable(tab)}
 					<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
 						{#snippet trigger(props)}
-							<Tab
+							<Tab {identity}
 								{...props}
 								variant="terminal"
 								label={tab.terminal.label}
@@ -241,7 +244,7 @@
 						{/snippet}
 					</Menu>
 				{:else}
-					<Tab variant="terminal" label={tab.terminal.label} closing />
+					<Tab {identity} variant="terminal" label={tab.terminal.label} closing />
 				{/if}
 			{/each}
 		</div>
@@ -428,15 +431,12 @@
 		gap: var(--space-1);
 		min-width: 0;
 		min-height: calc(var(--target-min) + 2 * var(--space-2));
+		overflow-x: auto;
+		scrollbar-width: none;
 	}
 
 	.fill {
 		flex: 1;
-	}
-
-	.phone [role='tablist'] {
-		overflow-x: auto;
-		scrollbar-width: none;
 	}
 
 	.ended {

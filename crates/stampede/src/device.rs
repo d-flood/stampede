@@ -99,10 +99,12 @@ enum Control {
     RigChat { chat_id: String, rig: String },
     #[serde(rename = "chat.continue")]
     ContinueChat { chat_id: String, rig: String, index: Option<usize>, #[serde(default)] text: String, #[serde(default)] images: Vec<chats::Image> },
+    #[serde(rename = "chat.recover")]
+    RecoverChat { chat_id: String, token: String, fork: bool },
     #[serde(rename = "chat.open")]
     OpenChat { project_id: Option<String>, owner: Option<Owner>, key: SessionKey, item: Option<usize>, query: Option<String> },
     #[serde(rename = "sessions.list")]
-    ListSessions { project_id: String },
+    ListSessions { project_id: String, request_id: Option<String>, limit: Option<usize>, cursor: Option<String> },
     #[serde(rename = "sessions.search")]
     SearchSessions { search_id: String, project_id: String, query: String },
     #[serde(rename = "sessions.dismiss")]
@@ -245,7 +247,7 @@ struct Device {
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
-    session_requests: HashMap<String, Arc<Notify>>,
+    session_requests: HashMap<Option<String>, AbortHandle>,
     session_search: Option<tokio::task::AbortHandle>,
     attached: HashMap<String, u64>,
     expanded: HashMap<(String, usize), u64>,
@@ -435,6 +437,10 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 Err(RecvError::Closed) => break,
             },
             changed = chat_changes.recv() => match changed {
+                Ok(chats::Change::Relocated { from, chat }) => {
+                    device.projects_changed();
+                    send(&device.outgoing, json!({ "type": "chat.relocated", "from": from, "chat": (*chat).clone().for_device() }));
+                }
                 Ok(chats::Change::Chats(owner)) => device.chats_changed(&owner),
                 Ok(chats::Change::Status(chat_id, status, since)) => {
                     send(&device.outgoing, json!({ "type": "chat.status", "chatId": chat_id, "status": status, "since": since }));
@@ -705,6 +711,8 @@ impl Device {
                 tokio::spawn(async move {
                     let result = async {
                         let text = result.await.map_err(|_| std::io::Error::other("The source Chat closed before the handoff finished."))??;
+                        let source = chats.session_chat(&source.id).ok_or_else(|| std::io::Error::other("The source Chat closed."))?;
+                        if let Some(error) = source.location_error { return Err(std::io::Error::other(error)); }
                         if let Owner::Project(id) = &source.owner && !projects.list().iter().any(|project| project.id == *id) {
                             return Err(std::io::Error::other("The source Project is no longer open."));
                         }
@@ -767,6 +775,17 @@ impl Device {
                     }
                 });
             }
+            Control::RecoverChat { chat_id, token, fork } => {
+                let chats = self.chats.clone();
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match chats.recover(&chat_id, &token, fork).await {
+                        Ok(chat) if fork => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
+                        Ok(_) => (),
+                        Err(error) => send(&outgoing, json!({ "type": "chat.continue.error", "chatId": chat_id, "error": error.to_string() })),
+                    }
+                });
+            }
             Control::OpenChat { project_id, owner, key, item, query } => {
                 let owner = match (project_id, owner) {
                     (Some(project_id), None) => Owner::Project(project_id),
@@ -791,7 +810,7 @@ impl Device {
                     if let Err(error) = chats.choose_rig(&chat_id, &rig).await { eprintln!("cannot switch chat {chat_id} to Rig {rig}: {error}"); }
                 });
             }
-            Control::ListSessions { project_id } => self.list_sessions(project_id),
+            Control::ListSessions { project_id, request_id, limit, cursor } => self.list_sessions(project_id, request_id, limit.unwrap_or(30), cursor),
             Control::SearchSessions { search_id, project_id, query } => self.search_sessions(search_id, project_id, query),
             Control::DismissSession { key } => {
                 let sessions = self.sessions.clone();
@@ -1218,30 +1237,29 @@ impl Device {
         self.attached.insert(chat_id, seq);
     }
 
-    fn list_sessions(&mut self, project_id: String) {
-        self.sessions.refresh();
-        if let Some(request) = self.session_requests.get(&project_id) {
-            request.notify_one();
-            return;
+    fn list_sessions(&mut self, project_id: String, request_id: Option<String>, limit: usize, cursor: Option<String>) {
+        // History watches one first page per Device, independently of each Project's recents.
+        let watch = request_id.is_none().then(|| project_id.clone());
+        let first = cursor.is_none();
+        if first {
+            if let Some(previous) = self.session_requests.remove(&watch) { previous.abort(); }
+            if limit == 0 { return; }
+            self.sessions.refresh();
         }
-        let request = Arc::new(Notify::new());
-        self.session_requests.insert(project_id.clone(), request.clone());
         let sessions = self.sessions.clone();
         let chats = self.chats.clone();
         let outgoing = self.outgoing.clone();
         let mut updated = sessions.subscribe();
-        self.attachments.spawn(async move {
+        let task = self.attachments.spawn(async move {
             loop {
                 updated.mark_unchanged();
-                let (listed, coverage) = sessions.list(project_id.clone(), chats.clone()).await;
-                send(&outgoing, json!({ "type": "sessions.listed", "projectId": project_id, "sessions": listed, "coverage": coverage }));
-                tokio::select! {
-                    _ = request.notified() => (),
-                    Ok(()) = updated.changed() => (),
-                    else => break,
-                }
+                let (listed, next, coverage) = sessions.list(project_id.clone(), chats.clone(), limit, cursor.clone()).await;
+                send(&outgoing, json!({ "type": "sessions.listed", "projectId": project_id, "requestId": request_id,
+                    "sessions": listed, "next": next, "coverage": coverage }));
+                if !first || updated.changed().await.is_err() { break; }
             }
         });
+        if first { self.session_requests.insert(watch, task); }
     }
 
     fn search_sessions(&mut self, search_id: String, project_id: String, query: String) {

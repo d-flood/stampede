@@ -35,6 +35,8 @@
 		onmenu(id: string): void;
 		onpick(): void;
 		onicon(project: Project): void;
+		actions?: Snippet;
+		tabList?: Snippet<[string, () => void]>;
 		meters?: Snippet;
 		attention?: Snippet;
 		/** The Attention list shown while expanded, given each Project's row to nest its Chats under, in rail order. */
@@ -47,7 +49,7 @@
 		adjacent?: boolean;
 	};
 
-	let { open = $bindable(false), folded = $bindable([]), phone = false, adjacent = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, meters, attention, list }: Props = $props();
+	let { open = $bindable(false), folded = $bindable([]), phone = false, adjacent = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, actions, tabList, meters, attention, list }: Props = $props();
 
 	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
 
@@ -77,6 +79,7 @@
 		trunk={trunks[project.id]}
 		{focused}
 		{wide}
+		{tabList}
 		shown={!folded.includes(project.id)}
 		{owned}
 		onfold={(unfolded) => fold(project.id, unfolded)}
@@ -106,6 +109,7 @@
 					<IconButton label="Collapse project rail" aria-expanded="true" onclick={() => (open = false)}><CaretDoubleLeft /></IconButton>
 				</header>
 			{/if}
+			{#if actions}<div class="actions">{@render actions()}</div>{/if}
 			<div class="tree" {@attach !phone && sortable({ onreorder })}>
 				{@render list?.(group, projects)}
 				<button class="add wide" onclick={onpick}><span class="plus squircle"><Plus /></span>Open Project</button>
@@ -118,6 +122,7 @@
 					</Counted>
 				{/if}
 			</div>
+			{#if actions}<div class="actions">{@render actions()}</div>{/if}
 			<ol {@attach sortable({ onreorder })}>
 				{#each projects as project (project.id)}{@render row(project, false)}{/each}
 			</ol>
@@ -183,6 +188,20 @@
 		flex: 1;
 		width: auto;
 		min-width: 0;
+	}
+
+	.actions {
+		display: flex;
+		flex: none;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-1);
+	}
+
+	.open .actions,
+	.phone .actions {
+		flex-direction: row;
+		flex-wrap: wrap;
 	}
 
 	.top {

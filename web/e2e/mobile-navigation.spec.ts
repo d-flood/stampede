@@ -93,7 +93,7 @@ test('phone swipes open Projects and the Sidebar over the Tab, and back or a cho
 	await fresh.goto('data:text/html,Outside');
 	await fresh.goto(baseURL!);
 	const home = fresh.getByRole('region', { name: 'Projects', exact: true });
-	const row = home.locator(`[data-row="${chatId}"] button`);
+	const row = home.locator(`[data-row="${chatId}"] button.item`);
 	await expect(home.getByRole('region', { name: 'Attention list' })).toBeVisible();
 	await expect(row).toBeVisible();
 	const peek = fresh.getByRole('dialog', { name: 'Peek' });

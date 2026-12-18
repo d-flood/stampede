@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{config::{abbreviate, expand}, paths};
+use crate::{config::{abbreviate, expand}, git, paths};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -48,6 +48,17 @@ pub enum Role {
 }
 
 pub type List = Arc<Vec<Project>>;
+
+pub(crate) struct Checkout {
+    pub cwd: PathBuf,
+    pub root: PathBuf,
+    pub main: PathBuf,
+    pub common: PathBuf,
+    pub admin: PathBuf,
+    pub project: PathBuf,
+    pub parent: Option<PathBuf>,
+    kind: Option<Kind>,
+}
 
 pub struct Projects {
     file: PathBuf,
@@ -134,6 +145,111 @@ impl Projects {
             }
         });
         nested
+    }
+
+    pub(crate) async fn plain_descendant(&self, from: &str, directory: &Path) -> Option<(Project, PathBuf)> {
+        if !directory.is_absolute() || !paths::local(directory) { return None; }
+        let projects = self.list();
+        let source = projects.iter().find(|p| p.id == from && p.worktree.is_none())?;
+        let cwd = paths::canonicalize(directory).ok()?;
+        if !paths::local(&cwd) || !cwd.starts_with(&source.path) || !cwd.is_dir() { return None; }
+        for path in cwd.ancestors() {
+            if path.join(".git").try_exists().ok()? { return None; }
+        }
+        git::common_dir(&cwd).await.is_none().then(|| (source.clone(), cwd))
+    }
+
+    pub(crate) async fn checkout(&self, from: &str, directory: &Path) -> Result<Checkout, String> {
+        let projects = self.list();
+        let source = projects.iter().find(|p| p.id == from).ok_or("The original Project closed.")?;
+        let parent = match &source.worktree {
+            Some(tree) => projects.iter().find(|p| p.id == tree.parent).ok_or("The parent Project closed.")?,
+            None => source,
+        };
+        let mut checkout = Self::inspect(Path::new(&parent.path), directory).await?;
+        if let Some(project) = [source, parent].into_iter().chain(projects.iter()).find(|project| {
+            Path::new(&project.path).starts_with(&checkout.root) && checkout.cwd.starts_with(&project.path)
+        }) {
+            checkout.project = PathBuf::from(&project.path);
+        }
+        if checkout.parent.is_some() && Path::new(&parent.path) != checkout.main && Path::new(&parent.path).starts_with(&checkout.main)
+            && git::run(Path::new(&parent.path), &["rev-parse", "--show-toplevel"]).await
+                .is_ok_and(|root| paths::native(PathBuf::from(root.trim_end())) == checkout.main)
+        {
+            checkout.parent = Some(PathBuf::from(&parent.path));
+        }
+        Ok(checkout)
+    }
+
+    pub(crate) async fn inspect(repo: &Path, directory: &Path) -> Result<Checkout, String> {
+        let invalid = "The destination is not a local checkout of this repository.";
+        if !directory.is_absolute() || !paths::local(directory) { return Err(invalid.into()); }
+        let cwd = paths::canonicalize(directory).map_err(|error| error.to_string())?;
+        if !paths::local(&cwd) || !cwd.is_dir() { return Err(invalid.into()); }
+        let common = git::common_dir(repo).await.ok_or(invalid)?;
+        let location = git::run(&cwd, &["rev-parse", "--show-toplevel", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"]).await?;
+        let mut lines = location.lines();
+        let mut next = || paths::canonicalize(lines.next().ok_or(invalid)?).map_err(|_| invalid);
+        let root = next()?;
+        let admin = next()?;
+        if next()? != common || !cwd.starts_with(&root) { return Err(invalid.into()); }
+        let listing = git::run_alone(repo, &["worktree", "list", "--porcelain", "-z"]).await?;
+        let mut trees = listing.split("\0\0").filter_map(|tree| {
+            let (path, head) = tree.split_once('\0')?;
+            Some((paths::native(PathBuf::from(path.strip_prefix("worktree ")?)), head))
+        });
+        let (main, first) = trees.next().ok_or(invalid)?;
+        let main = if admin == common { root.clone() } else { paths::canonicalize(main).map_err(|_| invalid)? };
+        let kind = if admin == common {
+            None
+        } else {
+            let (_, head) = trees.find(|(path, _)| *path == root).ok_or(invalid)?;
+            if admin.parent() != Some(common.join("worktrees").as_path()) { return Err(invalid.into()); }
+            let back = fs::read_to_string(admin.join("gitdir")).map_err(|_| invalid)?;
+            if paths::canonicalize(admin.join(back.trim_end())).map_err(|_| invalid)? != root.join(".git") { return Err(invalid.into()); }
+            let kind = if let Some(branch) = head.split('\0').find_map(|line| line.strip_prefix("branch refs/heads/")) {
+                Kind::Branch { branch: branch.to_owned(), existing: true }
+            } else {
+                let commit = head.split('\0').find_map(|line| line.strip_prefix("HEAD ")).ok_or(invalid)?;
+                Kind::Detached { commit: commit.to_owned() }
+            };
+            Some(kind)
+        };
+        let parent = (kind.is_some() && !first.split('\0').any(|field| field == "bare")).then(|| main.clone());
+        Ok(Checkout { cwd, project: root.clone(), root, main, common, admin, kind, parent })
+    }
+
+    pub(crate) fn adopt(&self, checkout: &Checkout) -> Result<Project, String> {
+        let invalid = "Path is not UTF-8";
+        let worktree = if let (Some(kind), Some(parent)) = (&checkout.kind, &checkout.parent)
+            && checkout.project == checkout.root {
+            let (parent, _) = self.open(parent.to_str().ok_or(invalid)?)?;
+            Some(Worktree { parent, kind: kind.clone() })
+        } else { None };
+        let path = checkout.project.to_str().ok_or(invalid)?.to_owned();
+        let id = id(&path);
+        let mut adopted = Project { icon: icon(self.file.parent().unwrap(), &id), id, path, worktree };
+        let mut result = Ok(());
+        self.list.send_if_modified(|list| {
+            let mut next = list.as_ref().clone();
+            if let Some(open) = next.iter_mut().find(|p| p.id == adopted.id) {
+                if open.worktree.is_some() || adopted.worktree.is_none() {
+                    adopted = open.clone();
+                    return false;
+                }
+                open.worktree.clone_from(&adopted.worktree);
+                adopted = open.clone();
+            } else {
+                next.push(adopted.clone());
+            }
+            result = save(&self.file, &next);
+            if result.is_err() { return false; }
+            self.opened(&adopted);
+            *list = Arc::new(next);
+            true
+        });
+        result.map_err(|error| error.to_string())?;
+        Ok(adopted)
     }
 
     pub fn close(&self, id: &str) {
@@ -232,7 +348,7 @@ fn nested_path(path: &str) -> String {
 #[cfg(not(windows))]
 fn nested_path(path: &str) -> String { path.to_owned() }
 
-fn id(path: &str) -> String {
+pub(crate) fn id(path: &str) -> String {
     Sha256::digest(path)[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

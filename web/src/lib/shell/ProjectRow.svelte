@@ -9,6 +9,9 @@
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import ListItem from '#lib/ui/ListItem.svelte';
+	import ListLabel from '#lib/ui/ListLabel.svelte';
+	import Popover from '#lib/ui/Popover.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import type { Snippet } from 'svelte';
 	import ArrowDown from '~icons/ph/arrow-down';
@@ -32,11 +35,12 @@
 		wide?: boolean;
 		/** Whether a wide row shows what it nests. */
 		shown?: boolean;
-		/** How many rows `children` renders for the Project and for each of its worktrees, by Project id. */
+		/** Owners with nested rows, counting only Tabs when a Run can stand alone. */
 		owned?: Map<string, number>;
 		onfold?(shown: boolean): void;
 		/** Renders the rows a Project or worktree owns. */
 		children?: Snippet<[string]>;
+		tabList?: Snippet<[string, () => void]>;
 		onfocus(id: string): void;
 		onclose(id: string): void;
 		ondelete(id: string): void;
@@ -46,14 +50,14 @@
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
 	const active = $derived(project.id === focused || tiles.some((tile) => tile.id === focused));
 	const listed = $derived(tiles.length > 0 && active);
 	const count = $derived([...owned.values()].reduce((sum, rows) => sum + rows, 0));
-	const folds = $derived(wide && (count > 0 || tiles.length > 0));
+	const folds = $derived(wide && (owned.size > 0 || tiles.length > 0));
 	const phone = $derived(form() === 'phone');
 	const tint = $derived(hue(project.path));
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
@@ -72,9 +76,22 @@
 		return phone ? [{ heading, items }] : items;
 	}
 
+	let anchor = $state<HTMLElement>();
+	let browsing = $state(false);
+	let outside = false;
+
+	function dismiss() {
+		browsing = false;
+	}
+
 	function select(event: MouseEvent & { currentTarget: HTMLElement }, id: string) {
 		// A long-press opens the menu on a timer, and its release still clicks.
-		if (event.currentTarget.dataset.state !== 'open') onfocus(id);
+		if (event.currentTarget.dataset.state === 'open') return;
+		if (!wide && tabList && id === focused) {
+			outside = false;
+			anchor = event.currentTarget;
+			browsing = true;
+		} else onfocus(id);
 	}
 
 	function key(event: KeyboardEvent) {
@@ -112,6 +129,7 @@
 				class:focused={tile.id === focused}
 				aria-label={description}
 				aria-current={tile.id === focused}
+				aria-haspopup={!wide && tile.id === focused ? 'dialog' : undefined}
 				title={cloud ? description : tile.status ? `${name} ${tile.status}` : name}
 				onclick={(event) => select(event, tile.id)}
 			>
@@ -128,7 +146,7 @@
 {/snippet}
 
 <li class:wide class:counted={tiles.length > 0} class:branched={wide && tiles.length > 0} class:shut={wide && !shown} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
-	<div class="head">
+	<div class="head" class:current={project.id === focused}>
 		<Menu context items={named(label, [
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
 			...(trunk
@@ -147,6 +165,7 @@
 					style:--hue="var(--ansi-{tint})"
 					aria-label={label}
 					aria-current={project.id === focused}
+					aria-haspopup={!wide && project.id === focused ? 'dialog' : undefined}
 					title={`${label}\n${project.path}`}
 					data-project={project.id}
 					onclick={(event) => select(event, project.id)}
@@ -171,13 +190,13 @@
 	</div>
 	{#if wide}
 		<div class="nested" class:branched={tiles.length > 0} class:shut={!shown}>
-			{#if owned.get(project.id)}{@render children?.(project.id)}{/if}
+			{#if owned.has(project.id)}{@render children?.(project.id)}{/if}
 			{#if tiles.length}
 				<div class="branches" role="group" aria-label="Worktrees of {label}">
 					{#each tiles as tile (tile.id)}
-						<div class="branch" class:has-leaves={!!owned.get(tile.id)} data-flip="worktree:{tile.id}">
+						<div class="branch" class:has-leaves={owned.has(tile.id)} data-flip="worktree:{tile.id}">
 							{@render worktree(tile)}
-							{#if owned.get(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
+							{#if owned.has(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
 						</div>
 					{/each}
 				</div>
@@ -192,6 +211,25 @@
 			{/if}
 			{@render resolved()}
 		</div>
+	{/if}
+	{#if tabList && anchor && !wide}
+		<Popover bind:open={browsing} {anchor} label="Tabs in {label}" side="right" align="start" width="calc(var(--measure) / 2)"
+			oninteractoutside={() => (outside = true)}
+			oncloseautofocus={(event) => {
+				event.preventDefault();
+				if (!outside && (document.activeElement === document.body || document.activeElement?.closest('[role="dialog"]'))) anchor?.focus();
+				anchor = undefined;
+			}}>
+			{#each [project.id, ...tiles.map((tile) => tile.id)] as owner (owner)}
+				{@const name = labels.get(owner) ?? label}
+				{#if owner === focused}
+					<ListLabel>{name}</ListLabel>
+				{:else}
+					<ListItem element="button" onclick={() => { dismiss(); onfocus(owner); }}><span class="name">{name}</span></ListItem>
+				{/if}
+				{@render tabList(owner, dismiss)}
+			{/each}
+		</Popover>
 	{/if}
 </li>
 
@@ -218,6 +256,7 @@
 	}
 
 	.wide {
+		container-type: inline-size;
 		position: relative;
 		gap: 0;
 		contain: layout style;
@@ -606,7 +645,17 @@
 		text-align: start;
 	}
 
-	.wide .project:hover {
+	.wide .head.current,
+	.wide .worktree.focused {
+		background: var(--selected-bg);
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
+	}
+
+	.wide .head.current {
+		border-radius: var(--radius-tile);
+	}
+
+	.wide .project:not(.focused):hover {
 		background: var(--hover);
 	}
 
@@ -722,7 +771,7 @@
 		text-align: start;
 	}
 
-	.wide .worktree:hover {
+	.wide .worktree:not(.focused):hover {
 		background: var(--hover);
 	}
 
@@ -733,6 +782,16 @@
 
 	.leaves {
 		padding-left: calc(var(--target-min) + var(--space-2));
+	}
+
+	@container (width < 15em) {
+		.nested.branched {
+			padding-left: calc(var(--square) / 2 + var(--space-2));
+		}
+
+		.leaves {
+			padding-left: calc(var(--target-min) / 2 + var(--space-2));
+		}
 	}
 
 	.nested.shut {

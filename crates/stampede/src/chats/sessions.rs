@@ -7,6 +7,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use base64ct::{Base64UrlUnpadded, Encoding};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -20,11 +21,13 @@ const DRAWER: &str = "drawer";
 #[cfg_attr(unix, path = "sessions/unix.rs")]
 #[cfg_attr(windows, path = "sessions/windows.rs")]
 mod platform;
+mod checkout;
+pub(super) use checkout::Recovery;
 use platform::fingerprint;
 
 const VERSION: i32 = 3;
 const SNAPSHOT_VERSION: i32 = 1;
-const ARCHIVE_VERSION: i32 = 4;
+const ARCHIVE_VERSION: i32 = 5;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Selection {
@@ -139,7 +142,7 @@ struct KnownProject {
 struct Row {
     session_id: String,
     directory: String,
-    project: String,
+    project: Option<String>,
     title: String,
     updated_at: i64,
     revision: String,
@@ -158,6 +161,7 @@ struct Flight {
 
 pub struct Sessions {
     dir: PathBuf,
+    host: String,
     writer: mpsc::Sender<Job>,
     changed: watch::Sender<u64>,
     running: Mutex<BTreeMap<Store, Flight>>,
@@ -204,7 +208,6 @@ fn session_schema(archive: bool) -> String {
                 directory TEXT NOT NULL, project TEXT NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL,
                 revision TEXT NOT NULL, snapshot_revision TEXT, {ended} UNIQUE (agent, store, session_id)
             );
-            CREATE INDEX sessions_project ON sessions(project, updated_at);
             CREATE VIRTUAL TABLE titles_fts USING fts5(title, content='sessions', content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='2 3');
             CREATE TRIGGER titles_insert AFTER INSERT ON sessions BEGIN
                 INSERT INTO titles_fts(rowid, title) VALUES (new.id, new.title);
@@ -263,9 +266,18 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
             COMMIT;").map_err(io::Error::other)?;
     }
     if archive_version < 4 {
-        archive.execute_batch(&format!("BEGIN;
+        archive.execute_batch("BEGIN;
             CREATE TABLE selections (
                 agent TEXT NOT NULL, store TEXT NOT NULL, session_id TEXT NOT NULL, selection BLOB NOT NULL,
+                PRIMARY KEY(agent, store, session_id)
+            );
+            PRAGMA user_version = 4;
+            COMMIT;").map_err(io::Error::other)?;
+    }
+    if archive_version < 5 {
+        archive.execute_batch(&format!("BEGIN;
+            CREATE TABLE checkouts (
+                agent TEXT NOT NULL, store TEXT NOT NULL, session_id TEXT NOT NULL, checkout BLOB NOT NULL,
                 PRIMARY KEY(agent, store, session_id)
             );
             PRAGMA user_version = {ARCHIVE_VERSION};
@@ -291,6 +303,12 @@ fn initialize(dir: &Path) -> io::Result<(Connection, Connection)> {
         }
     };
     index.pragma_update(None, "journal_mode", "WAL").map_err(io::Error::other)?;
+    for db in [&index, &archive] {
+        db.execute_batch("CREATE INDEX IF NOT EXISTS sessions_history ON sessions(project, updated_at, agent, store, session_id);
+            CREATE INDEX IF NOT EXISTS sessions_directory ON sessions(directory, updated_at, agent, store, session_id);
+            DROP INDEX IF EXISTS sessions_checkout;
+            DROP INDEX IF EXISTS sessions_project;").map_err(io::Error::other)?;
+    }
     Ok((index, archive))
 }
 
@@ -357,7 +375,7 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
 }
 
 impl Sessions {
-    pub async fn new(data: &Path, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
+    pub async fn new(data: &Path, host: String, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
         let dir = data.join("sessions");
         #[cfg(windows)]
         let dir = canonical(&dir);
@@ -376,7 +394,7 @@ impl Sessions {
         })?;
         opened.await.map_err(io::Error::other)??;
         let service = Arc::new(Self {
-            dir, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
+            dir, host, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
             pending_selections: Default::default(), selection_seq: Default::default(),
             side_forks: Default::default(), side_runs: Default::default(),
             projects, epics, config, cloud,
@@ -527,7 +545,10 @@ impl Sessions {
         let deleted = self.write(move |_, archive| {
             let key = params![archived.agent.name(), archived.store, archived.session_id];
             let deleted = archive.execute("DELETE FROM sessions WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
-            if deleted > 0 { archive.execute("DELETE FROM selections WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?; }
+            if deleted > 0 {
+                archive.execute("DELETE FROM selections WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
+                archive.execute("DELETE FROM checkouts WHERE agent=? AND store=? AND session_id=?", key).map_err(io::Error::other)?;
+            }
             Ok(deleted)
         }).await?;
         let dormant = chats.driving(&key).filter(|chat| chat.dormant);
@@ -671,10 +692,12 @@ impl Sessions {
             return receive.await.map_err(io::Error::other)?;
         }
         let rows = tokio::task::spawn_blocking(move || {
-            let known = known_projects(&read_connection(&dir.join("archive.sqlite"))?)?;
+            let archive = read_connection(&dir.join("archive.sqlite"))?;
+            let known = known_projects(&archive)?;
+            let recorded = checkout::records(&archive, &scope)?;
             let data = dir.parent().unwrap();
             let previous = current(&read_connection(&dir.join("index.sqlite"))?, &scope)?;
-            claude_rows(&scope.1, &known, data, &epics, &previous, filter.as_deref())
+            claude_rows(&scope.1, &known, data, &epics, &previous, &recorded, filter.as_deref())
         }).await.map_err(io::Error::other)??;
         let scope = key.clone();
         let filter = target.clone();
@@ -708,12 +731,16 @@ impl Sessions {
             let listed = match &mut catalogue {
                 Catalogue::Copilot(connection) => connection.list(&directories).await?,
                 Catalogue::Antigravity(connection) => connection.list().await?,
-                Catalogue::OpenCode(connection) => connection.list(&directories).await?,
+                Catalogue::OpenCode(connection) => {
+                    let mut listed = connection.list(&directories).await?;
+                    self.reconcile_catalogue(connection, &key, target, &mut listed, &previous).await?;
+                    listed
+                }
             };
             let rows: Vec<Row> = listed.into_iter().filter_map(|session| {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
                 let directory = canonical(Path::new(&session.directory)).to_string_lossy().into_owned();
-                let project = attribute(&directory, &known, data, &self.epics)?;
+                let project = attribute(&directory, &known, data, &self.epics);
                 Some(Row { session_id: session.session_id, directory, project, title: session.title,
                     updated_at: session.updated_at as i64, revision: session.updated_at.to_string() })
             }).collect();
@@ -778,7 +805,7 @@ impl Sessions {
                 if target.is_some_and(|target| target != id) { continue; }
                 let cwd = thread["cwd"].as_str().ok_or_else(|| io::Error::other("Thread without cwd"))?;
                 let directory = canonical(Path::new(cwd)).to_string_lossy().into_owned();
-                let Some(project) = attribute(&directory, &known, data, &self.epics) else { continue };
+                let project = attribute(&directory, &known, data, &self.epics);
                 let title = thread["name"].as_str().filter(|title| !title.trim().is_empty())
                     .or_else(|| thread["preview"].as_str().filter(|preview| !preview.trim().is_empty()));
                 let Some(title) = title else { continue };
@@ -812,43 +839,28 @@ impl Sessions {
         result
     }
 
-    pub async fn list(&self, project: String, chats: Arc<Chats>) -> (Vec<Session>, Coverage) {
+    pub async fn list(&self, project: String, chats: Arc<Chats>, limit: usize, cursor: Option<String>) -> (Vec<Session>, Option<String>, Coverage) {
         let dir = self.dir.clone();
-        let stale: BTreeSet<_> = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
+        let stale = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
         let cloud = self.cloud;
+        let config = self.config.borrow().clone();
         let side_runs = self.side_runs.clone();
         let open = self.projects.list().iter().find(|entry| entry.id == project).cloned();
         let result = tokio::task::spawn_blocking(move || {
-            let mut sessions = Vec::new();
-            if let Some(project) = open {
-                let index = read_connection(&dir.join("index.sqlite"))?;
-                let (owner, directory) = match &project.worktree {
-                    Some(worktree) => (&worktree.parent, Some(&project.path)),
-                    None => (&project.id, None),
-                };
-                let mut query = index.prepare("SELECT agent, store, session_id, title, updated_at FROM sessions
-                    WHERE project = ?1 AND (?2 IS NULL OR directory = ?2) ORDER BY updated_at DESC, id").map_err(io::Error::other)?;
-                let rows = query.query_map(params![owner, directory], |row| {
-                    let agent_name: String = row.get(0)?;
-                    let agent = Agent::ALL.into_iter().find(|agent| agent.name() == agent_name).ok_or(rusqlite::Error::InvalidQuery)?;
-                    Ok(Session {
-                        key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                        project: Some(SessionProject { id: project.id.clone(), path: project.path.clone() }),
-                        title: row.get(3)?, updated_at: row.get(4)?, chat_id: None, ended: None,
-                    })
-                }).map_err(io::Error::other)?;
-                let live = chats.session_keys();
-                for row in rows {
-                    let row = row.map_err(io::Error::other)?;
-                    if !live.contains(&row.key) && !side_runs.lock().unwrap().contains(&row.key) && (!cloud || matches!(row.key.agent, Agent::ClaudeCode | Agent::Codex)) { sessions.push(row); }
-                }
-            }
-            Ok::<_, io::Error>((sessions, coverage(&dir, stale)?))
+            let coverage = coverage(&dir, stale)?;
+            let Some(project) = open else { return Ok((Vec::new(), None, coverage)); };
+            let mut excluded = chats.session_keys();
+            excluded.extend(side_runs.lock().unwrap().iter().cloned());
+            let agents: Vec<_> = Agent::ALL.into_iter().filter(|agent| !cloud || matches!(agent, Agent::ClaudeCode | Agent::Codex)).collect();
+            let stores: BTreeSet<_> = config.rigs.iter().map(|rig| (rig.agent, store(rig.agent, &rig.env)))
+                .chain(agents.iter().map(|&agent| (agent, store(agent, &Rig::starter(agent).env)))).collect();
+            let (rows, next) = history_page(&dir, &project, &agents, stores, excluded, limit.clamp(1, 100), cursor)?;
+            Ok::<_, io::Error>((rows, next, coverage))
         }).await;
         match result {
             Ok(Ok(result)) => result,
-            Ok(Err(error)) => { eprintln!("cannot read Session catalogue: {error}"); (Vec::new(), Coverage::default()) }
-            Err(error) => { eprintln!("cannot read Session catalogue: {error}"); (Vec::new(), Coverage::default()) }
+            Ok(Err(error)) => { eprintln!("cannot read Session catalogue: {error}"); Default::default() }
+            Err(error) => { eprintln!("cannot read Session catalogue: {error}"); Default::default() }
         }
     }
 
@@ -869,7 +881,7 @@ impl Sessions {
         let projects = self.projects.list();
         let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
-            && entry.worktree.as_ref().is_some_and(|worktree| worktree.parent == snapshot.project)) {
+            && snapshot.project != DRAWER && entry.worktree.as_ref().is_none_or(|worktree| worktree.parent == snapshot.project)) {
             return Err(io::Error::other("Session is not in the catalogue."));
         }
         let config = self.config.borrow().clone();
@@ -907,7 +919,7 @@ impl Sessions {
             (Some(positions), Some(item)) => Landing { item: positions.iter().position(|&at| at >= item), ..landing },
             _ => landing,
         });
-        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self)
+        chats.open_dormant(owner, &cwd, &rig, rigs, &key, snapshot, selection, landing, gone, self).await
     }
 
     /// Fast path for opening a Session: for an unindexed Claude Session, replays the transcript once at normal
@@ -1030,6 +1042,62 @@ impl Sessions {
     }
 }
 
+fn history_page(dir: &Path, project: &Project, agents: &[Agent], stores: BTreeSet<Store>, excluded: HashSet<SessionKey>,
+    limit: usize, cursor: Option<String>) -> io::Result<(Vec<Session>, Option<String>)> {
+    let db = read_connection(&dir.join("index.sqlite"))?;
+    let archive = dir.join("archive.sqlite");
+    db.execute("ATTACH DATABASE ? AS archive", [archive.to_string_lossy()]).map_err(io::Error::other)?;
+    let (owner, checkout) = match &project.worktree {
+        Some(worktree) => (worktree.parent.as_str(), "directory = ?2 AND project = ?1"),
+        None if linked_checkout(&project.path) => (DRAWER, "directory = ?2 AND project != ?1"),
+        None => (project.id.as_str(), "project = ?1"),
+    };
+    let (time, agent, store, id): (i64, String, String, String) = match cursor {
+        Some(cursor) => serde_json::from_slice(&Base64UrlUnpadded::decode_vec(&cursor).map_err(|_| io::Error::other("Invalid Session cursor"))?)?,
+        None => (i64::MAX, "~".into(), String::new(), String::new()),
+    };
+    // Filter both ordered scans before LIMIT so excluded keys never consume a page slot.
+    let scope = format!("{checkout}
+        AND (updated_at, agent, store, session_id) < (?3, ?4, ?5, ?6)
+        AND (agent, store, session_id) NOT IN excluded");
+    let mut query = db.prepare(&format!("WITH excluded AS (
+            SELECT value->>'agent', value->>'store', value->>'sessionId' FROM json_each(?7)
+        )
+        SELECT agent, store, session_id, title, updated_at, NULL AS ended FROM main.sessions
+        WHERE {scope} AND (agent, store) IN (SELECT value->>0, value->>1 FROM json_each(?8))
+        UNION ALL
+        SELECT agent, store, session_id, title, updated_at, ended FROM archive.sessions AS past
+        WHERE {scope} AND agent IN (SELECT value FROM json_each(?9))
+            AND NOT EXISTS (SELECT 1 FROM main.sessions AS live
+                WHERE (live.agent, live.store, live.session_id) = (past.agent, past.store, past.session_id))
+        ORDER BY updated_at DESC, agent DESC, store DESC, session_id DESC LIMIT ?10")).map_err(io::Error::other)?;
+    let rows = query.query_map(params![owner, project.path, time, agent, store, id, serde_json::to_string(&excluded)?,
+        serde_json::to_string(&stores)?, serde_json::to_string(agents)?, limit as i64 + 1], |row| {
+        let name: String = row.get(0)?;
+        let agent = agents.iter().copied().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
+        Ok(Session {
+            key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
+            project: Some(SessionProject { id: project.id.clone(), path: project.path.clone() }),
+            title: row.get(3)?, updated_at: row.get(4)?, chat_id: None, ended: row.get(5)?,
+        })
+    }).map_err(io::Error::other)?;
+    let mut sessions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
+    let next = if sessions.len() > limit {
+        sessions.pop();
+        let last = &sessions[limit - 1];
+        Some(Base64UrlUnpadded::encode_string(&serde_json::to_vec(&(last.updated_at, last.key.agent, &last.key.store, &last.key.session_id))?))
+    } else { None };
+    Ok((sessions, next))
+}
+
+fn linked_checkout(path: &str) -> bool {
+    let Some(root) = Path::new(path).ancestors().find(|dir| dir.join(".git").exists()) else { return false };
+    let dot = root.join(".git");
+    dot.is_file() && fs::read_to_string(dot).is_ok_and(|git| {
+        git.trim().strip_prefix("gitdir:").is_some_and(|admin| root.join(admin.trim()).join("commondir").is_file())
+    })
+}
+
 fn around(mut items: Vec<Item>, item: Option<usize>) -> (Vec<Item>, usize) {
     if items.is_empty() { return (items, 0); }
     let starts: Vec<usize> = std::iter::once(0)
@@ -1111,6 +1179,7 @@ fn stored_with_meta(dir: &Path, key: &SessionKey, decode_stale: bool) -> io::Res
 fn prune(archive: &Connection, keep_days: Option<u64>) -> io::Result<bool> {
     let Some(days) = keep_days else { return Ok(false) };
     let cutoff = (super::now() as i64).saturating_sub(days.saturating_mul(86_400_000).min(i64::MAX as u64) as i64);
+    archive.execute("DELETE FROM checkouts WHERE (agent, store, session_id) IN (SELECT agent, store, session_id FROM sessions WHERE ended_at < ?)", [cutoff]).map_err(io::Error::other)?;
     archive.execute("DELETE FROM selections WHERE (agent, store, session_id) IN (SELECT agent, store, session_id FROM sessions WHERE ended_at < ?)", [cutoff]).map_err(io::Error::other)?;
     Ok(archive.execute("DELETE FROM sessions WHERE ended_at < ?", [cutoff]).map_err(io::Error::other)? > 0)
 }
@@ -1167,7 +1236,8 @@ fn entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
     }
 }
 
-fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, previous: &HashMap<String, Row>, target: Option<&str>) -> io::Result<Vec<Row>> {
+fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, previous: &HashMap<String, Row>,
+    recorded: &HashMap<String, checkout::Record>, target: Option<&str>) -> io::Result<Vec<Row>> {
     let mut rows = Vec::new();
     for slug in entries(&Path::new(store).join("projects"))?.into_iter().flatten() {
         let slug = slug?;
@@ -1182,9 +1252,7 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             if !metadata.is_file() { continue; }
             let revision = fingerprint(&path, &metadata);
             if let Some(old) = previous.get(id).filter(|row| row.revision == revision) {
-                if let Some(project) = attribute(&old.directory, known, data, epics) {
-                    rows.push(Row { project, ..old.clone() });
-                }
+                rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });
                 continue;
             }
             let file = fs::File::open(&path)?;
@@ -1197,19 +1265,20 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
                 }
                 line.clear();
             }
-            let directory = directory.or_else(|| {
+            let directory = directory.or_else(|| recorded.get(id).map(|location| location.scope().1)).or_else(|| {
                 let mut matching = known.iter().filter(|project| project.path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>() == slug.file_name().to_string_lossy());
                 let project = matching.next()?;
                 matching.next().is_none().then(|| project.path.clone())
             });
             let Some(directory) = directory else { continue };
             let directory = canonical(Path::new(&directory)).to_string_lossy().into_owned();
-            let Some(project) = attribute(&directory, known, data, epics) else { continue };
+            let project = attribute(&directory, known, data, epics);
+            if project.is_none() && !recorded.contains_key(id) { continue; }
             let Some(title) = claude::catalogue_title(&path)? else { continue };
             let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
             if fingerprint(&path, &fs::metadata(&path)?) != revision {
-                if let Some(old) = previous.get(id) && let Some(project) = attribute(&old.directory, known, data, epics) {
-                    rows.push(Row { project, ..old.clone() });
+                if let Some(old) = previous.get(id) {
+                    rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });
                 }
                 continue;
             }
@@ -1226,7 +1295,14 @@ fn replace(index: &mut Connection, archive: &mut Connection, key: &Store, rows: 
     let mut seen = HashSet::new();
     let mut inserted = Vec::new();
     let mut changed = false;
-    for row in rows {
+    let locations = checkout::records(archive, key)?;
+    for mut row in rows {
+        if let Some(location) = locations.get(&row.session_id) {
+            let (project, directory) = location.scope();
+            row.project = Some(project);
+            row.directory = directory;
+        }
+        if row.project.is_none() { continue; }
         seen.insert(row.session_id.clone());
         if previous.get(&row.session_id).is_some_and(|old| old.revision == row.revision && old.project == row.project && old.title == row.title && old.directory == row.directory) { continue; }
         if !previous.contains_key(&row.session_id) { inserted.push(row.session_id.clone()); }
@@ -1493,13 +1569,17 @@ fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: boo
         }
     }
     let ended = if archived { "ended" } else { "NULL" };
-    let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended} FROM sessions WHERE id=?")).map_err(io::Error::other)?;
+    let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended}, directory FROM sessions WHERE id=?")).map_err(io::Error::other)?;
     let mut found = Vec::new();
     for (id, hit) in hits {
         let row = session.query_row([id], |row| {
             let name: String = row.get(0)?;
             let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
-            let project: String = row.get(3)?;
+            let mut project: String = row.get(3)?;
+            let directory: String = row.get(7)?;
+            if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
+                project.clone_from(&checkout.id);
+            }
             Ok(Session {
                 key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
                 project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
@@ -1531,7 +1611,6 @@ impl Sessions {
             index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
             archive.execute_batch("BEGIN").map_err(io::Error::other)?;
             let known = known_projects(&archive)?;
-            let focus = known.iter().find(|known| known.id == project).and_then(|known| known.parent.as_ref()).unwrap_or(&project);
             let mut found = search_db(&index, &known, &query, false)?;
             // Prefer the native Session if an archive-first move was interrupted.
             let native: HashSet<_> = found.iter().map(|(found, _, _)| found.session.key.clone()).collect();
@@ -1543,7 +1622,8 @@ impl Sessions {
                 session.chat_id = top.get(&session.key).cloned();
                 !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
             });
-            let here = |session: &Session| session.project.as_ref().is_some_and(|project| project.id == *focus);
+            let children: HashSet<_> = known.iter().filter(|entry| entry.parent.as_ref() == Some(&project)).map(|entry| &entry.id).collect();
+            let here = |session: &Session| session.project.as_ref().is_some_and(|owner| owner.id == project || children.contains(&owner.id));
             found.sort_by(|(a, sa, _), (b, sb, _)| here(&b.session).cmp(&here(&a.session))
                 .then_with(|| sb.total_cmp(sa)).then_with(|| b.session.updated_at.cmp(&a.session.updated_at)).then_with(|| a.session.key.cmp(&b.session.key)));
             let mut results = Vec::new();

@@ -34,6 +34,7 @@ use crate::{
 
 mod drawer;
 mod landing;
+mod loss;
 mod submodules;
 mod worktrees;
 pub(crate) use submodules::checked_out;

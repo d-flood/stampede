@@ -18,6 +18,7 @@
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import Select from '#lib/ui/Select.svelte';
 	import Queued from '#lib/chat/Queued.svelte';
 	import Rewind from '#lib/chat/Rewind.svelte';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
@@ -44,7 +45,8 @@
 	import { form } from '#lib/form.ts';
 	import { setChatHost } from '#lib/chat/host-context.ts';
 	import { projectHost } from '#lib/host-info.svelte.ts';
-	import { projectRelative } from '#lib/paths.ts';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
+	import { isAbsolute, join, projectRelative } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
 	import { afterPaint, painted, warm } from '#lib/paint.svelte.ts';
 	import { turns, type Made } from '#lib/snapshots.ts';
@@ -57,7 +59,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, items, opened, onopen, active, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -232,8 +234,8 @@
 	}
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
-	const branches = $derived([
+	const onhandoff = $derived(!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
+	const branches = $derived(chat.locationError ? [] : [
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
@@ -248,10 +250,18 @@
 	let made = $state.raw(new Map<number, Made[]>());
 	let snapshotted = $state(0);
 	const prompt = $derived(summary.prompt);
+	const verifiedProject = $derived(chat.locationError ? undefined : owner);
 	$effect(() => {
-		if (!active || prompt < 0 || chat.owner === 'drawer') return;
+		void verifiedProject;
+		restorable = new Map();
+		made = new Map();
+		rewinding = false;
+		preview = undefined;
+	});
+	$effect(() => {
+		if (!active || prompt < 0 || !verifiedProject || verifiedProject === 'drawer') return;
 		void snapshotted;
-		const projectId = chat.owner.project;
+		const projectId = verifiedProject;
 		const chatId = chat.id;
 		let current = true;
 		const load = () => {
@@ -262,6 +272,7 @@
 		return () => (current = false);
 	});
 	const rewindUnavailable = $derived.by(() => {
+		if (chat.locationError) return chat.locationError;
 		if (!live) return 'Reconnect to rewind.';
 		if (!attached) return 'Loading the conversation…';
 		if (chat.queued.length) return 'Cancel queued messages before rewinding.';
@@ -269,8 +280,18 @@
 		if (shelling) return 'Wait for running commands to finish, or interrupt first.';
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
-	const resumable = $derived(!!chat.dormant && !chat.ended && !chat.gone);
-	const continuable = $derived(!!chat.dormant && (!!chat.ended || !!chat.gone));
+	let choosing = $state(false);
+	let token = $state('');
+	const checkout = $derived(chat.recovery?.find((option) => option.token === token));
+
+	function recover() {
+		if (!checkout) return;
+		device.send({ type: 'chat.recover', chatId: chat.id, token, fork: checkout.fork });
+		choosing = false;
+	}
+
+	const resumable = $derived(!chat.recovery && !!chat.dormant && !chat.ended && !chat.gone);
+	const continuable = $derived(!chat.recovery && !!chat.dormant && (!!chat.ended || !!chat.gone));
 	const targets = $derived(configured().filter(({ agent }) => runsOn(host, agent)));
 	let chosenTarget = $state<string>();
 	const target = $derived(targets.find(({ name }) => name === chosenTarget) ?? targets.find(({ agent }) => agent === chat.agent) ?? targets[0]);
@@ -418,7 +439,10 @@
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
 			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(owner));
-			return file && { anchor, path: root && projectRelative(root, file.path, projectHost(owner)), cursor: file.cursor };
+			if (!file) return;
+			const host = projectHost(owner);
+			const path = chat.moved && chat.cwd && !isAbsolute(file.path, host) ? join(host, chat.cwd, file.path) : file.path;
+			return { anchor, path: root && projectRelative(root, path, host), cursor: file.cursor };
 		};
 		const hide = () => {
 			clearTimeout(timer);
@@ -552,11 +576,11 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if attached && !items.length && !chat.queued.length && !chat.settingChanges?.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
-		{#if form() === 'phone'}<MessageNav {items} {scroller} {reveal} />{/if}
+		{#if form() === 'phone' || (floatingNav && active && !selected)}<MessageNav floating {items} {scroller} {reveal} />{/if}
 	</div>
 	{#if selected}
 		{#key opened.join('/')}
@@ -580,13 +604,18 @@
 				<Button round aria-label="Jump to latest" tip="Jump to latest" onclick={jumpToLatest}><ArrowDown /></Button>
 			</div>
 		{/if}
+		{#if chat.locationError}
+			<InlineWarning role="alert">{chat.locationError}</InlineWarning>
+		{:else if chat.snapshotGap === prompt && !chat.dormant && !restorable.has(prompt)}
+			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
+		{/if}
 		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
 		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}
 				chatId={chat.id}
-				disabled={!live}
+				disabled={!live || !!chat.locationError}
 				forkable={!!handoff?.enabled()}
 				oncancel={() => device.send({ type: 'chat.sideQuestion.cancel', chatId: chat.id })}
 				ondismiss={(focus) => {
@@ -604,7 +633,7 @@
 			{/key}
 		{/if}
 		{#if !selected}
-			{#if continuable}
+			{#if continuable || chat.ended}
 				<div class="ended">
 					<p role="status">{chat.ended ? causes[chat.ended] : "This Session's worktree no longer exists"}</p>
 					{#if chat.ended && chat.agentSession && chat.sessionStore !== undefined}
@@ -613,15 +642,43 @@
 					{/if}
 				</div>
 			{/if}
-			<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			{#if chat.recovery}
+				{#if chat.recovery.length}
+					<Button disabled={!live || !attached} onclick={() => { token = ''; choosing = true; }}>Choose checkout…</Button>
+				{:else}
+					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
+				{/if}
+			{:else}
+				<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+			{/if}
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
 		{/if}
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} {capabilities} available={attached && prompt >= 0} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={!chat.locationError && attached && prompt >= 0} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
+{#if chat.recovery && active}
+	<Dialog bind:open={choosing} title="Choose checkout" closeButton={false}>
+		<Select aria-label="Checkout" bind:value={token}>
+			<option disabled value="">Select a checkout…</option>
+			{#each chat.recovery as option (option.token)}
+				<option value={option.token}>{option.path.split(/[\\/]/).slice(-2).join('/')}</option>
+			{/each}
+		</Select>
+		{#if checkout}
+			<p class="destination">{checkout.path}</p>
+			{#if checkout.fork}
+				<p>{chat.ended ? 'This Session has ended.' : `${agent} can’t resume this Session here.`} A Fork starts a new Chat with the earlier messages. The original stays unchanged.</p>
+			{/if}
+		{/if}
+		{#snippet actions()}
+			<Button onclick={() => (choosing = false)}>Cancel</Button>
+			<Button variant="primary" disabled={!checkout || !live} onclick={recover}>{checkout?.fork ? 'Fork with context' : 'Use checkout'}</Button>
+		{/snippet}
+	</Dialog>
+{/if}
 <Dialog bind:open={forkFailed} title={failedTitle}>
 	<p class="failure" role="alert">{forkError}</p>
 	{#snippet actions()}<Button onclick={() => (forkFailed = false)}>Close</Button>{/snippet}
@@ -632,6 +689,7 @@
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }
 	.subagent { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--font-size-sm); }
 	.subagent span, .failure { color: var(--muted-fg); }
+	.destination { overflow-wrap: anywhere; color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended p { margin: 0; }
 	.failure { margin: 0; overflow-wrap: anywhere; }

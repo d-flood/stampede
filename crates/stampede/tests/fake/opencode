@@ -47,6 +47,7 @@ if (state / 'store.json').exists():
     seeded = json.loads((state / 'store.json').read_text())
     sessions.update({session['id']: session for session in seeded['sessions']})
     messages.update(seeded['messages'])
+    logs.update(seeded.get('logs', {}))
     for session_id in sessions:
         messages.setdefault(session_id, [])
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -92,7 +93,7 @@ def ready():
 
 # Like OpenCode, number each Session's lasting events, which its log replays.
 DURABLE = {
-    'session.created', 'session.renamed', 'session.synthetic', 'session.agent.selected', 'session.model.selected', 'session.permissions',
+    'session.created', 'session.moved', 'session.renamed', 'session.synthetic', 'session.agent.selected', 'session.model.selected', 'session.permissions',
     'session.inbox.enqueued', 'session.inbox.delivered', 'session.inbox.cancelled', 'session.execution.started', 'session.execution.succeeded',
     'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed',
     'session.text.started', 'session.text.ended', 'session.reasoning.started', 'session.reasoning.ended', 'session.tool.input.started',
@@ -306,6 +307,10 @@ def turn(session_id, user, script=None):
         pause()
         if 'wait' in step:
             gate(step['wait'])
+        elif 'move' in step:
+            destination = {'directory': str(Path(step['move']).resolve())}
+            say('session.moved', {'location': destination, 'projectID': 'project'})
+            session['location'] = destination
         elif 'drop' in step:
             # Drops the event stream and refuses it a while, as when OpenCode's server restarts its listener.
             with lock:

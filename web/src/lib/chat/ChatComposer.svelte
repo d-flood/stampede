@@ -143,7 +143,7 @@
 	const command = (text: string) => recognize(text, ownerKey(chat), capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
-		if (!live || reading || (!text.trim() && !images.length)) return false;
+		if (chat.locationError || !live || reading || (!text.trim() && !images.length)) return false;
 		refused = false;
 		const question = sideQuestion(text);
 		if (question !== undefined) return ask(question, confirmed);
@@ -195,7 +195,7 @@
 	}
 
 	function ask(question: string, confirmed = false, again = false) {
-		if (!live || (reading && !again) || !question) return false;
+		if (chat.locationError || !live || (reading && !again) || !question) return false;
 		if (!capabilities.sideQuestions) { error = continuing ? 'This Session can’t answer Side questions.' : 'Send a message before asking a Side question.'; return false; }
 		if (images.length && !again) { error = 'Remove images before asking a Side question.'; return false; }
 		if (sidePending) { error = ''; refused = true; return false; }
@@ -305,18 +305,21 @@
 		{/if}
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
-		<SlashMenu bind:this={slash} {text} projectId={ownerKey(chat)} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
-		{#if !slash?.isOpen() && chat.owner !== 'drawer'}
-			<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
+		{#if !chat.locationError}
+			<SlashMenu bind:this={slash} {text} projectId={ownerKey(chat)} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
+			{#if !slash?.isOpen() && chat.owner !== 'drawer'}
+				<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
+			{/if}
 		{/if}
 	{/snippet}
 	{#snippet actions(text: string, clear: () => void)}
 		{@const hasDraft = !!text.trim() || !!images.length}
+		{@const canSend = hasDraft && !chat.locationError && live && !reading}
 		{@const interruptOnly = stoppable && !hasDraft && !launching}
 		{@const question = sideQuestion(text) ?? text.trim()}
 		{@const chatItems = [
 			{ label: 'Save as Clip', icon: BookmarkSimple, disabled: !text.trim(), onselect: () => composer.saveAsClip() },
-			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !question || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(question) && clear() },
+			{ label: 'Ask as side question', icon: ChatCircleDots, disabled: !!chat.locationError || !question || !!images.length || !capabilities.sideQuestions || !live, onselect: () => ask(question) && clear() },
 			...branches
 		]}
 		{#if phone}
@@ -329,7 +332,7 @@
 							heading: 'Insert',
 							items: [
 								{ label: 'Commands', icon: Terminal, hint: '/', onselect: () => { focusComposer = true; slash?.toggle(); } },
-								...(drawer ? [] : [{ label: 'Reference file', icon: At, hint: '@', onselect: () => { focusComposer = true; if (files?.isOpen()) files.dismiss(); else composer.insert('@'); } }])
+								...(drawer || chat.locationError ? [] : [{ label: 'Reference file', icon: At, hint: '@', onselect: () => { focusComposer = true; if (files?.isOpen()) files.dismiss(); else composer.insert('@'); } }])
 							]
 						},
 						{
@@ -372,25 +375,25 @@
 					{#if phone}<span class="divider" aria-hidden="true"></span>{/if}
 				{/if}
 				{#if sideQuestion(text) !== undefined}
-					<Button variant="primary" disabled={!sideQuestion(text) || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend || !sideQuestion(text)} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<ChatCircleDots /> Ask
 					</Button>
 				{:else if !continuing && text.trimStart().startsWith('!')}
-					<Button variant="primary" disabled={!text.trim().slice(1).trim() || !live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend || !text.trim().slice(1).trim()} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Terminal /> Run
 					</Button>
 				{:else if !continuing && !request && !images.length && command(text)?.builtin}
-					<Button variant="primary" disabled={!live || reading} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
+					<Button variant="primary" disabled={!canSend} onmousedown={keepFocus} onclick={() => send(text, false) && clear()}>
 						<Play /> Run
 					</Button>
 				{:else if working && !launching}
-					<Button aria-label={phone ? 'Queue' : undefined} disabled={!hasDraft || !live || reading} onmousedown={keepFocus} onclick={() => send(text, true) && clear()}>
+					<Button aria-label={phone ? 'Queue' : undefined} disabled={!canSend} onmousedown={keepFocus} onclick={() => send(text, true) && clear()}>
 						<ListPlus />{#if !phone} Queue{/if}
 					</Button>
 					<Button
 						variant="primary"
 						aria-label={phone ? 'Steer' : undefined}
-						disabled={!hasDraft || !live || reading}
+						disabled={!canSend}
 						onmousedown={keepFocus}
 						onclick={() => send(text, false) && clear()}
 					>
@@ -402,7 +405,7 @@
 						round
 						aria-label="Send"
 						tip={phone ? undefined : 'Send'}
-						disabled={!hasDraft || !live || reading}
+						disabled={!canSend}
 						onmousedown={keepFocus}
 						onclick={() => send(text, false) && clear()}
 					>

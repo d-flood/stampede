@@ -72,8 +72,8 @@ def reply(request, result):
     send({'jsonrpc': '2.0', 'id': request['id'], 'result': result})
 
 
-def event(kind, data):
-    value = {'id': str(uuid.uuid4()), 'timestamp': '2026-10-19T12:00:00Z', 'parentId': history[-1]['id'] if history else None, 'type': kind, 'data': data}
+def event(kind, data, **fields):
+    value = {'id': str(uuid.uuid4()), 'timestamp': '2026-10-19T12:00:00Z', 'parentId': history[-1]['id'] if history else None, 'type': kind, 'data': data, **fields}
     if kind not in ['assistant.message_delta', 'session.idle', 'permission.requested', 'user_input.requested', 'session.auto_tier_switch_failed']:
         history.append(value)
         (state / f'{session}.json').write_text(json.dumps(history))
@@ -184,6 +184,17 @@ while True:
                 event('assistant.message', {'messageId': 'side-text', 'content': 'The blue draft.'})
                 event('permission.requested', {'requestId': 'side-approval', 'permissionRequest': {'kind': 'shell', 'fullCommandText': 'echo check', 'toolCallId': 'shell'}})
                 event('tool.execution_start', {'toolCallId': 'shell', 'toolName': 'bash', 'arguments': {'command': 'echo check'}})
+        elif fixture == 'checkout':
+            cwd = Path.cwd()
+            event('session.context_changed', {'cwd': str(cwd), 'branch': 'other'})
+            event('session.context_changed', {'cwd': str(cwd / 'child')}, agentId='child')
+            event('session.context_changed', {'cwd': str(cwd / 'missing')})
+            event('session.context_changed', {'cwd': str(cwd)})
+            event('session.context_changed', {'cwd': str(cwd.parent / 'integration')})
+            entered = history[-1]
+            event('session.context_changed', {'cwd': str(cwd)})
+            send({'jsonrpc': '2.0', 'method': 'session.event', 'params': {'sessionId': session, 'event': entered}})
+            finish()
         elif fixture == 'approval':
             waiting = 'approval'
             event('tool.execution_start', {'toolCallId': 'shell', 'toolName': 'bash', 'arguments': {'command': 'git status'}})

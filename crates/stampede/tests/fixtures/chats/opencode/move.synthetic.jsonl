@@ -1,0 +1,9 @@
+{"title":"Checkout tour"}
+{"subagent":{"description":"Inspect","prompt":"Look around","steps":[{"move":"{cwd}/../unrelated"},{"text":["Checked."]}]}}
+{"tool":"bash","input":{"command":"pwd","workdir":"{cwd}/../external"}}
+{"wait":"enter"}
+{"move":"{cwd}/../external/inside"}
+{"text":["Inside checkout."]}
+{"wait":"leave"}
+{"move":"{cwd}"}
+{"text":["Back home."]}

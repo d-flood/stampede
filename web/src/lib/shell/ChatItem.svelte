@@ -2,6 +2,9 @@
 	import { agentNames, ago, logos } from '#lib/chat/sessions.ts';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { FoundSession } from '#lib/device.svelte.ts';
+	import { ownerKey, type Owner } from '#lib/owner.ts';
+	import { tabKey } from '#lib/tabs.ts';
+	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import Highlight from '#lib/ui/Highlight.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
@@ -13,6 +16,8 @@
 
 	type Props = {
 		value: string;
+		chat?: { id: string; owner: Owner };
+		highlighted?: boolean;
 		agent?: Agent;
 		/** Replaces the Agent's logo in the leading slot. */
 		lead?: Snippet;
@@ -36,10 +41,12 @@
 		size?: 'md';
 		/** The matching message that found this Session, and how many of its messages matched. */
 		excerpt?: NonNullable<FoundSession['excerpt']> & { matches: number };
+		open?: boolean;
 		ended?: boolean;
 		disabled?: boolean;
 		/** Renders a button for lists outside a Command menu. */
 		plain?: boolean;
+		trigger?: Record<string, unknown>;
 		onselect?(): void;
 		/** Reveals a Peek control on hover and focus, for plain rows. */
 		onpeek?(): void;
@@ -47,8 +54,9 @@
 		ondismiss?(): void;
 	};
 
-	let { value, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, ended = false, disabled = false, plain = false, onselect, onpeek, ondismiss }: Props = $props();
+	let { value, chat, highlighted, agent, lead, title, detail, code, age, failed = false, time, project, status, fresh = false, unseen = false, current = false, label, size, excerpt, open = false, ended = false, disabled = false, plain = false, trigger = {}, onselect, onpeek, ondismiss }: Props = $props();
 
+	const identity = $derived(chat && tabKey(ownerKey(chat), chat.id));
 	const Icon = $derived(agent && logos[agent]);
 	const id = $props.id();
 	const placed = $derived(!!project && time === undefined);
@@ -60,10 +68,10 @@
 	{#if status || unseen || failed}<span class="status"><TabMarks {status} {fresh} {unseen} {failed} /></span>{/if}
 	{#if age !== undefined}<span class="age" id="{id}-age">{age}</span>{/if}
 	{#if time !== undefined}
-		<span class="meta" class:aligned={!!status} class:scoped={!!project}>
+		<span class="meta" class:aligned={!!status && !open} class:open class:scoped={!!project}>
 			{#if project}<span class="project">{project}</span><span aria-hidden="true">·</span>{/if}
 			<span aria-hidden="true">{ago(time)}</span>
-			{#if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
+			{#if open}<span aria-hidden="true">·</span><span>Open</span>{:else if ended}<span aria-hidden="true">·</span><span>Ended</span>{/if}
 		</span>
 	{/if}
 {/snippet}
@@ -73,7 +81,7 @@
 {/snippet}
 
 {#snippet row(props: Record<string, unknown>)}
-	<ListItem {...props} {size}>
+	<ListItem {...props} {size} {@attach !!identity && linkTab(identity, () => !!highlighted)}>
 		{#if excerpt}
 			<span class="found">
 				{@render leading()}
@@ -98,7 +106,7 @@
 
 {#snippet item(context: Record<string, unknown>)}
 	{#if plain}
-		{@render row(mergeProps(context, { element: 'button', onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label, 'aria-describedby': label ? description : undefined }))}
+		{@render row(mergeProps(context, { element: 'button', tabindex: 0, onclick: onselect, disabled, 'aria-current': current || undefined, 'aria-label': label, 'aria-describedby': label ? description : undefined }))}
 	{:else}
 		<Command.Item {value} {disabled} onSelect={onselect}>
 			{#snippet child({ props })}
@@ -116,11 +124,11 @@
 	</Menu>
 {:else if onpeek}
 	<span class="peekable">
-		{@render item({})}
+		{@render item(trigger)}
 		<span class="peek"><IconButton label="Peek" title="Peek · Space" tabindex={-1} onclick={onpeek}><Eye /></IconButton></span>
 	</span>
 {:else}
-	{@render item({})}
+	{@render item(trigger)}
 {/if}
 
 <style>
@@ -246,7 +254,8 @@
 	}
 
 	/* Gives a found row's meta more room, since its excerpt already says why it matched. */
-	.found .meta {
+	.found .meta,
+	.meta.open {
 		max-width: 60%;
 	}
 
@@ -282,6 +291,22 @@
 
 		.peekable:hover :is(.age, .status:last-child) {
 			visibility: hidden;
+		}
+	}
+
+	@container rail-tab (width < 10em) {
+		.age {
+			display: none;
+		}
+
+		.peekable:has(:focus-visible) .status {
+			visibility: hidden;
+		}
+
+		@media (hover: hover) {
+			.peekable:hover .status {
+				visibility: hidden;
+			}
 		}
 	}
 

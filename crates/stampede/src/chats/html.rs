@@ -139,9 +139,15 @@ pub fn denied(chat: &super::Chat) -> Vec<&'static str> {
     [super::delegation::LIST].into_iter().chain(TOGGLEABLE).chain([crate::cli::TOOL]).filter(|name| unavailable(chat, name).is_some()).collect()
 }
 
+pub(super) fn location_error(chat: &super::Chat, name: &str) -> Option<String> {
+    if matches!(name, super::delegation::TOOL | super::terminal_tools::STAGE | super::project_search::TOOL | crate::pr_reviews::TOOL)
+        || name.starts_with(crate::stampede_browser::PREFIX) { chat.location_error.clone() } else { None }
+}
+
 /// Why `chat` may not make this call, if it may not.
 pub fn refusal(chat: &super::Chat, name: &str, arguments: &Value) -> Option<String> {
     if let Some(reason) = unavailable(chat, name) { return Some(reason.to_owned()); }
+    if let Some(error) = location_error(chat, name) { return Some(error); }
     let duty = chat.duty.filter(|_| name == crate::cli::TOOL)?;
     let action = arguments["action"].as_str().unwrap_or_default();
     (!crate::cli::actions(duty).contains(&action)).then(|| format!("`{action}` is not an action of this Chat"))

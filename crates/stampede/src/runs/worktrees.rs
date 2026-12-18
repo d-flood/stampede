@@ -2,7 +2,7 @@ use std::{path::Path, time::Duration};
 
 use tokio::time::timeout;
 
-use super::{Runs, Slot, Starting, discard, epic_branch, submodules, ticket_branch};
+use super::{Runs, Slot, Starting, discard, epic_branch, loss, submodules, ticket_branch};
 use crate::{
     chats::Chat,
     epics::{Event, Status},
@@ -91,7 +91,8 @@ impl Runs {
         let id = self.create_worktree(&project.id, Some(branch), &commit).await?;
         let path = self.projects.list().iter().find(|project| project.id == id).map(|project| project.path.clone()).ok_or("The new worktree is not open.")?;
         let abandon = async |error: String| {
-            if let Err(Refusal::Unmerged(reason) | Refusal::Refused(reason)) = self.delete_worktree(&id, true).await {
+            let _cutting = self.cutting.lock().await;
+            if let Err(reason) = self.remove(&id, checkout, &path, Some(branch)).await {
                 eprintln!("cannot discard {path}: {reason}");
             }
             Err(error)
@@ -128,66 +129,66 @@ impl Runs {
         self.chats.relocate(&source, &id, Path::new(&path), &note, &rigs, continuation).await.map_err(|error| format!("The worktree {path} is ready, but the Chat could not resume there: {error}"))
     }
 
-    pub async fn delete_worktree(&self, project_id: &str, force: bool) -> Result<(), Refusal> {
+    pub async fn delete_worktree(&self, project_id: &str, confirmation: Option<&str>) -> Result<Option<loss::Warning>, String> {
+        let _cutting = self.cutting.lock().await;
         let projects = self.projects.list();
         let nested = projects.iter().find(|project| project.id == project_id).and_then(|project| Some((project, project.worktree.as_ref()?)));
         let Some((project, worktree)) = nested else {
-            return Err(Refusal::Refused(format!("Project {project_id} is not a worktree")));
+            return Err(format!("Project {project_id} is not a worktree"));
         };
-        let checkout = projects.iter().find(|other| other.id == worktree.parent).map(|parent| parent.path.clone());
-        let checkout = checkout.ok_or_else(|| Refusal::Refused(format!("The Project {} belongs to is not open.", project.path)))?;
+        let checkout = projects.iter().find(|other| other.id == worktree.parent).map(|parent| Path::new(&parent.path));
+        let checkout = checkout.ok_or_else(|| format!("The Project {} belongs to is not open.", project.path))?;
         let path = Path::new(&project.path);
-        let _cutting = self.cutting.lock().await;
-        let (event, branch, since, _starting) = match &worktree.kind {
-            Kind::Branch { branch, existing } => (None, (!existing).then(|| branch.clone()), None, None),
-            Kind::Epic { epic, role } => {
-                let (event, branch, starting) = self.hold(epic, *role, path)?;
-                let since = matches!(role, Role::Reviewer(_)).then(|| epic_branch(epic));
-                (event, branch, since, starting)
-            }
-            Kind::Detached { commit } => (None, None, Some(commit.clone()), None),
+        let (event, branch, _starting) = match &worktree.kind {
+            Kind::Branch { branch, existing } => (None, (!existing).then(|| branch.clone()), None),
+            Kind::Epic { epic, role } => self.hold(epic, *role, path)?,
+            Kind::Detached { .. } => (None, None, None),
         };
-        if !force && let Some(work) = unmerged(path, branch.as_deref(), since.as_deref()).await {
-            return Err(Refusal::Unmerged(work));
+        let warning = loss::inspect(checkout, path, branch).await?;
+        if !warning.confirmation.is_empty() && Some(warning.confirmation.as_str()) != confirmation {
+            return Ok(Some(warning));
         }
-        git::run_alone(Path::new(&checkout), &["worktree", "remove", "--force", &project.path])
-            .await
-            .map_err(|error| Refusal::Refused(format!("git could not remove {}: {error}", project.path)))?;
-        self.close_project(project_id);
-        if let Some(branch) = &branch
-            && let Err(error) = git::run_alone(Path::new(&checkout), &["branch", "-D", branch]).await
-        {
-            eprintln!("cannot delete {branch}: {error}");
-        }
+        self.remove(project_id, checkout, &project.path, warning.branch.as_deref()).await?;
         if let (Some(event), Kind::Epic { epic, .. }) = (event, &worktree.kind)
             && let Err(error) = self.epics.record(epic, event)
         {
             eprintln!("cannot record the removal of {}: {error}", project.path);
         }
+        Ok(None)
+    }
+
+    async fn remove(&self, project_id: &str, checkout: &Path, path: &str, branch: Option<&str>) -> Result<(), String> {
+        git::run_alone(checkout, &["worktree", "remove", "--force", path]).await.map_err(|error| format!("git could not remove {path}: {error}"))?;
+        self.close_project(project_id);
+        if let Some(branch) = branch
+            && let Err(error) = git::run_alone(checkout, &["branch", "-D", "--", branch]).await
+        {
+            eprintln!("cannot delete {branch}: {error}");
+        }
         Ok(())
     }
 
-    fn hold(&self, slug: &str, role: Role, path: &Path) -> Result<(Option<Event>, Option<String>, Option<Starting>), Refusal> {
+    fn hold(&self, slug: &str, role: Role, path: &Path) -> Result<(Option<Event>, Option<String>, Option<Starting>), String> {
         let starting = match role {
-            Role::Ticket(number) => Some(Starting::new(self, slug, Slot::Ticket(number)).map_err(Refusal::Refused)?),
-            Role::Reviewer(number) => Some(Starting::new(self, slug, Slot::Reviewer(number)).map_err(Refusal::Refused)?),
+            Role::Ticket(number) => Some(Starting::new(self, slug, Slot::Ticket(number))?),
+            Role::Reviewer(number) => Some(Starting::new(self, slug, Slot::Reviewer(number))?),
             Role::Integration => None,
         };
-        let epic = self.epics.get(slug).map_err(Refusal::Refused)?;
+        let epic = self.epics.get(slug)?;
         let busy = |status: Status| matches!(status, Status::InProgress | Status::Merging);
         match role {
             Role::Integration => {
                 if epic.run.is_some() {
-                    return Err(Refusal::Refused(format!("{slug} has a live Run, which merges into it.")));
+                    return Err(format!("{slug} has a live Run, which merges into it."));
                 }
                 if let Some(number) = self.starting(slug).into_iter().find_map(|slot| match slot {
                     Slot::Ticket(number) => Some(number),
                     _ => None,
                 }) {
-                    return Err(Refusal::Refused(format!("{slug}/{number} is starting from it.")));
+                    return Err(format!("{slug}/{number} is starting from it."));
                 }
                 if let Some((number, ticket)) = epic.tickets.iter().find(|(_, ticket)| busy(ticket.status)) {
-                    return Err(Refusal::Refused(format!("{slug}/{number} is {} and merges into it.", ticket.status)));
+                    return Err(format!("{slug}/{number} is {} and merges into it.", ticket.status));
                 }
                 let event = (epic.integration.as_deref() == Some(path)).then_some(Event::IntegrationRemoved);
                 Ok((event, Some(epic_branch(slug)), starting))
@@ -195,7 +196,7 @@ impl Runs {
             Role::Ticket(number) => {
                 let event = match epic.tickets.get(&number).filter(|ticket| ticket.worktree.as_deref() == Some(path)) {
                     Some(ticket) if busy(ticket.status) => {
-                        return Err(Refusal::Refused(format!("{slug}/{number} is {} in it.", ticket.status)));
+                        return Err(format!("{slug}/{number} is {} in it.", ticket.status));
                     }
                     Some(_) => Some(Event::WorktreeRemoved { ticket: number }),
                     None => None,
@@ -211,36 +212,12 @@ impl Runs {
                         .any(|reviewer| reviewer.number == number && !reviewer.done() && reviewer.worktree.as_deref() == Some(path))
                 });
                 if reviewing {
-                    return Err(Refusal::Refused(format!("{slug}'s Reviewer {number} is reviewing in it.")));
+                    return Err(format!("{slug}'s Reviewer {number} is reviewing in it."));
                 }
                 Ok((None, None, starting))
             }
         }
     }
-}
-
-/// Work that deleting the worktree, and `branch` with it, would lose. A detached worktree's work is what HEAD gained
-/// `since` the commit it was opened at.
-async fn unmerged(path: &Path, branch: Option<&str>, since: Option<&str>) -> Option<String> {
-    let args = match (branch, since) {
-        (Some(branch), _) => Some(vec!["HEAD".to_owned(), branch.to_owned(), "--not".to_owned(), format!("--exclude={branch}")]),
-        (None, Some(commit)) => Some(vec!["HEAD".to_owned(), "--not".to_owned(), commit.to_owned()]),
-        (None, None) => None,
-    };
-    let ahead = async || match args {
-        None => Ok(0),
-        Some(args) => {
-            let args: Vec<&str> = ["rev-list", "--count"].into_iter().chain(args.iter().map(String::as_str)).chain(["--branches", "--remotes"]).collect();
-            git::run(path, &args).await.map(|ahead| ahead.parse::<usize>().unwrap_or_default())
-        }
-    };
-    let (status, ahead) = match (submodules::status(path).await, ahead().await) {
-        (Ok(status), Ok(ahead)) => (status, ahead),
-        (Err(error), _) | (_, Err(error)) => {
-            return Some(format!("Stampede could not tell whether it holds work no other branch has: {error}"));
-        }
-    };
-    discard_warning(!status.is_empty(), ahead, branch)
 }
 
 pub(crate) fn discard_warning(dirty: bool, ahead: usize, branch: Option<&str>) -> Option<String> {

@@ -66,7 +66,7 @@
 				<h3 id="{id}-waiting">Waiting</h3>
 				<div class="waiting">
 					{#each waiting as chat (chat.id)}
-						<ChatItem plain value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(ownerKey(chat))} status={chat.status} fresh={!chat.title} {...marks.get(chat.id)} size="md" onselect={() => onchat(chat)} />
+						<ChatItem plain {chat} value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={labels.get(ownerKey(chat))} status={chat.status} fresh={!chat.title} {...marks.get(chat.id)} size="md" onselect={() => onchat(chat)} />
 					{/each}
 				</div>
 			</section>
@@ -75,7 +75,7 @@
 			<section class="recent" aria-labelledby="{id}-recent">
 				<h3 id="{id}-recent">Recent sessions</h3>
 				{#await loadChatFinder() then { default: ChatFinder }}
-					<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} steady {onsession} />
+					<ChatFinder label="Search sessions" {sessions} {reading} {search} {labels} {selectable} {onchat} {onsession} />
 				{/await}
 			</section>
 		{/if}

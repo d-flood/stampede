@@ -1,43 +1,34 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
-	import type { Chat, FoundSession, Session } from '#lib/device.svelte.ts';
+	import { DRAWER, ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import SessionPreview from '#lib/shell/SessionPreview.svelte';
 	import { RECENT } from '#lib/shell/new-tab.ts';
-	import { grouped, outOfDate, PANE_MIN, projectName, SessionSearch, sessionKey, type Searching } from '#lib/shell/session-search.svelte.ts';
+	import { formatSize } from '#lib/size.ts';
+	import { grouped, openMatches, outOfDate, PANE_MIN, projectName, SessionPages, SessionSearch, sessionKey, type Searching } from '#lib/shell/session-search.svelte.ts';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
 	import type { Status } from '#lib/ui/TabMarks.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { Command } from 'bits-ui';
-	import fuzzysort from 'fuzzysort';
 	import { tick } from 'svelte';
 
 	type Props = {
 		label: string;
-		/** The focused Project's recent Sessions. */
-		sessions: Session[];
-		reading: boolean;
+		sessions?: Session[];
+		reading?: boolean;
+		history?: boolean;
+		wide?: boolean;
 		search: Searching;
 		labels?: Map<string, string>;
-		/** Whether a found Session can be opened from here. */
 		selectable?(session: Session): boolean;
-		/** Open Chats, listed under their own heading before the sessions. */
-		chats?: Chat[];
 		status?(chat: Chat): Status;
-		/** Open Chats that need attention, which lead the list under their own heading. */
-		waiting?: Set<string>;
 		marks?: Map<string, Marks>;
-		/** Renders the search field as a flush top row with a hairline below. */
-		flush?: boolean;
-		/** Holds the list at the recent sessions' height, or room for a few found rows, while searching, so little around it moves. */
-		steady?: boolean;
-		onchat?(chat: Chat): void;
-		/** `query` is set when a typed search found the Session. */
+		onchat(chat: Chat): void;
 		onsession(session: Session | FoundSession, query?: string): void;
 	};
 
-	let { label, sessions, reading, search, labels, selectable, chats, status, waiting, marks, flush = false, steady = false, onchat, onsession }: Props = $props();
+	let { label, sessions = [], reading = false, history = false, wide = $bindable(false), search, labels, selectable, status, marks, onchat, onsession }: Props = $props();
 
 	let query = $state('');
 	let command: Command.Root | undefined;
@@ -48,21 +39,20 @@
 			command?.updateSelectedToIndex(0);
 		}
 	);
-	const found = $derived(query ? grouped(host.found, sessions, query, search.focus) : undefined);
+	const pages = new SessionPages();
+	const device = $derived(search.device);
+	const projectId = $derived(search.projectId);
+	const typed = $derived(query.trim());
+	const held = $derived(history ? pages.rows : sessions);
+	const loading = $derived(!typed && (history ? pages.reading : reading));
+	const covered = $derived(typed ? host.coverage : history ? pages.coverage : undefined);
+	const found = $derived(typed ? grouped(host.found, held, typed, search) : undefined);
+	const open = $derived(found ? openMatches(search, typed, [...found.here, ...found.other]) : undefined);
+	const past = $derived<(Session | FoundSession)[]>(found ? [...found.here, ...found.other] : held);
 	let height = $state(0);
-	const open = $derived(find(chats ?? [], (chat) => chat.title ?? chat.rig));
-	const groups = $derived.by(() => {
-		if (query) return [{ name: 'Open Chats', chats: open }];
-		const attention = open.filter((chat) => waiting?.has(chat.id));
-		const running = open.filter((chat) => !waiting?.has(chat.id) && (status?.(chat) === 'working' || status?.(chat) === 'background'));
-		const rest = open.filter((chat) => !attention.includes(chat) && !running.includes(chat));
-		const shown = [{ name: 'Waiting', chats: attention }, { name: 'Running', chats: running }, { name: 'Open', chats: rest }].filter((group) => group.chats.length);
-		return shown.length > 1 ? shown : [{ name: 'Open Chats', chats: open }];
-	});
-	const past = $derived<(Session | FoundSession)[]>(found ? [...found.here, ...found.other] : sessions.slice(0, RECENT));
 	let width = $state(0);
 	let highlighted = $state('');
-	const paned = $derived(!!query && past.length > 0 && width >= PANE_MIN);
+	const paned = $derived(!!typed && past.length > 0 && width >= PANE_MIN);
 	const previewed = $derived(paned ? past.find((session) => `session:${sessionKey(session)}` === highlighted) : undefined);
 	const days = $derived.by(() => {
 		const midnight = new Date().setHours(0, 0, 0, 0);
@@ -73,12 +63,32 @@
 	});
 	const dated = $derived(days.every(({ sessions }) => sessions.length));
 
-	function find<T>(items: T[], key: (item: T) => string): T[] {
-		return query ? fuzzysort.go(query, items, { key, limit: 0, threshold: 0 }).map((result) => result.obj) : items;
+	$effect(() => {
+		if (history && !typed) return pages.watch(device, projectId);
+	});
+
+	$effect(() => {
+		wide = history && !!typed;
+		return () => (wide = false);
+	});
+
+	function chatProject(chat: Chat) {
+		const owner = ownerKey(chat);
+		if (owner === DRAWER) return 'Drawer';
+		return owner === projectId ? undefined : labels?.get(owner);
 	}
 
-	function focusDialogField(node: HTMLInputElement) {
-		if (node.closest('[role="dialog"]') === document.activeElement) node.focus();
+	function dismiss(session: Session) {
+		if (history) pages.rows = pages.rows.filter((row) => sessionKey(row) !== sessionKey(session));
+		device.send({ type: 'sessions.dismiss', key: session.key });
+	}
+
+	function nextPage(node: HTMLElement) {
+		const observer = new IntersectionObserver(([entry]) => {
+			if (entry.isIntersecting && !typed) pages.more(search);
+		}, { root: node.closest('.list'), rootMargin: '0px 0px 50%' });
+		observer.observe(node);
+		return () => observer.disconnect();
 	}
 </script>
 
@@ -91,78 +101,85 @@
 {/snippet}
 
 {#snippet session(session: Session | FoundSession)}
-	{@const here = !query || session.project?.id === search.focus}
-	{@const disabled = selectable?.(session) === false}
+	{@const here = !typed || session.project?.id === projectId}
+	{@const chat = session.chatId ? search.chats.find((chat) => chat.id === session.chatId) : undefined}
+	{@const disabled = !chat && selectable?.(session) === false}
+	{@const value = `session:${sessionKey(session)}`}
 	<ChatItem
-		value="session:{sessionKey(session)}"
+		{chat}
+		highlighted={highlighted === value}
+		{value}
 		agent={session.key.agent}
-		title={session.title}
+		title={chat?.title ?? session.title}
+		open={!!session.chatId}
+		status={chat ? status?.(chat) : undefined}
 		time={session.updatedAt}
-		project={here ? undefined : projectName(session, labels)}
+		project={chat ? chatProject(chat) : here ? undefined : projectName(session, labels)}
 		excerpt={'excerpt' in session && session.excerpt ? { ...session.excerpt, matches: session.matches } : undefined}
 		ended={!!session.ended}
+		{...(chat && marks?.get(chat.id))}
 		{disabled}
 		size="md"
-		onselect={disabled ? undefined : () => onsession(session, query || undefined)}
-		ondismiss={() => search.device.send({ type: 'sessions.dismiss', key: session.key })}
+		onselect={disabled ? undefined : () => chat ? onchat(chat) : onsession(session, typed || undefined)}
+		ondismiss={() => dismiss(session)}
 	/>
 {/snippet}
 
-<div class="finder" class:flush bind:clientWidth={width}>
+{#snippet matches(name: string, chats: Chat[], hits: FoundSession[])}
+	{#if chats.length || hits.length}
+		<Command.Group class="group">
+			{@render heading(name)}
+			<Command.GroupItems>
+				{#each chats as chat (chat.id)}
+					<ChatItem
+						{chat}
+						highlighted={highlighted === `chat:${chat.id}`}
+						value="chat:{chat.id}"
+						agent={chat.agent}
+						title={chat.title ?? chat.rig}
+						time={chat.created / 1e6}
+						project={chatProject(chat)}
+						status={status?.(chat)}
+						fresh={!chat.title}
+						{...marks?.get(chat.id)}
+						open
+						size="md"
+						onselect={() => onchat(chat)}
+					/>
+				{/each}
+				{#each hits as hit (sessionKey(hit))}{@render session(hit)}{/each}
+			</Command.GroupItems>
+		</Command.Group>
+	{/if}
+{/snippet}
+
+<div class="finder" class:flush={history} bind:clientWidth={width}>
 	<Command.Root bind:this={command} {label} shouldFilter={false} loop bind:value={highlighted}>
 		<Command.Input value={query} placeholder={label} autocomplete="off" spellcheck={false} enterkeyhint="go">
 			{#snippet child({ props })}
-				<TextField {...props} {@attach focusDialogField} bind:value={() => query, (value) => ((query = value), host.set(value))} search bare={flush} />
+				<TextField {...props} data-autofocus={history || undefined} bind:value={() => query, (value) => ((query = value), host.set(value))} search bare={history} />
 			{/snippet}
 		</Command.Input>
-		{#if reading}<div class="loading"><Loading label="Reading sessions…" /></div>{/if}
+		{#if loading}<div class="loading"><Loading label="Reading sessions…" /></div>{/if}
 		<div class="results" class:paned>
 			<Command.List>
 				{#snippet child({ props })}
-					<div {...props} class="list" style:height={steady && query && !paned ? `max(${height}px, ${RECENT} * (var(--target-min) + var(--space-2)))` : undefined} bind:clientHeight={null, (value: number) => { if (!query) height = value; }}>
+					<div {...props} class="list" style:height={!history && typed && !paned ? `max(${height}px, ${RECENT} * (var(--target-min) + var(--space-2)))` : undefined} bind:clientHeight={null, (value: number) => { if (!typed) height = value; }}>
 						<Command.Viewport>
-							{#each groups as group (group.name)}
-								{#if group.chats.length}
-									<Command.Group class="group">
-										{@render heading(group.name)}
-										<Command.GroupItems>
-											{#each group.chats as chat (chat.id)}
-												<ChatItem value="chat:{chat.id}" agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} size="md" onselect={() => onchat?.(chat)} />
-											{/each}
-										</Command.GroupItems>
-									</Command.Group>
+							{#if found && open}
+								{@render matches('Sessions', open.here, found.here)}
+								{@render matches('Other Projects', open.other, found.other)}
+							{:else}
+								{#each days as { day, sessions: listed } (day)}
+									{#if dated}<ListLabel sub aria-hidden="true">{day}</ListLabel>{/if}
+									{#each listed as item (sessionKey(item))}{@render session(item)}{/each}
+								{/each}
+								{#if history && pages.next}
+									{#key pages.rows}<div {@attach nextPage}><Loading label="Reading older sessions…" /></div>{/key}
 								{/if}
-							{/each}
-							{#if found}
-								{#if found.here.length}
-									<Command.Group class={chats && open.length ? 'group history' : 'group'}>
-										{#if chats}{@render heading('Sessions')}{/if}
-										<Command.GroupItems>
-											{#each found.here as hit (sessionKey(hit))}{@render session(hit)}{/each}
-										</Command.GroupItems>
-									</Command.Group>
-								{/if}
-								{#if found.other.length}
-									<Command.Group class={(chats && open.length) || found.here.length ? 'group history' : 'group'}>
-										{@render heading('Other Projects')}
-										<Command.GroupItems>
-											{#each found.other as hit (sessionKey(hit))}{@render session(hit)}{/each}
-										</Command.GroupItems>
-									</Command.Group>
-								{/if}
-							{:else if past.length}
-								<Command.Group class={chats && open.length ? 'group history' : 'group'}>
-									{#if chats}{@render heading('Recent sessions')}{/if}
-									<Command.GroupItems>
-										{#each days as { day, sessions: listed } (day)}
-											{#if dated}<ListLabel sub aria-hidden="true">{day}</ListLabel>{/if}
-											{#each listed as item (sessionKey(item))}{@render session(item)}{/each}
-										{/each}
-									</Command.GroupItems>
-								</Command.Group>
 							{/if}
-							{#if !past.length && !open.length && !reading && !(query && (host.pending || host.indexing))}
-								<div class="empty"><ListLabel element="p">{query ? 'No matches' : chats ? 'No Chats or sessions yet' : 'No past sessions'}</ListLabel></div>
+							{#if !past.length && !open?.here.length && !open?.other.length && !loading && !(typed && (host.pending || host.indexing))}
+								<div class="empty"><ListLabel element="p">{typed ? 'No matches' : 'No past sessions'}</ListLabel></div>
 							{/if}
 						</Command.Viewport>
 					</div>
@@ -170,11 +187,16 @@
 			</Command.List>
 			{#if paned}<div class="pane"><SessionPreview device={search.device} session={previewed} /></div>{/if}
 		</div>
-		{#if query && host.coverage}
-			{@const stale = outOfDate(host.coverage)}
-			{#if host.indexing || stale}
+		{#if covered}
+			{@const indexing = covered.indexed < covered.total}
+			{@const stale = outOfDate(covered)}
+			{#if indexing || stale || history}
 				<div class="coverage">
-					{#if host.indexing}<Loading label="Indexing {host.coverage.indexed.toLocaleString()} of {host.coverage.total.toLocaleString()} Sessions" />{/if}
+					{#if indexing}
+						<Loading label="Indexing {covered.indexed.toLocaleString()} of {covered.total.toLocaleString()} Sessions" />
+					{:else if history}
+						<p>{covered.ended.toLocaleString()} Ended {covered.ended === 1 ? 'Session' : 'Sessions'} · {formatSize(covered.bytes.index + covered.bytes.archive)}</p>
+					{/if}
 					{#if stale}<p>{stale}</p>{/if}
 				</div>
 			{/if}
@@ -263,14 +285,14 @@
 		padding-bottom: var(--space-1);
 	}
 
-	.finder.flush :global(.group .sub:first-child) {
-		margin-top: 0;
+	.flush .paned {
+		margin: 0;
+		gap: 0;
 	}
 
-	.finder :global(.group.history) {
-		margin-top: var(--space-4);
-		padding-top: var(--space-3);
-		border-top: var(--border-width) solid var(--border);
+	.flush .pane {
+		border: none;
+		border-radius: 0;
 	}
 
 	.empty {

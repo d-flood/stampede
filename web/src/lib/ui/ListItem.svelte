@@ -74,6 +74,10 @@
 		cursor: default;
 	}
 
+	.item:global([data-linked]) {
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
+	}
+
 	.item:focus-visible {
 		outline: var(--focus-ring);
 		outline-offset: var(--focus-inset);

@@ -1,27 +1,30 @@
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { closeTab, expectCurrent, openProject } from './shell.ts';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeTab, expectCurrent, newTab, openProject } from './shell.ts';
 
 test.use({ starterRigs: true });
 
-test('the Launchpad and New Tab load the same sessions and actions, then closing the last Tab restores the Launchpad', async ({ page }, { project }) => {
+test('only the Launchpad shows recents, and New Tab opens History from the menu, phone sheet and keyboard', async ({ page }, { project }) => {
 	const phone = project.name === 'pixel';
 	const item = phone ? 'button' : 'menuitem';
 	const session = 'Continue investigating the manuscript transcription workflow';
-	let release: (() => void) | undefined;
-	let requests = 0;
-	page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
-		if (typeof payload === 'string' && JSON.parse(payload).type === 'sessions.list') requests++;
-	}));
+	const limits: number[] = [];
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
+		socket.onMessage((message) => {
+			if (typeof message === 'string') {
+				const data = JSON.parse(message);
+				if (data.type === 'sessions.list' && data.limit) limits.push(data.limit);
+			}
+			server.send(message);
+		});
 		server.onMessage((message) => {
 			if (typeof message === 'string') {
 				const data = JSON.parse(message);
 				if (data.type === 'sessions.listed') {
-					release = () => socket.send(JSON.stringify({ ...data, sessions: [{ key: { agent: 'codex', store: '/codex', sessionId: 'past-session' }, project: { id: data.projectId, path: '/project' }, title: session, updatedAt: Date.now() }] }));
-					if (requests > 2) release();
+					socket.send(JSON.stringify({ ...data, sessions: [{ key: { agent: 'codex', store: '/codex', sessionId: 'past-session' }, project: { id: data.projectId, path: '/project' }, title: session, updatedAt: Date.now() }] }));
 					return;
 				}
 			}
@@ -29,39 +32,32 @@ test('the Launchpad and New Tab load the same sessions and actions, then closing
 		});
 	});
 	await openProject(page, 'alpha');
-	if (!phone) await page.getByRole('button', { name: 'New Tab', exact: true }).click();
-	const menu = phone ? page.getByRole('region', { name: 'alpha', exact: true }) : page.getByRole('menu');
-	await expect(menu.getByRole('status')).toHaveText('Reading sessions…');
-	await expect(menu.getByRole(item, { name: 'Terminal', exact: true })).toBeEnabled();
-	await expect.poll(() => release !== undefined).toBe(true);
-	expect(requests).toBe(1);
-	release!();
-	await expect(menu.getByRole('status')).toHaveCount(0);
-	await expect(menu.getByRole(phone ? 'option' : 'menuitem', { name: /Continue investigating/ })).toBeVisible();
-	await expect.poll(() => menu.evaluate((element) => {
-		const bounds = element.getBoundingClientRect();
-		return bounds.left >= 0 && bounds.right <= innerWidth;
-	})).toBe(true);
+	const launchpad = page.getByRole('region', { name: 'alpha', exact: true });
+	await expect(launchpad.getByRole('option', { name: /Continue investigating/ })).toBeVisible();
+	await page.getByRole('button', { name: 'New Tab', exact: true }).click();
+	const menu = phone ? page.getByRole('dialog', { name: 'New Tab' }) : page.getByRole('menu');
 	const rigs = ['Claude Code', 'Codex'];
-	const tools = ['Terminal', 'Browser', 'Open file', 'New document', session, 'Search sessions…'];
-	if (!phone) {
-		const items = menu.getByRole('menuitem');
-		await expect(items).toHaveCount(rigs.length + tools.length);
-		for (const [index, label] of [...rigs, ...tools].entries()) await expect(items.nth(index)).toHaveAccessibleName(label);
-		await page.keyboard.press('Escape');
-	}
-	release = undefined;
+	const tools = ['Terminal', 'Browser', 'Open file', 'New document', 'History'];
+	await expect(menu.getByText(session)).toHaveCount(0);
+	for (const label of [...rigs, ...tools]) await expect(menu.getByRole(item, { name: label, exact: true })).toBeEnabled();
+	expect(limits).toEqual([5]);
+	await menu.getByRole(item, { name: 'History', exact: true }).click();
+	const history = page.getByRole('dialog', { name: 'History', exact: true });
+	await expect(history.getByRole('combobox')).toBeFocused();
+	await expect(history.getByRole('option', { name: /Continue investigating/ })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(history).toBeHidden();
 	await page.keyboard.press('Control+T');
 	const picker = page.getByRole('dialog', { name: 'New Tab', exact: true });
-	await expect(picker.getByRole('status')).toHaveText('Reading sessions…');
-	await expect.poll(() => release !== undefined).toBe(true);
-	release!();
-	await expect(picker.getByRole('status')).toHaveCount(0);
 	await expect(picker.getByRole('combobox')).toBeFocused();
+	await expect(picker.getByRole('option')).toHaveCount(rigs.length + tools.length);
+	await expect(picker.getByText(session)).toHaveCount(0);
+	await picker.getByRole('combobox').fill('History');
+	await page.keyboard.press('Enter');
+	await expect(history.getByRole('combobox')).toBeFocused();
 	await page.keyboard.press('Escape');
-	await expect(picker).toBeHidden();
+	await expect(history).toBeHidden();
 
-	const launchpad = page.getByRole('region', { name: 'alpha', exact: true });
 	await expect(launchpad.getByText(/^main · (clean|\d+ changed files?)$/)).toBeVisible();
 	for (const label of tools.slice(0, 3)) await expect(launchpad.getByRole('button', { name: new RegExp(`^${label}`) })).toBeVisible();
 	const recent = launchpad.getByRole('region', { name: 'Recent sessions' });
@@ -133,5 +129,43 @@ test.describe('with the fake Agents', () => {
 		await panel.getByRole('button', { name: 'Send' }).click();
 		await expect(panel.getByText(/^Hello and welcome!/)).toBeVisible();
 		await expect.poll(marked).toEqual([]);
+	});
+
+	test('a Dormant Session with a missing checkout stays intact on cancel and Fork', { tag: '@desktop' }, async ({ page, request }) => {
+		const root = process.env.STAMPEDE_E2E_ROOT!;
+		appendFileSync(join(root, 'config.toml'), '\n[[rig]]\nname = "Fake OpenCode"\nagent = "opencode"\nenv = { STAMPEDE_FAKE_FIXTURE = "stay" }\n');
+		await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Fake OpenCode')).toBe(true);
+		const git = (...args: string[]) => execFileSync('git', ['-C', join(root, 'projects', 'alpha'), ...args]);
+		git('worktree', 'add', '-q', '-b', 'outside', '../external');
+		mkdirSync(join(root, 'projects', 'external', 'inside'));
+		await openProject(page, 'alpha');
+		await newTab(page, 'Fake OpenCode');
+		await page.getByRole('textbox', { name: 'Composer' }).fill('Review the manuscript');
+		await page.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
+		await expect(page.getByRole('tab', { name: 'Checkout tour' }).getByTitle('done')).toBeVisible();
+		await closeTab(page, 'Checkout tour');
+		await expect(page.getByRole('option', { name: /Checkout tour/ })).toBeVisible();
+		git('worktree', 'remove', '--force', '../external');
+		await page.reload();
+		await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'alpha', exact: true }).click();
+		await page.getByRole('option', { name: /Checkout tour/ }).click();
+		const choose = page.getByRole('button', { name: 'Choose checkout…' });
+		const dialog = page.getByRole('dialog', { name: 'Choose checkout' });
+		const select = async () => {
+			await choose.click();
+			await dialog.getByRole('combobox', { name: 'Checkout' }).selectOption({ index: 1 });
+			await expect(dialog.getByText(/can’t resume/)).toBeVisible();
+		};
+		await select();
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
+		await expect(page.getByRole('tab')).toHaveCount(1);
+		await select();
+		await dialog.getByRole('button', { name: 'Fork with context' }).click();
+		await expect(page.getByRole('tab')).toHaveCount(2);
+		await page.getByRole('tab', { name: 'Checkout tour' }).click();
+		await expect(choose).toBeVisible();
+		await expect(page.getByText('Inside checkout.')).toBeVisible();
 	});
 });

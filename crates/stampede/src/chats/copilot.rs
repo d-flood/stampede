@@ -830,6 +830,13 @@ async fn drive(
             },
             event = subscribed.recv() => match event {
                 Ok(event) => {
+                    if event.event_type == "session.context_changed" && event.agent_id.is_none()
+                        && event.data["parentToolCallId"].is_null() && !transcript.seen.contains(&event.id)
+                        && let Some(directory) = event.data["cwd"].as_str()
+                        && let Some(cwd) = super::moved(&transcript.events, session.id(), Some(directory.into())).await
+                    {
+                        transcript.cwd = cwd;
+                    }
                     transcript.read(&event, false);
                     if matches!(event.event_type.as_str(), "session.model_change" | "session.auto_tier_switch_failed") {
                         if let Err(error) = refresh_selection(&session, &mut transcript).await { transcript.error(error.to_string()); }

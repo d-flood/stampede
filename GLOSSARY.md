@@ -70,6 +70,10 @@ _Avoid_: root, projects folder, search path
 The one open Project a Device is currently showing; every other open Project keeps running in the background.
 _Avoid_: active project, current project
 
+**Worktree Project**:
+A Project for a linked git worktree, nested under its repository's Project regardless of who created the worktree.
+_Avoid_: child Project, branch Project
+
 **Snapshot**:
 A record of a Project's files as they were before or after an Agent's turn, from which any of them can be restored.
 _Avoid_: version, checkpoint, backup, commit
@@ -117,7 +121,7 @@ A child conversation that does a delegated piece of work for a Chat and reports 
 _Avoid_: task, sidechain, helper, delegate
 
 **Main**:
-A Chat's own conversation, as distinct from those of its Subagents.
+A Chat's own conversation, as distinct from those of its Subagents. Outside a Run, a Project Chat belongs to the Project for Main's confirmed worktree within the same repository and Host.
 _Avoid_: parent, root, main session
 
 **TUI**:
@@ -125,7 +129,7 @@ An Agent running its own terminal interface, started by the user in an ordinary 
 _Avoid_: agent, agent terminal
 
 **Chat**:
-An Agent that Stampede drives directly and shows in its own interface; once started, it keeps running when Devices disconnect or Stampede restarts, and stops when its Tab is closed.
+An Agent that Stampede drives directly and shows in its own interface, belonging to one Project or the Drawer. Once started, it keeps running when Devices disconnect or Stampede restarts and stops when its Tab is closed.
 _Avoid_: conversation, thread, session, native agent
 
 **Session**:
@@ -341,16 +345,24 @@ _Avoid_: reviewed, seen, read
 ### Layout
 
 **Project rail**:
-The column of open Projects' icons used to hop between them, each marked when something inside needs attention or a Run is live; its worktree Projects are counted on the Project they belong to and listed under it until deleted. Expanded, it names each Project and nests under it its open Chats and live Runs, then each worktree with its own Chats, below the Attention list; the user can collapse any Project. On a phone it slides in from the left over the current Tab, always expanded.
+The column of open Projects, with Worktree Projects nested under their repository, marks for attention and live Runs, and an expanded view with the Attention list and each Project's Tabs according to Tab placement. On a phone it slides in from the left over the current Tab, always expanded.
 _Avoid_: project list, project sidebar
 
+**Tab placement**:
+The choice of where open Tabs appear, made independently for Chat tabs and all other Tabs. Each group can appear beside the main window's content, above it on desktop and below it on a phone, in the Project rail or in both places.
+_Avoid_: tab visibility, tab mode
+
 **Tab**:
-One thing open in a Project's main window: a Chat, a Terminal, a file, a diff, or an Epic.
+One thing open in a Project's main window, such as a Chat, Terminal, file, diff, Epic, Browser or Artifact.
 _Avoid_: pane, panel, view
 
 **Chat tab**:
 A Tab showing a Chat; it carries the Agent's logo and changes appearance with Agent status.
 _Avoid_: agent tab, chat view, conversation tab
+
+**History**:
+The collection of a Project's past Sessions, including Ended Sessions and Sessions from its local Worktree Projects, ordered by most recent activity. A search in History also reaches open Chats and Sessions elsewhere on the Host.
+_Avoid_: Chats, past chats, recent chats
 
 **Epic tab**:
 A Tab showing one Epic: its Brief, its Tickets and their Notes, its Run, and Landing.
@@ -373,7 +385,7 @@ A read-only Tab stacking every file's Uncommitted changes against HEAD, each und
 _Avoid_: review tab, multi-diff
 
 **Split**:
-Two Tabs shown side by side in the main window.
+Two groups of Tabs shown side by side in the main window, each with one visible Tab and only one side focused at a time.
 _Avoid_: tile, pane
 
 **Launchpad**:

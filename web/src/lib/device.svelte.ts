@@ -127,6 +127,11 @@ export type Builtin = Setting | 'compact' | 'rewind';
 export type Running = { kind: 'command' | 'subagent'; label: string };
 
 export type Chat = {
+	cwd?: string;
+	moved?: boolean;
+	snapshotGap?: number;
+	locationError?: string;
+	recovery?: { path: string; token: string; fork: boolean }[];
 	id: string;
 	owner: Owner;
 	rig: string;
@@ -167,7 +172,7 @@ export type Chat = {
 	draftImages?: string[];
 };
 
-export type ChatSummary = Pick<Chat, 'id' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing'>;
+export type ChatSummary = Pick<Chat, 'id' | 'created' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing' | 'locationError'>;
 
 export type Reading = { agent: Agent; window: 'five-hour' | 'weekly' | 'monthly' | 'session'; group?: { name: string; short: string }; used?: number; consumption?: { amount: number; unit: 'credits' | 'requests' | 'tokens' }; chatId?: string; sessionId?: string; partial?: boolean; startsAt?: number; resetsAt?: number; readAt: number };
 
@@ -267,6 +272,7 @@ export type ServerMessage =
 	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
 	| { type: 'chat.continue.error'; chatId: string; error: string }
+	| { type: 'chat.relocated'; from: string; chat: Chat }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }
@@ -277,7 +283,7 @@ export type ServerMessage =
 	| { type: 'chat.background'; chatId: string; background: boolean; running?: Running[] }
 	| { type: 'chat.activity'; chatId: string; activity: string | null }
 	| { type: 'chat.meters'; chatId: string; context: Context | null; tokens: Tokens | null }
-	| { type: 'sessions.listed'; projectId: string; sessions: Session[]; coverage: Coverage }
+	| { type: 'sessions.listed'; projectId: string; requestId?: string | null; next?: string | null; sessions: Session[]; coverage: Coverage }
 	| { type: 'sessions.found'; searchId: string; results: FoundSession[]; coverage: Coverage }
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; items: Item[]; focus: number }
 	| { type: 'chat.todos'; chatId: string; todos: Todo[] }
@@ -334,9 +340,10 @@ export type ClientMessage =
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
 	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }
+	| { type: 'chat.recover'; chatId: string; token: string; fork: boolean }
 	| { type: 'chat.continue'; chatId: string; rig: string; index?: number; text?: string; images?: Image[] }
 	| ({ type: 'chat.open'; key: SessionKey; item?: number; query?: string } & ({ projectId: string } | { owner: 'drawer' }))
-	| { type: 'sessions.list'; projectId: string }
+	| { type: 'sessions.list'; projectId: string; requestId?: string; limit: number; cursor?: string }
 	| { type: 'sessions.search'; searchId: string; projectId: string; query: string }
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; item?: number }
 	| { type: 'sessions.dismiss'; key: SessionKey }

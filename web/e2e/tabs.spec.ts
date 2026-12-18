@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures.ts';
 import type { Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import { closeProject, closeTab, expectCurrent, newTab, openProject, pinned, showSidebar } from './shell.ts';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { closeProject, closeTab, expectCurrent, newTab, openProject, openSettings, pinned, showSidebar } from './shell.ts';
 
 async function chooseNewTab(page: Page, label: string) {
 	await page.keyboard.press('Control+T');
@@ -256,13 +257,14 @@ test('the Open File shortcut and New Tab picker focus the selected content', { t
 	await closeProject(page, folder);
 });
 
-test('the Chats list switches to a Chat in whichever pane holds it', { tag: '@desktop' }, async ({ page }) => {
+test('History focuses an Open Chat on its existing Split side', { tag: '@desktop' }, async ({ page }) => {
 	const folder = 'chats-list';
 	mkdirSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}`, { recursive: true });
+	writeFileSync(`${process.env.STAMPEDE_E2E_ROOT}/projects/${folder}/draft.txt`, 'draft');
 	await openProject(page, folder);
 	const tabs = page.getByRole('tablist', { name: 'Tabs', exact: true }).getByRole('tab');
 	const opened = [];
-	for (const [index, item] of ['Fake Claude', 'Terminal', 'Fake Claude'].entries()) {
+	for (const [index, item] of ['Fake Claude', 'Terminal', 'Fake Codex'].entries()) {
 		await newTab(page, item);
 		await expect(tabs).toHaveCount(index + 1);
 		opened.push(await pinned(page.getByRole('tab', { selected: true })));
@@ -274,13 +276,85 @@ test('the Chats list switches to a Chat in whichever pane holds it', { tag: '@de
 	await terminal.click();
 	await other.click();
 	await expect(chat).toHaveAttribute('aria-selected', 'false');
-	await page.getByRole('button', { name: 'Chats', exact: true }).click();
-	const list = page.getByRole('dialog', { name: 'Chats' });
-	await expect(list.getByRole('combobox', { name: 'Find a Chat or session' })).toBeFocused();
-	await list.getByRole('group', { name: 'Open Chats' }).getByRole('option').first().click();
+	await page.getByRole('button', { name: 'History', exact: true }).click();
+	const list = page.getByRole('dialog', { name: 'History' });
+	const query = list.getByRole('combobox', { name: 'Find a Chat or session' });
+	await expect(query).toBeFocused();
+	await expect(list.getByRole('option', { name: /Fake Claude/ })).toHaveCount(0);
+	await query.fill('Fake Claude');
+	const match = list.getByRole('option', { name: /Fake Claude.*Open/ });
+	await match.hover();
+	await expect(chat.locator('..')).toHaveAttribute('data-linked', '');
+	await expect(chat).toHaveAttribute('aria-selected', 'false');
+	await match.click();
+	await expect(page.getByRole('tablist', { name: /^(Left|Right) Tabs$/ }).getByRole('tab')).toHaveCount(3);
 	await expect(list).toBeHidden();
 	await expect(page.getByRole('tablist', { name: 'Left Tabs' }).locator(`[data-tab="${await chat.getAttribute('data-tab')}"]`)).toHaveAttribute('aria-selected', 'true');
 	await expect(page.getByRole('textbox', { name: 'Composer' }).first()).toBeFocused();
+
+	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: 'draft.txt', exact: true }).click();
+	const editor = page.locator('.editor:not([hidden]) .cm-content');
+	await editor.click();
+	await page.keyboard.type('unsaved');
+	const composer = page.getByRole('textbox', { name: 'Composer', exact: true });
+	await composer.fill('Still writing');
+	const settings = await openSettings(page, 'Appearance');
+	const placement = (name: string, value: string) => settings.getByRole('radiogroup', { name }).getByRole('radio', { name: value }).click();
+	await placement('Chat tabs', 'Project rail');
+	await placement('Other tabs', 'Project rail');
+	await settings.getByRole('button', { name: 'Close', exact: true }).click();
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
+	const rail = page.getByRole('list', { name: `Tabs in ${folder}` });
+	const draft = rail.getByRole('button', { name: 'draft.txt Unsaved changes', exact: true });
+	await expect(page.locator('main .strip')).toHaveCount(0);
+	await expect(rail.getByRole('listitem').filter({ hasText: /Right\s*Focused/ })).toBeVisible();
+	await newTab(page, 'Fake Claude');
+	await expect(composer).toHaveValue('');
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('4');
+	await expect(composer).toHaveValue('Still writing');
+	await openSettings(page, 'Appearance');
+	await placement('Other tabs', 'Top');
+	await settings.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(editor).toContainText('unsaved');
+	await expect(composer).toHaveValue('Still writing');
+	await expect(page.getByRole('tablist', { name: 'Right Tabs' })).toHaveCount(0);
+	const left = page.getByRole('tablist', { name: 'Left Tabs' });
+	await expect(left.getByRole('tab', { name: 'draft.txt', selected: true })).toBeVisible();
+	await expect.poll(() => composer.evaluate((node) => node.closest('.view')!.clientHeight)).toBe(await page.locator('main').evaluate((node) => node.clientHeight));
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('1');
+	await expect(left.getByRole('tab', { selected: true })).toHaveCount(0);
+	await left.getByRole('tab', { name: 'draft.txt' }).click();
+	await expect(editor).toContainText('unsaved');
+	await openSettings(page, 'Appearance');
+	await placement('Chat tabs', 'Both');
+	await placement('Other tabs', 'Both');
+	await settings.getByRole('button', { name: 'Close', exact: true }).click();
+	await draft.dragTo(page.getByRole('tablist', { name: 'Right Tabs' }));
+	await expect(page.getByRole('tablist', { name: 'Right Tabs' }).getByRole('tab', { name: 'draft.txt' })).toHaveAttribute('aria-selected', 'true');
+	await expect(rail.locator('[aria-current=true]')).toHaveCount(2);
+	await expect(rail.getByRole('listitem').filter({ hasText: /Right\s*Focused/ })).toBeVisible();
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('1');
+	await expect(rail.getByRole('listitem').filter({ hasText: /Left\s*Focused/ })).toBeVisible();
+	await draft.click();
+	await expect(editor).toContainText('unsaved');
+	await draft.press('F2');
+	const rename = page.getByRole('dialog', { name: 'Rename File' });
+	await rename.getByRole('textbox').fill('notes.txt');
+	await rename.getByRole('button', { name: 'Rename' }).click();
+	const notes = rail.getByRole('button', { name: 'notes.txt Unsaved changes', exact: true });
+	await notes.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Close' }).click();
+	const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+	await discard.getByRole('button', { name: 'Cancel' }).click();
+	await expect(editor).toContainText('unsaved');
+	await notes.hover();
+	await rail.getByRole('button', { name: 'Close notes.txt' }).click();
+	await discard.getByRole('button', { name: 'Discard', exact: true }).click();
+	await expect(notes).toHaveCount(0);
 	await closeProject(page, folder);
 });
 
@@ -308,5 +382,57 @@ test('Chat Tabs lead the strip behind a separator, and the order survives a relo
 	await page.reload();
 	await expect.poll(shown).toEqual(grouped);
 	await expect(strip.locator('.separator')).toHaveCount(1);
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('1');
+	const composer = page.getByRole('textbox', { name: 'Composer', exact: true });
+	await composer.fill('Hello');
+	await composer.press('Enter');
+	await expect(page.getByText(/^Hello and welcome!/)).toBeVisible();
+	expect(await shown()).toEqual(grouped);
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('2');
+	await expect(page.locator(`[data-tab="${other}"]`)).toHaveAttribute('aria-selected', 'true');
 	await closeProject(page, folder);
+});
+
+test('long filenames and comparison targets share a narrow Split without covering controls', { tag: '@desktop' }, async ({ page }) => {
+	const root = `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
+	const file = 'customer-notifications-and-delivery-preferences.integration.ts';
+	const target = 'release/customer-notifications-and-delivery-preferences-before-migration';
+	const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=stampede', '-c', 'user.email=e2e@stampede.invalid', '-c', 'commit.gpgsign=false', ...args]);
+	git('branch', target);
+	git('switch', '-qc', 'feature');
+	writeFileSync(`${root}/${file}`, 'export const active = true;\n');
+	git('add', file);
+	git('commit', '-qm', 'Add preferences');
+
+	await page.setViewportSize({ width: 1080, height: 760 });
+	await openProject(page, 'alpha');
+	await newTab(page, 'Terminal');
+	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: file, exact: true }).click();
+	await page.keyboard.press('Control+;');
+	await page.keyboard.press('s');
+	const right = page.getByRole('tablist', { name: 'Right Tabs' });
+	const editor = right.getByRole('tab', { name: file, exact: true });
+	await expect(editor).toBeVisible();
+	await sidebar.getByRole('radio', { name: 'Compare', exact: true }).click();
+	await sidebar.getByRole('button', { name: /^Target/ }).click();
+	await page.getByRole('option', { name: target, exact: true }).click();
+	await sidebar.getByRole('list', { name: 'Compared files' }).getByRole('button', { name: file, exact: true }).click();
+	const diff = right.getByRole('tab', { selected: true });
+	await expect(diff).toContainText(target);
+	const close = right.getByRole('button', { name: `Close ${file}` });
+	await expect(close).toBeInViewport({ ratio: 1 });
+	expect(await right.evaluate((list) => list.scrollLeft)).toBeGreaterThan(0);
+	for (const label of [editor.locator('.label'), diff.locator('.label'), diff.locator('.vs')]) {
+		expect(await label.evaluate((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+	}
+	await diff.hover();
+	const tip = page.getByRole('tooltip');
+	await expect(tip).toContainText(file);
+	await expect(tip).toContainText(target);
+	await close.click();
+	await expect(editor).toHaveAttribute('aria-selected', 'true');
+	await expect(close).toBeInViewport({ ratio: 1 });
 });

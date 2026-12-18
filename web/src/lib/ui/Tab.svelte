@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Agent } from '#lib/config.svelte.ts';
+	import { linkTab } from '#lib/ui/link-tab.svelte.ts';
 	import TabIcon, { type Variant } from '#lib/ui/TabIcon.svelte';
 	import TabMarks, { type Status } from '#lib/ui/TabMarks.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -9,6 +10,7 @@
 	import X from '~icons/ph/x';
 
 	type Props = HTMLButtonAttributes & {
+		identity?: string;
 		variant: Variant;
 		label: string;
 		tooltip?: string;
@@ -32,6 +34,7 @@
 	};
 
 	let {
+		identity,
 		variant,
 		label,
 		tooltip,
@@ -79,6 +82,7 @@
 		class:ended
 		class:closing
 		{...props}
+		tabindex={closing ? -1 : 0}
 	>
 		<TabIcon {variant} {agent} {label} />
 		<span class="label">{label}</span>
@@ -87,9 +91,9 @@
 	</button>
 {/snippet}
 
-<div class="tab {status ?? ''}" class:active class:long={active && label.length >= 22} class:bottom class:closable={active && !!onclose} class:marked={dirty || (!dormant && (failed || unseen || !!status))} {@attach active && reveal}>
-	{#if tooltip}
-		<Tooltip text={tooltip} delayDuration={300} ignoreNonKeyboardFocus>
+<div class="tab {status ?? ''}" class:active class:bottom class:closable={active && !!onclose} class:marked={dirty || (!dormant && (failed || unseen || !!status))} {@attach !!identity && linkTab(identity)} {@attach active && reveal}>
+	{#if !closing}
+		<Tooltip text={tooltip || label} delayDuration={300} ignoreNonKeyboardFocus>
 			{#snippet children(trigger)}
 				{@render select(mergeProps(trigger, rest))}
 			{/snippet}
@@ -117,26 +121,18 @@
 	.tab {
 		position: relative;
 		display: inline-flex;
-		flex: 0 1 auto;
-		min-width: 5rem;
-		max-width: 13rem;
-	}
-
-	.tab.closable {
-		flex-shrink: 0;
+		flex: none;
+		min-width: calc(4 * var(--space-10));
+		max-width: calc(6 * var(--space-10));
 	}
 
 	.tab.active {
-		max-width: 26rem;
+		min-width: 0;
+		max-width: min(100%, calc(9 * var(--space-10)));
 	}
 
-	.tab.active.long {
-		flex-shrink: 100;
-		min-width: 13rem;
-	}
-
-	.bottom {
-		min-width: 8rem;
+	.tab:global([data-linked]) .select::before {
+		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
 	}
 
 	/* The button keeps the full touch target; ::before paints the pill inside it. */
@@ -189,8 +185,10 @@
 
 	/* Puts a status or unsaved mark in the close button's slot and swaps them on hover. */
 	@media (hover: hover) {
-		.closable.marked:not(.bottom) .select {
-			padding-right: var(--space-3);
+		.closable.marked:not(.bottom) .select :global(:is(.mark, .dirty)) {
+			position: absolute;
+			right: calc(var(--space-1) + var(--target-min) / 2);
+			translate: 50% 0;
 		}
 
 		.closable.marked:not(.bottom):not(:hover, :focus-within) .close {
@@ -222,7 +220,9 @@
 		font-size: var(--font-size-sm);
 	}
 
-	.label {
+	.label,
+	.vs {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
@@ -258,6 +258,8 @@
 	}
 
 	.vs {
+		flex: none;
+		max-width: 40%;
 		color: var(--muted-fg);
 		font-weight: 400;
 	}

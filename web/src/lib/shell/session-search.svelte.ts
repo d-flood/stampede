@@ -1,18 +1,18 @@
 import { projectHost } from '#lib/host-info.svelte.ts';
 import { basename } from '#lib/paths.ts';
 import { agentNames } from '#lib/config.svelte.ts';
-import type { Coverage, Device, FoundSession, ServerMessage, Session } from '#lib/device.svelte.ts';
+import { ownerKey, type Chat, type Coverage, type Device, type FoundSession, type ServerMessage, type Session } from '#lib/device.svelte.ts';
 import fuzzysort from 'fuzzysort';
 import { onMount } from 'svelte';
 
-/** Where a finder searches: its Device's Host, for a Project, whose Sessions count under `focus`. */
-export type Searching = { device: Device; projectId: string; focus: string };
+/** Where a finder searches: its Device's Host, for a Project and its local worktrees. */
+export type Searching = { device: Device; projectId: string; chats: Chat[]; local: Set<string> };
 
-/** The narrowest finder, in CSS pixels, with room for a preview pane beside its results: the Launchpad has it, the Chat list popover doesn't. */
+/** The narrowest finder, in CSS pixels, with room for a preview pane beside its results. */
 export const PANE_MIN = 600;
 
-export function sessionKey({ key }: Session): string {
-	return `${key.agent}:${key.store}:${key.sessionId}`;
+export function sessionKey({ key }: Pick<Session, 'key'>): string {
+	return [key.agent, key.store, key.sessionId].map(encodeURIComponent).join(':');
 }
 
 export function projectName(session: Session, labels?: Map<string, string>): string {
@@ -66,9 +66,10 @@ export class SessionSearch {
 		this.#query = query.trim() ? query : '';
 		this.#current = undefined;
 		this.pending = !!this.#query;
+		this.found = [];
+		this.coverage = undefined;
 		if (!this.#query) {
-			this.found = [];
-			this.coverage = undefined;
+			this.#release();
 			return;
 		}
 		this.#timer = setTimeout(() => this.#run(), 250);
@@ -87,6 +88,7 @@ export class SessionSearch {
 	#release() {
 		if (!this.#sentTo) return;
 		const { device, projectId } = this.#sentTo;
+		this.#sentTo = undefined;
 		const sent = senders.get(device) ?? [];
 		const others = sent.filter((search) => search !== this);
 		senders.set(device, others);
@@ -108,11 +110,97 @@ export class SessionSearch {
 }
 
 /** Splits the Host's results into the focused Project's and the rest, each followed by title matches from lists already held that the Host didn't return. */
-export function grouped(found: FoundSession[], held: Session[], query: string, focus: string): { here: FoundSession[]; other: FoundSession[] } {
+export function grouped(found: FoundSession[], held: Session[], query: string, search: Searching) {
+	const live = new Map<string, Chat>();
+	for (const chat of search.chats) {
+		if (!chat.agentSession || !chat.sessionStore) continue;
+		const key = { agent: chat.agent, store: chat.sessionStore, sessionId: chat.agentSession };
+		live.set(sessionKey({ key }), chat);
+	}
 	const returned = new Set(found.map(sessionKey));
 	const titled = fuzzysort
-		.go(query, held.filter((session) => !returned.has(sessionKey(session))), { key: 'title', limit: 0, threshold: 0 })
+		.go(query, held.filter((session) => !returned.has(sessionKey(session)) && !live.has(sessionKey(session))), { key: 'title', limit: 0, threshold: 0 })
 		.map(({ obj }): FoundSession => ({ ...obj, matches: 0 }));
-	const here = (session: Session) => session.project?.id === focus;
-	return { here: [...found.filter(here), ...titled.filter(here)], other: [...found.filter((session) => !here(session)), ...titled.filter((session) => !here(session))] };
+	const hits = found.map((hit) => {
+		const chat = live.get(sessionKey(hit));
+		return chat && !hit.chatId ? { ...hit, chatId: chat.id } : hit;
+	});
+	const here = (session: Session) => session.project?.id === search.projectId || (!!session.project && search.local.has(session.project.id));
+	const results = [...hits, ...titled];
+	return { here: results.filter(here), other: results.filter((session) => !here(session)) };
+}
+
+function older(row: Session, end: Session) {
+	if (row.updatedAt !== end.updatedAt) return row.updatedAt < end.updatedAt;
+	for (const field of ['agent', 'store', 'sessionId'] as const) {
+		if (row.key[field] !== end.key[field]) return row.key[field] < end.key[field];
+	}
+	return false;
+}
+
+export class SessionPages {
+	rows = $state.raw<Session[]>([]);
+	coverage = $state.raw<Coverage>();
+	next = $state<string>();
+	reading = $state(false);
+	#pending?: string;
+
+	watch(device: Device, projectId: string) {
+		let first: string;
+		let paged = false;
+		const refresh = () => {
+			paged = false;
+			this.rows = [];
+			this.coverage = undefined;
+			this.next = this.#pending = undefined;
+			this.reading = true;
+			first = crypto.randomUUID();
+			device.send({ type: 'sessions.list', projectId, requestId: first, limit: 30 });
+		};
+		const stop = device.listen({
+			message: (message) => {
+				if (message.type === 'hello') refresh();
+				if (message.type !== 'sessions.listed' || message.projectId !== projectId || !message.requestId) return;
+				if (message.requestId !== first && message.requestId !== this.#pending) return;
+				const initial = message.requestId === first;
+				const end = message.sessions.at(-1);
+				const preserve = initial && paged && message.next && end;
+				const rows = new Map((initial ? [] : this.rows).map((row) => [sessionKey(row), row]));
+				for (const row of message.sessions) rows.set(sessionKey(row), row);
+				if (preserve) {
+					for (const row of this.rows) {
+						const key = sessionKey(row);
+						if (!rows.has(key) && older(row, end)) rows.set(key, row);
+					}
+				} else {
+					this.next = message.next ?? undefined;
+					paged = !initial;
+				}
+				this.rows = [...rows.values()];
+				this.coverage = message.coverage;
+				this.#pending = undefined;
+				this.reading = false;
+			}
+		});
+		refresh();
+		return () => {
+			stop();
+			device.send({ type: 'sessions.list', projectId, requestId: first, limit: 0 });
+		};
+	}
+
+	more({ device, projectId }: Searching) {
+		if (!this.next || this.#pending) return;
+		this.#pending = crypto.randomUUID();
+		device.send({ type: 'sessions.list', projectId, requestId: this.#pending, limit: 30, cursor: this.next });
+	}
+}
+
+export function openMatches(search: Searching, query: string, results: FoundSession[]) {
+	const ids = new Set(results.map((row) => row.chatId));
+	const chats = fuzzysort.go(query, search.chats, { key: (chat) => chat.title ?? chat.rig, limit: 0, threshold: 0 })
+		.map(({ obj }) => obj)
+		.filter((chat) => !ids.has(chat.id));
+	const here = (chat: Chat) => ownerKey(chat) === search.projectId || search.local.has(ownerKey(chat));
+	return { here: chats.filter(here), other: chats.filter((chat) => !here(chat)) };
 }

@@ -235,3 +235,171 @@ async fn running_in(dir: &Path) -> Vec<String> {
         sleep(Duration::from_millis(50)).await;
     }
 }
+
+pub(super) async fn tour(fixture: &str) -> (Server, Socket, PathBuf, String, Value, PathBuf) {
+    let (server, socket, repo, project, chat) = launch("opencode", fixture, false).await;
+    let external = repo.parent().unwrap().join("external");
+    fs::create_dir_all(server.root.path().join("opencode")).unwrap();
+    git(&repo, &["worktree", "add", "-q", "-b", "outside", external.to_str().unwrap()]);
+    fs::create_dir(external.join("inside")).unwrap();
+    (server, socket, repo, project, chat, external)
+}
+
+pub(super) fn stage(server: &Server, repo: &Path, id: &str) -> Value {
+    let cli = common::Cli { data_dir: server.root.path().join("data") };
+    let request = json!({ "id": 1, "method": "tools/call", "params": { "name": "stage_command", "arguments": { "command": "pwd" } } });
+    let response = cli.ok(repo, &["chat-tools", "--chat-id", id], &format!("{request}\n"));
+    serde_json::from_str::<Value>(&response).unwrap()["result"].take()
+}
+
+#[tokio::test]
+async fn opencode_follows_main_into_an_open_checkout_and_back_in_one_turn() {
+    let (server, mut socket, repo, project, source, external) = tour("move").await;
+    let id = source["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "project.open", "path": external })).await;
+    let nested = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Tour" })).await;
+    let mut moves = Vec::new();
+    let mut items = Vec::new();
+    let mut projects = Value::Null;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let message = next(&mut socket).await;
+            match message["type"].as_str().unwrap() {
+                "projects.changed" => projects = message["projects"].clone(),
+                "chat.item" | "chat.append" => common::apply(&mut items, &message),
+                "chat.status" if message["status"] == "working" => fs::write(server.root.path().join("opencode/enter"), "").unwrap(),
+                "chat.status" if message["status"] == "done" => break,
+                "chat.relocated" => {
+                    let chat = &message["chat"];
+                    assert_eq!(chat["id"], id);
+                    assert_eq!(chat["created"], source["created"]);
+                    assert_eq!(chat["status"], "working");
+                    assert!(chat["locationError"].is_null(), "{chat}");
+                    if moves.is_empty() {
+                        assert_eq!(chat["cwd"], json!(external.join("inside")));
+                        assert_eq!(record(&server, id)["owner"]["project"], nested);
+                        fs::write(server.root.path().join("opencode/leave"), "").unwrap();
+                    }
+                    moves.push((message["from"].clone(), chat.clone()));
+                }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(moves.len(), 2);
+    let calls = fs::read_to_string(server.root.path().join("opencode/received.jsonl")).unwrap();
+    assert_eq!(calls.lines().filter(|line| line.contains("/prompt")).count(), 1);
+    assert_eq!((&moves[0].0, &moves[0].1["owner"]["project"]), (&json!(project), &nested));
+    assert_eq!((&moves[1].0, &moves[1].1["owner"]["project"]), (&nested, &json!(project)));
+    assert_eq!(moves[1].1["agentSession"], moves[0].1["agentSession"]);
+    assert_eq!(moves[1].1["settings"], moves[0].1["settings"]);
+    assert_eq!(record(&server, id)["cwd"], json!(repo));
+    assert_eq!(items.iter().filter(|item| item["kind"] == "user").count(), 1);
+    assert!(items.iter().any(|item| item["text"] == "Back home."));
+    assert_eq!(projects.as_array().unwrap().len(), 2);
+    let adopted = projects.as_array().unwrap().iter().find(|p| p["id"] == nested).unwrap();
+    assert_eq!(adopted["worktree"], json!({ "parent": project, "branch": "outside", "existing": true }));
+    assert!(external.is_dir());
+    let response = reqwest::Client::new().delete(format!("http://127.0.0.1:{}/api/projects/{}/worktree", server.port, nested.as_str().unwrap())).send().await.unwrap();
+    assert_eq!(response.status(), 204, "{}", response.text().await.unwrap());
+    assert!(!external.exists());
+    assert_eq!(output(&repo, &["rev-parse", "outside"]), output(&repo, &["rev-parse", "HEAD"]));
+}
+
+#[tokio::test]
+async fn an_unrelated_checkout_blocks_project_tools_until_main_returns() {
+    let (server, mut socket, repo, project, chat) = launch("opencode", "move", false).await;
+    let external = init(server.root.path(), "external");
+    fs::create_dir(external.join("inside")).unwrap();
+    fs::create_dir_all(server.root.path().join("opencode")).unwrap();
+    fs::write(server.root.path().join("opencode/enter"), "").unwrap();
+    let id = chat["id"].as_str().unwrap();
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Tour" })).await;
+    let rejected = timeout(Duration::from_secs(15), next_control(&mut socket, "chat.relocated")).await.unwrap();
+    assert_eq!(rejected["chat"]["owner"]["project"], project);
+    let error = rejected["chat"]["locationError"].as_str().unwrap();
+    assert!(error.contains("Cannot verify"), "{error}");
+    let response = stage(&server, &repo, id);
+    assert_eq!(response["isError"], true);
+    assert_eq!(response["content"][0]["text"], error);
+    fs::write(server.root.path().join("opencode/leave"), "").unwrap();
+    let returned = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.relocated")).await.unwrap();
+    assert!(returned["chat"]["locationError"].is_null());
+}
+
+#[tokio::test]
+async fn main_reports_each_checkout_in_order_and_can_recover_to_the_same_project() {
+    for agent in ["codex", "claude-code", "copilot"] {
+        let codex = format!("{}/tests/fixtures/chats/codex/checkout.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let fixture = if agent == "codex" { &codex } else { "checkout" };
+        let (mut server, mut socket, repo, project, chat) = launch(agent, fixture, false).await;
+        let external = repo.parent().unwrap().join("integration");
+        git(&repo, &["worktree", "add", "-q", "-b", "outside", external.to_str().unwrap()]);
+        let destination = if agent == "codex" {
+            fs::create_dir(external.join("inside")).unwrap();
+            external.join("inside")
+        } else { external };
+        control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Tour" })).await;
+        let mut changes = Vec::new();
+        let mut edit = Value::Null;
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let mut message = next(&mut socket).await;
+                match message["type"].as_str() {
+                    Some("chat.item") if message["item"]["kind"] == "edit" => edit = message["item"]["path"].take(),
+                    Some("chat.relocated") => changes.push(message["chat"].take()),
+                    Some("chat.status") if message["status"] == "done" => break,
+                    _ => {}
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("{agent} did not finish"));
+        if agent == "codex" {
+            assert_eq!(edit, "inside/sample.txt");
+            assert!(changes.pop().unwrap()["locationError"].is_string());
+            server.restart().await;
+            let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+            control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
+            let hello = next_control(&mut socket, "hello").await;
+            let blocked = &hello["chats"][0];
+            assert_eq!(blocked["id"], chat["id"]);
+            assert_eq!(blocked["dormant"], true);
+            assert!(blocked["recovery"].as_array().is_some_and(|choices| !choices.is_empty()));
+        }
+        assert_eq!(changes.len(), 4, "{agent}: {changes:?}");
+        assert!(changes[0]["locationError"].as_str().unwrap().contains("missing"), "{agent}");
+        for (index, change) in changes.iter().enumerate() {
+            assert_eq!(change["id"], chat["id"]);
+            assert_eq!(change["agentSession"], changes[0]["agentSession"]);
+            assert_eq!(change["locationError"].is_null(), index != 0);
+            assert_eq!(change["owner"]["project"] == project, index != 2);
+            assert_eq!(change["cwd"], json!(if index == 2 { &destination } else { &repo }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn drawer_and_active_ticket_chats_ignore_main_checkout_changes() {
+    let (server, mut socket, repo, _, drawer) = launch("copilot", "checkout", true).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": drawer["id"], "text": "Tour" })).await;
+    let cli = common::Cli { data_dir: server.root.path().join("data") };
+    cli.ok(&repo, &["epic", "add", "work", "--title", "Work", "--brief", "-"], "The Brief.");
+    cli.ok(&repo, &["ticket", "add", "work", "1", "--title", "Ticket", "--body", "-"], "Do the work.");
+    cli.ok(&repo, &["epic", "set-setup", "work", ""], "");
+    reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/epics/work", server.port))
+        .header("content-type", "application/json").body(json!({ "kind": "run.started", "rig": "rig", "parallel": 1 }).to_string())
+        .send().await.unwrap().error_for_status().unwrap();
+    let mut finished = Vec::new();
+    timeout(Duration::from_secs(20), async {
+        while finished.len() < 2 {
+            let message = next(&mut socket).await;
+            assert_ne!(message["type"], "chat.relocated", "{message}");
+            if message["type"] == "chat.status" && message["status"] == "done" {
+                finished.push(message["chatId"].clone());
+            }
+        }
+    }).await.unwrap();
+    assert!(finished.contains(&drawer["id"]));
+    let ticket = finished.iter().find(|id| **id != drawer["id"]).unwrap();
+    assert_eq!(record(&server, ticket.as_str().unwrap())["cwd"], json!(repo.parent().unwrap().join("data/worktrees/work/1")));
+}

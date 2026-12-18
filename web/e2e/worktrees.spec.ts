@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Chat, Project, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
@@ -71,8 +72,31 @@ test('a Project at a repository root mints worktrees from a chosen ref or an exi
 	await showSidebar(page);
 	await expect(branch).toHaveText('keep/me');
 
-	await kept.click({ button: 'right' });
-	await page.getByRole('menuitem', { name: 'Delete worktree' }).click();
+	const path = git('worktree', 'list', '--porcelain').split('\n').find((line) => line.startsWith('worktree ') && line.endsWith('/keep-me'))!.slice('worktree '.length);
+	writeFileSync(join(path, '.gitignore'), '.env\n');
+	const env = join(path, '.env');
+	writeFileSync(env, 'secret');
+	const remove = async () => {
+		await kept.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'Delete worktree' }).click();
+	};
+	await remove();
+	const warning = page.getByRole('dialog', { name: 'Delete worktree?' });
+	await expect(warning).toContainText('1 ignored file');
+	await expect(warning).toContainText('.env');
+	await expect(warning).not.toContainText('secret');
+	await warning.getByRole('button', { name: 'Cancel' }).click();
+	await expect(warning).toBeHidden();
+	expect(readFileSync(env, 'utf8')).toBe('secret');
+
+	await remove();
+	await expect(warning).toBeVisible();
+	writeFileSync(env, 'edited');
+	const confirm = warning.getByRole('button', { name: 'Delete', exact: true });
+	await confirm.click();
+	await expect(warning.getByRole('alert')).toContainText('worktree changed');
+	expect(readFileSync(env, 'utf8')).toBe('edited');
+	await confirm.click();
 	await expect(kept).toHaveCount(0);
 	expect(git('branch', '--list', 'keep/me')).toBe('keep/me');
 });

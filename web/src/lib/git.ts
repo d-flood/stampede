@@ -8,7 +8,12 @@ export type Change = { path: string; kind: Kind; from?: string; blob?: string };
 
 export type Operation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
 
+type LineCount = { added: number; deleted: number };
+
+export type LineTotals = LineCount & { complete: boolean; byPath?: Record<string, LineCount> };
+
 export type Git = {
+	totals?: LineTotals;
 	isRepo: boolean;
 	isRoot: boolean;
 	head?: string;
@@ -49,7 +54,7 @@ export type Stash = { message: string; date: string };
 
 export type Refs = { local: string[]; remote: string[]; default?: string };
 
-export type Comparison = { target: string; source: string; mergeBase: string; files: Change[] };
+export type Comparison = { target: string; source: string; mergeBase: string; files: Change[]; totals?: LineTotals };
 
 export type Commit = { sha: string; short: string; subject: string; author: string; date: string };
 
@@ -78,8 +83,9 @@ export const kinds: { kind: Kind; letter: string; label: string }[] = [
 
 export const letters = Object.fromEntries(kinds.map(({ kind, letter }) => [kind, letter])) as Record<Kind, string>;
 
-export async function status(projectId: string): Promise<Git> {
-	return json(await fetch(projectUrl(projectId, 'git')));
+export async function status(projectId: string, signal: AbortSignal, count?: { repo?: string }): Promise<Git> {
+	const query = count ? `?${new URLSearchParams({ totals: 'true', ...(count.repo && { repo: count.repo }) })}` : '';
+	return json(await fetch(projectUrl(projectId, `git${query}`), { signal }));
 }
 
 /** The commit `path` was last committed against: its submodule's HEAD when one holds it. */
@@ -206,12 +212,12 @@ export function showUrl(projectId: string, sha: string, path: string): string {
 	return projectUrl(projectId, `git/show?${new URLSearchParams({ sha, path })}`);
 }
 
-export async function show(projectId: string, sha: string, path: string): Promise<string> {
-	return text(await fetch(showUrl(projectId, sha, path)));
+export async function show(projectId: string, sha: string, path: string, required = false): Promise<string> {
+	return text(await fetch(showUrl(projectId, sha, path) + (required ? '&required=true' : '')));
 }
 
-export async function compare(projectId: string, target: string, source: string): Promise<Comparison> {
-	return json(await fetch(projectUrl(projectId, `git/compare?${new URLSearchParams({ target, source })}`)));
+export async function compare(projectId: string, target: string, source: string, totals: boolean): Promise<Comparison> {
+	return json(await fetch(projectUrl(projectId, `git/compare?${new URLSearchParams({ target, source, totals: String(totals) })}`)));
 }
 
 export async function refs(projectId: string): Promise<Refs> {
@@ -241,10 +247,22 @@ export async function createWorktree(projectId: string, from: string, branch?: s
 	throw new Error('Creating the Cloud Host stopped without an answer.');
 }
 
-export async function deleteWorktree(projectId: string, force: boolean): Promise<void> {
+export type Losses = { count: number; examples: string[] };
+export type DeletionWarning = { cloud: string } | {
+	confirmation: string;
+	path: string;
+	branch: string | null;
+	commits: Losses;
+	files: Losses;
+	ignored: Losses;
+};
+
+export async function deleteWorktree(projectId: string, warning?: DeletionWarning): Promise<DeletionWarning | undefined> {
 	const host = hostOf(projectId);
-	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${force}` : projectUrl(projectId, `worktree?force=${force}`);
+	const retry = warning && 'confirmation' in warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
+	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${!!warning && 'cloud' in warning}` : projectUrl(projectId, `worktree${retry}`);
 	const response = await fetch(url, { method: 'DELETE' });
+	if (response.status === 409) return host ? { cloud: await response.text() } : response.json();
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 
