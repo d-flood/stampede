@@ -10,4 +10,5 @@ A one-line script installs Stampede as a user service on Linux, macOS and Window
 - Rejected: a Windows Service or a task that runs while logged out, because they need an administrator or a stored password and run outside the user's session.
 - Rejected: stable and nightly channels, or following main, in favour of a single semver line versioned by changesets.
 - Rejected: npm, PyPI and other package routes, because each adds a second way to update.
+- The Microsoft Store package uses Windows startup registration and Store updates. The Host and tray run from the current package so upgrades leave no scheduled task pointing at an old version.
 - Both Editions use one installed service and an optional tray process from the same executable. The service manager keeps the Host independent of the tray, and a single verified Update covers both. The desktop launcher defaults a fresh Host to Work ([ADR 0026](0026-stampede-work-is-an-edition-of-one-binary.md)).

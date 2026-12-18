@@ -433,10 +433,18 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     if let Some(root) = test_root {
         std::fs::write(root.join("test-ready"), format!("{port}\n"))?;
     }
-    axum::serve(listener, app).with_graceful_shutdown(async {
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
         if std::env::var_os("STAMPEDE_TEST_OWNER").is_none() { std::future::pending::<()>().await; }
         while holder::test_owner_alive() { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
-    }).await
+    });
+    #[cfg(windows)]
+    if dirs::package_dir().is_some() && args.login_task {
+        return tokio::select! {
+            result = server.into_future() => result,
+            result = install::store::wait_for_stop() => result,
+        };
+    }
+    server.await
 }
 
 async fn require_tool(State((config, tool)): State<(watch::Receiver<Arc<Config>>, Tool)>, request: Request, next: Next) -> Response {

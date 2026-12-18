@@ -220,5 +220,8 @@ checklist on both platforms.
 | Install either Edition via the CLI with and without `--no-tray`. Verify uninstall removes the login entry. | [ ] | [ ] |
 | Occupy port 4580 with a non-Stampede server; the app opens its own Host on another loopback port and leaves the other server alone. | [ ] | [ ] |
 | Check the install prompt in Chrome. Dismiss it and reopen from the tray. Install via Chrome’s menu, rename the app, then check Open Stampede launches that app. Uninstall it and check the browser fallback. | [ ] | [ ] |
+| Install the MSIX, launch from Start, verify Work, browser fallback, PWA reopening, notifications, and Settings → General → Report content. Check that only Agent updates are offered. | n/a | [ ] |
+| Stop, start and restart the Store Host from the tray. Quit the tray and verify the Host remains available. Test sign-in with the tray enabled and disabled, then disable Stampede Work in Startup Apps and verify neither starts. | n/a | [ ] |
+| Check Agent authentication, tool installation, Project edits and visibility from an external shell under MSIX redirection. Upgrade and verify settings, Projects and the PWA URL survive. Uninstall and check Startup Apps, processes and tasks. Verify a separate CLI install and Project files are unaffected. | n/a | [ ] |
 | With Chrome absent, check Edge, Brave, Vivaldi, Chromium and the default browser in turn. Check the Chrome recommendation is dismissible. | [ ] | [ ] |
 | Inspect the web client in light and dark themes, at desktop and phone widths and in a Split. | [ ] | [ ] |

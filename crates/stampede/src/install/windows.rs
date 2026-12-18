@@ -42,6 +42,7 @@ fn query(name: &str, extra: &[&str]) -> io::Result<String> {
 }
 
 pub fn installed(name: &str) -> io::Result<Installed> {
+    if crate::dirs::package_dir().is_some() { return super::store::installed(); }
     let xml = query(name, &["/XML"])?;
     let marker = xml.split_once("<Description>X-Stampede:").and_then(|(_, rest)| rest.split_once("</Description>"))
         .map(|(marker, _)| marker).ok_or_else(|| io::Error::other("Task was not installed by Stampede"))?;
@@ -53,7 +54,7 @@ fn xml(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-fn next_port(default: u16, busy: impl Fn(u16) -> bool) -> io::Result<u16> {
+pub(super) fn next_port(default: u16, busy: impl Fn(u16) -> bool) -> io::Result<u16> {
     (default..=u16::MAX).find(|port| !busy(*port)).ok_or_else(|| io::Error::other("No free port"))
 }
 
@@ -190,11 +191,13 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
 }
 
 pub fn start(args: ServiceArgs) -> io::Result<()> {
+    if crate::dirs::package_dir().is_some() { return super::store::start(); }
     installed(&args.unit_name)?;
     scheduler(&args.unit_name, "/Run", &[])
 }
 
 pub fn stop(args: ServiceArgs) -> io::Result<()> {
+    if crate::dirs::package_dir().is_some() { return super::store::stop(); }
     installed(&args.unit_name)?;
     scheduler(&args.unit_name, "/End", &[])?;
     wait_stopped(&args.unit_name);
@@ -210,6 +213,7 @@ fn wait_stopped(name: &str) {
 }
 
 pub(super) fn service_running(name: &str) -> bool {
+    if crate::dirs::package_dir().is_some() { return super::store::service_running(); }
     let Ok(name) = task_name(name) else { return false };
     command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command",
         "$s=New-Object -ComObject Schedule.Service; $s.Connect(); if ($s.GetFolder('\\').GetTask($env:STAMPEDE_TASK_NAME).State -eq 4) { exit 0 }; exit 1"])
@@ -391,7 +395,7 @@ fn clean_releases() {
 }
 
 pub(crate) fn prepare_login_task() -> io::Result<()> {
-    clean_releases();
+    if crate::dirs::package_dir().is_none() { clean_releases(); }
     #[repr(C)]
     struct Options { mode: i32, use_show_window: i32, show_window: u16 }
     #[link(name = "kernel32")]

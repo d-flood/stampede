@@ -64,13 +64,38 @@ pub fn null_device() -> &'static str {
 }
 
 #[cfg(windows)]
+pub(crate) fn package_dir() -> Option<&'static PathBuf> {
+    use std::sync::LazyLock;
+    use windows_sys::Win32::Storage::Packaging::Appx::{GetCurrentPackageFamilyName, PACKAGE_FAMILY_NAME_MAX_LENGTH};
+    static PACKAGE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        let mut family = [0; PACKAGE_FAMILY_NAME_MAX_LENGTH as usize + 1];
+        let mut length = family.len() as u32;
+        if unsafe { GetCurrentPackageFamilyName(&mut length, family.as_mut_ptr()) } != 0
+            || !crate::program_path().with_file_name("stampede-login.exe").is_file()
+        {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&family[..length as usize - 1]);
+        Some(local_app_data().join("Packages").join(name).join("LocalState"))
+    });
+    PACKAGE.as_ref()
+}
+
+#[cfg(windows)]
+fn local_app_data() -> PathBuf {
+    env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local"))
+}
+
+#[cfg(windows)]
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = package_dir() { return dir.join("config"); }
     env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Roaming")).join("stampede")
 }
 
 #[cfg(windows)]
 pub fn data_dir() -> PathBuf {
-    env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local")).join("stampede")
+    if let Some(dir) = package_dir() { return dir.join("data"); }
+    local_app_data().join("stampede")
 }
 
 #[cfg(windows)]

@@ -39,6 +39,8 @@ enum Command {
     #[command(hide = true)]
     Desktop {
         #[arg(long)]
+        login: bool,
+        #[arg(long)]
         uninstall: bool,
     },
     Uninstall(UninstallArgs),
@@ -93,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::ExtractPdf { path } => std::process::exit(stampede::print_pdf_text(&path)),
         Command::Tray { login, open } => stampede::tray(login, open),
         #[cfg(not(target_os = "linux"))]
-        Command::Desktop { uninstall } => stampede::desktop(uninstall),
+        Command::Desktop { login, uninstall } => stampede::desktop(login, uninstall),
         Command::Install(args) => Ok(stampede::install(args)?),
         Command::Uninstall(args) => Ok(stampede::uninstall(args)?),
         Command::Start(args) => Ok(stampede::start(args)?),

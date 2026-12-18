@@ -810,7 +810,7 @@
 							<div class="row">
 								<div class="text">
 									<span class="label">{work ? 'Stampede Work' : 'Stampede'} {running.version}{running.released ? '' : ' (source build)'}</span>
-									{#if running.bundled}<p>Use your package manager to update Stampede.</p>{/if}
+									{#if running.bundled}<p>The Microsoft Store updates Stampede Work.</p>{/if}
 									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
 									{#if checkError}<p role="alert">{checkError}</p>{/if}
 								</div>
@@ -819,6 +819,15 @@
 								{/if}
 							</div>
 						{/if}
+						<section class="row" aria-labelledby="report-content-label">
+							<div class="text">
+								<span class="label" id="report-content-label">AI-generated content</span>
+								<p>To report harmful content, mention Stampede and the Agent in the contact form. Leave out private details.</p>
+							</div>
+							<div class="control">
+								<Button onclick={() => window.open('https://davidaflood.com/contact', '_blank', 'noopener,noreferrer')}>Report content</Button>
+							</div>
+						</section>
 						<section class="row" aria-labelledby="host-name-label">
 							<div class="text">
 								<label id="host-name-label" for="host-name">Host name</label>{@render scope(true)}

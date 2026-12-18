@@ -92,8 +92,9 @@ impl Tray {
             &stop,
             &restart,
         ])?;
+        menu.append_items(&[&PredefinedMenuItem::separator(), &login])?;
         if !crate::release::bundled() {
-            menu.append_items(&[&PredefinedMenuItem::separator(), &login, &check])?;
+            menu.append(&check)?;
         }
         menu.append_items(&[&PredefinedMenuItem::separator(), &item("quit", "Quit tray")])?;
         let pixels = image::load_from_memory(include_bytes!("../../../../app/icons/32x32.png"))?.into_rgba8();
@@ -132,7 +133,7 @@ impl Tray {
     }
 }
 
-fn background(program: &Path) -> Command {
+pub(super) fn background(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -439,7 +440,21 @@ fn install_desktop() -> Result<PathBuf, Error> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn desktop(uninstall: bool) -> Result<(), Error> {
+pub fn desktop(login: bool, uninstall: bool) -> Result<(), Error> {
+    #[cfg(windows)]
+    if dirs::package_dir().is_some() {
+        if uninstall {
+            return Err("Uninstall Stampede Work in Windows Settings.".into());
+        }
+        super::store::start()?;
+        if !login || platform::login() {
+            launch(crate::program_path(), !login)?;
+        }
+        return Ok(());
+    }
+    if login {
+        return Err("Desktop login requires the Microsoft Store package.".into());
+    }
     let marker = dirs::program_dir().join("desktop");
     if uninstall {
         if marker.is_file()

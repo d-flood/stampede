@@ -101,8 +101,14 @@ pub(crate) use shared::{restore_program, swap, restart_update, update_lock, upda
 
 pub use platform::installed;
 pub(crate) mod tray;
+#[cfg(windows)]
+pub(crate) mod store;
 
 pub fn install(args: InstallArgs) -> io::Result<()> {
+    #[cfg(windows)]
+    if crate::dirs::package_dir().is_some() {
+        return Err(io::Error::other("Manage Stampede Work in Windows Settings."));
+    }
     let desktop = !args.dry_run && args.unit_name == "stampede";
     let skip = args.no_tray;
     if args.work && !args.dry_run {
@@ -118,6 +124,10 @@ pub fn install(args: InstallArgs) -> io::Result<()> {
 }
 
 pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
+    #[cfg(windows)]
+    if crate::dirs::package_dir().is_some() {
+        return Err(io::Error::other("Manage Stampede Work in Windows Settings."));
+    }
     if args.unit_name == "stampede" { tray::configure(true); }
     platform::uninstall(args)
 }

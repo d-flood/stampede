@@ -276,12 +276,20 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/release_build.py out --work
           tar.exe -tzf out/stampede-x86_64-windows.tar.gz
-          python scripts/release_work.py out
+          python scripts/release_work.py out --store store
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-${{ matrix.runner }}
           path: out/
+          if-no-files-found: error
+
+      # Kept apart from build-*: the Store signs this package, so a GitHub Release cannot offer it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(matrix.runner, 'windows-')
+        with:
+          name: store-package
+          path: store/
           if-no-files-found: error
 
   assemble:
@@ -573,3 +581,32 @@ jobs:
           fi
           gh release create "$TAG" signed/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stampede $version" --notes-file notes.md --latest="$promote"
+
+  # Submits only what GitHub already published, and only once the Store product is set up.
+  store:
+    needs: [publish]
+    if: vars.STORE_SUBMIT_ENABLED == 'true' && vars.STORE_PRODUCT_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: store-package
+          path: store/
+
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+        with:
+          version: v0.4.5
+
+      - name: Submit to the Microsoft Store
+        if: env.PUBLISH_WINDOWS == 'true'
+        env:
+          STORE_PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID }}
+          STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+          STORE_SELLER_ID: ${{ secrets.STORE_SELLER_ID }}
+          STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+          STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          msstore reconfigure --tenantId $env:STORE_TENANT_ID --sellerId $env:STORE_SELLER_ID --clientId $env:STORE_CLIENT_ID --clientSecret $env:STORE_CLIENT_SECRET
+          msstore publish (Resolve-Path store/stampede-work-x86_64-windows.msix) -id $env:STORE_PRODUCT_ID

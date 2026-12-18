@@ -26,4 +26,13 @@ archive contain the same ad hoc-signed app. Windows uses a per-user NSIS
 installer. The installed Host and tray share one executable and one signed
 Release update. The tray runs separately from the service manager.
 
+On Windows, `python scripts/release_work.py out --store store` also packs the
+Microsoft Store package from `app/msix/` with the Windows SDK. Windows installs
+it once signed. The Store controls updates. The Host and tray run from the
+package and keep their own settings, data and loopback port in LocalState.
+Windows Startup Apps controls sign-in for both. Uncheck Start tray at login
+to start just the Host. Uninstalling removes package data, so back it up first.
+See the
+Microsoft Store section of `docs/releasing.md`.
+
 See the desktop checklist in `docs/manual-checklist.md` for verification.

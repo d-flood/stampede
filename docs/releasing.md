@@ -14,6 +14,34 @@ Re-run failed jobs to retry the same candidate, including a failure after the at
 
 No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
+## Microsoft Store
+
+On Windows, Build also packs Stampede Work as `stampede-work-x86_64-windows.msix` in the `store-package` artifact. The Store signs what it distributes, so the package is unsigned and is not a Release file. Its version is the Release's with the major raised by one (0.14.2 ships as 1.14.2.0), because the Store refuses a version that starts with 0. An app installed from the Store leaves its updates to the Store.
+
+### First submission
+
+1. Match the name, publisher, publisher display name and reserved display name in `app/msix/AppxManifest.xml` to Product identity in Partner Center.
+2. Run **Windows** with **Build, install and upload the Microsoft Store package**, or push the candidate to a `ci/windows/msix*` ref. CI signs a disposable copy for installation, activation, upgrade and removal. Download the original unsigned MSIX from **store-package**. Run the desktop checklist on Windows 11 24H2 x64 or later.
+3. Complete the first submission in Partner Center. Upload the MSIX, add screenshots, a public privacy policy, support contact, age rating, pricing and markets. Declare live generative AI. Start the description with the dependencies and costs. Suggested opening follows.
+
+   > Stampede Work uses generative AI through separately installed agents. You need an agent and access to its model provider. Accounts, subscriptions or usage charges may apply. The local app opens in your browser. Chrome is recommended and installing the web app is optional.
+
+4. Explain `runFullTrust` in the certification notes. Stampede runs a per-user desktop Host and tray, serves the client on loopback, opens a browser and runs user-selected command-line agents against local files. It starts at sign-in through Windows Startup Apps. Include reproducible steps and reviewer access to any required services. Show reviewers **Settings → General → Report content**. Monitor [reports](https://davidaflood.com/contact), investigate harmful output and take corrective action.
+
+### Automating updates
+
+After first certification, associate an Entra tenant in Partner Center, add an application with submission permissions and create its key. Use the numeric seller ID and the product's Store ID, distinct from the package name. Configure GitHub using interactive prompts.
+
+```sh
+gh variable set STORE_PRODUCT_ID
+gh secret set STORE_TENANT_ID
+gh secret set STORE_CLIENT_ID
+gh secret set STORE_CLIENT_SECRET
+gh secret set STORE_SELLER_ID
+```
+
+Only when ready for automatic submissions, set `STORE_SUBMIT_ENABLED` to `true`. After a successful Windows Release, **Store** submits its MSIX for certification. Keep only one submission in progress. Rotate the key before expiry and remove the enable variable to pause submissions.
+
 ## One-time setup
 
 Generate two keys from a checkout, in a directory outside the repository and outside `~/.config/stampede` (which `stampede uninstall --purge` deletes):

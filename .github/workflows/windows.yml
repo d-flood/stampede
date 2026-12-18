@@ -9,6 +9,10 @@ on:
         description: 'Build and upload the Windows Release candidate archive'
         type: boolean
         default: false
+      store_package:
+        description: 'Build, install and upload the Microsoft Store package'
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -19,6 +23,7 @@ env:
 
 jobs:
   host:
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/windows/msix') }}
     name: host (${{ matrix.shard }}/2)
     strategy:
       fail-fast: false
@@ -182,6 +187,7 @@ jobs:
           if-no-files-found: error
 
   e2e:
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/windows/msix') }}
     name: e2e (${{ matrix.shard }}/2)
     strategy:
       fail-fast: false
@@ -246,3 +252,41 @@ jobs:
             web/test-results/
             target/check/
           if-no-files-found: ignore
+
+  store:
+    name: Store package
+    if: startsWith(github.ref, 'refs/heads/ci/windows/msix') || inputs.store_package == true
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *setup-node
+      - *toolchains-cache
+      - *toolchains
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: release-build
+          workspaces: |
+            . -> target
+            app -> target
+
+      - *pnpm-store
+      - *pnpm-cache
+
+      - name: Build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis -y --no-progress
+          python scripts/release_build.py out --work
+          python scripts/release_work.py out --store store
+
+      - name: Test MSIX installation, launch, update and removal
+        shell: powershell
+        run: ./scripts/check_msix.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-package
+          path: store/
+          if-no-files-found: error

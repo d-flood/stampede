@@ -51,6 +51,10 @@ fn run() -> io::Result<()> {
     });
     let mut command = Command::new(program);
     command.arg("desktop").stdin(Stdio::null());
+    #[cfg(windows)]
+    if env::current_exe()?.ends_with("stampede-login.exe") {
+        command.arg("--login");
+    }
     #[cfg(target_os = "macos")]
     if let Some(path) = host_path() {
         command.env("PATH", path);

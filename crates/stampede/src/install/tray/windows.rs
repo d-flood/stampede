@@ -14,6 +14,9 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 pub fn login() -> bool {
+    if dirs::package_dir().is_some() {
+        return !dirs::config_dir().join("hide-tray").exists();
+    }
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(RUN)
         .and_then(|key| key.get_value::<String, _>(TITLE))
@@ -21,6 +24,15 @@ pub fn login() -> bool {
 }
 
 pub fn set_login(program: Option<&Path>) -> Result<(), Error> {
+    if dirs::package_dir().is_some() {
+        let hidden = dirs::config_dir().join("hide-tray");
+        if program.is_none() {
+            fs::write(hidden, [])?;
+        } else if hidden.exists() {
+            fs::remove_file(hidden)?;
+        }
+        return Ok(());
+    }
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
     if let Some(program) = program {
         key.set_value(TITLE, &format!(r#""{}" tray --login"#, program.display()))?;
