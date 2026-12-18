@@ -349,7 +349,7 @@ The column of open Projects, with Worktree Projects nested under their repositor
 _Avoid_: project list, project sidebar
 
 **Tab placement**:
-The choice of where open Tabs appear on desktop, made independently for Chat tabs and all other Tabs. Each group can appear above the main window's content, in the Project rail or in both places.
+The choice of where open Tabs appear, made independently for Chat tabs and all other Tabs. Each group can appear beside the main window's content, above it on desktop and below it on a phone, in the Project rail or in both places.
 _Avoid_: tab visibility, tab mode
 
 **Tab**:

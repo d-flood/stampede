@@ -21,10 +21,11 @@
 	import { on } from 'svelte/events';
 	import X from '~icons/ph/x';
 
-	let { action, identity, active, grab, trigger, onselect }: {
+	let { action, identity, active, context = true, grab, trigger, onselect }: {
 		action: Entry;
 		identity?: string;
 		active?: boolean;
+		context?: boolean;
 		grab?(event: PointerEvent): void;
 		trigger?: Snippet<[Record<string, unknown>]>;
 		onselect?(): void;
@@ -56,7 +57,7 @@
 		{@render button({})}
 	{:else}
 		<div class="target">
-			<Menu context items={action.menu} trigger={button} />
+			{#if context}<Menu context items={action.menu} trigger={button} />{:else}{@render button({})}{/if}
 		</div>
 		<span class="close"><IconButton label="{tab.ended ? 'Dismiss' : 'Close'} {tab.label}" onclick={action.close}><X /></IconButton></span>
 	{/if}

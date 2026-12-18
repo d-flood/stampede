@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures.ts';
-import { newTab, openProject, openSettings, screen } from './shell.ts';
+import { closeSheet, newTab, openProject, openSettings, screen, showProjects } from './shell.ts';
 
 test('Terminal dimensions follow project rail and sidebar toggles', { tag: '@desktop' }, async ({ page }) => {
 	let resized: { cols: number; rows: number } | undefined;
@@ -72,4 +72,27 @@ test('rail-only placement survives reload and the collapsed Project opens worktr
 	await expect(composer).toBeVisible();
 	await expect(rail.getByRole('button', { name: 'Expand project rail' })).toBeVisible();
 	await expect(page.locator('main .strip')).toHaveCount(0);
+});
+
+test('rail-only placement on a phone moves Tabs and their actions into the Projects sheet', { tag: '@phone' }, async ({ page }) => {
+	await openProject(page, 'alpha');
+	await newTab(page, 'Fake Claude');
+	const composer = page.getByRole('textbox', { name: 'Composer', exact: true });
+	await expect(composer).toBeVisible();
+	await newTab(page, 'Terminal');
+	await expect(page.locator('main .view .terminal:visible')).toBeVisible();
+	const settings = await openSettings(page, 'Appearance');
+	for (const name of ['Chat tabs', 'Other tabs']) {
+		await settings.getByRole('radiogroup', { name }).getByRole('radio', { name: 'Project rail' }).click();
+	}
+	await settings.getByRole('button', { name: 'Close', exact: true }).click();
+	await closeSheet(page);
+	await expect(page.locator('main .strip')).toHaveCount(0);
+	const rail = await showProjects(page);
+	await rail.getByRole('list', { name: 'Tabs in alpha' }).getByRole('button', { name: /^Fake Claude/ }).click();
+	await expect(rail).toBeHidden();
+	await expect(composer).toBeVisible();
+	await (await showProjects(page)).getByRole('button', { name: 'New Tab', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: 'New Tab', exact: true })).toBeVisible();
+	await expect(rail).toBeHidden();
 });

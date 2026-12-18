@@ -141,7 +141,7 @@ test('matching entries highlight without opening a Chat and the last Peek keeps 
 	await expect.element(alpha).toBeVisible();
 });
 
-test('background Tab counts expand in place and Top leaves waiting Chats in Needs attention', async () => {
+test('background Tabs start listed, fold into their count and Top leaves waiting Chats in Needs attention', async () => {
 	const chats: ChatSummary[] = [{ id: 'chat', owner: { project: 'q' }, agent: 'claude-code', rig: 'Claude', status: 'waiting', created: 1 }];
 	const items = [{ projectId: 'q', chatId: 'chat', label: 'Claude', status: 'waiting' as const }];
 	const onattend = vi.fn();
@@ -156,9 +156,9 @@ test('background Tab counts expand in place and Top leaves waiting Chats in Need
 	const beta = view.getByRole('list', { name: 'Tabs in beta' });
 	await expect.element(beta.getByRole('button', { name: /Claude/ })).toBeVisible();
 	const notes = beta.getByRole('button', { name: 'notes.txt', exact: true });
-	await expect.element(notes).not.toBeInTheDocument();
-	await beta.getByRole('button', { name: '2 Tabs' }).click();
 	await expect.element(notes).toBeVisible();
+	await beta.getByRole('button', { name: '2 Tabs' }).click();
+	await expect.element(notes).not.toBeInTheDocument();
 	expect(onattend).not.toHaveBeenCalled();
 	await view.rerender({ rail: { ...rail, chats: false, others: false } });
 	await expect.element(view.getByRole('button', { name: '2 Tabs' })).not.toBeInTheDocument();

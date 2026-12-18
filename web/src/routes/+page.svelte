@@ -414,7 +414,7 @@
 	const groups = $derived(split ? [split.left, split.right] : [whole]);
 	const phone = $derived(form() === 'phone');
 	const placement = $derived(projectPlacement());
-	const railActions = $derived(!phone && placement.railActions);
+	const railActions = $derived(placement.railActions);
 	const strips = $derived(groups.map((group, index) => ({
 		index, active: group.active, tabs: railActions ? placement.strip(group.tabs, chatIds) : group.tabs
 	})).filter(({ tabs }) => !railActions || tabs.length));
@@ -1028,6 +1028,13 @@
 		closePanel();
 	}
 
+	function leavingPanel(action: () => void) {
+		return async () => {
+			await closePanel();
+			action();
+		};
+	}
+
 	const pullsPanels = swipe({
 		share: 0.25,
 		allow: (event) => !panel && !(event.target as Element).closest('main.bottom > .strip') && !scrolls(event),
@@ -1357,6 +1364,7 @@
 				if (drawerOpen) drawer?.toggle();
 				if (projectId !== focused?.id) focus(projectId);
 				choose(projectId, tab.id);
+				closePanel();
 			},
 			keydown: (event: KeyboardEvent) => {
 				if (event.key !== 'F2' || !rename || event.ctrlKey || event.metaKey) return;
@@ -1664,7 +1672,7 @@
 
 {#snippet list(projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>, order: Project[])}
 	<AttentionList
-		rail={phone ? undefined : railTabs}
+		rail={railTabs}
 		items={attentionList}
 		chats={attentionChats}
 		projects={order}
@@ -1788,12 +1796,16 @@
 {#snippet projectActions()}
 	{#if focused}
 		{@const projectId = focused.id}
-		{@render newTabButton(projectId, true)}
-		<HistoryButton compact={!rail} onclick={openHistory} />
-		{#if work}
-			<IconButton label="New document" title="New document" onclick={() => creator.start(projectId, '', 'document')}><FilePlus /></IconButton>
+		{#if phone}
+			<Button variant="ghost" size="sm" onclick={leavingPanel(() => (starting = true))}><Plus />New Tab</Button>
+		{:else}
+			{@render newTabButton(projectId, true)}
 		{/if}
-		{#if !sidebar}{@render sidebarToggle(false)}{/if}
+		<HistoryButton compact={!rail} onclick={leavingPanel(openHistory)} />
+		{#if work}
+			<IconButton label="New document" title="New document" onclick={leavingPanel(() => creator.start(projectId, '', 'document'))}><FilePlus /></IconButton>
+		{/if}
+		{#if !phone && !sidebar}{@render sidebarToggle(false)}{/if}
 	{/if}
 {/snippet}
 
@@ -2162,6 +2174,7 @@
 			<Usage readings={usage} {codexResets} />
 			<Rail
 				phone
+				actions={railActions && focused && !unavailable ? projectActions : undefined}
 				bind:folded
 				projects={ownProjects}
 				labels={projectLabels}

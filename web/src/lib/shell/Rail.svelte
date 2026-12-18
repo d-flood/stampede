@@ -198,7 +198,8 @@
 		gap: var(--space-1);
 	}
 
-	.open .actions {
+	.open .actions,
+	.phone .actions {
 		flex-direction: row;
 		flex-wrap: wrap;
 	}

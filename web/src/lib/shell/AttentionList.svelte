@@ -118,7 +118,7 @@
 		return [...region.querySelectorAll<HTMLElement>(moving)].map((node) => ({ node, key: (node.dataset.row ?? node.dataset.flip)! }));
 	}
 
-	let expanded = $state<string[]>([]);
+	let collapsed = $state<string[]>([]);
 
 	function tree(project: Project) {
 		const owned = new Map<string, number>();
@@ -358,7 +358,7 @@
 	{/snippet}
 	<li data-row={row.key} {@attach linkTab(row.identity)} {@attach peekable && press(() => peek(row))}>
 		{#if action}
-			<RailTab {action} active={row.active} trigger={row.run || row.chat || row.item ? button : undefined}
+			<RailTab {action} active={row.active} context={!peekable} trigger={row.run || row.chat || row.item ? button : undefined}
 				onselect={() => attend(row, action)} grab={rail?.focused === row.projectId ? (event) => rail!.grab(event, row.tab) : undefined} />
 		{:else}
 			{@render button({})}
@@ -422,7 +422,7 @@
 				{@const list = branch.lists.get(owner)}
 				{#if list}
 					{@const { rows, folded } = list}
-					{@const open = expanded.includes(owner)}
+					{@const open = !collapsed.includes(owner)}
 					<NavList element="ul" aria-label="{rail?.others ? 'Tabs' : 'Chats'} in {named(owner)}">
 						{#each rows as row, index (row.identity)}
 							{#if row.side && row.side !== rows[index - 1]?.side}
@@ -435,7 +435,7 @@
 						{/each}
 						{#if folded.length}
 							<li>
-								<ListItem element="button" aria-expanded={open} onclick={() => expanded = open ? expanded.filter((id) => id !== owner) : [...expanded, owner]}>
+								<ListItem element="button" aria-expanded={open} onclick={() => collapsed = open ? [...collapsed, owner] : collapsed.filter((id) => id !== owner)}>
 									<Caret />{folded.length} {folded.length === 1 ? 'Tab' : 'Tabs'}
 								</ListItem>
 							</li>
