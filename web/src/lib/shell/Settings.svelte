@@ -3,18 +3,16 @@
 </script>
 
 <script lang="ts">
-	import type { Agent } from '#lib/config.svelte.ts';
 	import type { Device } from '#lib/device.svelte.ts';
 	import type { Update } from '#lib/git.ts';
 	import { form } from '#lib/form.ts';
 	import { loadSettingsDialog } from '#lib/shell/lazy.ts';
 	import { settingsState } from '#lib/shell/settings-state.svelte.ts';
 	import { toolkit } from '#lib/toolkit.svelte.ts';
-	import { desktop } from '#lib/work-update.svelte.ts';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Gear from '~icons/ph/gear';
 
-	let { update, running, restartBlocked, installDesktop, device, projectId, ondeletehost, onstageterminal }: { update?: Update; restartBlocked?: () => string; installDesktop?: (agents: Agent[]) => void; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
 
 	let mounted = $state(false);
 	$effect(() => {
@@ -25,9 +23,8 @@
 	const source = $derived(update?.kind === 'source' ? update : undefined);
 	const release = $derived(update?.kind === 'release' ? update : undefined);
 	const updates = $derived((toolkit()?.filter((entry) => entry.installed && entry.work) ?? []).filter((entry) => entry.work?.update));
-	const offer = $derived(desktop.offer);
-	const shown = $derived([source?.head ?? release?.version, offer && 'work-' + offer.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
-	const notice = $derived(updates.length ? 'Updates available' : offer ? 'Stampede Work update available' : 'Stampede update available');
+	const shown = $derived([source?.head ?? release?.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
+	const notice = $derived(updates.length ? 'Updates available' : 'Stampede update available');
 	const unseen = $derived(shown !== undefined && shown !== settingsState.seen);
 </script>
 
@@ -37,7 +34,7 @@
 
 {#if mounted}
 	{#await loadSettingsDialog() then { default: SettingsDialog }}
-		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {restartBlocked} {installDesktop} {device} {projectId} {ondeletehost} {onstageterminal} />
+		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {device} {projectId} {ondeletehost} {onstageterminal} />
 	{/await}
 {/if}
 

@@ -28,6 +28,19 @@ enum Command {
     #[command(hide = true)]
     ExtractPdf { path: std::path::PathBuf },
     Install(InstallArgs),
+    /// Show the desktop tray for the installed service
+    Tray {
+        #[arg(long, hide = true)]
+        login: bool,
+        #[arg(long, hide = true)]
+        open: bool,
+    },
+    #[cfg(not(target_os = "linux"))]
+    #[command(hide = true)]
+    Desktop {
+        #[arg(long)]
+        uninstall: bool,
+    },
     Uninstall(UninstallArgs),
     /// Start the installed service
     Start(ServiceArgs),
@@ -78,6 +91,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
         Command::SetupStep(args) => Ok(stampede::setup_step(args)?),
         Command::ExtractPdf { path } => std::process::exit(stampede::print_pdf_text(&path)),
+        Command::Tray { login, open } => stampede::tray(login, open),
+        #[cfg(not(target_os = "linux"))]
+        Command::Desktop { uninstall } => stampede::desktop(uninstall),
         Command::Install(args) => Ok(stampede::install(args)?),
         Command::Uninstall(args) => Ok(stampede::uninstall(args)?),
         Command::Start(args) => Ok(stampede::start(args)?),

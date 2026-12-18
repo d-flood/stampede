@@ -259,7 +259,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; tray?: 'direct' | 'store' | null; projects?: Project[]; terminals: Terminal[]; chats: Chat[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[] }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }

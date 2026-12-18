@@ -433,6 +433,8 @@ mod tests {
     fn plist_round_trips_special_characters() {
         let args = InstallArgs {
             dry_run: false,
+            no_tray: false,
+            work: false,
             port: 4999,
             https_port: 8443,
             local_only: false,

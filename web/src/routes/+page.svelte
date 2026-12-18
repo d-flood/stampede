@@ -11,8 +11,7 @@
 	import { waits } from '#lib/chat/shells.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
-	import { desktop, scheduleDesktopChecks, updateDesktop } from '#lib/work-update.svelte.ts';
-	import { edition, hostName, rigs, runsOn, updateCheck, type Agent, type Rig } from '#lib/config.svelte.ts';
+	import { edition, hostName, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
 		deviceId,
@@ -318,19 +317,6 @@
 	const ownProjects = $derived(projects.filter((project) => !project.worktree));
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
-	function restartBlocked() {
-		if (dirty) return 'Save your edits before restarting.';
-		if (!runningVersion?.bundled) return '';
-		if (home.connection !== 'connected') return 'Wait for the Host to reconnect.';
-		if (allChats.some((chat) => !hostOf(ownerKey(chat)) && chatStatus(chat) !== 'done')) return 'Finish active Chats before restarting.';
-		if (Object.entries(terminals).some(([id, tabs]) => !hostOf(id) && tabs.some((tab) => tab.state !== 'ended'))) return 'Close running Terminals before restarting.';
-		return '';
-	}
-
-	function installDesktop(agents: Agent[]) {
-		return updateDesktop(agents, restartBlocked, () => putLayout(deviceLayout));
-	}
-
 	const drawerChats = $derived(chats[DRAWER] ?? []);
 	const attentionChats = $derived([
 		...projects.flatMap(({ id, host }) => {
@@ -515,9 +501,6 @@
 	});
 	$effect(() => saveLayout(deviceLayout));
 	$effect(() => {
-		if (desktop.tray === 'direct' && runningVersion && updateCheck()) return scheduleDesktopChecks();
-	});
-	$effect(() => {
 		if (!visible) return;
 		if (!warm() && shownChats.length) {
 			const ids = [...gitShown];
@@ -597,12 +580,6 @@
 				view(host);
 				if (host) break;
 				afterPaint(() => void loadToolkit());
-				desktop.tray = message.tray ?? null;
-				if (runningVersion && runningVersion.version !== message.version) {
-					desktop.progress = '';
-					desktop.error = '';
-					desktop.offer = null;
-				}
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				subscribed.clear();
@@ -1675,7 +1652,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} {restartBlocked} {installDesktop} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 	<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 {/snippet}
 
@@ -2177,7 +2154,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} {restartBlocked} {installDesktop} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />

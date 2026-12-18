@@ -9,6 +9,12 @@ use serde_json::Value;
 
 #[derive(clap::Args)]
 pub struct InstallArgs {
+    /// Skip the desktop tray and disable its login entry
+    #[arg(long)]
+    pub no_tray: bool,
+    /// Select the Work edition
+    #[arg(long)]
+    pub work: bool,
     #[arg(long)]
     pub dry_run: bool,
     #[arg(long, default_value_t = 4580)]
@@ -93,7 +99,42 @@ pub(crate) use platform::available_in;
 #[cfg(unix)]
 pub(crate) use shared::{restore_program, swap, restart_update, update_lock, update_files, UpdateFiles};
 
-pub use platform::{install, installed, start, stop, uninstall};
+pub use platform::installed;
+pub(crate) mod tray;
+
+pub fn install(args: InstallArgs) -> io::Result<()> {
+    let desktop = !args.dry_run && args.unit_name == "stampede";
+    let skip = args.no_tray;
+    if args.work && !args.dry_run {
+        let config = args.config.clone().unwrap_or_else(crate::dirs::config_file);
+        if let Some(parent) = config.parent() { fs::create_dir_all(parent)?; }
+        crate::config::write_edition(&config, crate::config::Edition::Work).map_err(io::Error::other)?;
+    }
+    platform::install(args)?;
+    if desktop {
+        tray::configure(skip);
+    }
+    Ok(())
+}
+
+pub fn uninstall(args: UninstallArgs) -> io::Result<()> {
+    if args.unit_name == "stampede" { tray::configure(true); }
+    platform::uninstall(args)
+}
+
+pub fn start(args: ServiceArgs) -> io::Result<()> {
+    let unit = args.unit_name.clone();
+    platform::start(args)?;
+    tray::refresh(&unit);
+    Ok(())
+}
+
+pub fn stop(args: ServiceArgs) -> io::Result<()> {
+    let unit = args.unit_name.clone();
+    platform::stop(args)?;
+    tray::refresh(&unit);
+    Ok(())
+}
 pub(crate) use platform::{start_restored, stop_for_restore};
 
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(45);

@@ -1,8 +1,8 @@
-# Stampede Work system tray
+# Stampede Work desktop launcher
 
-A native Rust tray starts the bundled Host and opens its loopback address in a
-browser. It reuses a separate Host on port 4580 without taking ownership of it.
-Closing the browser leaves the service running.
+The launcher installs the per-user Host on first use, then opens the web client
+through the installed `stampede tray` command. An existing installation keeps
+its Edition and port. The launcher exits immediately after handing off.
 
 Use Rust, pnpm and the platform toolchain from the Release workflow. Windows
 also needs NSIS 3. On macOS, run these commands from the repository root.
@@ -20,14 +20,10 @@ python scripts/release_work.py out
 ```
 
 The first step builds the Host with the web client and the Release verifier.
-The second builds the tray and packages them for distribution. The verifier
+The second builds the launcher and packages them for distribution. The verifier
 ships separately for the command-line installers. The macOS DMG and update
 archive contain the same ad hoc-signed app. Windows uses a per-user NSIS
-installer for both installation and updates.
-
-Direct installs enable **Start at login** on the first bundled Host start.
-The tray checks the signed Release manifest, package signature, version and
-SHA-256. Local Settings requests travel over the bundled Host's standard
-streams. When a separate Host is running, use the tray to update Work.
+installer. The installed Host and tray share one executable and one signed
+Release update. The tray runs separately from the service manager.
 
 See the desktop checklist in `docs/manual-checklist.md` for verification.

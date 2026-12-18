@@ -13,8 +13,9 @@ A Host must be a single-user computer: Stampede does not ask for a sign-in, and 
 
 ## Install Stampede Work
 
-Stampede Work installs the Host and a system tray icon. Install it on macOS 13+
-or Windows 11 24H2+ (x64), without administrator rights:
+Use the [command-line installer](#install) with `--work` on Linux, macOS or Windows.
+For an Applications or Start menu shortcut, use the desktop installer on macOS 13+
+or Windows 11 24H2+ (x64).
 
 macOS:
 
@@ -29,9 +30,9 @@ irm https://github.com/d-flood/stampede/releases/latest/download/install-work.ps
 ```
 
 The scripts verify the Release signature and install the app in your Applications
-folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to start
-its bundled Host. If a separate Stampede Host is already running on this computer
-on port 4580, Work connects to it instead. To use a Host on another computer,
+folder on macOS or add a Start menu shortcut on Windows. Open Stampede Work to install the local service and launch the web client.
+If Stampede is already installed, the shortcut uses its existing service, port and Edition.
+To use a Host on another computer,
 open its [HTTPS address](#other-devices) in a browser.
 
 **Open Stampede** starts the service if needed and looks for an installed
@@ -40,10 +41,9 @@ and finally your default browser. We recommend Chrome. Choose **Install Stampede
 to get a separate window and desktop shortcut, or continue in the browser.
 You can also install later from your browser’s menu.
 
-Closing the window keeps Chats running. The tray can stop or restart its own
-service. Quitting the tray stops that service and ends running Chats and Terminals.
-Direct installs enable **Start at login** the first time the bundled Host starts.
-If you turn it off, open Stampede Work before launching the web app after login.
+Closing the window or quitting the tray leaves the Host and Chats running.
+Use **Stop service** or **Restart service** to control the Host. **Start tray at login**
+controls the icon. The service starts independently.
 To receive notifications, enable them in **Settings → General** in your browser.
 
 On first launch, choose ChatGPT (Codex), Claude (Claude Code) or Google (Antigravity).
@@ -52,21 +52,18 @@ or update it and finish signing in with your provider in the browser on the Host
 You can skip setup and return to **Settings → Agents**. A desktop app alone may still
 require a separate Agent installation or sign-in.
 
-In **Settings → General**, choose **Update and restart** to update the tray and
-its bundled Host together. Save edits and finish active Chats first. **Update
-everything** applies available Agent updates before restarting Work. A separately
-installed Host has its own Update button. In that case, use **Check for updates**
-in the tray to update Stampede Work. Select **Check now** to check manually.
-
-If you have an older desktop app without in-app updates, quit from the tray menu
-and reinstall the latest version once. If you use a separate Host, update it too
-so it can display the new controls.
+Use [Updating](#updating) to update the service and tray together.
+**Update everything** applies Agent updates first.
 
 The DMG and Windows setup executable are also available on [Releases](https://github.com/d-flood/stampede/releases/latest).
 They are signed with Stampede's Release key, not Apple Developer ID or Windows
 Authenticode; OS security prompts or policies may still apply.
 
 ## Install
+
+Both Editions include the system tray on Windows, macOS and Linux desktops with a
+StatusNotifier watcher. SSH sessions, WSL and headless systems skip it. The service
+runs independently even if the tray cannot start.
 
 ```sh
 curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install.sh | sh
@@ -80,6 +77,19 @@ On Windows, run in PowerShell without administrator rights:
 
 ```powershell
 irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1 | iex
+```
+
+Pass `--no-tray` to skip the icon, `--work` to choose Stampede Work, or both.
+For example, to install Work without a tray on Linux or macOS, run
+
+```sh
+curl -fsSL https://github.com/d-flood/stampede/releases/latest/download/install.sh | sh -s -- --work --no-tray
+```
+
+On Windows, run
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/d-flood/stampede/releases/latest/download/install.ps1))) --work --no-tray
 ```
 
 See [docs/windows.md](docs/windows.md) for the Windows Host's installation, file locations and login task.
@@ -103,6 +113,7 @@ stampede start
 stampede stop
 stampede status
 stampede open
+stampede tray
 ```
 
 Follow service logs on Linux with:

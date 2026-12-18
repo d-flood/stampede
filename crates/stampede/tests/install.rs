@@ -222,6 +222,48 @@ fn install_survives_refused_linger_and_tailscale() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn tray_requires_a_local_desktop_and_never_blocks_service_installation() {
+    let home = TempDir::new().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fake(&bin, "systemctl", 0);
+    fake(&bin, "loginctl", 0);
+    let config = home.path().join(".config");
+    let login = config.join("autostart/stampede.desktop");
+    let watcher = bin.join("busctl");
+    fs::write(&watcher, "#!/bin/sh\necho org.kde.StatusNotifierWatcher\n").unwrap();
+    fs::set_permissions(&watcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let install = |extra: &[&str], session: &[(&str, &str)]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_stampede"))
+            .env_clear().env("HOME", home.path()).env("USER", "stampede-test")
+            .env("PATH", &bin).env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .envs(session.iter().copied()).args(["install", "--local-only"]).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(config.join("systemd/user/stampede.service").is_file());
+    };
+    install(&[], &[]);
+    assert!(!login.exists());
+    for remote in ["SSH_CONNECTION", "WSL_INTEROP"] {
+        install(&[], &[("DISPLAY", ":1"), (remote, "1")]);
+        assert!(!login.exists());
+    }
+    let desktop = [("WAYLAND_DISPLAY", "wayland-0")];
+    install(&["--work"], &desktop);
+    if fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().to_ascii_lowercase().contains("microsoft") {
+        assert!(!login.exists());
+        return;
+    }
+    assert!(fs::read_to_string(&login).unwrap().contains(" tray --login"));
+    install(&["--no-tray"], &desktop);
+    assert!(!login.exists());
+    assert!(fs::read_to_string(config.join("stampede/config.toml")).unwrap().contains("work"));
+    fs::remove_file(watcher).unwrap();
+    install(&[], &desktop);
+    assert!(!login.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn uninstall_preserves_data_unless_purged() {

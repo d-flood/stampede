@@ -196,7 +196,9 @@ pub fn start(args: ServiceArgs) -> io::Result<()> {
 
 pub fn stop(args: ServiceArgs) -> io::Result<()> {
     installed(&args.unit_name)?;
-    scheduler(&args.unit_name, "/End", &[])
+    scheduler(&args.unit_name, "/End", &[])?;
+    wait_stopped(&args.unit_name);
+    Ok(())
 }
 
 /// Waits for an ended task to leave Running, since IgnoreNew drops a /Run issued before then.
@@ -310,7 +312,6 @@ pub(crate) async fn restart_update(unit: &str, installed: &Installed, replacemen
         if tokio::time::Instant::now() >= deadline { return Err("the previous Host did not stop".into()); }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    wait_stopped(unit);
     if let Some(end) = end { end(); }
     let task = Installed { program: replacement.to_owned(), ..installed.clone() };
     register(unit, &task).map_err(|error| error.to_string())?;
@@ -320,12 +321,11 @@ pub(crate) async fn restart_update(unit: &str, installed: &Installed, replacemen
 
 pub(crate) async fn stop_for_restore(unit: &str) {
     let _ = stop(ServiceArgs { unit_name: unit.into() });
-    wait_stopped(unit);
 }
 pub(crate) async fn start_restored(unit: &str) -> Result<(), String> { start(ServiceArgs { unit_name: unit.into() }).map_err(|error| error.to_string()) }
 
 pub(crate) type UpdateFiles = std::collections::HashMap<String, Vec<u8>>;
-const FILES: [&str; 4] = ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"];
+pub(super) const FILES: [&str; 4] = ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"];
 
 pub(crate) fn update_files(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<UpdateFiles, String> {
     use std::io::Read;

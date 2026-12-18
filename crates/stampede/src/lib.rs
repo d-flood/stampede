@@ -52,7 +52,6 @@ mod usage;
 mod update;
 mod watcher;
 mod website_access;
-mod work_update;
 
 use std::{net::Ipv4Addr, path::{Path as FsPath, PathBuf}, sync::{Arc, LazyLock}, time::UNIX_EPOCH};
 
@@ -79,6 +78,9 @@ use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
 pub use holder::{HoldArgs, hold};
+pub use install::tray::run as tray;
+#[cfg(not(target_os = "linux"))]
+pub use install::tray::desktop;
 pub use install::{InstallArgs, Installed, ServiceArgs, UninstallArgs, install, installed, open, start, status, stop, uninstall};
 use language_servers::LanguageServers;
 use layouts::Layouts;
@@ -205,7 +207,6 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/config", get(config_bundle))
         .route("/api/version", get(version))
-        .route("/api/work-update", post(work_update::request))
         .route("/api/toolkit", get(toolkit_report).post(toolkit::work::run))
         .route("/api/artifacts", post(artifacts::serve::open))
         .route("/api/artifacts/internet", put(artifacts::serve::internet))
@@ -570,7 +571,7 @@ async fn update_check(State(state): State<AppState>) -> Json<bool> {
 
 async fn check_now(State(state): State<AppState>) -> Result<Json<Option<String>>, files::Failure> {
     if release::bundled() {
-        return Err((StatusCode::BAD_REQUEST, "Open Settings → General in Stampede Work to update the app and its Host together.".into()));
+        return Err((StatusCode::BAD_REQUEST, "This installation receives updates from its package manager.".into()));
     }
     if !release::released() {
         return Err((StatusCode::BAD_REQUEST, "This Host runs a source build.".into()));

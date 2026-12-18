@@ -17,6 +17,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 grep-matcher = "0.1.10"
 grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 ignore = "0.4.35"
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb" }
 lol_html = "3.0.3"
@@ -47,6 +49,12 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 minisign-verify = "0.3.0"
 semver = "1.0.28"
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tao = "0.38"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", features = ["process", "signal", "fs", "user"] }
 
@@ -54,6 +62,8 @@ nix = { version = "0.32.0", features = ["process", "signal", "fs", "user"] }
 inotify = { version = "0.11.5", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem"] }
+winreg = "0.56"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
 
 [features]

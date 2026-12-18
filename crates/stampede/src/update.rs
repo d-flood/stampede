@@ -61,7 +61,7 @@ pub fn update(args: UpdateArgs) -> i32 {
 
 async fn run(args: UpdateArgs) -> Result<(), String> {
     if release::bundled() {
-        return Err("Open Settings → General in Stampede Work to update the app and its Host together.".to_owned());
+        return Err("This installation receives updates from its package manager.".to_owned());
     }
     if !release::released() {
         return Err("source build: use ./rebuild".to_owned());
@@ -132,10 +132,11 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     let before: HashSet<Holder> = self::holders(&installed.data_dir).into_iter().collect();
     let restarted = async {
         install::restart_update(&unit, &installed, &replacement, ends_terminals.then_some(|| end(&installed.data_dir, &self::holders(&installed.data_dir)))).await?;
-        answers(installed.port, &available.version).await
+        answers(installed.port, Some(&available.version)).await
     }.await;
     match restarted {
         Ok(()) => {
+            install::tray::updated(&unit);
             let _ = fs::remove_file(&recorder.path);
             say(format_args!("Stampede {} is running.", available.version));
             Ok(())
@@ -210,20 +211,22 @@ async fn restore(
     install::restore_program(unit, installed, previous).map_err(|error| format!("cannot put {} back: {error}", previous.display()))?;
     recorder.set(State::Restored, Some(failure));
     install::start_restored(unit).await?;
-    answers(installed.port, running).await
+    answers(installed.port, Some(running)).await
 }
 
-/// Waits for the service on `port` to report `version`.
-async fn answers(port: u16, version: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().map_err(|error| error.to_string())?;
+pub(crate) async fn answers(port: u16, version: Option<&str>) -> Result<(), String> {
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(1)).build().map_err(|error| error.to_string())?;
     let url = format!("http://127.0.0.1:{port}/api/version");
     let deadline = Instant::now() + READY;
     #[cfg(feature = "gate")]
-    let expire = env::var_os("STAMPEDE_GATE_EXPIRE").filter(|_| version != release::version());
+    let expire = env::var_os("STAMPEDE_GATE_EXPIRE").filter(|_| version.is_some_and(|v| v != release::version()));
     loop {
         if let Ok(response) = client.get(&url).send().await
+            && response.status().is_success()
             && let Ok(body) = response.bytes().await
-            && serde_json::from_slice::<Value>(&body).is_ok_and(|body| body["version"] == version)
+            && let Ok(body) = serde_json::from_slice::<Value>(&body)
+            && let Some(actual) = body["version"].as_str()
+            && version.map_or_else(|| body["buildId"].is_string(), |expected| actual == expected)
         {
             return Ok(());
         }
@@ -232,7 +235,8 @@ async fn answers(port: u16, version: &str) -> Result<(), String> {
         if expire.as_ref().is_some_and(|path| Path::new(path).exists()) { break; }
         sleep(Duration::from_millis(250)).await;
     }
-    Err(format!("Stampede {version} did not answer within {} seconds", READY.as_secs()))
+    let version = version.map_or_else(String::new, |v| format!(" {v}"));
+    Err(format!("Stampede{version} did not answer within {} seconds", READY.as_secs()))
 }
 
 /// The oldest Terminal and Chat holder protocols spoken among `holders`.

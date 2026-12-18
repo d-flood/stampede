@@ -212,12 +212,12 @@ checklist on both platforms.
 | Install from the DMG or NSIS installer and launch normally, without a Terminal or Stampede account. | [ ] | [ ] |
 | First start creates a Work Host; an explicitly set Edition survives a later start. | [ ] | [ ] |
 | Start a Chat; close the window and verify the Chat keeps running. | [ ] | [ ] |
-| Stop service and confirm. Open Stampede starts the service again. Restart it and check that the address stays the same. Quit stops the owned Host and ends Chats and Terminals. | [ ] | [ ] |
-| Launch Stampede Work twice. Check for one tray icon and one Host. Toggle Start at login and check that a new login starts the service quietly when enabled. | [ ] | [ ] |
+| Stop the service. Open Stampede starts the service again. Restart it and check that the address stays the same. Quit the tray and check that the Host, Chats and Terminals keep running. | [ ] | [ ] |
+| Launch Stampede Work twice. Check for one tray icon and one Host. Toggle Start tray at login. The service starts on login with either choice. | [ ] | [ ] |
 | Hide the window while a Chat works. Click its browser notification and verify it opens the right Chat. Repeat for a different Chat while the window is open, and confirm no notification for the Chat being shown. | [ ] | [ ] |
-| Start with an ordinary Stampede Host already running on loopback; the app attaches without changing its Edition and Quit leaves it running. | [ ] | [ ] |
-| From a previous updater-enabled build, check for updates in Settings → General. Save edits, finish active Chats and choose Update and restart. Verify the new app and bundled Host versions after relaunch. | [ ] | [ ] |
-| Repeat with a separately installed Host. Verify its process stays running and its version stays the same. | [ ] | [ ] |
+| Start with a CLI-installed Host on a custom port; the app attaches without changing its Edition and Quit leaves it running. | [ ] | [ ] |
+| Apply an Update in Settings → General. Verify the service and tray relaunch together and a stopped tray stays stopped. | [ ] | [ ] |
+| Install either Edition via the CLI with and without `--no-tray`. Verify uninstall removes the login entry. | [ ] | [ ] |
 | Occupy port 4580 with a non-Stampede server; the app opens its own Host on another loopback port and leaves the other server alone. | [ ] | [ ] |
 | Check the install prompt in Chrome. Dismiss it and reopen from the tray. Install via Chrome’s menu, rename the app, then check Open Stampede launches that app. Uninstall it and check the browser fallback. | [ ] | [ ] |
 | With Chrome absent, check Edge, Brave, Vivaldi, Chromium and the default browser in turn. Check the Chrome recommendation is dismissible. | [ ] | [ ] |
