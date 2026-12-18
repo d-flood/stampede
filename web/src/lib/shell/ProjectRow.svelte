@@ -134,7 +134,7 @@
 				onclick={(event) => select(event, tile.id)}
 			>
 				<span class="tile squircle {cloud?.tile ?? tile.status ?? ''}">
-					{tile.mark}
+					<span class="mark">{tile.mark}</span>
 					{#if cloud}<span class="cloud" class:hollow={cloud.hollow}>{#if cloud.hollow}<CloudBold />{:else}<CloudFill />{/if}</span>{/if}
 					{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
 					{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><BackgroundMark /></span>{/if}
@@ -145,8 +145,8 @@
 	</Menu>
 {/snippet}
 
-<li class:wide class:counted={tiles.length > 0} class:branched={wide && tiles.length > 0} class:shut={wide && !shown} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
-	<div class="head" class:current={project.id === focused}>
+<li class:wide class:counted={tiles.length > 0} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
+	<div class="head" class:parent={active && project.id !== focused}>
 		<Menu context items={named(label, [
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
 			...(trunk
@@ -189,12 +189,12 @@
 		{/if}
 	</div>
 	{#if wide}
-		<div class="nested" class:branched={tiles.length > 0} class:shut={!shown}>
+		<div class="nested" class:shut={!shown}>
 			{#if owned.has(project.id)}{@render children?.(project.id)}{/if}
 			{#if tiles.length}
 				<div class="branches" role="group" aria-label="Worktrees of {label}">
 					{#each tiles as tile (tile.id)}
-						<div class="branch" class:has-leaves={owned.has(tile.id)} data-flip="worktree:{tile.id}">
+						<div class="branch" data-flip="worktree:{tile.id}">
 							{@render worktree(tile)}
 							{#if owned.has(tile.id)}<div class="leaves">{@render children?.(tile.id)}</div>{/if}
 						</div>
@@ -645,14 +645,21 @@
 		text-align: start;
 	}
 
-	.wide .head.current,
-	.wide .worktree.focused {
-		background: var(--selected-bg);
-		box-shadow: inset 0 0 0 var(--border-width) var(--selected-border);
+	.parent .name {
+		color: color-mix(in oklab, var(--accent) 50%, var(--color-fg));
 	}
 
-	.wide .head.current {
-		border-radius: var(--radius-tile);
+	.wide .worktree.focused {
+		anchor-name: --rail-end, --rail-focus;
+		color: var(--accent);
+	}
+
+	.wide .worktree.focused .tile {
+		background: var(--accent);
+	}
+
+	.wide .worktree.focused .mark {
+		color: var(--color-bg);
 	}
 
 	.wide .project:not(.focused):hover {
@@ -678,9 +685,13 @@
 	}
 
 	.wide .project.focused .square {
-		border-color: var(--border-strong);
-		background: none;
+		border-color: var(--accent);
+		box-shadow: 0 0 0 var(--border-width) var(--accent);
 		color: var(--color-fg);
+	}
+
+	.wide .project.focused .square:has(:global(.monogram)) {
+		background: var(--accent);
 	}
 
 	@supports (corner-shape: squircle) {
@@ -702,6 +713,7 @@
 	}
 
 	.focused .name {
+		color: color-mix(in oklab, var(--accent) 80%, var(--color-fg));
 		font-weight: 600;
 	}
 
@@ -727,7 +739,6 @@
 	.nested {
 		min-height: 0;
 		margin-top: var(--space-1);
-		padding-left: var(--lane);
 		clip-path: inset(calc(-1 * var(--space-1)) -100vmax);
 		transition:
 			height var(--dur-med) var(--ease-out),
@@ -736,35 +747,53 @@
 			visibility var(--dur-med);
 	}
 
-	.nested.branched {
-		padding-left: calc(var(--square) + var(--space-3));
+	.nested,
+	.leaves {
+		--center: calc(var(--square) / 2);
+		--indent: calc(var(--center) + var(--space-3));
+		position: relative;
+		anchor-scope: --rail-end, --rail-focus;
+		padding-left: var(--indent);
 	}
 
-	.wide.branched::before,
-	.branch.has-leaves::before {
+	.counted .nested {
+		--indent: calc(var(--square) + var(--space-3));
+	}
+
+	.leaves {
+		--center: calc(var(--target-min) / 2);
+		--indent: calc(var(--target-min) + var(--space-2));
+	}
+
+	.nested:not(:empty)::before,
+	.leaves::before {
 		content: '';
 		position: absolute;
-		top: calc(var(--square) + var(--space-1));
+		top: 0;
 		bottom: var(--space-2);
-		left: calc(var(--square) / 2 - var(--border-width) / 2);
+		bottom: calc(anchor(--rail-end center, 0%) + var(--radius-md));
+		left: calc(var(--center) - var(--border-width) / 2);
 		border-left: var(--border-width) solid var(--border-strong);
-		transition: opacity var(--dur-med);
 	}
 
-	.wide.branched.shut::before {
-		opacity: 0;
-	}
-
-	.branch {
-		position: relative;
-	}
-
-	.branch.has-leaves::before {
-		top: calc(var(--target-min) + var(--space-1));
-		left: calc(var(--target-min) / 2 - var(--border-width) / 2);
+	@supports (anchor-scope: --rail-focus) {
+		.nested:has(.worktree.focused, > :global(ul > .shown))::after,
+		.leaves:has(:global(.shown))::after {
+			content: '';
+			position: absolute;
+			top: 0;
+			bottom: anchor(--rail-focus center);
+			left: calc(var(--center) - var(--border-width));
+			width: calc(var(--indent) - var(--center) - var(--space-1));
+			border: solid color-mix(in oklab, var(--accent) 80%, var(--border));
+			border-width: 0 0 calc(2 * var(--border-width)) calc(2 * var(--border-width));
+			border-bottom-left-radius: var(--radius-md);
+			pointer-events: none;
+		}
 	}
 
 	.wide .worktree {
+		anchor-name: --rail-end;
 		gap: var(--space-2);
 		width: 100%;
 		padding-right: var(--space-2);
@@ -780,17 +809,10 @@
 		font-weight: 400;
 	}
 
-	.leaves {
-		padding-left: calc(var(--target-min) + var(--space-2));
-	}
-
 	@container (width < 15em) {
-		.nested.branched {
-			padding-left: calc(var(--square) / 2 + var(--space-2));
-		}
-
+		.counted .nested,
 		.leaves {
-			padding-left: calc(var(--target-min) / 2 + var(--space-2));
+			--indent: calc(var(--center) + var(--space-3));
 		}
 	}
 

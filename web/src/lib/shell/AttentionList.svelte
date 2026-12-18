@@ -353,7 +353,7 @@
 			{@render entry(row, rows, index, nested, action, props)}
 		{/if}
 	{/snippet}
-	<li data-row={row.key} {@attach linkTab(row.identity)} {@attach peekable && press(() => peek(row))}>
+	<li class:shown={nested && row.identity === shown} data-row={row.key} {@attach linkTab(row.identity)} {@attach peekable && press(() => peek(row))}>
 		{#if action}
 			<RailTab {action} active={row.active} context={!peekable} trigger={row.run || row.chat || row.item ? button : undefined}
 				onselect={() => attend(row, action)} grab={rail?.focused === row.projectId ? (event) => rail!.grab(event, row.tab) : undefined} />
@@ -496,6 +496,12 @@
 
 	li[data-row] {
 		contain: layout style;
+		anchor-name: --rail-end;
+	}
+
+	li.shown {
+		anchor-name: --rail-end, --rail-focus;
+		--selected-bg: color-mix(in oklab, var(--accent) 15%, var(--surface-1));
 	}
 
 	.zone {
