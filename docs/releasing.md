@@ -40,7 +40,7 @@ gh secret set STORE_CLIENT_SECRET
 gh secret set STORE_SELLER_ID
 ```
 
-Only when ready for automatic submissions, set `STORE_SUBMIT_ENABLED` to `true`. After a successful Windows Release, **Store** submits its MSIX for certification. Keep only one submission in progress. Rotate the key before expiry and remove the enable variable to pause submissions.
+Only when ready for automatic submissions, set `STORE_SUBMIT_ENABLED` to `true`. After a successful Windows Release, **Store** submits its MSIX for certification. The job stops if the first submission is unpublished or another submission is pending. Avoid editing Partner Center during the job. Rotate the key before expiry and remove the enable variable to pause submissions.
 
 ## One-time setup
 

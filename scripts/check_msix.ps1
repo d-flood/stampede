@@ -21,9 +21,15 @@ function Install-StampedePackage {
     return $installed
 }
 
-function Test-StampedeLaunch($installed) {
+function Test-StampedeLaunch($installed, [switch]$Login) {
     $config = "$env:LOCALAPPDATA\Packages\$($installed.PackageFamilyName)\LocalState\config"
-    Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!App"
+    if ($Login) {
+        Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId App -Command "$($installed.InstallLocation)\stampede-login.exe" | Out-Host
+        $trayArgs = ' tray --login'
+    } else {
+        Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!App"
+        $trayArgs = ' tray --open'
+    }
     for ($i = 0; $i -lt 90; $i++) {
         Start-Sleep -Milliseconds 500
         if (!(Test-Path "$config\port")) { continue }
@@ -33,10 +39,12 @@ function Test-StampedeLaunch($installed) {
         $processes = Get-CimInstance Win32_Process -Filter "Name='stampede.exe'" |
             Where-Object { $_.ExecutablePath -eq "$($installed.InstallLocation)\stampede.exe" }
         $server = $processes | Where-Object { $_.CommandLine -match ' serve --login-task' }
-        $tray = $processes | Where-Object { $_.CommandLine -match ' tray --open' }
+        $tray = $processes | Where-Object { $_.CommandLine -match $trayArgs }
         if ($server -and $tray -and (Get-NetTCPConnection -State Listen -LocalPort $port).OwningProcess -eq $server.ProcessId) {
             if (Get-ScheduledTask -TaskName 'stampede-*' -ErrorAction SilentlyContinue) { throw 'Store install created a scheduled task.' }
-            if (Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' Stampede -ErrorAction SilentlyContinue) { throw 'Store install created a Run key.' }
+            $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+            if ($run.Stampede) { throw 'Store install created a Run key.' }
+            Write-Host "Verified $($installed.Version) on port $port with $trayArgs"
             return $port
         }
     }
@@ -52,16 +60,28 @@ try {
     }
     $installed = Install-StampedePackage
     $port = Test-StampedeLaunch $installed
+    $program = "$($installed.InstallLocation)\stampede.exe"
+    foreach ($action in 'stop', 'start') {
+        Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId App -Command $program -Args $action
+        $deadline = (Get-Date).AddSeconds(45)
+        do {
+            Start-Sleep -Milliseconds 500
+            $listening = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+            if ((Get-Date) -gt $deadline) { throw "Host did not $action." }
+        } while ([bool]$listening -ne ($action -eq 'start'))
+        Write-Host "Verified Host $action"
+    }
     $identity.Version = $identity.Version -replace '\.0$', '.1'
     $manifest.Save("$stage\AppxManifest.xml")
     & "$sdk\makeappx.exe" pack /o /l /d $stage /p $package
     if ($LASTEXITCODE -ne 0) { throw 'Cannot pack the test update.' }
     $updated = Install-StampedePackage
-    if ((Test-StampedeLaunch $updated) -ne $port) { throw 'The PWA origin changed during update.' }
+    if ((Test-StampedeLaunch $updated -Login) -ne $port) { throw 'The PWA origin changed during update.' }
 } finally {
     Get-AppxPackage -Name $identity.Name | Remove-AppxPackage
     Remove-Item $trusted.PSPath
     Remove-Item $certificate.PSPath
 }
 if (Get-AppxPackage -Name $identity.Name) { throw 'The package was not removed.' }
+Get-Process stampede -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
 if (Get-Process stampede -ErrorAction SilentlyContinue) { throw 'Stampede is still running after removal.' }

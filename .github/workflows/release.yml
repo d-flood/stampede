@@ -609,4 +609,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           msstore reconfigure --tenantId $env:STORE_TENANT_ID --sellerId $env:STORE_SELLER_ID --clientId $env:STORE_CLIENT_ID --clientSecret $env:STORE_CLIENT_SECRET
+          $app = msstore apps get $env:STORE_PRODUCT_ID | ConvertFrom-Json
+          if (!$app.LastPublishedApplicationSubmission.Id) { throw 'Complete the first submission in Partner Center.' }
+          if ($app.PendingApplicationSubmission.Id) { throw 'Finish the pending Partner Center submission before publishing an update.' }
           msstore publish (Resolve-Path store/stampede-work-x86_64-windows.msix) -id $env:STORE_PRODUCT_ID
