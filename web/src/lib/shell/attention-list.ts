@@ -129,7 +129,7 @@ export type RailLayout = {
 	otherIds(projectId: string): string[];
 };
 
-export function railRows(projectId: string, root: string, rows: Row[], layout?: RailLayout) {
+export function railRows(projectId: string, root: string, rows: Row[], layout?: RailLayout, unfolded = false) {
 	if (!layout) return { rows, folded: [] };
 	const { chats, others, groups, focused } = layout;
 	const runs = new Map(rows.filter((row) => row.run).map((row) => [row.tab, row]));
@@ -144,7 +144,7 @@ export function railRows(projectId: string, root: string, rows: Row[], layout?: 
 		const visible: Row[] = chats ? rows.filter((row) => row.chat).map((row) => ({ ...row, open: true })) : [];
 		for (const id of others ? layout.otherIds(projectId) : []) {
 			const row = other(id);
-			(row.run ? visible : folded).push(row);
+			(unfolded || row.run ? visible : folded).push(row);
 		}
 		return { rows: [...visible, ...runs.values()], folded };
 	}

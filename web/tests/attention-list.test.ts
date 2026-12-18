@@ -77,6 +77,9 @@ test('a live Run shares the Epic tab position, stays out of counts and survives 
 	const background = railRows('a', 'a', others, { ...layout, focused: 'b' });
 	expect(background.rows.map((row) => row.tab)).toEqual([id]);
 	expect(background.folded.map((row) => row.tab)).toEqual(['file']);
+	const sibling = railRows('a', 'a', others, { ...layout, focused: 'b' }, true);
+	expect(sibling.rows.map((row) => row.tab)).toEqual([id, 'file']);
+	expect(sibling.folded).toEqual([]);
 	const top = railRows('a', 'a', others, { ...layout, others: false });
 	expect(top.rows.map((row) => row.tab)).toEqual([id]);
 	expect(top.rows[0].run?.slug).toBe('tiles');

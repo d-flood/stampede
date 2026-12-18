@@ -123,8 +123,10 @@
 	function tree(project: Project) {
 		const owned = new Map<string, number>();
 		const lists = new Map<string, ReturnType<typeof railRows>>();
-		for (const { id } of [project, ...(tiles.get(project.id) ?? [])]) {
-			const list = railRows(id, project.id, zones.others.filter((row) => row.projectId === id), rail);
+		const family = [project, ...(tiles.get(project.id) ?? [])];
+		const active = family.some(({ id }) => id === rail?.focused);
+		for (const { id } of family) {
+			const list = railRows(id, project.id, zones.others.filter((row) => row.projectId === id), rail, active);
 			if (!list.rows.length && !list.folded.length) continue;
 			lists.set(id, list);
 			owned.set(id, list.folded.length + list.rows.filter((row) => !rail || row.open || !row.run).length);
