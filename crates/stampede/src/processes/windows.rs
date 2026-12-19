@@ -166,15 +166,23 @@ fn spawn_detached(wait: bool) -> io::Result<OwnedHandle> {
         };
         return Ok(unsafe { OwnedHandle::from_raw_handle(child.into_raw_handle()) });
     }
-    let exe: Vec<u16> = executable()?.as_os_str().encode_wide().chain([0]).collect();
+    let command = unsafe {
+        let original = GetCommandLineW();
+        let len = (0..).take_while(|&i| *original.add(i) != 0).count();
+        std::slice::from_raw_parts(original, len)
+    };
+    create_detached(&executable()?, command)
+}
+
+pub(crate) fn create_detached(program: &Path, command_line: &[u16]) -> io::Result<OwnedHandle> {
+    let exe: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
     let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut process = PROCESS_INFORMATION::default();
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-    // Reuse the original command line without re-quoting it, and inherit no handles.
+    // Inherited pipes would keep callers waiting for EOF until the detached process exits.
     let mut spawn = |flags| unsafe {
-        let original = GetCommandLineW();
-        let len = (0..).take_while(|&i| *original.add(i) != 0).count();
-        let mut command = std::slice::from_raw_parts(original, len + 1).to_vec();
+        let mut command = command_line.to_vec();
+        command.push(0);
         if CreateProcessW(exe.as_ptr(), command.as_mut_ptr(), ptr::null(), ptr::null(),
             0, flags, ptr::null(), ptr::null(), &startup, &mut process) == 0
         {

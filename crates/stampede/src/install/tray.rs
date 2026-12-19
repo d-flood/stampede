@@ -198,9 +198,14 @@ pub(crate) fn updated(unit: &str) {
 }
 
 fn launch(program: &Path, open: bool) -> io::Result<()> {
-    background(program)
-        .args(["tray", if open { "--open" } else { "--login" }])
-        .spawn()?;
+    let mode = if open { "--open" } else { "--login" };
+    #[cfg(windows)]
+    {
+        let command: Vec<u16> = format!("stampede.exe tray {mode}").encode_utf16().collect();
+        crate::processes::create_detached(program, &command)?;
+    }
+    #[cfg(unix)]
+    background(program).args(["tray", mode]).spawn()?;
     Ok(())
 }
 

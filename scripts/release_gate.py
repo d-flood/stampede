@@ -277,11 +277,11 @@ def install(releases, leg):
         script = WINDOWS_WORKSTATION + r"""
             $installer = (& curl.exe -fsS "$env:STAMPEDE_RELEASES_URL/latest/download/install.ps1") -join "`n"
             if ($LASTEXITCODE -ne 0) { exit 1 }
-            & ([scriptblock]::Create($installer)) --local-only
+            & ([scriptblock]::Create($installer)) --local-only | Out-Host
             exit 0
         """
         result = run(*windows_shell(script),
-                     env=windows_environment() | {"STAMPEDE_RELEASES_URL": releases.url}, check=False)
+                     env=windows_environment() | {"STAMPEDE_RELEASES_URL": releases.url}, check=False, timeout=180)
         if result.returncode:
             raise Failure(f"leg {leg}: install.ps1 exited with {result.returncode}")
         return
