@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import type { Page } from '@playwright/test';
 import type { AddressInfo } from 'node:net';
 import type { ClientMessage } from '#lib/device.svelte.ts';
+import type { Layout } from '#lib/layout.ts';
 import { closeProject, newTab, openProject, showSidebar } from './shell.ts';
 
 async function openArtifact(page: Page, name: string, title = name) {
@@ -105,26 +106,26 @@ test('An artifact is listed in Artifacts instead of Files, keeps the place it is
 	await expect(rows).toHaveCount(2);
 	const names = () => rows.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')));
 	const [top, bottom] = await names();
+	const reordered = page.waitForResponse((response) =>
+		response.request().method() === 'PUT' && response.ok() && response.url().endsWith('/artifacts/order'));
 	const [above, below] = [(await rows.nth(0).boundingBox())!, (await rows.nth(1).boundingBox())!];
 	await page.mouse.move(below.x + below.width / 2, below.y + below.height / 2);
 	await page.mouse.down();
 	await page.mouse.move(below.x + below.width / 2, above.y + 2, { steps: 8 });
 	await page.mouse.up();
+	await reordered;
 	await expect.poll(names).toEqual([bottom, top]);
 	await page.reload();
 	await section.click();
 	await expect.poll(names).toEqual([bottom, top]);
 
-	const saved = page.waitForResponse((response) => {
-		const request = response.request();
-		if (request.method() !== 'PUT' || !response.ok() || !request.url().endsWith('/layout')) return false;
-		const layout = request.postDataJSON();
-		return layout.projects[layout.focusedProject]?.active?.kind === 'artifact';
-	});
 	await rows.getByRole('button', { name: 'March review', exact: true }).click();
 	const review = page.getByRole('region', { name: 'March review', exact: true });
 	await expect(review.frameLocator('iframe').getByRole('heading')).toHaveText('March review ready');
-	await saved;
+	await expect.poll(() => page.evaluate(async () => {
+		const layout: Layout = await (await fetch(`/api/devices/${sessionStorage.getItem('deviceId')}/layout`)).json();
+		return layout?.focusedProject && layout.projects[layout.focusedProject]?.active;
+	})).toEqual({ kind: 'artifact', path: '.stampede/artifacts/review' });
 	const index = join(project, '.stampede/artifacts/review/index.html');
 	rmSync(index);
 	await page.reload();
