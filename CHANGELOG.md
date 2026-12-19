@@ -1,3 +1,7 @@
+## 0.15.1
+
+- Older Tauri versions of Stampede Work no longer receive in-app updates. Use the current installer to switch to the tray version.
+
 ## 0.15.0
 
 - Git and the Changes tab show added and deleted lines across all uncommitted changes. Compare shows totals for the whole Comparison, including files marked Viewed.
