@@ -47,7 +47,14 @@ test('rail-only placement survives reload and the collapsed Project opens worktr
 	}
 	await settings.getByRole('button', { name: 'Close', exact: true }).click();
 	await rail.getByRole('button', { name: 'Expand project rail' }).click();
+	const saved = page.waitForResponse((response) => {
+		const request = response.request();
+		if (request.method() !== 'PUT' || !response.ok() || !request.url().endsWith('/layout')) return false;
+		const layout = request.postDataJSON();
+		return layout.rail?.open && layout.rail.folded.includes(layout.focusedProject);
+	});
 	await rail.getByRole('button', { name: 'Collapse alpha' }).click();
+	await saved;
 	await page.reload();
 	await expect(rail.getByRole('button', { name: 'Expand alpha' })).toBeVisible();
 	await expect(page.locator('main .strip')).toHaveCount(0);
