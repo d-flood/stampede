@@ -429,13 +429,16 @@ async fn a_verified_move_survives_rebuilding_until_a_later_tui_move() {
         (socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
         next_control(&mut socket, "hello").await;
+        let found = search(&mut socket, nested, "Checkout tour", |rows| rows.len() == 1).await;
         let rows = list(&mut socket, &parent, |rows| rows.len() == 1).await;
         let expected = if seq == 0 { external.join("inside") } else { later.clone() };
         list(&mut socket, nested, |rows| rows.len() == usize::from(seq == 0)).await;
-        let found = search(&mut socket, nested, "Checkout tour", |rows| rows.len() == 1).await;
         assert_eq!(found[0]["key"], rows[0]["key"]);
         assert_eq!(found[0]["project"]["id"] == *nested, seq == 0);
-        let reopened = open(&mut socket, &parent, "opencode", session).await;
+        assert_eq!(rows[0]["key"]["sessionId"], session);
+        control(&mut socket, json!({ "type": "chat.open", "projectId": parent, "key": rows[0]["key"] })).await;
+        let reopened = opened(&mut socket).await;
+        assert_eq!(reopened["agent"], "opencode");
         assert_eq!(reopened["cwd"], json!(expected));
         assert_eq!(reopened["recovery"].is_array(), seq == 0);
         control(&mut socket, json!({ "type": "chat.open", "projectId": parent, "key": rows[0]["key"] })).await;
@@ -866,13 +869,18 @@ fn projected(rows: Value) -> Value {
 }
 
 async fn list(socket: &mut Socket, project_id: &Value, expected: impl Fn(&[Value]) -> bool) -> Value {
-    control(socket, json!({ "type": "sessions.list", "projectId": project_id })).await;
+    let id = uuid::Uuid::new_v4().to_string();
+    control(socket, json!({ "type": "sessions.list", "projectId": project_id, "requestId": id })).await;
+    let mut last = Value::Null;
     timeout(Duration::from_secs(15), async {
         loop {
             let listed = next_control(socket, "sessions.listed").await;
-            if listed["projectId"] == *project_id && expected(listed["sessions"].as_array().unwrap()) { break listed["sessions"].clone(); }
+            if listed["requestId"] != id { continue; }
+            assert_eq!(listed["projectId"], *project_id);
+            if expected(listed["sessions"].as_array().unwrap()) { break listed["sessions"].clone(); }
+            last = listed;
         }
-    }).await.expect("the expected Sessions were never listed")
+    }).await.unwrap_or_else(|_| panic!("Unexpected Sessions for {project_id}, last response: {last}"))
 }
 
 /// Opens a listed Session as a Dormant Chat.
