@@ -253,14 +253,13 @@ async fn browsing() -> (tempfile::TempDir, PathBuf, Server, Socket, Value) {
     fs::create_dir_all(&bin).unwrap();
     write_fake_browse(&bin, &scratch.path().join("browse-calls.jsonl"));
     write_fake_browser(&bin, &scratch.path().join("browser-args.json"));
-    #[cfg(windows)]
-    common::fake_program(&bin, "opencode");
     let config = format!("[[rig]]\nname = \"with-browser\"\nagent = \"{}\"\n", shell_command("claude-code", "antigravity"));
-    let config = format!("{config}\n[[rig]]\nname = 'tour'\nagent = 'opencode'\nenv = {{ STAMPEDE_FAKE_FIXTURE = 'move' }}\n");
     let server = Server::with_prepared_root(
         "chat-browser-access-",
         vec![("PATH", test_path(&bin)), ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())],
         |root| {
+            let opencode = if cfg!(windows) { root.join("fake-bin/opencode.exe") } else { PathBuf::from("opencode") };
+            let config = format!("{config}\n[[rig]]\nname = 'tour'\nagent = 'opencode'\nenv = {{ STAMPEDE_FAKE_FIXTURE = 'move', OPENCODE_CLI_PATH = {opencode:?} }}\n");
             fs::write(root.join("config.toml"), &config).unwrap();
             seed_paired_profile(&root.join("data"));
         },
