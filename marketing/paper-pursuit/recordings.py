@@ -32,7 +32,7 @@ def sample(t, name, box, seq):
     m, frames = take(name)
     z = {
         "question": 2,
-        "timer": 1,
+        "controls": 1,
         "pair": 1.5,
         "design": 1.875,
         "split": 1.875,

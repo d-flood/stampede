@@ -249,14 +249,20 @@ def compose(b, w):
     elif t < 24:
         pic = sample(
             t,
-            "timer",
-            (295, 0, 950, 802),
-            [(20, "fifteen", -611), (22, "fifteen"), (23.45, "fifteen", 1450), (24, "fifteen", 1670)],
+            "controls",
+            (295, 334, 950, 802),
+            [
+                (20, "stars", -550),
+                (20.5, "stars"),
+                (21.5, "aurora"),
+                (22.25, "dim"),
+                (23.2, "bright"),
+                (24, "bright", 800),
+            ],
         )
         q = E(t, 20, 22.3)
-        frame = glass(pic, 940 + 101 * q, 48 - 84 * q, 0.11 - 0.118 * q, 0.016)
-        cover(439)
-        title("Try an inline", "HTML timer.", 20, 24, 110, 118)
+        frame = glass(pic, 943 + 68 * q, 435 + 24 * (1 - q), 0.11 - 0.118 * q, 0.016)
+        title("Interactive HTML", "right in chat.", 20, 24, 98, 111)
     elif t < 26.5:
         pic = sample(
             t, "design", (294, 0, 1079, 647), [(24, "day", -345), (24.95, "theme"), (26.5, "artifacts", -160)]

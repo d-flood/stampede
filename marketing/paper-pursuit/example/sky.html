@@ -1,0 +1,164 @@
+<style>
+	* {
+		box-sizing: border-box;
+	}
+	body {
+		margin: 0;
+		padding: 0;
+		background: #101631;
+		color: #fff6df;
+		font: 600 clamp(16px, 3.2vw, 21px) system-ui;
+		display: grid;
+		grid-template-columns: 55% 45%;
+	}
+	#sky {
+		position: relative;
+		overflow: hidden;
+		background: linear-gradient(#131735, #313365 62%, #ab7090);
+	}
+	#sky > * {
+		position: absolute;
+		inset: 0;
+	}
+	#aurora {
+		background: linear-gradient(138deg, transparent 22%, #61eaec55 40%, #84ffccbf 52%, transparent 55%),
+			linear-gradient(145deg, transparent 18%, #27bfa988 57%, #75ffc89c 63%, transparent 68%),
+			linear-gradient(#081432, #16425b, #529787);
+	}
+	#stars, #aurora {
+		opacity: 0;
+		transition: opacity 320ms;
+	}
+	body:has(#lights:checked) #aurora,
+	body:has(#sparkle:checked) #stars {
+		opacity: 1;
+	}
+	#stars i {
+		position: absolute;
+		background: #fffccd;
+		width: 3px;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		box-shadow: 0 0 7px #ffe19e;
+	}
+	#stars i:nth-child(6n) {
+		width: 13px;
+		clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+	}
+	#sky svg {
+		margin: auto;
+		width: 68%;
+		height: 76%;
+		top: -12%;
+		filter: brightness(calc(.49 + .73 * var(--light))) drop-shadow(0 0 calc(33px * var(--light)) #ffdd86);
+	}
+	#sky::after {
+		content: '';
+		position: absolute;
+		inset: 60% 0 0;
+		background: #101631;
+		clip-path: polygon(0 0, 9% 70%, 14% 29%, 21% 73%, 26% 48%, 32% 80%, 41% 69%, 55% 83%, 72% 61%, 77% 23%, 84% 65%, 92% 4%, 100% 50%, 100% 100%, 0 100%);
+	}
+	form {
+		display: grid;
+		gap: 1.1em;
+		padding: 1.55em 1.1em;
+	}
+	label {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	input {
+		cursor: pointer;
+		margin: 0;
+		accent-color: #ffcf78;
+	}
+	input[type='checkbox'] {
+		appearance: none;
+		width: 2.5em;
+		padding: 3px;
+		background: #515975;
+		border-radius: 2em;
+		font: inherit;
+	}
+	input[type='checkbox']::before {
+		content: '';
+		display: block;
+		width: 1.12em;
+		aspect-ratio: 1;
+		border-radius: 50%;
+		background: white;
+		transition: transform 160ms;
+	}
+	input:checked {
+		background: #50dcc2;
+	}
+	input:checked::before {
+		background: #122139;
+		transform: translateX(calc(1.38em - 6px));
+	}
+	output {
+		color: #ffcf78;
+		font-variant-numeric: tabular-nums;
+	}
+	input[type='range'] {
+		width: 100%;
+		margin-top: -.45em;
+	}
+	@media (max-width: 430px) {
+		body { grid-template-columns: 1fr; }
+		#sky { height: 190px; }
+		form { padding: 1em 1.4em; gap: .75em; }
+	}
+</style>
+<div id="sky" aria-hidden="true">
+	<div id="aurora"></div>
+	<div id="stars"></div>
+	<svg viewBox="0 0 320 280">
+		<defs>
+			<linearGradient id="glow" x2="0" y2="1">
+				<stop stop-color="#fffdd8" />
+				<stop offset="1" stop-color="#ffc267" />
+			</linearGradient>
+		</defs>
+		<path fill="url(#glow)" d="M172 18C-5 15 5 260 160 260Q247 260 280 166C154 237 82 89 172 18" />
+		<path
+			stroke="#813d44"
+			stroke-width="6"
+			stroke-linecap="round"
+			fill="none"
+			d="M79 153q9 15 24 6m37 36q7 16 24 7m-58-11q0 9 10 8"
+		/>
+		<g fill="#fa8865">
+			<ellipse cx="71" cy="172" rx="14" ry="8" />
+			<ellipse cx="146" cy="220" rx="14" ry="8" />
+		</g>
+		<path
+			fill="#ffdb83"
+			d="M226 35q3 45 36 49-34 1-36 49-7-48-38-49 34-5 38-49M276 104q2 20 17 22-14 3-17 22-3-17-16-22 14-3 16-22"
+		/>
+	</svg>
+</div>
+<form>
+	<label>Stars <input type="checkbox" role="switch" id="sparkle" /></label>
+	<label>Aurora <input type="checkbox" role="switch" id="lights" /></label>
+	<label for="light">Moonlight <output for="light"></output></label>
+	<input id="light" type="range" value="25" step="5" aria-label="Moonlight" />
+</form>
+<script>
+	const stars = document.querySelector('#stars');
+	for (let i = 0; i < 64; i++) {
+		const star = document.createElement('i');
+		star.style.left = (13 + i * 37) % 97 + '%';
+		star.style.top = (3 + i * i * 7) % 88 + '%';
+		stars.append(star);
+	}
+	const light = document.querySelector('#light');
+	function illuminate() {
+		document.querySelector('#sky').style.setProperty('--light', light.value / 100);
+		document.querySelector('output').value = light.value + '%';
+	}
+	light.oninput = illuminate;
+	illuminate();
+</script>

@@ -126,9 +126,9 @@ def write(directory, clip):
     tool("clip", "render_media", {"title": "Moon animation", "path": str(clip)})
     result("clip", "ASSET-STRING")
     rows.append({"sleep": 4.9})
-    say("Try the **timer** before I add it.", "timer")
-    tool("dial", "render_html", {"title": "Sleep timer", "html": (EXAMPLE / "timer.html").read_text()})
-    result("dial", "Rendered")
+    say("Try the **night sky** right here.", "sky")
+    tool("sky", "render_html", {"title": "Night sky", "html": (EXAMPLE / "sky.html").read_text()})
+    result("sky", "Rendered")
 
     save("template")
     say("I’ll make a **bedtime preview** with a rocking moon and a sky full of stars.", "m1")

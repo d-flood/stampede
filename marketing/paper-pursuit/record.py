@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from capture import fixtures
 from paths import CAPTURES, HERE, INPUTS, REPO
 
-SCENES = ["design", "devices", "split", "pair", "question", "timer"]
+SCENES = ["design", "devices", "split", "pair", "question", "controls"]
 
 
 def record(scenes):

@@ -11,7 +11,7 @@ const example = process.env.PAPER_EXAMPLE!;
 const sizes: Record<string, number[]> = {
 	split: [1024, 576, 1.875],
 	question: [814, 741, 2],
-	timer: [951, 802, 1],
+	controls: [951, 802, 1],
 	pair: [1440, 920, 1.5],
 	design: [1080, 648, 1.875],
 	devices: [1180, 745, 1.25],
@@ -91,7 +91,7 @@ test('Paper Pursuit ' + scene + ' @desktop', async ({ page, browser, baseURL }) 
 		}
 		mark(n, x, y);
 		await l.click();
-		if (scene !== 'question' && scene !== 'timer') await wait(440);
+		if (scene !== 'question' && scene !== 'controls') await wait(440);
 	};
 	const btn = (n: string) => current.getByRole('button', { name: n, exact: true });
 	const composer = () => current.getByRole('textbox', { name: 'Composer' });
@@ -191,7 +191,7 @@ test('Paper Pursuit ' + scene + ' @desktop', async ({ page, browser, baseURL }) 
 			await wait(420);
 		});
 	}
-	if (scene === 'question' || scene === 'timer') {
+	if (scene === 'question' || scene === 'controls') {
 		const output = execFileSync(
 			process.env.STAMPEDE_E2E_BINARY!,
 			['chat-tools', '--data-dir', sandbox + '/data'],
@@ -239,12 +239,29 @@ test('Paper Pursuit ' + scene + ' @desktop', async ({ page, browser, baseURL }) 
 			}
 			await wait(1975);
 
-			const dial = page.getByRole('region', { name: 'Sleep timer' }).frameLocator('iframe');
-			await dial.getByText('15 min').waitFor({ timeout: 7600 });
-			await wait(680);
-			await click(dial.getByText('15 min'), 'fifteen');
-			await expect(dial.getByText('15:00')).toBeVisible();
-			await wait(2250);
+			const sky = page.getByRole('region', { name: 'Night sky' }).frameLocator('iframe');
+			const stars = sky.getByRole('switch', { name: 'Stars' });
+			const aurora = sky.getByRole('switch', { name: 'Aurora' });
+			const slider = sky.getByRole('slider', { name: 'Moonlight' });
+			await stars.waitFor({ timeout: 7600 });
+			await wait(2550);
+			await click(stars, 'stars');
+			await expect(stars).toBeChecked();
+			await wait(620);
+			await click(aurora, 'aurora');
+			await expect(aurora).toBeChecked();
+			await wait(550);
+			const box = (await slider.boundingBox())!;
+			const y = box.y + box.height / 2;
+			const x = (fraction: number) => box.x + 8 + fraction * (box.width - 16);
+			await page.mouse.move(x(0.25), y);
+			mark('dim', x(0.25), y);
+			await page.mouse.down();
+			await page.mouse.move(x(0.95), y, { steps: 40 });
+			await page.mouse.up();
+			mark('bright');
+			await expect(slider).toHaveValue('95');
+			await wait(1300);
 		});
 	}
 	const git = (...args: string[]) =>

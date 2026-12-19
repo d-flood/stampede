@@ -13,6 +13,8 @@ Commit `b821049` builds both cuts. The private archive `.stampede/videos/paper-p
 
 ## Refresh the film
 
+If you restored the archived recordings from `b821049`, run `python3 marketing/paper-pursuit/record.py controls` before using `--reuse-captures` on the current branch. This records the interactive night sky.
+
 Run from the repository root on Linux with the usual `./check e2e` prerequisites. The renderer also uses G++ with C++17, Python 3, NumPy, Pillow, Pycairo, PyGObject, librsvg, the Inter and Inter Display OTF fonts, and FFmpeg with libx264. On Ubuntu, install the additional packages with the command below.
 
 ```sh
@@ -44,7 +46,7 @@ The opening figure refers to the resident memory of an empty Linux Host with no 
 
 - `record.py` installs temporary specs under `web/e2e/`, runs them through `./check e2e`, then removes them. `capture/scenes.ts` sets the viewports and records timestamped frames and interaction markers.
 - `capture/` scripts the agent replies and simulates a paired browser. The app, the Artifact form, the localhost preview, the terminal and Git run in isolated test projects. The test checks that the saved Forest design and fireflies reach the demo agent, and that the phone commits the change to `moon.js`.
-- `example/` contains Nightlight, the inline timer and the two mockups. The moon video is the short clip shown in Chat.
+- `example/` contains Nightlight, the interactive sky and the two mockups. The controls recording toggles stars and aurora, then raises the moonlight from 25% to 95%.
 - `film.py` maps shot times to interaction markers. `recordings.py` selects frames and draws tap cues. Check the crops and highlights after layout changes, especially the browser selector at 44 seconds.
 - `studio/` holds the model, camera, lighting and rasterizer. `texture.py` makes the paper fibers. `render.py` assembles one-second shots and supersamples fast motion.
 - `foley.py` places steps, creases, typing and phone taps. A beat is half a second. `audio.py` mixes and limits the soundtrack, adds the closing reverb tail and checks the frame count before replacing the master.

@@ -30,6 +30,8 @@ stamp = CAPTURES.parent / "recorded"
 if options.reuse_captures:
     if not stamp.is_file():
         raise SystemExit("Run a full build first.")
+    if not (CAPTURES / "controls/events").is_file():
+        raise SystemExit("Record the night sky first with python3 marketing/paper-pursuit/record.py controls")
 else:
     stamp.unlink(missing_ok=True)
     record(SCENES)
