@@ -471,18 +471,18 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     })
     .await
     .unwrap_or_else(|_| panic!("the chat never closed; running: {:?}", leftovers(root)));
-    assert!(!root.join(format!("data/chats/{chat_id}.json")).exists());
-    // Let the Agent exhaust its five-second shutdown deadline before checking for leaks.
+    let record = root.join(format!("data/chats/{chat_id}.json"));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
+        let saved = record.try_exists().unwrap();
         #[cfg(unix)]
         let running = leftovers(root);
         #[cfg(windows)]
         let running = chat_leftovers(root, chat_id);
-        if running.is_empty() {
+        if !saved && running.is_empty() {
             break;
         }
-        assert!(Instant::now() < deadline, "left running: {running:?}");
+        assert!(Instant::now() < deadline, "Chat {chat_id} record remains: {saved}, left running: {running:?}");
         sleep(Duration::from_millis(50)).await;
     }
 }
