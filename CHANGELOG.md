@@ -1,3 +1,21 @@
+## 0.15.0
+
+- Git and the Changes tab show added and deleted lines across all uncommitted changes. Compare shows totals for the whole Comparison, including files marked Viewed.
+- Claude Code, Codex and Copilot Chats now follow Main into local Git worktrees and back. If Stampede can’t verify the reported checkout, the Chat explains why and disables Project actions until verification succeeds.
+- OpenCode Chats now follow Main into local Git worktrees and back. Devices focused elsewhere stay put, and each Project keeps its Website access and Snapshots.
+- Tab placement now applies on phones: Tabs set to the Project rail leave the bottom strip and appear in the Projects panel. The rail now lists every Project's Tabs without a collapsible count.
+- The expanded Project rail now highlights the path from the Project through its worktree to the focused Tab.
+- On desktop, move Chat tabs, other Tabs, or both to the Project rail to reclaim the top row. Click the focused Project’s icon in the collapsed rail to switch Tabs or worktrees.
+- Choose whether Chat tabs and other Tabs also appear in the Project rail under Settings → Appearance. You can manage Tabs and drag them into a Split from the rail.
+- History remembers a Session’s verified checkout across restarts. If the checkout disappears or is replaced, choose where to continue, with an explicit Fork when the Agent can’t resume there.
+- Browse older Sessions in History or search across the Host for open and past Chats. New Tab now has one History shortcut, and the Launchpad keeps your five most recent Sessions.
+- Chats stay in opening order as Agents reply. Matching Tabs highlight together, the Focused Project stands out, empty alerts disappear, and long filenames and comparison names leave room for controls.
+- Stampede Work supports installation and updates through the Microsoft Store. Report harmful AI-generated content from Settings → General.
+- Keep History in place as it refreshes and preserve rail actions, Peek and Chat focus across checkout changes. Improve Git totals, checkout recovery and warnings about work lost when deleting a worktree.
+- Windows installers that capture output can now finish while the tray stays open.
+- Both Editions now include a tray on supported desktops. Open the installed web app or browser, control the service independently, or install with `--no-tray` to skip the icon.
+- Deleting a local worktree now warns about commits and files you could lose, including ignored files. Stampede keeps pre-existing branches and asks again if the work changes.
+
 ## 0.14.2
 
 - A Cloud Setup that you run again no longer stays marked as running after it finishes.
