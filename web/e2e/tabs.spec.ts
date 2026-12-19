@@ -408,9 +408,11 @@ test('long filenames and comparison targets share a narrow Split without coverin
 
 	await page.setViewportSize({ width: 1080, height: 760 });
 	await openProject(page, 'alpha');
-	await newTab(page, 'Terminal');
 	const sidebar = await showSidebar(page);
+	await sidebar.getByRole('button', { name: 'desktop.txt', exact: true }).click();
+	await expect(page.getByRole('tab', { name: 'desktop.txt', selected: true })).toBeVisible();
 	await sidebar.getByRole('button', { name: file, exact: true }).click();
+	await expect(page.getByRole('tab', { name: file, selected: true })).toBeVisible();
 	await page.keyboard.press('Control+;');
 	await page.keyboard.press('s');
 	const right = page.getByRole('tablist', { name: 'Right Tabs' });
