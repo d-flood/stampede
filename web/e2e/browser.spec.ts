@@ -120,15 +120,17 @@ test('Browser Tabs proxy a Vite app with HMR and survive reopening', async ({ pa
 		await browser.getByRole('button', { name: 'Reload preview', exact: true }).click();
 		await expect.poll(() => page.frames().some((frame) => frame.url() === src)).toBe(true);
 		await browser.getByRole('textbox', { name: 'Host address' }).click();
+		const saved = page.waitForResponse((response) => {
+			const request = response.request();
+			if (request.method() !== 'PUT' || !response.ok() || !request.url().endsWith('/layout')) return false;
+			const layout = request.postDataJSON();
+			const active = layout.projects[layout.focusedProject]?.split?.right.active;
+			return active?.kind === 'browser' && active.url === url;
+		});
 		await page.keyboard.press('Control+;');
 		await page.keyboard.press('s');
 		await expect(page.getByRole('tablist', { name: 'Right Tabs' }).getByRole('tab', { name: `localhost:${listening.port}` })).toHaveAttribute('aria-selected', 'true');
-		await expect.poll(() => page.evaluate(async (url) => {
-			const id = sessionStorage.getItem('deviceId');
-			const layout = await (await fetch(`/api/devices/${id}/layout`)).json();
-			return Object.values(layout?.projects ?? {}).some((project) =>
-				(project as { tabs: { kind: string; url?: string }[] }).tabs.some((tab) => tab.kind === 'browser' && tab.url === url));
-		}, url)).toBe(true);
+		await saved;
 		await page.reload();
 		await expect(browser.getByRole('textbox', { name: 'Host address' })).toHaveValue(url);
 		await expect(frame.getByRole('heading')).toHaveText('Hot update from Host');

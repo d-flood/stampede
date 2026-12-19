@@ -55,9 +55,9 @@ test('a Cloud Host worktree created from New worktree runs its Cloud Setup on it
 	await expect.poll(() => [...open]).toEqual([]);
 	await expect(page.getByText('Reconnecting…')).toBeHidden();
 
-	await page.getByRole('button', { name: 'Expand project rail' }).click();
 	await page.reload();
 	await expect(parent).toHaveAttribute('aria-current', 'true');
+	await page.getByRole('button', { name: 'Expand project rail' }).click();
 	const list = page.getByRole('region', { name: 'Attention list' });
 	const row = list.getByRole('button', { name: 'Greet the reader in try/cloud · done', exact: true });
 	await expect(row).toBeVisible();
