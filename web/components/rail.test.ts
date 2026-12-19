@@ -63,13 +63,14 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 	}
 
 	await view.rerender({ wide: true, focused: 'local', working: true });
-	const head = view.getByRole('button', { name: 'stampede', exact: true }).element().parentElement!;
-	const sibling = group.getByRole('button', { name: /awake/ }).element();
+	const head = view.getByRole('button', { name: 'stampede', exact: true }).element().querySelector('.square')!;
+	const selected = local.element().querySelector('.tile')!;
+	const sibling = group.getByRole('button', { name: /awake/ }).element().querySelector('.tile')!;
 	const fill = (node: Element) => getComputedStyle(node).backgroundColor;
 	expect(fill(head)).toBe(fill(sibling));
-	expect(fill(local.element())).not.toBe(fill(head));
+	expect(fill(selected)).not.toBe(fill(head));
 	await view.rerender({ focused: 'p' });
-	expect(fill(local.element())).toBe(fill(sibling));
+	expect(fill(selected)).toBe(fill(sibling));
 	expect(fill(head)).not.toBe(fill(sibling));
 });
 
