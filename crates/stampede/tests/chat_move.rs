@@ -401,5 +401,6 @@ async fn drawer_and_active_ticket_chats_ignore_main_checkout_changes() {
     }).await.unwrap();
     assert!(finished.contains(&drawer["id"]));
     let ticket = finished.iter().find(|id| **id != drawer["id"]).unwrap();
-    assert_eq!(record(&server, ticket.as_str().unwrap())["cwd"], json!(repo.parent().unwrap().join("data/worktrees/work/1")));
+    let ticket = record(&server, ticket.as_str().unwrap());
+    assert_eq!(Path::new(ticket["cwd"].as_str().unwrap()), repo.parent().unwrap().join("data/worktrees/work/1"));
 }
