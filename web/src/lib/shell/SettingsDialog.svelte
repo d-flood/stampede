@@ -129,6 +129,7 @@
 	let newLocation = $state('');
 	let locationField = $state<HTMLInputElement>();
 	let confirming = $state(false);
+	let reporting = $state(false);
 	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
 	let cloud = $state<{ access: 'unset' | 'refused' | 'ready'; organization?: string; reason?: string; claudeToken: boolean }>();
@@ -433,6 +434,7 @@
 
 	$effect(() => {
 		if (!open) {
+			reporting = false;
 			checkResult = '';
 			checkError = '';
 			claudeToken = '';
@@ -810,7 +812,7 @@
 							<div class="row">
 								<div class="text">
 									<span class="label">{work ? 'Stampede Work' : 'Stampede'} {running.version}{running.released ? '' : ' (source build)'}</span>
-									{#if running.bundled}<p>The Microsoft Store updates Stampede Work.</p>{/if}
+									{#if hostInfo().msix}<p>The Microsoft Store updates Stampede Work.</p>{/if}
 									{#if checkResult && !release}<p role="status">{checkResult}</p>{/if}
 									{#if checkError}<p role="alert">{checkError}</p>{/if}
 								</div>
@@ -819,15 +821,17 @@
 								{/if}
 							</div>
 						{/if}
-						<section class="row" aria-labelledby="report-content-label">
-							<div class="text">
-								<span class="label" id="report-content-label">AI-generated content</span>
-								<p>To report harmful content, mention Stampede and the Agent in the contact form. Leave out private details.</p>
-							</div>
-							<div class="control">
-								<Button onclick={() => window.open('https://davidaflood.com/contact', '_blank', 'noopener,noreferrer')}>Report content</Button>
-							</div>
-						</section>
+						{#if hostInfo().msix}
+							<section class="row" aria-labelledby="report-content-label">
+								<div class="text">
+									<span class="label" id="report-content-label">AI-generated content</span>
+									<p>Report a harmful response to your AI provider or the Stampede developer.</p>
+								</div>
+								<div class="control">
+									<Button onclick={() => (reporting = true)}>Report content</Button>
+								</div>
+							</section>
+						{/if}
 						<section class="row" aria-labelledby="host-name-label">
 							<div class="text">
 								<label id="host-name-label" for="host-name">Host name</label>{@render scope(true)}
@@ -1316,6 +1320,29 @@
 		{/if}
 	</div>
 </Dialog>
+{#if hostInfo().msix}
+	<Dialog bind:open={reporting} title="Report content" description="These forms open in your browser. Stampede doesn’t attach your Chat or files.">
+		<div class="group">
+			<div class="row">
+				<div class="text">
+					<span class="label">AI response</span>
+					<p>For {agentNames.codex}, <a href="https://openai.com/form/report-content/" target="_blank" rel="noopener noreferrer">report to OpenAI</a>.</p>
+					<p>For {agentNames['claude-code']}, <a href="https://claude.com/form/anthropic-content-reporting" target="_blank" rel="noopener noreferrer">report to Anthropic</a>.</p>
+					<p>For other Agents, contact your AI provider.</p>
+				</div>
+			</div>
+			<div class="row">
+				<div class="text">
+					<span class="label">Stampede</span>
+					<p>To report harmful content or how Stampede handled it, <a href="https://davidaflood.com/contact" target="_blank" rel="noopener noreferrer">contact the Stampede developer</a>. Name the Agent and leave out private details.</p>
+				</div>
+			</div>
+		</div>
+		{#snippet actions()}
+			<Button onclick={() => (reporting = false)}>Done</Button>
+		{/snippet}
+	</Dialog>
+{/if}
 <Dialog bind:open={() => confirming && !!applicable, (open) => (confirming = open)} title="Update Stampede?" description={release && `Updating to Stampede ${release.version} restarts this Host.`}>
 	{#if release?.interrupts.length}
 		<p>These working Chats stop mid-turn:</p>
@@ -1488,6 +1515,10 @@
 	.text {
 		flex: 1 1 14rem;
 		min-width: 0;
+	}
+
+	.text a {
+		color: var(--accent);
 	}
 
 	.text label,

@@ -26,7 +26,7 @@ On Windows, Build also packs Stampede Work as `stampede-work-x86_64-windows.msix
 
    > Stampede Work uses generative AI through separately installed agents. You need an agent and access to its model provider. Accounts, subscriptions or usage charges may apply. The local app opens in your browser. Chrome is recommended and installing the web app is optional.
 
-4. Explain `runFullTrust` in the certification notes. Stampede runs a per-user desktop Host and tray, serves the client on loopback, opens a browser and runs user-selected command-line agents against local files. It starts at sign-in through Windows Startup Apps. Include reproducible steps and reviewer access to any required services. Show reviewers **Settings → General → Report content**. Monitor [reports](https://davidaflood.com/contact), investigate harmful output and take corrective action.
+4. Explain `runFullTrust` in the certification notes. Stampede runs a per-user desktop Host and tray, serves the client on loopback, opens a browser and runs user-selected command-line agents against local files. It starts at sign-in through Windows Startup Apps. Include reproducible steps and reviewer access to any required services. Show reviewers **Settings → General → Report content** in the MSIX. Users can report responses to their AI provider or [contact the Stampede developer](https://davidaflood.com/contact). Review incoming reports, address issues in Stampede and direct model-specific concerns to the provider.
 
 ### Automating updates
 

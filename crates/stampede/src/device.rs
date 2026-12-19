@@ -589,8 +589,13 @@ impl Device {
     }
 
     fn host_info(&self, edition: Edition) -> Value {
+        #[cfg(windows)]
+        let msix = crate::dirs::package_dir().is_some();
+        #[cfg(not(windows))]
+        let msix = false;
         json!({
             "os": std::env::consts::OS,
+            "msix": msix,
             "home": crate::home(),
             "edition": edition,
             "tools": edition.tools(),

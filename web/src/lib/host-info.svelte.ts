@@ -9,6 +9,7 @@ export function rememberHost(host: string | undefined, info: Partial<HostInfo> &
 	const key = host ?? '';
 	const next: HostInfo = {
 		os: info.os,
+		msix: info.msix,
 		home: info.home,
 		edition: info.edition ?? 'stampede',
 		tools: info.tools ?? allTools,
@@ -18,6 +19,7 @@ export function rememberHost(host: string | undefined, info: Partial<HostInfo> &
 	if (
 		previous &&
 		previous.os === next.os &&
+		previous.msix === next.msix &&
 		previous.home === next.home &&
 		previous.edition === next.edition &&
 		previous.local === next.local &&
