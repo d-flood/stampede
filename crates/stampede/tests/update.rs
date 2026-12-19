@@ -32,10 +32,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const GATE: &str = include_str!("../keys/gate.key");
 const GATE_RECOVERY: &str = include_str!("../keys/gate-recovery.key");
-#[cfg(unix)]
 const UNIT: &str = "stampede-update";
-#[cfg(windows)]
-const UNIT: &str = "stampede";
 const RUNNING: &str = "0.1.0";
 const ARCH: &str = std::env::consts::ARCH;
 const OS: &str = std::env::consts::OS;
@@ -351,7 +348,8 @@ impl Host {
         let path = {
             let base = command.as_std().get_envs().find_map(|(name, value)| (name == "PATH").then_some(value).flatten()).unwrap();
             let path = env::join_paths(std::iter::once(self.root.path().join("bin")).chain(env::split_paths(base))).unwrap();
-            command.env("STAMPEDE_FAKE_TASK_ROOT", self.root.path()).env("STAMPEDE_FAKE_TASK_RUN", "1");
+            command.env("STAMPEDE_UNIT", UNIT)
+                .env("STAMPEDE_FAKE_TASK_ROOT", self.root.path()).env("STAMPEDE_FAKE_TASK_RUN", "1");
             path
         };
         command.env("PATH", path).env("STAMPEDE_RELEASES_URL", &self.releases).env("STAMPEDE_GATE_VERSION", RUNNING).stdin(Stdio::null());

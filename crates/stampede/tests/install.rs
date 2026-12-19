@@ -360,6 +360,7 @@ fn install_registers_a_login_task_and_uninstall_removes_it() {
     let stampede = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_stampede"))
             .args(args)
+            .args(["--unit-name", "stampede-install-test"])
             .env("USERPROFILE", root.path())
             .env("APPDATA", root.path().join("appdata"))
             .env("LOCALAPPDATA", root.path().join("local"))
