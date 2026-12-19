@@ -185,9 +185,15 @@ void tri(P a, P b, P c, int tex = -1) {
                 float u = (a.u * i / a.z + b.u * j / b.z + c.u * k / c.z) * z;
                 float v = (a.v * i / a.z + b.v * j / b.z + c.v * k / c.z) * z;
                 if (tex == 99) {
-                    int m = clamp(int(u * sw), 0, sw - 1), n = clamp(int(v * sh), 0, sh - 1);
-                    auto l = screen[n * sw + m];
-                    color = color + V{float(l.r), float(l.g), float(l.b)} * (1 / 254.f);
+                    float x = clamp(u * sw - .5f, 0.f, float(sw - 1));
+                    float y = clamp(v * sh - .5f, 0.f, float(sh - 1));
+                    int m = int(x), n = int(y);
+                    auto row = [&](int k) {
+                        auto left = screen[k * sw + m], right = screen[k * sw + min(m + 1, sw - 1)];
+                        return V{float(left.r), float(left.g), float(left.b)} * (1 - (x - m)) +
+                               V{float(right.r), float(right.g), float(right.b)} * (x - m);
+                    };
+                    color = color + (row(n) * (1 - (y - n)) + row(min(n + 1, sh - 1)) * (y - n)) * (1 / 254.f);
                 } else {
                     int m = clamp(int(u * 512), 0, 511), n = clamp(int(v * 512), 0, 511);
                     auto l = atlas[tex * 512 * 512 + n * 512 + m];
@@ -341,37 +347,21 @@ void device(T a, float w, float l, bool phone) {
                 block(t * shift(s * (w * .5 + .085), 0, d * 2.04), .006, .163, .037, .002, BLACK);
     }
 }
-void screenScene(float b) {
-    bool phone = b >= 36;
-    float easein = ease(b, 12, 13.82);
-    float zoom = ease(b, 14.72, 17.5);
-    float art = ease(b, 19.85, 20.78);
-    float chat = ease(b, 23.5, 25.36);
-    float tests = ease(b, 27.54, 29);
-    if (!phone) {
-        float x = -.66f * (1 - easein) + 1.47f * zoom + .01f * art - 2.93f * chat + 2.91f * tests;
-        float y = 1.24f + .255f * zoom - 1.51f * art + 1.61f * chat + .13f * tests;
-        float angle = -.265f * (1 - easein) + .13f * zoom - .205f * art + .14f * chat - .151f * tests;
-        float d = 6.73f - 2.71f * zoom - .46f * art + .01f * chat - .06f * tests;
-        camera({x, y, 0}, angle, .106f * (1 - easein) - .055f * zoom + .08f * art, 12, d, .018);
-        begin();
-        device(shift(0, -1.67f * sq(1 - easein), 0) * rot(.035f * (1 - easein)), 6, 4.70, false);
-    } else {
-        float u = ease(b, 36, 38.15), d = ease(b, 39.16, 40.7);
-        float type = ease(b, 41.42, 42.84), reply = ease(b, 44.82, 46.31);
-        float git = ease(b, 47.12, 48.66), commit = ease(b, 51.2, 52.34), done = ease(b, 55.4, 56.87);
-        float ang = 1.074f * (1 - u) - .118f + .16f * type - .16f * git + .22f * done;
-        float w = 5.94f - 1.92f * u - .5f * d - .11f * type + .13f * reply - .064f * git + .18f * commit -
-                  .05f * done;
-        float y = .78f + 1.34f * u - 1.1f * d - 1.73f * type + .92f * reply + 1.88f * git - .165f * commit -
-                  .018f * done;
-        camera({0.f + .01f * type - .015f * git + .115f * commit, y, 0}, ang, .26f * (1 - u) + .048f, 10, w,
-               .015);
-        begin();
-        device(shift(0, -1.9f * (1 - u), 0) *
-                   rot(-.29f * (1 - u) + .039f - .064f * type + .052f * git - .036f * commit),
-               3, 6, true);
-    }
+void phoneScene(float b) {
+    float u = ease(b, 36, 38.15), d = ease(b, 39.16, 40.7);
+    float type = ease(b, 41.42, 42.84), reply = ease(b, 44.82, 46.31);
+    float git = ease(b, 47.12, 48.66), commit = ease(b, 51.2, 52.34), done = ease(b, 55.4, 56.87);
+    float ang = 1.074f * (1 - u) - .118f + .16f * type - .16f * git + .22f * done;
+    float w = 5.94f - 1.92f * u - .5f * d - .11f * type + .13f * reply - .064f * git + .18f * commit -
+              .05f * done;
+    float y = .78f + 1.34f * u - 1.1f * d - 1.73f * type + .92f * reply + 1.88f * git - .165f * commit -
+              .018f * done;
+    camera({0.f + .01f * type - .015f * git + .115f * commit, y, 0}, ang, .26f * (1 - u) + .048f, 10, w,
+           .015);
+    begin();
+    device(shift(0, -1.9f * (1 - u), 0) *
+               rot(-.29f * (1 - u) + .039f - .064f * type + .052f * git - .036f * commit),
+           3, 6, true);
 }
 void settle(T t, float p) {
     if (p <= 0)
@@ -546,7 +536,7 @@ void act(float b) {
     else if (sun)
         parade(b);
     else if (b < 58)
-        screenScene(b);
+        phoneScene(b);
     else if (b < 66)
         rollcall(b);
     else

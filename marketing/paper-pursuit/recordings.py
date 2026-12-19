@@ -21,14 +21,12 @@ def take(name):
 
 
 @lru_cache(8)
-def tex(f, box=None):
+def tex(f):
     with Image.open(f) as im:
-        if box:
-            im = im.crop(box)
         return np.array(im.convert("RGBA"))[:, :, [2, 1, 0, 3]].copy()
 
 
-def sample(t, name, box, seq):
+def sample(t, name, seq):
     m, frames = take(name)
     z = {
         "question": 2,
@@ -41,7 +39,7 @@ def sample(t, name, box, seq):
     }[name]
     stamp = np.interp(t, [v[0] for v in seq], [m[v[1]]["t"] + (v[2] if len(v) > 2 else 0) for v in seq])
     path = frames[max(0, bisect.bisect_right(frames, (stamp, "z")) - 1)][1]
-    im = tex(CAPTURES / name / path, tuple(round(u * z) for u in box))
+    im = tex(CAPTURES / name / path)
     for start, n, *extra in seq:
         p = (t - start) / 0.38
         if extra or not 0 <= p < 1:
@@ -56,7 +54,7 @@ def sample(t, name, box, seq):
         im = im.copy()
         surf = cairo.ImageSurface.create_for_data(im, cairo.FORMAT_RGB24, im.shape[1], im.shape[0])
         ctx = cairo.Context(surf)
-        ctx.arc((x - box[0]) * z, (y - box[1]) * z, (9 + 26 * p) * z, 0, 2 * pi)
+        ctx.arc(x * z, y * z, (9 + 26 * p) * z, 0, 2 * pi)
         ctx.set_source_rgba(1, 0.29, 0.015, 0.24 * (1 - p))
         ctx.fill_preserve()
         ctx.set_line_width(2.5 * z)
@@ -70,7 +68,6 @@ def device_screen(b):
         return sample(
             b,
             "split",
-            (292, 0, 1024, 576),
             [
                 (12, "split"),
                 (13.08, "typetimer"),
@@ -83,14 +80,12 @@ def device_screen(b):
         return sample(
             b,
             "terminal",
-            (308, 0, 1080, 648),
             [(28, "terminal"), (28.46, "typetests"), (29.51, "finishtests"), (30, "run"), (32, "desktopEnd")],
         )
     if 36 <= b < 58:
         return sample(
             b,
             "phone",
-            (0, 0, 390, 780),
             [
                 (36, "phoneStart"),
                 (39.6, "projects"),

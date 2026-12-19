@@ -47,7 +47,7 @@ The opening figure refers to the resident memory of an empty Linux Host with no 
 - `record.py` installs temporary specs under `web/e2e/`, runs them through `./check e2e`, then removes them. `capture/scenes.ts` sets the viewports and records timestamped frames and interaction markers.
 - `capture/` scripts the agent replies and simulates a paired browser. The app, the Artifact form, the localhost preview, the terminal and Git run in isolated test projects. The test checks that the saved Forest design and fireflies reach the demo agent, and that the phone commits the change to `moon.js`.
 - `example/` contains Nightlight, the interactive sky and the two mockups. The controls recording toggles stars and aurora, then raises the moonlight from 25% to 95%.
-- `film.py` maps shot times to interaction markers. `recordings.py` selects frames and draws tap cues. Check the crops and highlights after layout changes, especially the browser selector at 44 seconds.
+- `film.py` maps shot times to interaction markers. `recordings.py` selects frames and draws tap cues. The laptop camera follows the full recording. Each keyframe gives time, visible width and center coordinates in CSS pixels, then yaw and pitch in radians. Check the framing and highlights after layout changes, especially the browser selector at 44 seconds.
 - `studio/` holds the model, camera, lighting and rasterizer. `texture.py` makes the paper fibers. `render.py` assembles one-second shots and supersamples fast motion.
 - `foley.py` places steps, creases, typing and phone taps. A beat is half a second. `audio.py` mixes and limits the soundtrack, adds the closing reverb tail and checks the frame count before replacing the master.
 

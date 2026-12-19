@@ -69,8 +69,36 @@ def line(label, size, weight, color, tracking):
     return layer.crop(layer.getbbox())
 
 
+def laptop(t, w, img, viewport, *keys):
+    for start, end in zip(keys, keys[1:]):
+        if t < end[0]:
+            break
+    u = E(t, start[0], end[0])
+    span, x, y, yaw, pitch = [a + (b - a) * u for a, b in zip(start[1:], end[1:])]
+    height = viewport * img.shape[0] / img.shape[1]
+    lib.pose(*map(C.c_float, [span / viewport, x / viewport, y / height, yaw, pitch]))
+    return model(90, w, img)
+
+
 def stage(b, w):
-    frame = model(b, w, device_screen(b))
+    pic = device_screen(b)
+    if 12 <= b < 20:
+        frame = laptop(
+            b, w, pic, 1024,
+            (12, 1400, 528, 247, -0.32, 0.17),
+            (13.23, 1230, 545, 223, -0.198, 0.123),
+            (16.85, 775, 649, 179, -0.046, 0.015),
+            (20, 737, 656, 173, 0.012, 0),
+        )
+    elif 28 <= b < 32:
+        frame = laptop(
+            b, w, pic, 1080,
+            (28, 742, 737, 120, -0.167, 0.035),
+            (29.73, 477, 869, 128, -0.025, 0),
+            (32, 439, 878, 139, 0.025, 0),
+        )
+    else:
+        frame = model(b, w, pic)
     s = w / 1080
 
     def phrase(label, at, stop, y, size, color=cream, style="Bold", track=-0.038, x=540, travel=63):
@@ -173,11 +201,6 @@ def compose(b, w):
         return stage(b - 76, w)
     s = w / 1080
 
-    def glass(img, width, top, a=0, tilt=0, x=540):
-        y = top + width * img.shape[0] / img.shape[1] / 2
-        lib.pose(*map(C.c_float, [width, x, y, a, tilt]))
-        return model(90, w, img)
-
     def phrase(label, at, stop, y, size, color=cream, style="Bold", track=-0.034, x=540, travel=48):
         if not at <= t < stop:
             return
@@ -211,7 +234,6 @@ def compose(b, w):
         pic = sample(
             t,
             "question",
-            (295, 0, 813, 739),
             [
                 (10, "send", 610),
                 (11.5, "rock", -830),
@@ -223,34 +245,34 @@ def compose(b, w):
                 (16, "play", -371),
             ],
         )
-        q = E(t, 10, 10.62)
-        z = E(t, 11.6, 13.13)
-        u = E(t, 15.04, 15.73)
-        frame = glass(
-            pic,
-            826 + 178 * z - 115 * u,
-            327 + 154 * (1 - q) - 429 * z + 236 * u,
-            -0.167 * (1 - q) + 0.052 * (1 - z) - 0.035 * z,
-            0.025 * z,
+        frame = laptop(
+            t, w, pic, 814,
+            (10, 781, 494, 197, -0.155, 0.077),
+            (11.56, 613, 545, 219, -0.064, 0.029),
+            (13.23, 511, 554, 319, -0.01, 0),
+            (15.05, 496, 555, 330, 0.023, 0.005),
+            (16, 577, 548, 284, 0.055, 0.019),
         )
-        cover(round(303 + 88 * z))
+        cover(460)
         title("Your agent asks.", "You choose.", 10, 16, 98, 111, 115)
     elif t < 20:
         pic = sample(
             t,
             "question",
-            (295, 0, 813, 739),
             [(16, "play", -371), (16.04, "play", -15), (16.5, "play"), (20, "play", 3490)],
         )
-        q = E(t, 16, 18.86)
-        frame = glass(pic, 932 + 102 * q, 135 - 117 * q, -0.068 + 0.108 * q, -0.016)
-        cover(430)
+        frame = laptop(
+            t, w, pic, 814,
+            (16, 577, 548, 284, 0.055, 0.019),
+            (17.95, 514, 554, 283, -0.024, 0),
+            (20, 493, 554, 288, -0.043, 0.005),
+        )
+        cover(452)
         title("Play video", "right in chat.", 16, 20, 111, 108)
     elif t < 24:
         pic = sample(
             t,
             "controls",
-            (295, 334, 950, 802),
             [
                 (20, "stars", -550),
                 (20.5, "stars"),
@@ -260,21 +282,29 @@ def compose(b, w):
                 (24, "bright", 800),
             ],
         )
-        q = E(t, 20, 22.3)
-        frame = glass(pic, 943 + 68 * q, 435 + 24 * (1 - q), 0.11 - 0.118 * q, 0.016)
+        frame = laptop(
+            t, w, pic, 951,
+            (20, 795, 588, 536, -0.149, 0.1),
+            (21.21, 648, 621, 509, -0.023, 0.013),
+            (24, 606, 622, 512, 0.018, 0),
+        )
+        cover(418)
         title("Interactive HTML", "right in chat.", 20, 24, 98, 111)
     elif t < 26.5:
         pic = sample(
-            t, "design", (294, 0, 1079, 647), [(24, "day", -345), (24.95, "theme"), (26.5, "artifacts", -160)]
+            t, "design", [(24, "day", -345), (24.95, "theme"), (26.5, "artifacts", -160)]
         )
-        q = E(t, 24, 26.4)
-        frame = glass(pic, 932 + 78 * q, 403 - 29 * q, -0.119 + 0.157 * q, -0.036)
+        frame = laptop(
+            t, w, pic, 1080,
+            (24, 1200, 550, 208, -0.206, 0.141),
+            (26.5, 804, 675, 206, -0.027, 0.01),
+        )
+        cover(399)
         title("Your agent makes", "an Artifact.", 24, 27, 93, 117)
     elif t < 37.25:
         pic = sample(
             t,
             "design",
-            (294, 0, 1079, 647),
             [
                 (26.5, "forest", -1470),
                 (28.46, "forest"),
@@ -290,20 +320,21 @@ def compose(b, w):
         )
         zoom = E(t, 26.52, 27.43)
         pan = E(t, 31.48, 32.5)
-        settle = E(t, 33.73, 34.34)
-        widen = E(t, 31.48, 32) - E(t, 32, 32.5)
-        focus = E(t, 34.28, 35.44) + 0.11 * E(t, 35.44, 37.25)
-        ww = 1008 + 561 * zoom - 411 * widen + 107 * settle + 342 * focus
         pic = pic.copy()
-        pic[:, :734] = (pic[:, :734] * (1 - 0.81 * zoom * (1 - pan))).astype("uint8")
-        pic[:, 734:] = (pic[:, 734:] * (1 - 0.87 * pan)).astype("uint8")
-        frame = glass(
-            pic,
-            ww,
-            369 - 268 * zoom + 141 * widen - 134 * pan + 179 * settle - 81 * focus,
-            0.052 - 0.094 * zoom + 0.068 * pan,
-            -0.008,
-            540 + (2 * pan - 1) * ww * 0.249 * zoom,
+        split = round(686 * pic.shape[1] / 1080)
+        pic[:, :split] = (pic[:, :split] * (1 - 0.81 * zoom * (1 - pan))).astype("uint8")
+        pic[:, split:] = (pic[:, split:] * (1 - 0.87 * pan)).astype("uint8")
+        frame = laptop(
+            t, w, pic, 1080,
+            (26.5, 804, 675, 206, -0.027, 0.01),
+            (27.53, 536, 884, 266, 0.058, 0),
+            (31.48, 508, 884, 290, -0.013, 0),
+            (32, 717, 684, 310, -0.041, 0.06),
+            (32.5, 478, 488, 430, -0.048, 0.073),
+            (33.73, 465, 488, 436, -0.032, 0.065),
+            (34.5, 522, 488, 242, 0.018, 0.006),
+            (35.68, 416, 488, 202, 0.026, 0),
+            (37.25, 400, 488, 207, 0.041, 0),
         )
         cover(422)
         title("Your agent makes", "an Artifact.", 24, 27, 93, 117)
@@ -315,7 +346,6 @@ def compose(b, w):
         pic = sample(
             t,
             "design",
-            (294, 0, 1079, 647),
             [
                 (37.25, "typehost", -100),
                 (37.98, "finishhost"),
@@ -325,23 +355,20 @@ def compose(b, w):
                 (42, "played", -156),
             ],
         )
-        q = E(t, 37.26, 38.21)
-        u = E(t, 38.66, 39.59)
-        v = E(t, 39.65, 42)
-        pic = pic.copy()
-        pic[:, :734] = (pic[:, :734] * 0.25).astype("uint8")
-        ww = 1298 + 279 * q - 185 * u + 43 * v
-        frame = glass(
-            pic, ww, 380 - 182 * u - 38 * v, -0.107 + 0.101 * q + 0.061 * u, 0.011, 540 - 0.249 * ww
+        frame = laptop(
+            t, w, pic, 1080,
+            (37.25, 659, 817, 91, -0.124, 0.035),
+            (38.27, 472, 875, 92, -0.026, 0),
+            (38.63, 472, 875, 92, -0.025, 0),
+            (39.64, 549, 878, 254, 0.027, 0),
+            (42, 506, 878, 281, 0.051, 0.011),
         )
         cover(408)
         title("Test the app", "on localhost.", 37.25, 42, 111, 110)
     elif t < 46:
         pic = sample(
-            t, "pair", (482, 128, 1150, 655), [(42, "browser", -511), (44, "pickRemote"), (46, "away", 270)]
+            t, "pair", [(42, "browser", -511), (44, "pickRemote"), (46, "away", 270)]
         )
-        q = E(t, 42, 43.9)
-        z = E(t, 43.84, 45.83)
         r = E(t, 43.07, 43.93)
         if r:
             pic = pic.copy()
@@ -351,20 +378,25 @@ def compose(b, w):
             ctx.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
             ctx.rectangle(0, 0, pic.shape[1], pic.shape[0])
             ctx.new_sub_path()
-            for x, y, a in [(964, 429, 1.5), (964, 522, 0), (38, 522, 0.5), (38, 429, 1)]:
+            for x, y, a in [(1687, 621, 1.5), (1687, 714, 0), (761, 714, 0.5), (761, 621, 1)]:
                 ctx.arc(x, y, 16, pi * a, pi * (a + 0.5))
             ctx.close_path()
             ctx.set_source_rgba(0.035, 0.053, 0.085, 0.73 * r)
             ctx.fill()
-        frame = glass(pic, 917 + 54 * q + 34 * z, 386 - 24 * z, -0.135 + 0.17 * q - 0.071 * z, 0.019, 540)
-        cover(439)
+        frame = laptop(
+            t, w, pic, 1440,
+            (42, 944, 766, 279, -0.14, 0.063),
+            (43.92, 689, 816, 300, 0.022, 0),
+            (46, 665, 816, 315, 0.036, 0),
+        )
+        cover(452)
         title("Agents can browse", "on your host", 42, 44, 86, 111)
         title("or on a", "paired computer.", 44, 46, 110, 96)
     else:
         pics = []
         for j, name in enumerate(["chrome", "fire", "cell"]):
             k = 34 - abs(34 - int((t - 50) * 11.3) % 68)
-            pic = tex(CAPTURES / name / (str(k) + ".jpg"), None)
+            pic = tex(CAPTURES / name / (str(k) + ".jpg"))
             pics.append(pic)
             lib.pane(j, C.c_void_p(pic.ctypes.data), pic.shape[1], pic.shape[0])
         if DEVELOPER:

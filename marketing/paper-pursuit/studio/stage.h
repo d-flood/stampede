@@ -18,12 +18,6 @@ void surface(int i) {
     sw = sizes[2 * i];
     sh = sizes[2 * i + 1];
 }
-void closeup() {
-    camera({}, 0, 0, 16, 6, .001);
-    begin();
-    float w = pw / 180.f, l = w * sh / sw;
-    device(shift((px - 540) / 180.f, (675 - py) / 180.f, 0) * yaw(angle) * tip(tilt), w, l, false);
-}
 void fridge(float t) {
     float turn = ease(t, 0, 1.54);
     camera({0, 1.19, 0}, .69f - .45f * turn - .05f * t, .086f, 23, 10.8f - .48f * turn, .012f);
@@ -66,16 +60,7 @@ void fridge(float t) {
     T badge = front * shift(-1.39, .29, -2.58) * yaw(-.22);
     box(badge, 1.05, .12, 1.05, .12, .036, BONE, 0);
 }
-void family(float t) {
-    float u = ease(t, 1.43, 2.85), a = ease(t, 1.65, 2.62), p = ease(t, 2.32, 3.16);
-    float drift = ease(t, 2.98, 6);
-    camera({0, .58f, .3f}, -.09f + .1f * u + .055f * drift, .103f - .044f * u, 22,
-           9.2f + 4.08f * u - .24f * drift, .009f);
-    begin();
-    surface(0);
-    T base =
-        shift(.04f + .17f * u, -.8f + .55f * u - .74f * sq(1 - ease(t, 0, .64)), 0) * yaw(-.16f + .023f * t);
-    device(base * tip(-.078), 7.72, 7.72 * sh / sw, false);
+void keyboard(T base) {
     T deck = base * shift(0, -2.56, 2.26);
     box(deck, 8.04, .114, 4.42, .18, .05, TITAN);
     box(deck * shift(0, .047, -.62), 7.45, .05, 2.69, .09, .017, BLACK);
@@ -105,6 +90,27 @@ void family(float t) {
         key(4, k, 1);
     rod(base, {-3.58, -2.49, .068}, {3.58, -2.49, .068}, .081, BLACK);
     box(deck * shift(0, .058, 1.38), 2.86, .01, 1.32, .085, .002, SOOT);
+}
+void closeup() {
+    float w = 7.72f, h = w * sh / sw;
+    T lid = tip(-.078);
+    V aim = lid({(px - .5f) * w, (.5f - py) * h, .097f});
+    camera(aim, angle, tilt + .078f, 13 + 8 * pw, pw * w, .001);
+    begin();
+    device(lid, w, h, false);
+    keyboard(shift(0, 2.40f - .5f * h, .039f * h));
+}
+void family(float t) {
+    float u = ease(t, 1.43, 2.85), a = ease(t, 1.65, 2.62), p = ease(t, 2.32, 3.16);
+    float drift = ease(t, 2.98, 6);
+    camera({0, .58f, .3f}, -.09f + .1f * u + .055f * drift, .103f - .044f * u, 22,
+           9.2f + 4.08f * u - .24f * drift, .009f);
+    begin();
+    surface(0);
+    T base =
+        shift(.04f + .17f * u, -.8f + .55f * u - .74f * sq(1 - ease(t, 0, .64)), 0) * yaw(-.16f + .023f * t);
+    device(base * tip(-.078), 7.72, 7.72 * sh / sw, false);
+    keyboard(base);
     surface(1);
     device(shift(-2.76f - 6.1f * (1 - a), -.66f - .43f * (1 - a), 5.38) * yaw(.119f + .21f * (1 - a)) *
                rot(.09f * (1 - a)),
