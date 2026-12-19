@@ -116,13 +116,16 @@ class ReleaseArchive(unittest.TestCase):
             with tarfile.open(native, "w:gz") as tar:
                 tar.add(program / "stampede.exe", arcname="stampede")
             (out / (native.name + ".sha256")).write_text(hashlib.sha256(native.read_bytes()).hexdigest())
+            (out / "stampede-work-x86_64-windows.exe").write_bytes(b"installer")
             with patch.object(release_assemble, "operating_system", return_value="linux"), \
                  patch.object(release_assemble, "architecture", return_value="x86_64"), \
                  patch.object(release_assemble.subprocess, "run", side_effect=[
                      subprocess.CompletedProcess([], 0, stdout='{"version":"1.2.3","holders":[]}'),
                      subprocess.CompletedProcess([], 0, stdout="[]")]):
                 release_assemble.assemble(out)
-            self.assertEqual(json.loads((out / "release.json").read_text())["artifacts"]["x86_64-windows"], {"sha256": digest})
+            artifacts = json.loads((out / "release.json").read_text())["artifacts"]
+            self.assertEqual(set(artifacts), {"x86_64-linux", "x86_64-windows"})
+            self.assertEqual(artifacts["x86_64-windows"], {"sha256": digest})
             self.assertEqual((out / "install.ps1").read_bytes(), (SCRIPT.parent / "install.ps1").read_bytes())
             self.assertEqual((out / "stampede-verify-x86_64-windows.exe").read_bytes(), verifier.read_bytes())
             work = (out / "install-work.ps1").read_text()

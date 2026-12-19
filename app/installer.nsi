@@ -43,7 +43,6 @@ Section "Uninstall"
   Delete "$INSTDIR\stampede-work.exe"
   IfFileExists "$INSTDIR\stampede-work.exe" 0 +2
   Abort "Quit Stampede Work before uninstalling."
-  Delete "$INSTDIR\stampede-work-update.exe"
   Delete "$INSTDIR\stampede.exe"
   Delete "$INSTDIR\conpty.dll"
   Delete "$INSTDIR\OpenConsole.exe"
@@ -53,5 +52,4 @@ Section "Uninstall"
   Delete "${START}"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Stampede Work"
 SectionEnd

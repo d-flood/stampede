@@ -21,8 +21,8 @@ python scripts/release_work.py out
 
 The first step builds the Host with the web client and the Release verifier.
 The second builds the launcher and packages them for distribution. The verifier
-ships separately for the command-line installers. The macOS DMG and update
-archive contain the same ad hoc-signed app. Windows uses a per-user NSIS
+ships separately for the command-line installers. The macOS DMG contains
+an ad hoc-signed app. Windows uses a per-user NSIS
 installer. The installed Host and tray share one executable and one signed
 Release update. The tray runs separately from the service manager.
 

@@ -82,10 +82,6 @@ def build(out, store_directory=None):
         run("codesign", "--force", "--sign", "-", binaries / "stampede")
         run("codesign", "--force", "--sign", "-", application)
         run("codesign", "--verify", "--deep", "--strict", application)
-        destination = out / f"stampede-work-{arch}-macos.tgz"
-        with tarfile.open(destination, "w:gz") as archive:
-            archive.add(application, arcname=application.name)
-        print(destination)
         (stage / "Applications").symlink_to("/Applications")
         destination = out / f"stampede-work-{arch}-macos.dmg"
         run("hdiutil", "create", "-ov", "-volname", "Stampede Work", "-srcfolder", stage, "-format", "UDZO", destination)
