@@ -211,6 +211,11 @@ export class TableWidget extends WidgetType {
 		const body = document.createElement('tbody');
 		for (const cells of this.model.rows) body.append(row(cells, 'td'));
 		table.append(head, body);
+		// CSS can't size a column by its text length, and without a floor long text shrinks to its longest word.
+		[...table.rows[0].cells].forEach((header, column) => {
+			const longest = Math.max(...[...table.rows].map((each) => each.cells[column].textContent.length));
+			header.style.minWidth = `${Math.round(Math.min(longest / 5, 30))}ch`;
+		});
 		wrap.append(table);
 		if (this.write) {
 			wrap.title = 'Switch to Markdown to edit this table';

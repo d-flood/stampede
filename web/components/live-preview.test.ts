@@ -11,7 +11,7 @@ let view: EditorView;
 
 async function mount(text = doc, options?: Parameters<typeof livePreview>[0]) {
 	const parent = document.body.appendChild(document.createElement('div'));
-	view = new EditorView({ parent, state: EditorState.create({ doc: text, extensions: [await language('notes.md'), livePreview(options), theme] }) });
+	view = new EditorView({ parent, state: EditorState.create({ doc: text, extensions: [await language('notes.md'), livePreview(options), EditorView.lineWrapping, theme] }) });
 }
 
 function line(number: number) {
@@ -42,7 +42,10 @@ test('live preview formats the document and reveals source only on touched lines
 	expect(line(5).querySelector('.cm-lp-bullet')).not.toBeNull();
 	await expect.element(page.getByRole('checkbox', { name: 'Task done' })).not.toBeChecked();
 	expect(line(6).textContent).toBe('task');
-	await expect.element(page.getByRole('cell', { name: '2', exact: true })).toBeVisible();
+	const cell = page.getByRole('cell', { name: '2', exact: true });
+	await expect.element(cell).toBeVisible();
+	const { overflowWrap, wordBreak } = getComputedStyle(cell.element());
+	expect([overflowWrap, wordBreak]).toEqual(['normal', 'normal']);
 	expect(view.contentDOM.textContent).not.toContain('|');
 	expect(getComputedStyle(line(3)).fontFamily).toContain('Literata');
 

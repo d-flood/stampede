@@ -718,8 +718,13 @@ const styles = EditorView.theme({
 	},
 	'.cm-lp-chip[aria-expanded="true"]::before': { rotate: '90deg' },
 
-	'.cm-lp-table-wrap': { padding: 'var(--markdown-space-3) var(--markdown-space-2)', overflowX: 'auto', cursor: 'text' },
+	// Without containment, one unbreakable cell widens the whole document past the editor.
+	'.cm-lp-table-wrap': { padding: 'var(--markdown-space-3) var(--markdown-space-2)', contain: 'inline-size', cursor: 'text' },
 	'.cm-lp-table': {
+		display: 'block',
+		width: 'fit-content',
+		maxWidth: '100%',
+		overflowX: 'auto',
 		borderCollapse: 'collapse',
 		borderRadius: 'var(--markdown-radius-large)',
 		background: 'var(--markdown-surface)',
@@ -732,7 +737,9 @@ const styles = EditorView.theme({
 		borderBottom: 'var(--markdown-border-width) solid var(--markdown-border)',
 		textAlign: 'start',
 		verticalAlign: 'top',
-		whiteSpace: 'normal'
+		whiteSpace: 'normal',
+		overflowWrap: 'normal',
+		wordBreak: 'normal'
 	},
 	'.cm-lp-table th': { background: 'var(--markdown-surface-raised)', fontWeight: '600' },
 	'.cm-lp-table tbody tr:last-child td': { borderBottom: 'none' },
