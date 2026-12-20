@@ -1,3 +1,7 @@
+## 0.15.3
+
+- Tables in the Markdown and Write views of a Markdown file, and in Epic and review drafts, no longer break words and numbers mid-way in narrow columns. Wide tables now scroll sideways inside their own frame, as they do in Preview.
+
 ## 0.15.2
 
 - Report content now appears only in Microsoft Store installations. In Settings → General, you can report a response to your AI provider or contact the Stampede developer.
