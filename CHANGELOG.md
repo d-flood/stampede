@@ -1,3 +1,7 @@
+## 0.15.2
+
+- Report content now appears only in Microsoft Store installations. In Settings → General, you can report a response to your AI provider or contact the Stampede developer.
+
 ## 0.15.1
 
 - Older Tauri versions of Stampede Work no longer receive in-app updates. Use the current installer to switch to the tray version.
