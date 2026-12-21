@@ -27,6 +27,7 @@
 	import { commands, isWait, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
+	import Workflow from '#lib/chat/Workflow.svelte';
 	import Handoff from '#lib/chat/Handoff.svelte';
 	import { landings, mark, matcher, says } from '#lib/chat/landing.ts';
 	import { listOptions, type Options } from '#lib/chat/options.ts';
@@ -587,7 +588,11 @@
 			<div class="transcript" {@attach follow}>
 				<div class="column">
 					{#if selected.prompt}<Prompt prompt={selected.prompt} />{/if}
-					<Transcript {host} items={selected.items} main={items} {active} hidden={!active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
+					{#if selected.workflow}
+						<Workflow workflow={selected} path={opened} main={items} onopen={open} onattend={attend} />
+					{:else}
+						<Transcript {host} items={selected.items} main={items} {active} hidden={!active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
+					{/if}
 					{#if selected.report}
 						<section class="report" aria-label="Report">
 							<h3>Report</h3>

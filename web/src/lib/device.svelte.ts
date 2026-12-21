@@ -50,6 +50,7 @@ export type Subagent = {
 	startedAt?: number;
 	totals?: { durationMs: number; tools: number; tokens?: number };
 	activity?: string | null;
+	workflow?: { phases: string[]; queued?: { label: string; phase?: string }[]; attempts?: Record<string, number> };
 	items: Item[];
 	elided?: true;
 };

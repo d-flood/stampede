@@ -149,9 +149,28 @@ pub enum Item {
         totals: Option<Totals>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<Workflow>,
         items: Vec<Item>,
     },
     Notice { notice: Notice, text: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workflow {
+    pub phases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<Queued>,
+    /// By Subagent id, where above one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attempts: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -266,11 +285,11 @@ impl Item {
                 if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Shell {
                     command: command.clone(), status: *status, output: String::new(), pending: *pending, started_at: *started_at, elided: true,
                 }),
-            Self::Subagent { id, origin, name, role, agent, task, status, outcome, prompt, report, model, started_at, totals, activity, items, elided: _ }
+            Self::Subagent { id, origin, name, role, agent, task, status, outcome, prompt, report, model, started_at, totals, activity, workflow, items, elided: _ }
                 if *status != Status::Done || !items.is_empty() => Cow::Owned(Self::Subagent {
                     id: id.clone(), origin: *origin, name: name.clone(), role: role.clone(), agent: *agent, task: task.clone(),
                     status: *status, outcome: *outcome, prompt: prompt.clone(), report: report.clone(), model: model.clone(),
-                    started_at: *started_at, totals: *totals, activity: activity.clone(), elided: true,
+                    started_at: *started_at, totals: *totals, activity: activity.clone(), workflow: workflow.clone(), elided: true,
                     items: items.iter().filter(|item| matches!(item, Self::Subagent { .. })).map(|item| item.brief().into_owned()).collect(),
                 }),
             _ => Cow::Borrowed(self),
@@ -367,6 +386,7 @@ struct Subagent {
     tools: Option<usize>,
     tokens: Option<u64>,
     activity: Option<String>,
+    workflow: Option<Workflow>,
     events: UnboundedReceiver<Event>,
     items: Vec<Item>,
     spill: spill::Spill,
@@ -392,6 +412,7 @@ impl Subagent {
             tools: None,
             tokens: None,
             activity: None,
+            workflow: None,
             events,
             items: Vec::new(),
             spill: spill::Spill::default(),
@@ -474,6 +495,7 @@ impl Subagent {
             started_at: self.started_at,
             totals,
             activity: self.activity.clone().filter(|_| !done),
+            workflow: self.workflow.clone().map(|workflow| if done { Workflow { queued: Vec::new(), ..workflow } } else { workflow }),
             items,
         }
     }

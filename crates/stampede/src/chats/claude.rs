@@ -25,7 +25,7 @@ use crate::ipc::{self, OwnedWriteHalf};
 
 use super::{
     AgentCommand, Answer, Builtin, Cache, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Item, Notice, Outcome, Phase, Setting,
-    Settings, Subagent, Todo, TodoStatus, Tokens, ToolCall, ToolKind,
+    Queued, Settings, Subagent, Todo, TodoStatus, Tokens, ToolCall, ToolKind, Workflow,
     holder::{self, Frames},
     html,
     protocol::{self, Message},
@@ -2451,6 +2451,7 @@ impl Transcript {
             && let Some((subagent, _)) = self.subagents.get_mut(id)
         {
             self.workflows.insert(id.to_owned());
+            subagent.workflow.get_or_insert_default();
             subagent.name = message["workflow_name"].as_str().map(str::to_owned);
             if let Some(description) = message["description"].as_str() { subagent.task = description.to_owned(); }
             let _ = self.events.send(Event::Item(subagent.index, subagent.item()));
@@ -2779,6 +2780,7 @@ impl Transcript {
                     && let Some((subagent, _)) = self.subagents.get_mut(tool)
                 {
                     subagent.activity = message["description"].as_str().map(str::to_owned);
+                    if let Some(workflow) = workflow(&message["workflow_progress"]) { subagent.workflow = Some(workflow); }
                     let _ = self.events.send(Event::Item(subagent.index, subagent.item()));
                 }
             }
@@ -3298,6 +3300,7 @@ impl Transcript {
                     replay_agent(subagent, transcript, history, &path);
                 }
                 if let Some(name) = result["workflowName"].as_str() {
+                    subagent.workflow.get_or_insert_default();
                     subagent.name = Some(name.to_owned());
                     if let Some(summary) = result["summary"].as_str() { subagent.task = summary.to_owned(); }
                 }
@@ -3465,6 +3468,18 @@ fn outcome(status: Option<&str>) -> Option<Outcome> {
         "stopped" | "killed" => Some(Outcome::Stopped),
         _ => None,
     }
+}
+
+/// A Subagent the script has called but not yet started carries no agent id.
+fn workflow(progress: &Value) -> Option<Workflow> {
+    let entries = progress.as_array()?;
+    let agents = || entries.iter().filter(|entry| entry["type"] == "workflow_agent");
+    Some(Workflow {
+        phases: entries.iter().filter(|entry| entry["type"] == "workflow_phase").filter_map(|phase| phase["title"].as_str().map(str::to_owned)).collect(),
+        queued: agents().filter(|agent| agent["agentId"].is_null() && agent["state"] == "start")
+            .map(|agent| Queued { label: agent["label"].as_str().unwrap_or("Agent").to_owned(), phase: agent["phaseTitle"].as_str().map(str::to_owned) }).collect(),
+        attempts: agents().filter_map(|agent| Some((agent["agentId"].as_str()?.to_owned(), agent["attempt"].as_u64().filter(|attempt| *attempt > 1)?))).collect(),
+    })
 }
 
 fn reported(subagent: &mut Subagent, report: Option<&str>, [duration, tools, tokens]: [Option<u64>; 3]) {
@@ -3975,14 +3990,27 @@ mod subagent_tests {
             "task_type": "local_workflow", "workflow_name": "pair", "description": "Two agents" }));
         transcript.read(&json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "run", "content": "Workflow launched" }] },
             "tool_use_result": { "status": "async_launched" } }));
+        transcript.read(&json!({ "type": "system", "subtype": "task_progress", "task_id": "task", "tool_use_id": "run", "description": "Reply: alpha", "workflow_progress": [
+            { "type": "workflow_phase", "index": 1, "title": "Reply" },
+            { "type": "workflow_phase", "index": 2, "title": "Check" },
+            { "type": "workflow_agent", "label": "alpha", "phaseTitle": "Reply", "agentId": "one", "state": "start", "attempt": 2 },
+            { "type": "workflow_agent", "label": "beta", "phaseTitle": "Reply", "state": "start" },
+        ] }));
+        // Claude Code leaves the snapshot out of some progress messages.
         transcript.read(&json!({ "type": "system", "subtype": "task_progress", "task_id": "task", "tool_use_id": "run", "description": "Reply: alpha" }));
-        let Item::Subagent { name, task, status, activity, prompt, .. } = latest() else { unreachable!() };
+        let Item::Subagent { name, task, status, activity, prompt, workflow, .. } = latest() else { unreachable!() };
         assert_eq!((name.as_deref(), task.as_str(), status), (Some("pair"), "Two agents", Status::Working));
         assert_eq!((activity.as_deref(), prompt.as_deref()), (Some("Reply: alpha"), Some("phase('Reply')")));
+        assert_eq!(workflow, Some(Workflow {
+            phases: vec!["Reply".to_owned(), "Check".to_owned()],
+            queued: vec![Queued { label: "beta".to_owned(), phase: Some("Reply".to_owned()) }],
+            attempts: [("one".to_owned(), 2)].into(),
+        }));
 
         transcript.read(&json!({ "type": "system", "subtype": "task_notification", "task_id": "task", "tool_use_id": "run", "status": "failed", "summary": "It broke" }));
-        let Item::Subagent { status, outcome, report, .. } = latest() else { unreachable!() };
+        let Item::Subagent { status, outcome, report, workflow, .. } = latest() else { unreachable!() };
         assert_eq!((status, outcome, report.as_deref()), (Status::Done, Some(Outcome::Failed), Some("It broke")));
+        assert!(workflow.unwrap().queued.is_empty(), "a Subagent still queued when the Workflow ends never runs");
     }
 
     #[test]

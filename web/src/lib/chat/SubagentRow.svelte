@@ -5,7 +5,7 @@
 	import type { Subagent } from '#lib/device.svelte.ts';
 	import { agentNames, logos } from '#lib/chat/sessions.ts';
 
-	let { subagent, color }: { subagent: Subagent; color: string } = $props();
+	let { subagent, color, retry }: { subagent: Subagent; color: string; retry?: number } = $props();
 
 	const ended = $derived(subagent.outcome === 'failed' || subagent.outcome === 'stopped' ? subagent.outcome : undefined);
 </script>
@@ -18,6 +18,7 @@
 			{#if subagent.agent}{@const Logo = logos[subagent.agent]}<span class="logo" role="img" aria-label={agentNames[subagent.agent]} title={agentNames[subagent.agent]}><Logo aria-hidden="true" /></span>{/if}
 			{#if subagent.name}<span class="type">{subagent.name}</span>{/if}
 			{#if subagent.role}<span class="role">{subagent.role}</span>{/if}
+			{#if retry}<span class="role">retry {retry}</span>{/if}
 		</span>
 		{#if subagent.status !== 'done' && subagent.activity}<span class="activity">{subagent.activity}</span>{/if}
 	</span>

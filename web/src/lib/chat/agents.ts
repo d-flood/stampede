@@ -21,6 +21,28 @@ export function unfinished(items: Item[]): Status | undefined {
 	}
 }
 
+export type WorkflowPhase = { title?: string; subagents: Subagent[]; queued: string[] };
+
+/** A Workflow's Subagents by phase: the phases it declared, then any only a Subagent names, then Subagents with none. */
+export function phases({ items, workflow }: Subagent): WorkflowPhase[] {
+	const started = items.filter((item) => item.kind === 'subagent');
+	const queued = workflow?.queued ?? [];
+	const titles = new Set([...(workflow?.phases ?? []), ...started.map(({ name }) => name), ...queued.map(({ phase }) => phase)]);
+	const group = (title?: string) => ({ title, subagents: started.filter(({ name }) => name === title), queued: queued.filter(({ phase }) => phase === title).map(({ label }) => label) });
+	return [...[...titles].filter((title) => title !== undefined).map(group), ...(titles.has(undefined) ? [group()] : [])];
+}
+
+/** Where a Workflow has got to, e.g. "Verify 2/3 · 7/12 done". */
+export function progress(workflow: Subagent) {
+	const groups = phases(workflow);
+	const reached = groups.findLast(({ subagents, queued }) => subagents.length + queued.length);
+	const declared = workflow.workflow?.phases ?? [];
+	const index = declared.indexOf(reached?.title ?? '') + 1;
+	const started = groups.flatMap(({ subagents }) => subagents);
+	const total = started.length + groups.reduce((sum, { queued }) => sum + queued.length, 0);
+	return [reached?.title && (index ? `${reached.title} ${index}/${declared.length}` : reached.title), total && `${started.filter(({ status }) => status === 'done').length}/${total} done`].filter(Boolean).join(' · ');
+}
+
 export function color(main: Item[], path: string[]) {
 	const index = Math.max(0, subagents(main).findIndex((placed) => same(placed.path, path)));
 	return `var(--subagent-${(index % 6) + 1})`;

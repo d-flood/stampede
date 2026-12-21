@@ -484,6 +484,7 @@ export function defaultMode(agent: Agent) {
 
 export function effortChoice(agent: Agent, value: string) {
 	if (agent === 'codex' && value === 'persistent') return { value, label: '∞ persistent', detail: 'Long tasks · higher token use' };
+	if (agent === 'codex' && value === 'ultra') return { value, label: value, detail: 'Maximum reasoning · delegates to Subagents' };
 	return { value, label: value };
 }
 

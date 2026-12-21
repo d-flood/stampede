@@ -120,6 +120,10 @@ _Avoid_: assistant, bot, AI, harness
 A child conversation that does a delegated piece of work for a Chat and reports back, spawned by the Chat's Agent or started by Stampede on another Rig at the Agent's request; it is not itself an Agent or a Chat.
 _Avoid_: task, sidechain, helper, delegate
 
+**Workflow**:
+A script Claude Code runs in the background that starts many Subagents in named phases. In a Chat it is one Subagent whose page lists the Subagents it starts by phase.
+_Avoid_: swarm, pipeline, orchestration
+
 **Main**:
 A Chat's own conversation, as distinct from those of its Subagents. Outside a Run, a Project Chat belongs to the Project for Main's confirmed worktree within the same repository and Host.
 _Avoid_: parent, root, main session

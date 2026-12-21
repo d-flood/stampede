@@ -63,6 +63,16 @@ test('five Subagents show three dots then +2, and the chip opens them grouped Ru
 	expect(onopen).toHaveBeenCalledWith(['d']);
 });
 
+test('a running Workflow has its own chip with its phase and done count, and keeps its Subagents off the Subagents list', async () => {
+	const agents = [agent('one', { name: 'Gather', status: 'done', outcome: 'completed' }), agent('two', { name: 'Verify' })];
+	const workflow = agent('run', { name: 'review', workflow: { phases: ['Gather', 'Verify', 'Report'], queued: [{ label: 'three', phase: 'Verify' }] }, items: agents });
+	const { onopen, ...rest } = callbacks();
+	const view = await render(Tray, { items: [workflow, agent('solo')], onopen, ...rest });
+	await expect.element(view.getByRole('button', { name: 'Subagents: 1 running' })).toBeVisible();
+	await view.getByRole('button', { name: 'Workflow review: Verify 2/3 · 1/3 done' }).click();
+	expect(onopen).toHaveBeenCalledWith(['run']);
+});
+
 test('the Tray renders nothing without Subagents or shells', async () => {
 	const view = await render(Tray, { items: [{ kind: 'text', text: 'Hi', phase: 'final', streaming: false }], ...callbacks() });
 	await expect.element(view.getByRole('region', { name: 'Tray' })).not.toBeInTheDocument();

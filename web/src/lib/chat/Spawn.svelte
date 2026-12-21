@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { clock, color, duration, tools } from '#lib/chat/agents.ts';
+	import { clock, color, duration, progress, tools } from '#lib/chat/agents.ts';
 	import { agentNames, logos } from '#lib/chat/sessions.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
 	import type { Item, Subagent } from '#lib/device.svelte.ts';
@@ -8,7 +8,7 @@
 
 	function state(subagent: Subagent) {
 		if (subagent.status === 'waiting') return 'waiting for you';
-		if (subagent.status === 'working') return subagent.startedAt ? clock(subagent.startedAt) : 'started';
+		if (subagent.status === 'working') return [subagent.workflow && progress(subagent), subagent.startedAt ? clock(subagent.startedAt) : 'started'].filter(Boolean).join(' · ');
 		if (subagent.outcome === 'failed' || subagent.outcome === 'stopped') return subagent.outcome;
 		return subagent.totals ? `finished in ${duration(subagent.totals.durationMs)}, ${tools(subagent.totals.tools)}` : 'finished';
 	}

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { color, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
+	import { color, progress, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import Shells from '#lib/chat/Shells.svelte';
 	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
@@ -46,15 +46,19 @@
 	});
 
 	const subagents = $derived(precomputedSubagents ?? flatten(items));
-	const running = $derived(subagents.filter(({ subagent }) => subagent.status !== 'done'));
-	const finished = $derived(subagents.filter(({ subagent }) => subagent.status === 'done').reverse().sort((a, b) => ended(b) - ended(a)));
-	const waiting = $derived(running.filter(({ subagent }) => subagent.status === 'waiting'));
+	const within = (path: string[]) => subagents.some((placed) => placed.subagent.workflow && placed.path.length < path.length && same(placed.path, path.slice(0, placed.path.length)));
+	const workflows = $derived(subagents.filter(({ path, subagent }) => subagent.workflow && subagent.status !== 'done' && !within(path)));
+	// A Workflow's Subagents show on its own page, and a running Workflow in its own chip.
+	const listed = $derived(subagents.filter((placed) => !within(placed.path) && !workflows.includes(placed)));
+	const running = $derived(listed.filter(({ subagent }) => subagent.status !== 'done'));
+	const finished = $derived(listed.filter(({ subagent }) => subagent.status === 'done').reverse().sort((a, b) => ended(b) - ended(a)));
+	const waiting = $derived(subagents.filter(({ subagent }) => subagent.status === 'waiting'));
 	const groups = $derived([{ heading: 'Running', entries: running }, { heading: 'Finished', entries: finished }].filter(({ entries }) => entries.length));
 	const shown = $derived([...running, ...finished]);
 	const menuGroups = $derived(groups.map(({ heading, entries }) => ({ heading, items: entries.map((entry) => ({ label: entry.subagent.task, data: entry, onselect: () => select(entry.path) })) })));
 	const summary = $derived(
 		[
-			[running.length - waiting.length, 'running'],
+			[running.filter(({ subagent }) => subagent.status !== 'waiting').length, 'running'],
 			[finished.length, 'done']
 		]
 			.filter(([count]) => count)
@@ -104,12 +108,21 @@
 				</Menu>
 			</section>
 		{/if}
-		{#if subagents.length}
+		{#each workflows as { path, subagent } (path.join('/'))}
+			{@const name = subagent.name ?? 'Workflow'}
+			{@const at = progress(subagent)}
+			<Chip variant="ghost" aria-label={`Workflow ${[subagent.name, at].filter(Boolean).join(': ')}`} title={name} onclick={() => onopen(path)}>
+				<SubagentDot color={color(items, path)} pulse />
+				<span class="workflow">{name}</span>
+				{#if at}<span class="progress">· {at}</span>{/if}
+			</Chip>
+		{/each}
+		{#if listed.length || waiting.length}
 			<section class="subagents" aria-label="Subagents">
-				{#if form() === 'phone'}
+				{#if listed.length && form() === 'phone'}
 					{@render trigger({ onclick: () => (sheet = true) })}
 					<SubagentSheet title="Subagents" {groups} bind:open={sheet} main={items} {onopen} {onattend} />
-				{:else}
+				{:else if listed.length}
 					<Menu items={menuGroups} row={subagentRow} {trigger} side="top" />
 				{/if}
 				{#if waiting.length}
@@ -126,5 +139,7 @@
 	.subagents { display: flex; flex: none; gap: var(--space-1); }
 	.dots { display: inline-flex; gap: 3px; margin-inline-end: var(--space-1); }
 	.more { color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+	.workflow { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.progress { flex: none; font-variant-numeric: tabular-nums; }
 	.waiting { color: var(--status-waiting); }
 </style>
