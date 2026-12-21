@@ -127,6 +127,9 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
         id: String,
+        /// Shared by the rows of one delegated conversation; a row without one is a conversation of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
         origin: SubagentOrigin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -144,6 +147,8 @@ pub enum Item {
         report: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
         started_at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         totals: Option<Totals>,
@@ -285,10 +290,10 @@ impl Item {
                 if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Shell {
                     command: command.clone(), status: *status, output: String::new(), pending: *pending, started_at: *started_at, elided: true,
                 }),
-            Self::Subagent { id, origin, name, role, agent, task, status, outcome, prompt, report, model, started_at, totals, activity, workflow, items, elided: _ }
+            Self::Subagent { id, conversation, origin, name, role, agent, task, status, outcome, prompt, report, model, effort, started_at, totals, activity, workflow, items, elided: _ }
                 if *status != Status::Done || !items.is_empty() => Cow::Owned(Self::Subagent {
-                    id: id.clone(), origin: *origin, name: name.clone(), role: role.clone(), agent: *agent, task: task.clone(),
-                    status: *status, outcome: *outcome, prompt: prompt.clone(), report: report.clone(), model: model.clone(),
+                    id: id.clone(), conversation: conversation.clone(), origin: *origin, name: name.clone(), role: role.clone(), agent: *agent, task: task.clone(),
+                    status: *status, outcome: *outcome, prompt: prompt.clone(), report: report.clone(), model: model.clone(), effort: effort.clone(),
                     started_at: *started_at, totals: *totals, activity: activity.clone(), workflow: workflow.clone(), elided: true,
                     items: items.iter().filter(|item| matches!(item, Self::Subagent { .. })).map(|item| item.brief().into_owned()).collect(),
                 }),
@@ -482,6 +487,7 @@ impl Subagent {
         Item::Subagent {
             elided: false,
             id: self.id.clone(),
+            conversation: None,
             origin: SubagentOrigin::Harness,
             name: self.name.clone(),
             role: self.role.clone(),
@@ -492,6 +498,7 @@ impl Subagent {
             prompt: self.prompt.clone(),
             report: self.report.clone().or(report),
             model: self.model.clone(),
+            effort: None,
             started_at: self.started_at,
             totals,
             activity: self.activity.clone().filter(|_| !done),
@@ -1308,6 +1315,7 @@ pub struct Chats {
     cloud: Option<Service>,
     config: watch::Receiver<Arc<Config>>,
     snapshots: Arc<crate::snapshots::Snapshots>,
+    continuing: Mutex<HashSet<String>>,
 }
 
 struct Entry {
@@ -1567,6 +1575,7 @@ impl Chats {
             cloud,
             config,
             snapshots,
+            continuing: Mutex::default(),
         }
     }
 

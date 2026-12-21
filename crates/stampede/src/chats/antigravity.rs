@@ -1285,15 +1285,15 @@ impl Transcript {
     }
 
     fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else {
+        let Item::Subagent { id, .. } = &item else {
             self.push(item);
             return;
         };
         let index = self.items.iter().position(|item| matches!(item, Item::Subagent { id: existing, .. } if existing == id))
             .or_else(|| self.tools.values().find_map(|(index, call, _)| {
                 (stampede(call) == Some(delegation::TOOL)
-                    && name.as_deref().is_some_and(|name| call["rawInput"]["rig"] == name)
-                    && prompt.as_deref().is_some_and(|prompt| call["rawInput"]["task"] == prompt)
+                    && !matches!(call["status"].as_str(), Some("completed" | "failed"))
+                    && delegation::started(&call["rawInput"], &item, &self.items)
                     && !matches!(self.items[*index], Item::Subagent { .. })).then_some(*index)
             }));
         match index {
@@ -1557,17 +1557,20 @@ mod tests {
             ("0123456789abcdef", "other-session", 1),
             ("1123456789abcdef", "parent-session", 2),
             ("2123456789abcdef", "parent-session", 3),
+            ("3123456789abcdef", "parent-session", 4),
         ] {
-            let report = json!({ "id": id, "parent_session": parent, "rig": "Fable", "agent": "claude-code",
+            let mut report = json!({ "id": id, "parent_session": parent, "rig": "Fable", "agent": "claude-code",
                 "task": "Review this", "model": "fable", "started_at": started_at, "outcome": "completed",
                 "report": id, "totals": { "durationMs": 1000, "tools": 1 } });
+            if started_at == 4 { report["conversation"] = json!("2123456789abcdef"); }
             std::fs::write(directory.join(format!("{id}.json")), report.to_string()).unwrap();
         }
-        for tool_id in ["call_1", "call_2"] {
+        let (first, again) = (json!({ "rig": "Fable", "task": "Review this" }), json!({ "subagent": "2123456789abcdef", "task": "Review this" }));
+        for (tool_id, input) in [("call_0", &again), ("call_1", &first), ("call_2", &first), ("call_3", &again)] {
             live.handle(session_update(json!({
                 "sessionUpdate": "tool_call", "toolCallId": tool_id, "status": "failed",
                 "kind": "other", "title": "mcp_stampede_chat_delegate_to_rig",
-                "rawInput": { "rig": "Fable", "task": "Review this" },
+                "rawInput": input,
                 "rawOutput": { "output": "MCP tool call timed out after 3m0s: context deadline exceeded" },
             })), true).await;
         }
@@ -1575,7 +1578,7 @@ mod tests {
             Item::Subagent { id, report: Some(report), .. } if id == report => Some(id.as_str()),
             _ => None,
         }).collect();
-        assert_eq!(ids, ["1123456789abcdef", "2123456789abcdef"]);
+        assert_eq!(ids, ["3123456789abcdef", "1123456789abcdef", "2123456789abcdef"]);
     }
 
     #[tokio::test]

@@ -1237,6 +1237,7 @@ pub(super) fn snapshot_with_answered(store: &str, session: &str, cwd: &Path, dat
     File::open(&path)?;
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let mut transcript = Transcript::new(events, cwd);
+    transcript.data_dir = Some(data.to_owned());
     transcript.history(&env, session, None, true, true);
     let mut items = Vec::new();
     let mut answered: Vec<AnsweredQuestions> = Vec::new();
@@ -1428,6 +1429,8 @@ struct Transcript {
     shell: Option<(usize, Item)>,
     last_input: Option<Value>,
     location: Option<Location>,
+    /// Where a snapshot, which has no `location`, reads saved delegation reports.
+    data_dir: Option<PathBuf>,
     session: Option<String>,
     forking: bool,
     checkpoints: HashMap<usize, String>,
@@ -1633,6 +1636,7 @@ impl Transcript {
             shell: None,
             last_input: None,
             location: None,
+            data_dir: None,
             session: None,
             forking: false,
             checkpoints: HashMap::new(),
@@ -1737,10 +1741,13 @@ impl Transcript {
             }
             Asked::Settings if success => {
                 let applied = &body["applied"];
+                let chosen = self.settings.clone();
                 self.settings.chosen.model = applied["model"].as_str().map(|model| self.alias(model));
                 self.settings.chosen.effort = applied["effort"].as_str().map(str::to_owned);
                 self.read_ultracode(applied);
                 self.applied = self.settings.chosen.clone();
+                // A setting chosen while this was asked is still being set.
+                for &setting in &chosen.pending { *self.settings.get_mut(setting) = chosen.get(setting).clone(); }
                 self.declare();
                 self.report_settings();
             }
@@ -3261,7 +3268,7 @@ impl Transcript {
                 }
             }
             if self.delegating.remove(id)
-                && let Some(item) = super::delegation::item(block, self.location.as_ref().map(|location| location.data_dir.as_path()))
+                && let Some(item) = super::delegation::item(block, self.location.as_ref().map(|location| location.data_dir.as_path()).or(self.data_dir.as_deref()))
             {
                 if let Item::Subagent { id, .. } = &item
                     && !self.delegated.contains_key(id)

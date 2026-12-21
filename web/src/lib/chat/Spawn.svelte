@@ -29,7 +29,7 @@
 </div>
 
 <style>
-	.lines { display: flex; flex-direction: column; align-items: flex-start; }
+	.lines { display: flex; flex-direction: column; align-items: flex-start; container-type: inline-size; }
 	.spawn { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: var(--target-min); padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2)); border: none; border-radius: var(--radius-md); background: none; color: var(--muted-fg); font-family: var(--font-ui); font-size: var(--font-size-md); white-space: nowrap; text-align: start; cursor: pointer; }
 	.spawn:hover { background: var(--hover); }
 	.logo { display: inline-flex; flex: none; color: var(--color-fg); }
@@ -40,4 +40,11 @@
 	.state::before { content: '·'; margin-inline-end: var(--space-2); }
 	.waiting .state { color: var(--status-waiting); }
 	.failed .state { color: var(--ansi-1); }
+
+	@container (width < 29rem) {
+		.spawn { flex-wrap: wrap; row-gap: 0; width: 100%; padding-block: var(--space-1); }
+		.task { flex: 1 1 0; }
+		.state { flex-basis: 100%; padding-inline-start: calc(0.6em + var(--space-2)); }
+		.state::before { content: none; }
+	}
 </style>

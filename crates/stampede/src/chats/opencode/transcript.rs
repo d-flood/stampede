@@ -550,7 +550,8 @@ impl Transcript {
 
     /// A delegation's Subagent from its saved report, when Stampede stopped before the call could return it.
     fn recover(&mut self, part: &Value, items: &[Item], session: &str) -> Option<Item> {
-        let failed = part["name"].as_str().and_then(stampede) == Some(delegation::TOOL) && part["state"]["status"] == "error";
+        let failed = part["name"].as_str().and_then(stampede) == Some(delegation::TOOL) && part["state"]["status"] == "error"
+            && part["state"]["content"].as_array().is_none_or(Vec::is_empty);
         if !failed || items.iter().any(|item| matches!(item, Item::Subagent { .. })) { return None; }
         let replay = self.delegations.get_or_insert_with(|| delegation::Replay::load(&self.data_dir, session));
         replay.recover(&input(&part["state"]), &self.items)
@@ -558,17 +559,18 @@ impl Transcript {
 
     /// Shows a delegation's Subagent in place of its call, or updates the one shown; adds any other Item last.
     pub(super) fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else {
+        let Item::Subagent { id, .. } = &item else {
             self.push(item);
             return;
         };
         let index = self.items.iter().position(|shown| matches!(shown, Item::Subagent { id: other, .. } if other == id)).or_else(|| {
             self.messages.iter().find_map(|(message, info)| {
                 info["content"].as_array()?.iter().enumerate().find_map(|(part, content)| {
-                    let input = input(&content["state"]);
                     let calling = content["type"] == "tool" && content["name"].as_str().and_then(stampede) == Some(delegation::TOOL)
-                        && name.as_deref().is_some_and(|name| input["rig"] == name) && prompt.as_deref().is_some_and(|prompt| input["task"] == prompt);
+                        && !matches!(content["state"]["status"].as_str(), Some("completed" | "error"))
+                        && delegation::started(&input(&content["state"]), &item, &self.items);
                     calling.then(|| self.slots.get(&(message.clone(), part))?.first().copied()).flatten()
+                        .filter(|&index| !matches!(self.items[index], Item::Subagent { .. }))
                 })
             })
         });

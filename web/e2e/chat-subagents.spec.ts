@@ -117,10 +117,11 @@ test('the Tray counts Subagents with colored dots, surfaces waiting ones and kee
 		id: 'old',
 		name: 'Explore',
 		model: 'claude-haiku-4-5',
+		effort: 'high',
 		task: 'Old task',
 		status: 'done',
 		outcome: 'completed',
-		prompt: 'Find the old file.\nSearch every directory.\nReport its path and line count.',
+		prompt: `Find the old file. ${'Search every directory and report its path and line count. '.repeat(60)}`,
 		report: 'Found **notes.txt** with 3 lines.',
 		startedAt: now - 600_000,
 		totals: { durationMs: 72_000, tools: 14, tokens: 38_000 },
@@ -253,11 +254,15 @@ test('the Tray counts Subagents with colored dots, surfaces waiting ones and kee
 	await expect(breadcrumb).toHaveText(/^Main\s*\/\s*Old task$/);
 	await expect(header.getByTitle('Name')).toHaveText('Explore');
 	await expect(header.getByTitle('Model')).toHaveText('claude-haiku-4-5');
+	await expect(header.getByTitle('Effort')).toHaveText('high');
 	await expect(header).toContainText('1m 12s · 14 tools · 38k tokens');
 	const lines = () => prompt.getByText(/^Find the old file/).evaluate((element) => Math.round(element.clientHeight / parseFloat(getComputedStyle(element).lineHeight)));
 	await expect.poll(lines).toBe(2);
+	const top = (await prompt.boundingBox())!.y;
 	await prompt.getByRole('button', { name: 'Show more' }).click();
-	await expect.poll(lines).toBe(3);
+	await expect.poll(lines).toBeGreaterThan(2);
+	await page.evaluate(() => new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted))));
+	expect((await prompt.boundingBox())!.y).toBe(top);
 	await expect(panel.getByText('Read 1 file', { exact: true }).filter({ visible: true })).toBeVisible();
 	await expect(report).toHaveText(/^\s*Report\s*Found notes.txt with 3 lines.\s*$/);
 	await expect(report.locator('strong')).toHaveText('notes.txt');
@@ -327,6 +332,15 @@ test('the Tray counts Subagents with colored dots, surfaces waiting ones and kee
 	await running.nth(11).click();
 	await expect(breadcrumb).toContainText('Task 11');
 	await expect.poll(() => panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+	const call: Subagent = { kind: 'subagent', id: 'call', conversation: 'call', name: 'Reviewer', task: 'Audit the code', status: 'done', outcome: 'completed', prompt: 'Audit the code.', report: 'The code is sound.', items: [] };
+	items = [...items, call, { ...call, id: 'again', task: 'Audit the tests', prompt: 'Audit the tests.', report: 'The tests are thin.' }];
+	send({ type: 'chat.items', chatId: chatId!, items });
+	await expect(chip('12 running, 6 done')).toBeVisible();
+	await panel.getByRole('button', { name: 'Back to Main' }).click();
+	await line('Audit the tests').click();
+	await expect(prompt).toHaveText([/Audit the code\./, /Audit the tests\./]);
+	await expect(report).toHaveText([/The code is sound\./, /The tests are thin\./]);
 });
 
 test('activity moves while working and stops for user input or reduced motion', { tag: '@desktop' }, async ({ page }) => {

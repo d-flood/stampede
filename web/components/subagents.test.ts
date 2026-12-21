@@ -41,24 +41,27 @@ test('a Codex Subagent shows its nickname followed by its muted role', async () 
 	await expect.element(view.getByText(/Stampede delegate|Harness/)).not.toBeInTheDocument();
 });
 
-test('a Subagent keeps its spawn-order color on its transcript line, menu row and breadcrumb', async () => {
+test('a Subagent keeps its spawn-order color on its transcript lines, menu row and breadcrumb, and the Tray lists it once', async () => {
 	const nested = agent('nested', 'Search deeper', { name: 'Explore' });
 	const parent = agent('parent', 'Find the file', { items: [{ kind: 'text', text: 'Looking.', phase: 'commentary', streaming: false }, nested] });
-	const main: Item[] = [parent, agent('sibling', 'Review the diff', { status: 'working', outcome: undefined })];
-	const [first, second, third] = [1, 2, 3].map((index) => token(`--subagent-${index}`));
+	const main: Item[] = [parent, agent('sibling', 'Review the diff', { status: 'working', outcome: undefined }), agent('call', 'Audit the code', { conversation: 'call' }), agent('again', 'Audit the tests', { conversation: 'call' })];
+	const [first, second, third, fourth] = [1, 2, 3, 4].map((index) => token(`--subagent-${index}`));
 
 	const transcript = await render(Transcript, { host: undefined, items: parent.items, main, path: ['parent'], ...callbacks() });
 	await expect.poll(() => dot(transcript.getByRole('button', { name: /Search deeper/ }).element())).toBe(second);
 	const top = await render(Transcript, { host: undefined, items: main, ...callbacks() });
 	await expect.poll(() => dot(top.getByRole('button', { name: /Find the file/ }).element())).toBe(first);
 	await expect.poll(() => dot(top.getByRole('button', { name: /Review the diff/ }).element())).toBe(third);
+	await expect.poll(() => top.getByRole('button', { name: /Audit the/ }).elements().map(dot)).toEqual([fourth, fourth]);
 
 	const tray = await render(Tray, { items: main, ...callbacks() });
-	await tray.getByRole('button', { name: /^Subagents/ }).click();
+	await tray.getByRole('button', { name: 'Subagents: 1 running, 3 done' }).click();
 	const phone = document.body.classList.contains('phone');
-	const row = phone ? page.getByRole('dialog').getByRole('button', { name: /Search deeper/ }) : page.getByRole('menuitem', { name: /Search deeper/ });
+	const rows = phone ? page.getByRole('dialog').getByRole('button') : page.getByRole('menuitem');
+	const row = rows.filter({ hasText: 'Search deeper' });
 	await expect.element(row).toBeVisible();
 	await expect.poll(() => dot(row.element())).toBe(second);
+	await expect.poll(() => rows.filter({ hasText: /Audit the/ }).elements().map((element) => element.textContent)).toEqual([expect.stringContaining('Audit the tests')]);
 
 	const header = await render(SubagentHeader, { subagent: nested, path: ['parent', 'nested'], trail: subagents(main).slice(0, 1), main, onopen: vi.fn() });
 	const breadcrumb = header.getByRole('navigation', { name: 'Breadcrumb' });

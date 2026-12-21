@@ -37,6 +37,7 @@ export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'ap
 export type Subagent = {
 	kind: 'subagent';
 	id: string;
+	conversation?: string;
 	origin?: 'harness' | 'stampede';
 	name?: string;
 	role?: string;
@@ -47,6 +48,7 @@ export type Subagent = {
 	prompt?: string;
 	report?: string;
 	model?: string;
+	effort?: string;
 	startedAt?: number;
 	totals?: { durationMs: number; tools: number; tokens?: number };
 	activity?: string | null;

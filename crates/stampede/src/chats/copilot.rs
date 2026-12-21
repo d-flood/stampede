@@ -945,6 +945,7 @@ struct Transcript {
     provisional_users: HashMap<String, usize>,
     last_input: Option<(String, Vec<Image>)>,
     tools: HashMap<String, (usize, Value)>,
+    ended: HashSet<String>,
     thinking: Option<(usize, Instant)>,
     settings: Settings,
     model_overridden: bool,
@@ -962,7 +963,7 @@ struct Transcript {
 
 impl Transcript {
     fn new(cwd: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
-        Self { data_dir: None, cwd: cwd.to_owned(), events, items: Vec::new(), seen: HashSet::new(), messages: HashMap::new(), user_events: HashMap::new(), provisional_users: HashMap::new(), last_input: None, tools: HashMap::new(), thinking: None, settings, model_overridden: false, effort_overridden: false, saw_quota: false, saw_cost: false, capabilities: Capabilities::default(), efforts: HashMap::new(), auto: None, status: Status::Done, tokens: Tokens { input: 0, output: 0 }, cache: None, subagents: HashMap::new() }
+        Self { data_dir: None, cwd: cwd.to_owned(), events, items: Vec::new(), seen: HashSet::new(), messages: HashMap::new(), user_events: HashMap::new(), provisional_users: HashMap::new(), last_input: None, tools: HashMap::new(), ended: HashSet::new(), thinking: None, settings, model_overridden: false, effort_overridden: false, saw_quota: false, saw_cost: false, capabilities: Capabilities::default(), efforts: HashMap::new(), auto: None, status: Status::Done, tokens: Tokens { input: 0, output: 0 }, cache: None, subagents: HashMap::new() }
     }
 
     fn init_capabilities(&mut self) {
@@ -1016,15 +1017,14 @@ impl Transcript {
     fn changed(&self, index: usize) { let _ = self.events.send(Event::Item(index, self.items[index].clone())); }
 
     fn delegated(&mut self, item: Item) {
-        let Item::Subagent { id, name, prompt, .. } = &item else {
+        let Item::Subagent { id, .. } = &item else {
             self.push(item);
             return;
         };
         let index = self.items.iter().position(|item| matches!(item, Item::Subagent { id: existing, .. } if existing == id))
-            .or_else(|| self.tools.values().find_map(|(index, start)| {
-                (start["mcpServerName"] == html::SERVER && start["mcpToolName"] == super::delegation::TOOL
-                    && name.as_deref().is_some_and(|name| start["arguments"]["rig"] == name)
-                    && prompt.as_deref().is_some_and(|prompt| start["arguments"]["task"] == prompt)
+            .or_else(|| self.tools.iter().find_map(|(call, (index, start))| {
+                (!self.ended.contains(call) && start["mcpServerName"] == html::SERVER && start["mcpToolName"] == super::delegation::TOOL
+                    && super::delegation::started(&start["arguments"], &item, &self.items)
                     && !matches!(self.items[*index], Item::Subagent { .. })).then_some(*index)
             }));
         if let Some(index) = index { self.items[index] = item; self.changed(index); }
@@ -1048,7 +1048,7 @@ impl Transcript {
     }
 
     fn reset(&mut self) {
-        self.items.clear(); self.messages.clear(); self.user_events.clear(); self.provisional_users.clear(); self.tools.clear(); self.thinking = None;
+        self.items.clear(); self.messages.clear(); self.user_events.clear(); self.provisional_users.clear(); self.tools.clear(); self.ended.clear(); self.thinking = None;
         self.seen.clear(); self.last_input = None; self.subagents.clear();
         self.tokens = Tokens { input: 0, output: 0 };
         let _ = self.events.send(Event::Truncate(0));
@@ -1333,8 +1333,10 @@ impl Transcript {
     }
 
     fn tool_complete(&mut self, data: &Value) {
-        let Some((index, start)) = data["toolCallId"].as_str().and_then(|id| self.tools.get(id)).cloned() else { return };
+        let Some(id) = data["toolCallId"].as_str() else { return };
+        let Some((index, start)) = self.tools.get(id).cloned() else { return };
         if start["mcpServerName"] == html::SERVER && start["mcpToolName"] == super::delegation::TOOL {
+            self.ended.insert(id.to_owned());
             if !matches!(self.items[index], Item::Subagent { .. })
                 && let Some(item) = super::delegation::item(&data["result"], self.data_dir.as_deref())
             { self.items[index] = item; self.changed(index); }
@@ -1462,6 +1464,9 @@ mod tests {
             "id": id, "rig": "Reviewer", "outcome": "failed", "report": "Excerpt", "truncated": true,
         }).to_string() } });
         let full = super::super::delegation::item(&json!({ "structuredContent": report }), None).unwrap();
+        let again = json!({ "id": "1123456789abcdef", "conversation": id, "rig": "Reviewer", "task": "Check again", "model": "model", "started_at": 43,
+            "outcome": "completed", "report": "Checked", "totals": { "durationMs": 1000, "tools": 0 } });
+        let continued = super::super::delegation::item(&json!({ "structuredContent": again }), None).unwrap();
         for live in [false, true] {
             let (events, _) = mpsc::unbounded_channel();
             let mut transcript = Transcript::new(Path::new("/project"), events, Settings::default());
@@ -1473,6 +1478,10 @@ mod tests {
             }
             transcript.tool_complete(&complete);
             assert_eq!(transcript.items, vec![full.clone()]);
+            transcript.tool_start(&json!({ "toolCallId": "continue", "toolName": "delegate_to_rig", "mcpServerName": html::SERVER,
+                "mcpToolName": super::super::delegation::TOOL, "arguments": { "subagent": id, "task": "Check again" } }), 43);
+            transcript.delegated(continued.clone());
+            assert_eq!(transcript.items, vec![full.clone(), continued.clone()]);
         }
     }
 

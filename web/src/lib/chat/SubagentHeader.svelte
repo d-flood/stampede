@@ -3,6 +3,7 @@
 	import { color, totals, type Placed } from '#lib/chat/agents.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
 	import { agentNames, logos } from '#lib/chat/sessions.ts';
+	import { effortChoice } from '#lib/config.svelte.ts';
 	import type { Item, Subagent } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import Badge from '#lib/ui/Badge.svelte';
@@ -32,6 +33,7 @@
 	{#if subagent.name}<Badge tone="outline" title="Name">{subagent.name}</Badge>{/if}
 	{#if subagent.role}<span class="role" title="Role">{subagent.role}</span>{/if}
 	{#if subagent.model}<Badge tone="outline" title="Model">{subagent.model}</Badge>{/if}
+	{#if subagent.effort}<Badge tone="outline" title="Effort">{subagent.agent ? effortChoice(subagent.agent, subagent.effort).label : subagent.effort}</Badge>{/if}
 	<span class="status {subagent.status}" class:ended>
 		<span class="mark" title={ended ?? subagent.status}><Mark /></span>
 		{#if subagent.status !== 'done'}

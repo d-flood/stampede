@@ -272,10 +272,21 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
     assert_eq!(names, ["source", "target", "Antigravity", "Limited"]);
     assert_eq!(rigs[1]["agent"], "codex");
     assert!(rigs.as_array().unwrap().iter().all(|rig| rig.get("env").is_none()));
-    for arguments in [json!({ "rig": "missing", "task": TASK }), json!({ "rig": "target", "task": " " }),
-        json!({ "rig": "target", "task": TASK, "extra": true }), json!({ "rig": "target", "task": "x".repeat(65537) })]
-    {
-        assert_eq!(call(&server, &source, "delegate_to_rig", arguments).await["isError"], true);
+    let (malformed, unknown) = ("Provide a nonempty task", "0123456789abcdef");
+    for (arguments, reason) in [
+        (json!({ "rig": "missing", "task": TASK }), "no longer configured"),
+        (json!({ "rig": "target", "task": " " }), malformed),
+        (json!({ "rig": "target", "task": TASK, "extra": true }), malformed),
+        (json!({ "rig": "target", "task": "x".repeat(65537) }), malformed),
+        (json!({ "rig": "target", "task": TASK, "model": "gpt-6-luna", "effort": "ultra" }), "gpt-6-luna supports effort low, medium, high, xhigh, max."),
+        (json!({ "rig": "target", "task": TASK, "model": "sol" }), "\"sol\" matches gpt-6.1-sol, gpt-6-sol, gpt-5.6-sol. Name one."),
+        (json!({ "subagent": unknown, "task": TASK, "rig": "target" }), malformed),
+        (json!({ "subagent": unknown, "task": TASK, "effort": "high" }), malformed),
+        (json!({ "subagent": unknown, "task": TASK }), "No subagent of this chat has that id"),
+    ] {
+        let refused = call(&server, &source, "delegate_to_rig", arguments).await;
+        assert_eq!(refused["isError"], true);
+        assert!(refused["content"][0]["text"].as_str().unwrap().contains(reason), "{refused}");
     }
     assert_eq!(fs::read_dir(server.root.path().join("data/chats")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "json")).count(), 1);
     control(&mut socket, json!({ "type": "chat.create", "projectId": source["owner"]["project"], "rig": "Limited" })).await;
@@ -286,6 +297,78 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
     let refused = call(&server, &limited, "render_html", json!({ "title": "Flow", "html": "<svg></svg>" })).await;
     assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("This tool is turned off for this Rig.")));
     control(&mut socket, json!({ "type": "chat.close", "chatId": limited["id"] })).await;
+    close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_returned_subagent_continues_its_session_with_the_overrides_it_ran_with() {
+    const FOLLOW_UP: &str = "Now check the corrected value.";
+    const SECOND: &str = "The corrected value is right.";
+    let (server, mut socket, source, fixtures) = launch("claude-code", "codex", false).await;
+    let path = fixtures.path().join("target.jsonl");
+    fixture(&path, "codex", None, false, FINDING);
+    let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let mut resumed = entries.iter().find(|entry| entry["stdout"]["result"]["thread"].is_object()).unwrap()["stdout"].clone();
+    let thread = resumed["result"]["thread"]["id"].clone();
+    let items: Vec<_> = entries.iter().filter(|entry| entry["stdout"]["method"] == "item/completed").map(|entry| entry["stdout"]["params"]["item"].clone()).collect();
+    resumed["id"] = json!(91);
+    resumed["result"]["thread"]["turns"] = json!([{ "id": "handoff-turn-0", "status": "completed", "items": items }]);
+    let turn = json!({ "id": "follow-up-turn", "status": "inProgress", "items": [] });
+    let item = |method: &str, item: Value| json!({ "stdout": { "method": method, "params": { "threadId": thread, "turnId": "follow-up-turn", "item": item } } });
+    entries.extend([
+        json!({ "stdin": { "method": "thread/resume", "id": 91 } }), json!({ "stdout": resumed }),
+        json!({ "stdin": { "method": "turn/start", "id": 92 } }), json!({ "stdout": { "id": 92, "result": { "turn": turn } } }),
+        json!({ "stdout": { "method": "turn/started", "params": { "threadId": thread, "turn": turn } } }),
+        item("item/started", json!({ "type": "userMessage", "id": "user-1", "content": [{ "type": "text", "text": FOLLOW_UP }] })),
+        item("item/completed", json!({ "type": "agentMessage", "id": "answer-1", "phase": "final_answer", "text": SECOND })),
+        json!({ "stdout": { "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "follow-up-turn", "status": "completed", "items": [] } } } }),
+        json!({ "stdin": { "method": "thread/unsubscribe", "id": 93 } }), json!({ "stdout": { "id": 93, "result": {} } }),
+    ]);
+    fs::write(&path, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+
+    let first = call(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK, "model": "terra", "effort": "xhigh" })).await;
+    assert_eq!((&first["isError"], &first["structuredContent"]["report"]), (&json!(false), &json!(FINDING)), "{first}");
+    let conversation = first["structuredContent"]["id"].as_str().unwrap();
+    let record = server.root.path().join(format!("data/chats/{conversation}.json"));
+    let closed = || timeout(Duration::from_secs(10), async { while record.exists() { sleep(Duration::from_millis(20)).await; } });
+    closed().await.expect("the delegated Chat stayed open after its first call");
+
+    control(&mut socket, json!({ "type": "chat.create", "projectId": source["owner"]["project"], "rig": "source" })).await;
+    let stranger = next_control(&mut socket, "chat.created").await["chat"].clone();
+    let refused = call(&server, &stranger, "delegate_to_rig", json!({ "subagent": conversation, "task": FOLLOW_UP })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("No subagent of this chat has that id"), "{refused}");
+
+    let second = call(&server, &source, "delegate_to_rig", json!({ "subagent": conversation, "task": FOLLOW_UP })).await;
+    let reply = &second["structuredContent"];
+    assert_eq!((&second["isError"], &reply["report"], &reply["rig"]), (&json!(false), &json!(SECOND), &json!("target")), "{second}");
+    let follow_up = reply["id"].as_str().unwrap();
+    assert_ne!(follow_up, conversation);
+    closed().await.expect("the delegated Chat stayed open after its follow-up");
+
+    let received = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
+    let received: Vec<Value> = received.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let sent = |method: &str| received.iter().filter(|message| message["method"] == method && message.get("catalogue").is_none()).collect::<Vec<_>>();
+    assert_eq!(sent("thread/start").len(), 1);
+    assert_eq!(sent("thread/resume").iter().map(|message| &message["params"]["threadId"]).collect::<Vec<_>>(), [&thread]);
+    let turns = sent("turn/start");
+    assert_eq!(turns.len(), 2);
+    for turn in turns {
+        assert_eq!((&turn["params"]["model"], &turn["params"]["effort"]), (&json!("gpt-5.6-terra"), &json!("xhigh")), "{turn}");
+    }
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": source["id"] })).await;
+    let attached = next_control(&mut socket, "chat.items").await;
+    let rows: Vec<_> = attached["items"].as_array().unwrap().iter().enumerate().filter(|(_, item)| item["kind"] == "subagent").collect();
+    assert_eq!(rows.len(), 2, "{attached}");
+    for ((_, row), (id, prompt, report)) in rows.iter().zip([(conversation, TASK, FINDING), (follow_up, FOLLOW_UP, SECOND)]) {
+        assert_eq!((&row["id"], &row["conversation"], &row["prompt"], &row["report"]), (&json!(id), &json!(conversation), &json!(prompt), &json!(report)), "{row}");
+        assert_eq!((&row["model"], &row["effort"]), (&json!("gpt-5.6-terra"), &json!("xhigh")), "{row}");
+    }
+    let continued = expand(&mut socket, source["id"].as_str().unwrap(), rows[1].0).await;
+    let shown = continued["items"].as_array().unwrap();
+    assert!(!shown.is_empty() && shown.iter().all(|item| item["kind"] != "user" && item["text"] != FINDING), "{continued}");
+    control(&mut socket, json!({ "type": "chat.close", "chatId": stranger["id"] })).await;
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 

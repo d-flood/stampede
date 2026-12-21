@@ -14,7 +14,7 @@
 	import EmptyChat from '#lib/chat/EmptyChat.svelte';
 	import FilePreview from '#lib/chat/FilePreview.svelte';
 	import Activity from '#lib/chat/Activity.svelte';
-	import { same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
+	import { conversation, conversationId, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -40,7 +40,7 @@
 	import Transcript from '#lib/chat/Transcript.svelte';
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, effortChoice, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
-	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings } from '#lib/device.svelte.ts';
+	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings, type Subagent } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
@@ -134,7 +134,9 @@
 	const subagents = $derived(summary.subagents);
 	const allCommands = $derived(summary.allCommands.filter(({ owner, item }) => owner !== 'Main' || !isWait(item, chat.activity)));
 	const shell = $derived(chat.background ? allCommands.findLast(({ item }) => item.status === 'running')?.item.command : undefined);
-	const selected = $derived(subagents.find(({ path }) => same(path, opened))?.subagent);
+	const calls = $derived(conversation(subagents, opened));
+	const selected = $derived(calls.find(({ path }) => same(path, opened))?.subagent);
+	const current = $derived(calls.at(-1)?.subagent);
 	const trail = $derived(subagents.filter(({ path }) => path.length < opened.length && same(path, opened.slice(0, path.length))));
 	const source = $derived(chats.find(({ id }) => id === (chat.handoffFrom ?? chat.forkedFrom)));
 	const handoffs = $derived(chats.filter(({ handoffFrom }) => handoffFrom === chat.id));
@@ -355,6 +357,9 @@
 			case 'chat.items':
 				if (message.chatId === chat.id && opened.length) expand(opened, message.items);
 				break;
+			case 'chat.item':
+				if (message.chatId === chat.id && opened.length === 1 && selected && joins(message.item, selected)) device.send({ type: 'chat.expand', chatId: chat.id, index: message.index });
+				break;
 			case 'snapshots.changed':
 				if (chat.owner !== 'drawer' && message.projectId === chat.owner.project) snapshotted++;
 				break;
@@ -383,9 +388,16 @@
 		device.send({ type: 'chat.answer', chatId: chat.id, requestId: request.id, answer: images?.length ? { ...answer, images } : answer });
 	}
 
+	function joins(item: Item, row: Subagent) {
+		return item.kind === 'subagent' && !!item.elided && conversationId(item) === conversationId(row);
+	}
+
 	function expand(path: string[], list = items) {
-		const index = list.findIndex((item) => item.kind === 'subagent' && item.id === path[0]);
-		if (index >= 0) device.send({ type: 'chat.expand', chatId: chat.id, index });
+		const top = list.find((item) => item.kind === 'subagent' && item.id === path[0]);
+		if (top?.kind !== 'subagent') return;
+		list.forEach((item, index) => {
+			if (item === top || (path.length === 1 && joins(item, top))) device.send({ type: 'chat.expand', chatId: chat.id, index });
+		});
 	}
 
 	function open(path: string[]) {
@@ -510,10 +522,14 @@
 		return item ? { item: Number(item), offset: (block ?? turn)!.getBoundingClientRect().top - edge } : undefined;
 	}
 
-	function follow(scroller: HTMLElement, onpin?: (bottom: boolean) => void) {
-		let pinned = !onpin || !saved;
+	function follow(scroller: HTMLElement, onpin?: (bottom: boolean) => void, start?: Element | null) {
+		let pinned = !start && (!onpin || !saved);
 		let top = 0;
 		let visible = false;
+		const offset = (node: Element) => node.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+		const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+		// What keeps its place as the column resizes: the call the view opened at, until the reader scrolls, or an expander for the frame it was pressed in.
+		let held: { node: Element; lasting: true } | { node: Element; lasting: false; top: number } | undefined = start ? { node: start, lasting: true } : undefined;
 		// Scroll anchoring nudges a pinned transcript off the bottom when web fonts swap in.
 		const pin = (bottom: boolean) => {
 			pinned = bottom;
@@ -529,7 +545,17 @@
 		}
 		const observer = new ResizeObserver(() => {
 			if (!scroller.clientHeight) { visible = false; return; }
-			if (pinned) {
+			if (held?.node.isConnected) {
+				if (held.lasting) {
+					scroller.scrollTop = offset(held.node) - offset(scroller.firstElementChild!);
+				} else {
+					const moved = offset(held.node) - held.top;
+					// Only pull a pressed expander back up: what opened above it grows down from where the reader was.
+					if (moved < 0) scroller.scrollTop += moved;
+					held = undefined;
+					pin(atBottom());
+				}
+			} else if (pinned) {
 				if (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1) scroller.scrollTop = scroller.scrollHeight;
 			} else if (!visible && !(onpin && restoring)) {
 				scroller.scrollTop = top;
@@ -542,11 +568,18 @@
 		const off = on(scroller, 'scroll', () => {
 			if (!scroller.getClientRects().length || (onpin && restoring)) return;
 			const next = scroller.scrollTop;
-			const bottom = scroller.scrollHeight - next - scroller.clientHeight < 2;
+			const bottom = atBottom();
+			if (held?.lasting && next !== top) held = undefined;
 			if (onpin && !bottom) spot = locate(scroller) ?? spot;
-			if (next < top || bottom) pin(bottom);
+			if (next < top || bottom) pin(bottom && !held?.lasting);
 			top = scroller.scrollTop;
 		});
+		const offPress = on(scroller, 'click', (event) => {
+			const node = (event.target as Element).closest('[aria-expanded]:not([aria-haspopup]), summary');
+			if (!node) return;
+			const press = (held = { node, top: offset(node), lasting: false });
+			requestAnimationFrame(() => requestAnimationFrame(() => held === press && (held = undefined)));
+		}, { capture: true });
 		return () => {
 			if (onpin) {
 				savedScrolls.delete(chat.id);
@@ -554,6 +587,7 @@
 				if (savedScrolls.size > 50) savedScrolls.delete(savedScrolls.keys().next().value!);
 			}
 			off();
+			offPress();
 			observer.disconnect();
 		};
 	}
@@ -570,8 +604,8 @@
 			</div>
 		{/if}
 		<Todos todos={chat.todos} />
-	{:else}
-		<SubagentHeader subagent={selected} path={opened} {trail} main={items} onopen={open} />
+	{:else if current}
+		<SubagentHeader subagent={current} path={opened} {trail} main={items} onopen={open} />
 	{/if}
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
@@ -585,20 +619,24 @@
 	</div>
 	{#if selected}
 		{#key opened.join('/')}
-			<div class="transcript" {@attach follow}>
+			<div class="transcript" {@attach (node) => follow(node, undefined, node.querySelector('.call.opened:not(:last-child)'))}>
 				<div class="column">
-					{#if selected.prompt}<Prompt prompt={selected.prompt} />{/if}
-					{#if selected.workflow}
-						<Workflow workflow={selected} path={opened} main={items} onopen={open} onattend={attend} />
-					{:else}
-						<Transcript {host} items={selected.items} main={items} {active} hidden={!active} activity={selected.activity} path={opened} agent={selected.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
-					{/if}
-					{#if selected.report}
-						<section class="report" aria-label="Report">
-							<h3>Report</h3>
-							<Text item={{ kind: 'text', text: selected.report, streaming: false, phase: 'final' }} />
-						</section>
-					{/if}
+					{#each calls as { path, subagent } (subagent.id)}
+						<div class="call" class:opened={subagent === selected}>
+							{#if subagent.prompt}<Prompt prompt={subagent.prompt} />{/if}
+							{#if subagent.workflow}
+								<Workflow workflow={subagent} {path} main={items} onopen={open} onattend={attend} />
+							{:else}
+								<Transcript {host} items={subagent.items} main={items} {active} hidden={!active} activity={subagent.activity} {path} agent={subagent.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
+							{/if}
+							{#if subagent.report}
+								<section class="report" aria-label="Report">
+									<h3>Report</h3>
+									<Text item={{ kind: 'text', text: subagent.report, streaming: false, phase: 'final' }} />
+								</section>
+							{/if}
+						</div>
+					{/each}
 				</div>
 			</div>
 		{/key}
@@ -614,7 +652,7 @@
 		{:else if chat.snapshotGap === prompt && !chat.dormant && !restorable.has(prompt)}
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
-		{#if selected}<Activity status={selected.status} activity={selected.activity} />{/if}
+		{#if current}<Activity status={current.status} activity={current.activity} />{/if}
 		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
@@ -752,6 +790,17 @@
 		min-height: 100%;
 		margin: 0 auto;
 		line-height: 1.65;
+	}
+
+	.call {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		min-width: 0;
+	}
+
+	.call + .call {
+		margin-top: var(--space-6);
 	}
 
 	.foot {

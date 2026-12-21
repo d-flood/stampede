@@ -43,8 +43,29 @@ export function progress(workflow: Subagent) {
 	return [reached?.title && (index ? `${reached.title} ${index}/${declared.length}` : reached.title), total && `${started.filter(({ status }) => status === 'done').length}/${total} done`].filter(Boolean).join(' · ');
 }
 
+export function conversationId(subagent: Subagent) {
+	return subagent.conversation ?? subagent.id;
+}
+
+function key({ path, subagent }: Placed) {
+	return [...path.slice(0, -1), conversationId(subagent)].join('/');
+}
+
+/** Every row of the Subagent conversation that the row at `path` belongs to, in call order. */
+export function conversation(placed: Placed[], path: string[]): Placed[] {
+	const row = placed.find((entry) => same(entry.path, path));
+	return row ? placed.filter((entry) => key(entry) === key(row)) : [];
+}
+
+export function latest(placed: Placed[]): Placed[] {
+	const last = new Map(placed.map((entry) => [key(entry), entry]));
+	return placed.filter((entry) => last.get(key(entry)) === entry);
+}
+
 export function color(main: Item[], path: string[]) {
-	const index = Math.max(0, subagents(main).findIndex((placed) => same(placed.path, path)));
+	const placed = subagents(main);
+	const row = placed.find((entry) => same(entry.path, path));
+	const index = row ? [...new Set(placed.map(key))].indexOf(key(row)) : 0;
 	return `var(--subagent-${(index % 6) + 1})`;
 }
 

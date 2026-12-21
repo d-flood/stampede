@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { color, progress, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
+	import { color, latest, progress, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import Shells from '#lib/chat/Shells.svelte';
 	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
@@ -45,7 +45,7 @@
 		return () => clearInterval(timer);
 	});
 
-	const subagents = $derived(precomputedSubagents ?? flatten(items));
+	const subagents = $derived(latest(precomputedSubagents ?? flatten(items)));
 	const within = (path: string[]) => subagents.some((placed) => placed.subagent.workflow && placed.path.length < path.length && same(placed.path, path.slice(0, placed.path.length)));
 	const workflows = $derived(subagents.filter(({ path, subagent }) => subagent.workflow && subagent.status !== 'done' && !within(path)));
 	// A Workflow's Subagents show on its own page, and a running Workflow in its own chip.

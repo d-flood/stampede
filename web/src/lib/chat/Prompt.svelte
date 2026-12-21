@@ -8,7 +8,8 @@
 
 	function measure(element: HTMLElement) {
 		const observer = new ResizeObserver(() => {
-			if (!open) long = element.scrollHeight > element.clientHeight;
+			// Engines round the two heights differently, so a prompt that just fits can differ by a pixel.
+			if (!open) long = element.scrollHeight - element.clientHeight > 1;
 		});
 		observer.observe(element);
 		return () => observer.disconnect();
@@ -26,8 +27,8 @@
 <style>
 	.prompt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); background: var(--surface-1); }
 	h3 { margin: 0; font-size: inherit; font-weight: 600; }
-	.text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
-	.text.open { display: block; }
+	.text { max-height: 2lh; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.text.open { max-height: none; }
 	.toggle { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--target-min); padding: 0; border: none; background: none; color: var(--muted-fg); font: inherit; font-size: var(--font-size-sm); cursor: pointer; }
 	.toggle:hover { color: var(--color-fg); }
 </style>
