@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::MAX_FRAME;
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const OLDEST: u16 = 1;
 
 const HELLO: u8 = 1;
@@ -12,6 +12,8 @@ const LINE: u8 = 2;
 const INPUT: u8 = 3;
 const HANGUP: u8 = 4;
 const FORGET: u8 = 5;
+const RETAIN: u8 = 6;
+const TURN_ENDED: u8 = 7;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Hello {
@@ -29,6 +31,8 @@ pub enum Message {
     Input(Vec<u8>),
     Hangup,
     Forget,
+    Retain(Vec<u8>),
+    TurnEnded,
 }
 
 pub fn encode(message: &Message) -> Vec<u8> {
@@ -38,6 +42,8 @@ pub fn encode(message: &Message) -> Vec<u8> {
         Message::Input(bytes) => (INPUT, bytes.clone()),
         Message::Hangup => (HANGUP, Vec::new()),
         Message::Forget => (FORGET, Vec::new()),
+        Message::Retain(bytes) => (RETAIN, bytes.clone()),
+        Message::TurnEnded => (TURN_ENDED, Vec::new()),
     };
     let mut frame = Vec::with_capacity(5 + payload.len());
     frame.extend_from_slice(&(payload.len() as u32 + 1).to_be_bytes());
@@ -57,6 +63,8 @@ pub fn decode(frame: &[u8]) -> io::Result<Option<Message>> {
         INPUT => Message::Input(payload.to_vec()),
         HANGUP => Message::Hangup,
         FORGET => Message::Forget,
+        RETAIN => Message::Retain(payload.to_vec()),
+        TURN_ENDED => Message::TurnEnded,
         _ => return Ok(None),
     }))
 }

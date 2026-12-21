@@ -1514,7 +1514,14 @@ impl Transcript {
         self.plan = None;
         for turn in turns {
             self.turn = turn["id"].as_str().map(str::to_owned);
+            let active = turn["status"] == "inProgress";
             for item in turn["items"].as_array().into_iter().flatten() {
+                if active && item["status"] == "inProgress"
+                    && let Some(id) = item["id"].as_str()
+                    && let Some(label) = item_activity(item)
+                {
+                    self.activity.start(id, label, &self.events);
+                }
                 match item["type"].as_str() {
                     Some("userMessage") => {
                         self.last_input = Some(item["content"].clone());
@@ -1540,7 +1547,16 @@ impl Transcript {
         let Some((subagent, transcript)) = self.subagents.get_mut(child) else { return };
         for turn in turns {
             transcript.turn = turn["id"].as_str().map(str::to_owned);
-            for item in turn["items"].as_array().into_iter().flatten() { transcript.completed(item, 0); }
+            let active = turn["status"] == "inProgress";
+            for item in turn["items"].as_array().into_iter().flatten() {
+                if active && item["status"] == "inProgress"
+                    && let Some(id) = item["id"].as_str()
+                    && let Some(label) = item_activity(item)
+                {
+                    transcript.activity.start(id, label, &transcript.events);
+                }
+                transcript.completed(item, 0);
+            }
         }
         transcript.turn = turns.last().filter(|turn| turn["status"] == "inProgress")
             .and_then(|turn| turn["id"].as_str()).map(str::to_owned);
@@ -1749,29 +1765,9 @@ impl Transcript {
         let item = &params["item"];
         if message["method"] == "item/started"
             && let Some(id) = item["id"].as_str()
+            && let Some(label) = item_activity(item)
         {
-            let label = match item["type"].as_str() {
-                Some("reasoning") => Some("Thinking…".to_owned()),
-                Some("agentMessage") => Some("Writing response…".to_owned()),
-                Some("commandExecution") => {
-                    let (Item::Command { command, .. } | Item::Shell { command, .. }) = command(item) else { unreachable!() };
-                    Some(format!("Running {command}"))
-                }
-                Some("webSearch") => Some("Searching the web…".to_owned()),
-                Some("mcpToolCall") if item["server"] == html::SERVER && item["tool"] == super::questions::TOOL => None,
-                Some("mcpToolCall") => Some(format!("Using {}.{}", item["server"].as_str().unwrap_or_default(), item["tool"].as_str().unwrap_or_default())),
-                Some("dynamicToolCall") => Some(format!("Using {}", item["tool"].as_str().unwrap_or_default())),
-                Some("fileChange") => Some("Editing files…".to_owned()),
-                Some("imageView") => Some("Viewing image…".to_owned()),
-                Some("collabAgentToolCall") => Some(match item["tool"].as_str() {
-                    Some("wait") => "Waiting for agents…".to_owned(),
-                    Some("spawnAgent") => "Starting an agent…".to_owned(),
-                    _ => "Coordinating agents…".to_owned(),
-                }),
-                Some("contextCompaction") => Some("Compacting conversation…".to_owned()),
-                _ => None,
-            };
-            if let Some(label) = label { self.activity.start(id, label, &self.events); }
+            self.activity.start(id, label, &self.events);
         }
         if message["method"] == "item/completed" && let Some(id) = item["id"].as_str() {
             self.activity.finish(id, &self.events);
@@ -2156,6 +2152,30 @@ impl Transcript {
                 self.tools = Some((index, vec![call]));
             }
         }
+    }
+}
+
+fn item_activity(item: &Value) -> Option<String> {
+    match item["type"].as_str() {
+        Some("reasoning") => Some("Thinking…".to_owned()),
+        Some("agentMessage") => Some("Writing response…".to_owned()),
+        Some("commandExecution") => {
+            let (Item::Command { command, .. } | Item::Shell { command, .. }) = command(item) else { unreachable!() };
+            Some(format!("Running {command}"))
+        }
+        Some("webSearch") => Some("Searching the web…".to_owned()),
+        Some("mcpToolCall") if item["server"] == html::SERVER && item["tool"] == super::questions::TOOL => None,
+        Some("mcpToolCall") => Some(format!("Using {}.{}", item["server"].as_str().unwrap_or_default(), item["tool"].as_str().unwrap_or_default())),
+        Some("dynamicToolCall") => Some(format!("Using {}", item["tool"].as_str().unwrap_or_default())),
+        Some("fileChange") => Some("Editing files…".to_owned()),
+        Some("imageView") => Some("Viewing image…".to_owned()),
+        Some("collabAgentToolCall") => Some(match item["tool"].as_str() {
+            Some("wait") => "Waiting for agents…".to_owned(),
+            Some("spawnAgent") => "Starting an agent…".to_owned(),
+            _ => "Coordinating agents…".to_owned(),
+        }),
+        Some("contextCompaction") => Some("Compacting conversation…".to_owned()),
+        _ => None,
     }
 }
 
@@ -2591,5 +2611,32 @@ mod tests {
 
         let chat = startup_tests::chat(root.path(), Agent::Codex);
         startup_tests::interrupt_startup(start(root.path(), &chat, &env)).await;
+    }
+
+    #[test]
+    fn resumed_and_rejoined_turns_restore_activity_for_in_progress_commands() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let mut transcript = Transcript::new("thread", Path::new("/project"), events);
+        let turns = vec![json!({
+            "id": "turn-1", "status": "inProgress",
+            "items": [
+                { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "Wait for CI" }] },
+                { "type": "commandExecution", "id": "cmd-1", "command": "/bin/bash -lc 'sleep 60'", "status": "inProgress" },
+                { "type": "collabAgentToolCall", "id": "spawn-1", "tool": "spawnAgent", "prompt": "Watch", "receiverThreadIds": ["child"], "agentsStates": { "child": { "status": "running" } } },
+            ],
+        })];
+        assert_eq!(transcript.resumed(&turns), Status::Working);
+        let last_activity = std::iter::from_fn(|| received.try_recv().ok()).filter_map(|event| match event {
+            Event::Activity(activity) => Some(activity),
+            _ => None,
+        }).last();
+        assert_eq!(last_activity, Some(Some("Running sleep 60".to_owned())));
+
+        let child_turns = vec![json!({
+            "id": "cturn-1", "status": "inProgress",
+            "items": [{ "type": "commandExecution", "id": "ccmd-1", "command": "/bin/bash -lc 'cargo test'", "status": "inProgress" }],
+        })];
+        transcript.rejoined("child", &json!({ "agentRole": "worker" }), &child_turns);
+        assert_eq!(transcript.subagents["child"].0.activity.as_deref(), Some("Running cargo test"));
     }
 }

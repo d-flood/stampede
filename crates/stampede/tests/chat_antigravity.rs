@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{fs, time::Duration};
 
-use common::{Server, apply, chat_turn, close_chat, control, next, next_control};
+use common::{Server, apply, chat_turn, close_chat, control, next, next_control, pushed, subscribe};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -28,6 +28,14 @@ async fn device(port: u16) -> Socket {
     control(&mut socket, json!({ "type": "hello", "deviceId": "device" })).await;
     next_control(&mut socket, "hello").await;
     socket
+}
+
+/// The Chat as a restarted server first lists it.
+async fn restored(port: u16, id: &str) -> Value {
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "restored" })).await;
+    let hello = next_control(&mut socket, "hello").await;
+    hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == id).expect("chat not restored").clone()
 }
 
 async fn open(socket: &mut Socket, project: &Value) -> Value {
@@ -182,6 +190,12 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     server.restart().await;
     let mut socket = device(server.port).await;
     assert_eq!(attached(&mut socket, &chat).await["items"], json!(transcript));
+    assert!(!received(&server).iter().any(|call| call["method"] == "session/load" && call["params"]["mcpServers"][0]["name"] == "stampede_chat"), "restart should reattach to the live holder without reloading");
+    server.stop().await;
+    common::reboot(server.root.path());
+    server.restart().await;
+    let mut socket = device(server.port).await;
+    assert_eq!(attached(&mut socket, &chat).await["items"], json!(transcript));
     control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Again" })).await;
     done(&mut socket).await;
     assert_eq!(attached(&mut socket, &chat).await["items"].as_array().unwrap().len(), 4);
@@ -232,6 +246,99 @@ async fn antigravity_reopens_history_after_restart_and_lists_project_sessions() 
     done(&mut socket).await;
     assert_eq!(attached(&mut socket, &resumed).await["items"].as_array().unwrap().len(), 6);
     close_chat(&mut socket, server.root.path(), resumed["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn antigravity_survives_a_mid_turn_server_restart_with_running_shell_and_permission() {
+    let (mut server, mut socket, _) = start(&rig("tools", "")).await;
+    let mut pushes = subscribe(&server, &["away"]).await;
+    let work = server.root.path().join("home/work");
+    fs::create_dir_all(&work).unwrap();
+    control(&mut socket, json!({ "type": "project.open", "path": "~/work" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let chat = open(&mut socket, &project).await;
+    let id = chat["id"].as_str().unwrap().to_owned();
+    attached(&mut socket, &chat).await;
+
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
+    let request = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap()["request"].clone();
+    assert_eq!(request["kind"], "command");
+    assert_eq!(pushed(&mut pushes).await.1["why"], json!({ "text": "Wants to run", "code": "echo stampede-probe" }));
+
+    server.stop().await;
+    server.restart().await;
+    let waiting = restored(server.port, &id).await;
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["activity"], "Running echo stampede-probe");
+
+    let mut socket = device(server.port).await;
+    let snapshot = attached(&mut socket, &chat).await;
+    let pending = snapshot["requests"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["kind"], "command");
+    assert!(snapshot["items"].as_array().unwrap().iter().any(|item| item["kind"] == "command" && item["status"] == "running" && item["command"] == "echo stampede-probe"));
+
+    control(&mut socket, json!({ "type": "chat.answer", "chatId": id, "requestId": pending[0]["id"], "answer": { "allow": true } })).await;
+    done(&mut socket).await;
+    let final_items = attached(&mut socket, &chat).await["items"].as_array().unwrap().clone();
+    assert!(!final_items.iter().any(|item| item["kind"] == "notice" && item["notice"] == "interrupted"), "{final_items:?}");
+    assert!(final_items.iter().any(|item| item["kind"] == "text" && item["text"] == "done"), "{final_items:?}");
+
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
+    timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap();
+    server.stop().await;
+    fs::remove_dir_all(&work).unwrap();
+    server.restart().await;
+    assert_eq!(restored(server.port, &id).await["dormant"], true);
+    assert!(!server.root.path().join(format!("data/chats/{id}.sock")).exists(), "agy kept running behind a Dormant Chat");
+}
+
+#[tokio::test]
+async fn antigravity_keeps_a_finished_wakeup_done_across_a_restart() {
+    let (mut server, mut socket, project) = start(&rig("wakeup", "")).await;
+    let chat = open(&mut socket, &project).await;
+    let id = chat["id"].as_str().unwrap();
+    attached(&mut socket, &chat).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Build" })).await;
+    done(&mut socket).await;
+    done(&mut socket).await;
+    let items = attached(&mut socket, &chat).await["items"].clone();
+    assert_eq!(items[2], json!({ "kind": "text", "text": "The build passed.", "streaming": false, "phase": "final" }));
+    server.restart().await;
+    assert_eq!(restored(server.port, id).await["status"], "done");
+    let mut socket = device(server.port).await;
+    assert_eq!(attached(&mut socket, &chat).await["items"], items);
+    close_chat(&mut socket, server.root.path(), id).await;
+}
+
+#[tokio::test]
+async fn antigravity_opens_with_the_rigs_settings_after_a_restart_while_starting() {
+    for held in ["initialize", "session/new"] {
+        let (mut server, mut socket, project) = start(&rig("simple-turn", "model = 'claude-opus-4-6-thinking'\neffort = 'low'\n")).await;
+        let hold = server.root.path().join("agy/hold");
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, held).unwrap();
+        let chat = open(&mut socket, &project).await;
+        let id = chat["id"].as_str().unwrap();
+        let socket_path = server.root.path().join(format!("data/chats/{id}.sock"));
+        timeout(Duration::from_secs(10), async {
+            while !socket_path.exists() || !server.root.path().join("agy/received.jsonl").exists() || !received(&server).iter().any(|call| call["method"] == held) {
+                sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        server.stop().await;
+        fs::remove_file(&hold).unwrap();
+        server.restart().await;
+        let mut socket = device(server.port).await;
+        attached(&mut socket, &chat).await;
+        control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Hello" })).await;
+        done(&mut socket).await;
+        assert_eq!(attached(&mut socket, &chat).await["items"][1]["text"], "Welcome—**glad** you’re here.", "{held}");
+        let calls = received(&server);
+        let set: Vec<_> = calls.iter().filter(|call| call["method"] == "session/set_config_option").map(|call| &call["params"]["value"]).collect();
+        assert_eq!(set, ["claude-opus-4-6-thinking", "low"], "{held}");
+        close_chat(&mut socket, server.root.path(), id).await;
+    }
 }
 
 #[tokio::test]

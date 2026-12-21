@@ -309,6 +309,7 @@ pub async fn reattach(
     }
     let mut prefix = prefix.into_iter();
     let mut pending = Value::Null;
+    let mut retained = false;
     for _ in 0..buffered {
         let message = match prefix.next() {
             Some(message) => message,
@@ -331,6 +332,9 @@ pub async fn reattach(
         if delta {
             pending = message;
         } else if !input {
+            if message["type"] == "system" && message["subtype"] == "background_tasks_changed" {
+                retained = true;
+            }
             transcript.worktree(&message);
             transcript.read(&message);
         } else {
@@ -342,6 +346,9 @@ pub async fn reattach(
         }
     }
     if !pending.is_null() { transcript.read(&pending); }
+    if retained && let Some(snapshot) = transcript.background.snapshot() {
+        writer.write_all(&protocol::encode(&Message::Retain(snapshot))).await?;
+    }
     transcript.replaying = false;
     transcript.retitle();
     transcript.restore_shell_context(&chat.shell_context);
@@ -514,7 +521,7 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                 frame = frames.next() => {
                     let Some(Ok(frame)) = frame else { break };
                     if let Ok(Some(Message::Line(line))) = protocol::decode(&frame)
-                        && let Ok(message) = serde_json::from_slice(&line)
+                        && let Ok(message) = serde_json::from_slice::<Value>(&line)
                     {
                         if let Some(directory) = transcript.worktree(&message)
                             && let Some(session) = transcript.session.as_deref()
@@ -523,6 +530,12 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                             transcript.cwd = cwd;
                         }
                         transcript.read(&message);
+                        if message["type"] == "system" && message["subtype"] == "background_tasks_changed"
+                            && let Some(snapshot) = transcript.background.snapshot()
+                            && writer.write_all(&protocol::encode(&Message::Retain(snapshot))).await.is_err()
+                        {
+                            break;
+                        }
                     }
                     if transcript.stale && transcript.status == Status::Done {
                         transcript.stale = false;
@@ -1459,6 +1472,7 @@ struct Transcript {
     tasks: HashMap<String, String>,
     todos_held: bool,
     history: Option<PathBuf>,
+    nested_replay: bool,
     skip_subagents: bool,
     compacted: bool,
     error_reported: bool,
@@ -1518,11 +1532,31 @@ struct Background {
 
 impl Background {
     /// A task leaves the list while it waits on its own, so its owner is kept to reach the agents above it.
-    fn list(&mut self, tasks: &Value) {
+    fn list(&mut self, tasks: &Value, owners: Option<&Value>) {
         let listed = || tasks.as_array().into_iter().flatten();
         let id = |task: &Value, key: &str| task[key].as_str().map(str::to_owned);
+        if let Some(owners) = owners.and_then(Value::as_object) {
+            self.owners.extend(owners.iter().filter_map(|(task, parent)| Some((task.clone(), parent.as_str()?.to_owned()))));
+        }
         self.owners.extend(listed().filter_map(|task| Some((id(task, "task_id")?, id(task, "parent_task_id")?))));
         self.live = Some(listed().filter_map(|task| id(task, "task_id")).collect());
+    }
+
+    /// A `background_tasks_changed` snapshot carrying both live tasks and remembered owners across `Message::Forget`.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        let live = self.live.as_ref()?;
+        let tasks: Vec<Value> = live.iter().map(|task| {
+            match self.owners.get(task) {
+                Some(parent) => json!({ "task_id": task, "parent_task_id": parent }),
+                None => json!({ "task_id": task }),
+            }
+        }).collect();
+        Some(json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": tasks,
+            "owners": self.owners,
+        }).to_string().into_bytes())
     }
 
     fn owns_live(&self, agent: &str) -> bool {
@@ -1577,21 +1611,39 @@ fn agent_prompt(entry: &Value) -> Option<&str> {
     content.as_str().or_else(|| content[0]["text"].as_str())
 }
 
-fn replay_agent(subagent: &mut Subagent, transcript: &mut Transcript, history: &Path, path: &Path) {
+fn replay_agent(subagent: &mut Subagent, transcript: &mut Transcript, history: &Path, path: &Path, nested: bool) {
     let meta: Value = fs::read(path.with_extension("meta.json")).ok().and_then(|meta| serde_json::from_slice(&meta).ok()).unwrap_or_default();
     // A fork's file opens with the parent's call that spawned it; replaying that call would replay the fork inside itself.
     let spawning = |entry: &Value| meta["toolUseId"].as_str().is_some_and(|tool| {
         entry["message"]["content"].as_array().into_iter().flatten().any(|block| block["type"] == "tool_use" && block["id"] == tool)
     });
     transcript.history = Some(history.to_owned());
-    transcript.fed = true;
-    for entry in File::open(path).into_iter().flat_map(lines).filter_map(|line| entry(&line)).filter(|entry| !spawning(entry)) {
-        if subagent.prompt.is_none() { subagent.prompt = agent_prompt(&entry).map(str::to_owned); }
-        agent_model(subagent, &entry);
-        transcript.saw(&entry);
-        transcript.nested(&entry, &entry["toolUseResult"]);
+    transcript.nested_replay = true;
+    transcript.fed = !nested;
+    let mut read = 0u64;
+    if let Ok(file) = File::open(path) {
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if line.ends_with(b"\n") { read += count as u64; }
+                    let bytes = line.strip_suffix(b"\n").unwrap_or(&line);
+                    if let Some(entry) = entry(bytes).filter(|entry| !spawning(entry)) {
+                        if subagent.prompt.is_none() { subagent.prompt = agent_prompt(&entry).map(str::to_owned); }
+                        agent_model(subagent, &entry);
+                        transcript.saw(&entry);
+                        transcript.nested(&entry, &entry["toolUseResult"]);
+                    }
+                }
+            }
+        }
     }
+    transcript.nested_replay = false;
     transcript.history = None;
+    if nested { transcript.tail = Some(Tail { path: path.to_owned(), read, idle: 0 }); }
 }
 
 /// A typed forked command is tied to its session file only by the prompt it ran under, which any agent it spawned shares.
@@ -1665,6 +1717,7 @@ impl Transcript {
             tasks: HashMap::new(),
             todos_held: false,
             history: None,
+            nested_replay: false,
             skip_subagents: false,
             compacted: false,
             error_reported: false,
@@ -2405,7 +2458,7 @@ impl Transcript {
         subagent.index = self.push(subagent.item());
         let mut transcript = Transcript::new(events, &self.cwd);
         let path = history.with_extension("").join("subagents").join(format!("agent-{agent}.jsonl"));
-        replay_agent(&mut subagent, &mut transcript, &history, &path);
+        replay_agent(&mut subagent, &mut transcript, &history, &path, false);
         subagent.update();
         subagent.finish(Some(Outcome::Completed));
         timed(&mut subagent, &transcript);
@@ -2444,7 +2497,7 @@ impl Transcript {
             && !self.issued.contains_key(id)
         {
             self.fork(id, message["description"].as_str().unwrap_or("Subagent").to_owned());
-            if id != task && !self.replaying { self.activity.start(id, format!("Running {}", self.subagents[id].0.task), &self.events); }
+            if id != task && self.history.is_none() { self.activity.start(id, format!("Running {}", self.subagents[id].0.task), &self.events); }
             if let Some((subagent, _)) = self.subagents.get_mut(id) {
                 subagent.prompt = message["prompt"].as_str().map(str::to_owned);
                 subagent.name = message["subagent_type"].as_str().filter(|kind| *kind != "general-purpose").map(str::to_owned);
@@ -2466,9 +2519,9 @@ impl Transcript {
     }
 
     /// Until the first list, an agent that recorded its turn as completed may only have been waiting.
-    fn background_tasks(&mut self, tasks: &Value) {
+    fn background_tasks(&mut self, tasks: &Value, owners: Option<&Value>) {
         let first = self.background.live.is_none();
-        self.background.list(tasks);
+        self.background.list(tasks, owners);
         self.end_commands(&self.background.live.clone().unwrap_or_default());
         if !first { return; }
         let running: Vec<_> = self.tasks.iter().filter(|(task, _)| self.background.runs(task)).map(|(task, agent)| (task.clone(), agent.clone())).collect();
@@ -2781,7 +2834,7 @@ impl Transcript {
         let top = message["parent_tool_use_id"].is_null();
         match message["type"].as_str() {
             Some("system") if message["subtype"] == "task_started" => self.task_started(message),
-            Some("system") if message["subtype"] == "background_tasks_changed" => self.background_tasks(&message["tasks"]),
+            Some("system") if message["subtype"] == "background_tasks_changed" => self.background_tasks(&message["tasks"], message.get("owners")),
             Some("system") if message["subtype"] == "task_progress" => {
                 if let Some(tool) = message["tool_use_id"].as_str().filter(|tool| self.workflows.contains(*tool))
                     && let Some((subagent, _)) = self.subagents.get_mut(tool)
@@ -2818,12 +2871,14 @@ impl Transcript {
                     self.forking = false;
                     let _ = self.events.send(Event::Session(session.to_owned()));
                 }
-                if message["subtype"] == "init" && !self.replaying {
+                if message["subtype"] == "init" {
                     // A finished background Workflow wakes Claude for a turn nobody sent.
                     if self.status == Status::Done { self.report(Status::Working); }
-                    let speed = self.settings.chosen.speed.clone();
-                    self.fast_state(message);
-                    if speed != self.settings.chosen.speed { self.report_settings(); }
+                    if !self.replaying {
+                        let speed = self.settings.chosen.speed.clone();
+                        self.fast_state(message);
+                        if speed != self.settings.chosen.speed { self.report_settings(); }
+                    }
                 }
                 if let Some(mode) = message["permissionMode"].as_str() {
                     self.observe(mode);
@@ -3143,7 +3198,7 @@ impl Transcript {
         let input = &block["input"];
         let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
         let command = || input["command"].as_str().or(input["ws"]["url"].as_str()).unwrap_or_default().to_owned();
-        if !self.replaying && self.history.is_none() && name != super::questions::CLAUDE_TOOL {
+        if self.history.is_none() && name != super::questions::CLAUDE_TOOL {
             let label = match name {
                 "Bash" | "PowerShell" | "Monitor" => format!("Running {}", command()),
                 "Read" => format!("Reading {}", self.relative(&text("file_path"))),
@@ -3304,9 +3359,10 @@ impl Transcript {
                     && let Some(agent) = result["agentId"].as_str().map(str::to_owned).or_else(|| spawned_agent(history, id))
                 {
                     let path = history.with_extension("").join("subagents").join(format!("agent-{agent}.jsonl"));
-                    replay_agent(subagent, transcript, history, &path);
+                    replay_agent(subagent, transcript, history, &path, self.nested_replay);
                 }
                 if let Some(name) = result["workflowName"].as_str() {
+                    self.workflows.insert(id.to_owned());
                     subagent.workflow.get_or_insert_default();
                     subagent.name = Some(name.to_owned());
                     if let Some(summary) = result["summary"].as_str() { subagent.task = summary.to_owned(); }
@@ -4369,7 +4425,16 @@ mod subagent_tests {
         let handback = json!({ "type": "assistant", "message": { "content": [
             { "type": "tool_use", "id": "handback", "name": "SubagentHandback", "input": { "message": "Second report" } },
         ] } });
-        fs::write(nested.join("agent-reviewer.jsonl"), handback.to_string()).unwrap();
+        let helped = [
+            json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "inner", "name": "Agent", "input": { "description": "Help" } }] } }),
+            json!({ "type": "user", "toolUseResult": { "status": "completed", "agentId": "helper", "content": [{ "type": "text", "text": "Helped" }] }, "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "inner", "content": "Helped" },
+            ] } }),
+            handback,
+        ];
+        fs::write(nested.join("agent-reviewer.jsonl"), helped.map(|entry| format!("{entry}\n")).concat()).unwrap();
+        let read = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "read", "name": "Read", "input": { "file_path": "/project/notes.txt" } }] } });
+        fs::write(nested.join("agent-helper.jsonl"), format!("{read}\n")).unwrap();
         let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), directory.path().to_str().unwrap().to_owned())]);
         let mut entries = vec![
             json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "agent", "name": "Agent", "input": { "description": "Review" } }] } }),
@@ -4387,14 +4452,14 @@ mod subagent_tests {
             fs::write(project.join("session.jsonl"), entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
             transcript.history(&env, "session", None, false, false);
             let latest = latest_subagent(&mut received);
-            (transcript, latest)
+            (transcript, latest, received)
         };
         assert_eq!(replay(&entries).1, Some((Status::Working, None, None)));
 
         entries.push(json!({ "type": "attachment", "isMeta": true, "attachment": { "type": "queued_command", "prompt":
             "<task-notification><task-id>reviewer</task-id><tool-use-id>resume</tool-use-id><status>completed</status><result>This agent's report was delivered to you.</result></task-notification>",
         } }));
-        let (mut transcript, latest) = replay(&entries);
+        let (mut transcript, latest, mut received) = replay(&entries);
         assert_eq!(latest, Some((Status::Done, Some(Outcome::Completed), Some("Second report".to_owned()))));
 
         let mut list = |tasks: Value| {
@@ -4404,6 +4469,11 @@ mod subagent_tests {
         };
         assert_eq!(list(json!([{ "task_id": "tests", "parent_task_id": "reviewer" }])), Status::Working, "it was only waiting");
         assert_eq!(list(json!([])), Status::Done, "its work ended without resuming it");
+
+        transcript.attach(&nested, &HashMap::from([("inner".to_owned(), "helper".to_owned())]), false);
+        while received.try_recv().is_ok() {}
+        transcript.read_followed();
+        assert!(received.try_recv().is_err(), "a nested agent restored from history was read again");
     }
 
     #[test]
@@ -4466,6 +4536,54 @@ mod subagent_tests {
         assert_eq!((id.as_str(), *status, *outcome), ("B", Status::Done, Some(Outcome::Completed)));
         let read = ToolCall::new(ToolKind::Read, "Read", "notes.txt".to_owned());
         assert!(matches!(items.as_slice(), [Item::Tools { calls }] if calls == &[read]), "{items:?}");
+    }
+
+    #[test]
+    fn reattach_replay_preserves_command_activity_wakeup_status_and_workflows() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let mut transcript = Transcript::new(events, Path::new("/project"));
+        transcript.replaying = true;
+        transcript.read(&json!({ "type": "system", "subtype": "init", "session_id": "s1" }));
+        assert_eq!(transcript.status, Status::Working, "background wakeup init keeps Working status across replay");
+        transcript.read(&json!({ "type": "stream_event", "parent_tool_use_id": null, "event": {
+            "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "wait", "name": "Bash" }
+        } }));
+        transcript.read(&json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1", "content": [{
+            "type": "tool_use", "id": "wait", "name": "Bash", "input": { "command": "sleep 60" }
+        }] } }));
+        let last_activity = std::iter::from_fn(|| received.try_recv().ok()).filter_map(|event| match event {
+            Event::Activity(activity) => Some(activity),
+            _ => None,
+        }).last();
+        assert_eq!(last_activity, Some(Some("Running sleep 60".to_owned())));
+
+        // Retained background_tasks_changed snapshots preserve multi-hop task ownership across Forget.
+        transcript.read(&json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
+            { "task_id": "reviewer" },
+            { "task_id": "helper", "parent_task_id": "reviewer" },
+        ] }));
+        transcript.read(&json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
+            { "task_id": "tests", "parent_task_id": "helper" },
+        ] }));
+        let snapshot: Value = serde_json::from_slice(&transcript.background.snapshot().unwrap()).unwrap();
+        let (events2, _rx2) = mpsc::unbounded_channel();
+        let mut restored = Transcript::new(events2, Path::new("/project"));
+        restored.read(&snapshot);
+        assert!(restored.background.runs("reviewer"));
+        assert!(!restored.background.runs("other"));
+
+        // A workflow replayed from history stays registered for live task_progress updates.
+        transcript.replaying = false;
+        transcript.recorded(&json!({ "type": "assistant", "message": { "content": [{
+            "type": "tool_use", "id": "wf", "name": "Workflow", "input": { "script": "pass" }
+        }] } }));
+        transcript.recorded(&json!({ "type": "user", "toolUseResult": {
+            "status": "async_launched", "taskId": "wf-task", "workflowName": "checks", "summary": "Run checks"
+        }, "message": { "content": [{ "type": "tool_result", "tool_use_id": "wf", "content": "launched" }] } }));
+        transcript.read(&json!({ "type": "system", "subtype": "task_progress", "tool_use_id": "wf", "description": "Running phase 2",
+            "workflow_progress": [{ "type": "workflow_phase", "title": "Phase 2" }] }));
+        assert_eq!(transcript.subagents["wf"].0.activity.as_deref(), Some("Running phase 2"));
+        assert_eq!(transcript.subagents["wf"].0.workflow.as_ref().unwrap().phases, ["Phase 2"]);
     }
 }
 

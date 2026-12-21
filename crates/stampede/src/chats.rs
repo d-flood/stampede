@@ -579,7 +579,7 @@ pub enum Lapse {
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
@@ -1623,15 +1623,15 @@ impl Chats {
         }).collect()
     }
 
-    /// The working Chats a server restart would interrupt: Claude Code's holders, Codex's Unix daemon and OpenCode's
-    /// detached daemon carry a turn across one, while Copilot's and Antigravity's processes end with the server, and
+    /// The working Chats a server restart would interrupt: Claude Code's and Antigravity's holders, Codex's Unix daemon
+    /// and OpenCode's detached daemon carry a turn across one, while Copilot's processes end with the server, and
     /// delegated Chats close on restoration.
     pub fn interrupts(&self) -> Vec<crate::release::Interrupt> {
         let chats: Vec<Chat> = self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).collect();
         let active = |chat: &Chat| !chat.closing && working(chat.status, chat.background);
         let delegating = |id: &str| chats.iter().any(|child| child.parent.as_deref() == Some(id) && active(child));
         let interrupted = |chat: &&Chat| {
-            chat.parent.is_none() && ((matches!(chat.agent, Agent::Copilot | Agent::Antigravity) || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
+            chat.parent.is_none() && ((chat.agent == Agent::Copilot || cfg!(windows) && chat.agent == Agent::Codex) && active(chat) || delegating(&chat.id))
         };
         let chats = chats.iter().filter(interrupted).cloned();
         chats.map(|chat| crate::release::Interrupt { chat_id: chat.id, owner: chat.owner, title: chat.title.unwrap_or(chat.rig) }).collect()
@@ -2190,6 +2190,7 @@ impl Chats {
                     chat.recovery.get_or_insert_default();
                     chat.dormant = true;
                     chat.status = Status::Done;
+                    if let Err(error) = holder::end(&self.data_dir, &chat.id).await { eprintln!("cannot stop the Agent of chat {}: {error}", chat.id); }
                 }
                 write_record(&self.data_dir, &chat)?;
             }
@@ -2212,6 +2213,12 @@ impl Chats {
             let env = &storage.env;
             let reattached = match chat.agent {
                 Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env, self.cloud.is_some()).await {
+                    Err(error) if crate::ipc::gone(&error) => {
+                        self.resume(&chat, env).await
+                    }
+                    reattached => reattached.map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
+                },
+                Agent::Antigravity => match antigravity::reattach(&self.data_dir, &chat, env).await {
                     Err(error) if crate::ipc::gone(&error) => {
                         self.resume(&chat, env).await
                     }

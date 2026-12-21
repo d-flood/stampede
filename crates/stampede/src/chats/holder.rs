@@ -12,6 +12,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
+use tokio::io::AsyncWriteExt;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 use super::{CLOSING, protocol::{self, Hello, Message}, spill::{Span, SpillStore}};
@@ -61,6 +62,8 @@ fn prepare(args: HoldChatArgs) -> Result<(BlockingListener, Socket, HoldChatArgs
 }
 
 const TICK: Duration = Duration::from_millis(250);
+/// Outlasts a holder's grace: on exit it deletes its socket's path, even one another holder has since bound.
+pub const RELEASED: Duration = CLOSING.saturating_add(Duration::from_secs(1));
 const HELPER_STACK: usize = 256 << 10;
 
 fn spawn_helper<F: FnOnce() + Send + 'static>(f: F) {
@@ -122,6 +125,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     let mut conns: HashMap<u64, Sender<Vec<u8>>> = HashMap::new();
     let mut next_id = 0;
     let mut buffer = Replay::default();
+    let mut retained: Option<Vec<u8>> = None;
     let mut exited = false;
     let mut dirty = false;
     let mut ticks: u32 = 0;
@@ -150,8 +154,18 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
                 if let Some(input) = &input { let _ = input.send(line); }
                 dirty = true;
             }
+            Ok(Event::Received(Message::Retain(line))) => {
+                retained = Some(protocol::encode(&Message::Line(line)));
+            }
+            Ok(Event::Received(Message::TurnEnded)) => {
+                buffer.push(protocol::encode(&Message::TurnEnded));
+                dirty = true;
+            }
             Ok(Event::Received(Message::Forget)) => {
                 buffer = Replay::default();
+                if let Some(frame) = &retained {
+                    buffer.push(frame.clone());
+                }
                 crate::memory::trim();
                 dirty = false;
             }
@@ -286,6 +300,16 @@ pub async fn spawn<'a>(
         return Err(io::Error::other(format!("chat holder {status}")));
     }
     Ok(())
+}
+
+/// Ends a Chat's holder, if it has one, and waits for its socket to go.
+pub async fn end(data_dir: &Path, id: &str) -> io::Result<()> {
+    let (mut frames, mut writer, _) = match connect(data_dir, id).await {
+        Err(error) if ipc::gone(&error) => return Ok(()),
+        connected => connected?,
+    };
+    writer.write_all(&protocol::encode(&Message::Hangup)).await?;
+    Ok(tokio::time::timeout(RELEASED, async { while let Some(Ok(_)) = frames.next().await {} }).await?)
 }
 
 /// Connects to a Chat holder, returning how many buffered frames it replays before streaming live.

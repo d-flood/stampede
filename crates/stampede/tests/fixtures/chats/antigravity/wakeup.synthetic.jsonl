@@ -1,0 +1,4 @@
+{"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Started the build."}}}
+{"wakeup": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The build "}}}
+{"wakeup": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "passed."}}}
+{"wakeup": {"sessionUpdate": "usage_update", "used": 9123, "size": 1048576}}

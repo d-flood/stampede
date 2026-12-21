@@ -24,7 +24,7 @@
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import SideQuestions from '#lib/chat/SideQuestions.svelte';
-	import { commands, isWait, type Shell as Tracked } from '#lib/chat/shells.ts';
+	import { commands, isWait, unmatchedRunning, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import Todos from '#lib/chat/Todos.svelte';
 	import Tray from '#lib/chat/Tray.svelte';
 	import Workflow from '#lib/chat/Workflow.svelte';
@@ -132,7 +132,10 @@
 	});
 
 	const subagents = $derived(summary.subagents);
-	const allCommands = $derived(summary.allCommands.filter(({ owner, item }) => owner !== 'Main' || !isWait(item, chat.activity)));
+	const allCommands = $derived([
+		...unmatchedRunning(summary.allCommands, chat.running, subagents.map(({ subagent }) => subagent.activity)),
+		...summary.allCommands.filter(({ owner, item }) => owner !== 'Main' || !isWait(item, chat.activity))
+	]);
 	const shell = $derived(chat.background ? allCommands.findLast(({ item }) => item.status === 'running')?.item.command : undefined);
 	const calls = $derived(conversation(subagents, opened));
 	const selected = $derived(calls.find(({ path }) => same(path, opened))?.subagent);

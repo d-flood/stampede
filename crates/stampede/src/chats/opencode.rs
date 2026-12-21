@@ -719,8 +719,8 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     }
     let unfinished = chat.status != Status::Done;
     live.transcript.capabilities.ready = true;
-    // A daemon an earlier Stampede started carries on with the turns it was running.
-    if !(unfinished && live.reconnect().await) {
+    // A daemon an earlier Stampede started carries on with the turns and Subagents it was running.
+    if !live.reconnect().await {
         live.transcript.stop_commands();
         if unfinished && !live.reattached() {
             live.transcript.interrupted();

@@ -26,10 +26,19 @@
 	let now = $state(Date.now());
 
 	$effect(() => {
+		const seen = new Set<string>();
 		for (const { id, item } of all) {
+			seen.add(id);
 			const time = untrack(() => times.get(id));
-			if (item.status === 'running' && !time) times.set(id, { since: Date.now() });
-			else if (item.status !== 'running' && time && !time.until) times.set(id, { ...time, until: Date.now() });
+			if (item.status === 'running' && (!time || time.until !== undefined)) {
+				const current = Date.now();
+				times.set(id, { since: Math.min(item.startedAt ?? current, current) });
+			} else if (item.status !== 'running' && time && !time.until) {
+				times.set(id, { ...time, until: Date.now() });
+			}
+		}
+		for (const [id, time] of untrack(() => [...times.entries()])) {
+			if (!seen.has(id) && time.until === undefined) times.set(id, { ...time, until: Date.now() });
 		}
 	});
 

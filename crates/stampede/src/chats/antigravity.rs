@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -15,12 +16,18 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::processes::AgentChild as Child;
+use crate::{
+    ipc::{self, OwnedWriteHalf},
+    processes::AgentChild as Child,
+};
 
 use super::{
     AgentCommand, Answer, Builtin, CLOSING, Capabilities, Chat, Choice, CommandStatus, Context, Driver, Event, Image, Item,
-    Notice, Phase, Request, RequestKind, NativeSession, Settings, Status, Tokens, ToolCall, ToolKind, delegation, html, questions,
-    relative, shell, terminal_tools, unified, agent_words,
+    Notice, Phase, Request, RequestKind, NativeSession, Settings, Status, Tokens, ToolCall, ToolKind, delegation,
+    holder::{self, Frames},
+    html,
+    protocol::{self, Message},
+    questions, relative, shell, terminal_tools, unified, agent_words,
 };
 use crate::{
     config::{Agent, AgentSettings},
@@ -74,9 +81,13 @@ impl Driver for Antigravity {
     fn checkpoint(&self, _index: usize, reply: oneshot::Sender<Option<String>>) { let _ = reply.send(None); }
 }
 
+enum Transport {
+    Direct { child: Child, stdin: ChildStdin },
+    Held { writer: OwnedWriteHalf, closed: oneshot::Receiver<()> },
+}
+
 struct Connection {
-    child: Child,
-    stdin: ChildStdin,
+    transport: Transport,
     incoming: UnboundedReceiver<Value>,
     next: u64,
     append_system_prompt: bool,
@@ -104,27 +115,80 @@ impl Connection {
                 if let Ok(message) = serde_json::from_str::<Value>(&line) && sender.send(message).is_err() { break; }
             }
         });
-        let mut connection = Self { child, stdin, incoming, next: 0, append_system_prompt: false };
+        let mut connection = Self { transport: Transport::Direct { child, stdin }, incoming, next: 0, append_system_prompt: false };
+        if let Err(error) = connection.initialize().await {
+            connection.close().await;
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    async fn open_held(data_dir: &Path, chat_id: &str, cwd: &Path, env: &BTreeMap<String, String>, full_access: bool, readable: &[PathBuf]) -> io::Result<Self> {
+        // Unit tests run inside the test harness binary, which does not accept `hold-chat`.
+        if cfg!(test) {
+            return Self::open(cwd, env, full_access, readable).await;
+        }
+        let program = resolved_executable(env)?;
+        let _ = ipc::remove(&holder::socket_path(data_dir, chat_id));
+        let mut command = vec![program.into_os_string(), "acp".into()];
+        for directory in readable {
+            command.push("--add-dir".into());
+            command.push(directory.as_os_str().to_owned());
+        }
+        if full_access { command.push("--dangerously-skip-permissions".into()); }
+        let variables = env.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+        holder::spawn(data_dir, chat_id, cwd, variables, command).await?;
+        let (frames, writer, _) = holder::connect(data_dir, chat_id).await?;
+        let mut connection = Self::from_held(frames, writer, 0);
+        if let Err(error) = connection.initialize().await {
+            connection.close().await;
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    fn from_held(mut frames: Frames, writer: OwnedWriteHalf, next: u64) -> Self {
+        let (sender, incoming) = mpsc::unbounded_channel();
+        let (done, closed) = oneshot::channel();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = frames.next().await {
+                if let Ok(Some(Message::Line(line))) = protocol::decode(&frame)
+                    && let Ok(message) = serde_json::from_slice::<Value>(&line)
+                    && sender.send(message).is_err()
+                {
+                    break;
+                }
+            }
+            let _ = done.send(());
+        });
+        Self { transport: Transport::Held { writer, closed }, incoming, next, append_system_prompt: false }
+    }
+
+    async fn initialize(&mut self) -> io::Result<()> {
         let initialize = json!({
             "protocolVersion": 1,
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
             "clientInfo": { "name": "Stampede", "version": env!("CARGO_PKG_VERSION") },
         });
-        match connection.call("initialize", initialize, &mut Vec::new()).await {
-            Ok(result) => {
-                connection.append_system_prompt = result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
-                Ok(connection)
-            }
-            Err(error) => { connection.close().await; Err(error) }
-        }
+        let result = self.call("initialize", initialize, &mut Vec::new()).await?;
+        self.append_system_prompt = result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
+        Ok(())
     }
 
     async fn write(&mut self, mut message: Value) -> io::Result<()> {
         message["jsonrpc"] = json!("2.0");
-        let mut line = serde_json::to_vec(&message)?;
-        line.push(b'\n');
-        self.stdin.write_all(&line).await?;
-        self.stdin.flush().await
+        let line = serde_json::to_vec(&message)?;
+        match &mut self.transport {
+            Transport::Direct { stdin, .. } => {
+                let mut line = line;
+                line.push(b'\n');
+                stdin.write_all(&line).await?;
+                stdin.flush().await
+            }
+            Transport::Held { writer, .. } => {
+                writer.write_all(&protocol::encode(&Message::Input(line))).await
+            }
+        }
     }
 
     async fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
@@ -142,9 +206,20 @@ impl Connection {
         self.write(json!({ "id": id, "result": result })).await
     }
 
+    /// Marks for a later replay where a turn ended that agy never reports ending.
+    async fn turn_ended(&mut self) {
+        if let Transport::Held { writer, .. } = &mut self.transport {
+            let _ = writer.write_all(&protocol::encode(&Message::TurnEnded)).await;
+        }
+    }
+
     /// Waits for the answer to `method`, keeping whatever arrives meanwhile in `held`.
     async fn call(&mut self, method: &str, params: Value, held: &mut Vec<Value>) -> io::Result<Value> {
         let id = self.request(method, params).await?;
+        self.await_response(id, method, held).await
+    }
+
+    async fn await_response(&mut self, id: u64, method: &str, held: &mut Vec<Value>) -> io::Result<Value> {
         timeout(RPC_TIMEOUT, async {
             loop {
                 let mut message = self.incoming.recv().await.ok_or_else(|| io::Error::other(format!("Google Antigravity stopped during {method}")))?;
@@ -159,13 +234,33 @@ impl Connection {
         }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Google Antigravity took too long to respond"))?
     }
 
-    async fn close(mut self) {
-        let _ = self.child.kill().await;
+    async fn close(self) {
+        match self.transport {
+            Transport::Direct { mut child, .. } => { let _ = child.kill().await; }
+            Transport::Held { mut writer, closed } => {
+                let _ = writer.write_all(&protocol::encode(&Message::Hangup)).await;
+                let _ = timeout(holder::RELEASED, closed).await;
+            }
+        }
     }
 }
 
 fn executable(env: &BTreeMap<String, String>) -> String {
     env.get("AGY_CLI_PATH").cloned().or_else(|| std::env::var("AGY_CLI_PATH").ok()).unwrap_or_else(|| "agy".to_owned())
+}
+
+fn resolved_executable(env: &BTreeMap<String, String>) -> io::Result<PathBuf> {
+    let name = executable(env);
+    let path = env.get("PATH").map(String::as_str);
+    let resolved = crate::programs::resolve(&name, path);
+    #[cfg(unix)]
+    let found = crate::install::find_program(&resolved.to_string_lossy(), path).is_some();
+    #[cfg(windows)]
+    let found = resolved.is_file();
+    if !found {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Google Antigravity isn't installed. Open Settings → Agents to set it up."));
+    }
+    Ok(resolved)
 }
 
 fn response(message: &Value) -> Option<u64> {
@@ -354,6 +449,83 @@ pub async fn start(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>)
     (Antigravity { requests }, received)
 }
 
+/// Reattaches to an Antigravity Chat whose `agy acp` holder outlived a Stampede restart.
+pub async fn reattach(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Antigravity, UnboundedReceiver<Event>)> {
+    let (mut frames, writer, buffered) = holder::connect(data_dir, &chat.id).await?;
+    let (events, received) = mpsc::unbounded_channel();
+    let (requests, actions) = mpsc::unbounded_channel();
+    let (progress, shells) = mpsc::unbounded_channel();
+    let mut transcript = Transcript::new(data_dir, &chat.cwd, events, chat.settings.clone());
+    if let Some(tokens) = chat.tokens { transcript.tokens = tokens; }
+    transcript.capabilities.modes = Agent::Antigravity.modes().iter().map(|mode| Choice::mode(mode)).collect();
+    transcript.replaying = true;
+    let mut live = Live {
+        data_dir: data_dir.to_owned(), chat_id: chat.id.clone(), routing: html::routing(chat), env: env.clone(), connection: None, session: chat.agent_session.clone(),
+        loaded: false, full_access: chat.settings.chosen.mode.as_deref() == Some("full-access"), prompts: HashSet::new(), unsolicited: false, settle: None, interrupting: false,
+        permissions: HashMap::new(), progress, transcript,
+    };
+    let mut state = ReplayState::default();
+    for _ in 0..buffered {
+        let frame = frames.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
+        let (line, input) = match protocol::decode(&frame)? {
+            Some(Message::Line(line)) => (line, false),
+            Some(Message::Input(line)) => (line, true),
+            Some(Message::TurnEnded) => { live.close_turn(); continue }
+            _ => continue,
+        };
+        if let Ok(message) = serde_json::from_slice::<Value>(&line) {
+            live.replay_frame(input, message, &mut state);
+        }
+    }
+    let mut connection = Connection::from_held(frames, writer, state.next);
+    if let Some(id) = state.open_pending {
+        let mut held = Vec::new();
+        if let Ok(result) = connection.await_response(id, if state.saw_load { "session/load" } else { "session/new" }, &mut held).await {
+            held.push(json!({ "id": id, "result": result }));
+            for message in held { live.replay_frame(false, message, &mut state); }
+        }
+    }
+    // Without a Session no turn can be running, so a fresh agy loses nothing.
+    if !live.loaded {
+        connection.close().await;
+        return Ok(start(data_dir, chat, env).await);
+    }
+    live.connection = Some(connection);
+    live.transcript.replaying = false;
+    for index in 0..live.transcript.items.len() { live.transcript.changed(index); }
+    let tokens = if state.saw_load {
+        Tokens {
+            input: live.transcript.tokens.input.max(state.replayed_tokens.input),
+            output: live.transcript.tokens.output.max(state.replayed_tokens.output),
+        }
+    } else {
+        state.replayed_tokens
+    };
+    if tokens.input > 0 || tokens.output > 0 {
+        live.transcript.tokens = tokens;
+        let _ = live.transcript.events.send(Event::Meters(None, Some(tokens)));
+    }
+    if let Some(session) = live.session.clone() && chat.agent_session.as_deref() != Some(session.as_str()) {
+        let _ = live.transcript.events.send(Event::Session(session));
+    }
+    live.transcript.restore_shell_context(&chat.shell_context);
+    for request in state.pending_requests {
+        let _ = live.transcript.events.send(Event::Request(request));
+    }
+    let status = if !live.permissions.is_empty() {
+        Status::Waiting
+    } else if !live.prompts.is_empty() || live.unsolicited {
+        Status::Working
+    } else {
+        Status::Done
+    };
+    live.transcript.status(status);
+    // Opening applies the Chat's settings before any prompt, so a restart may have cut that short.
+    if state.prompted { live.transcript.report_settings(); } else { live.apply(chat.settings.chosen.clone()).await; }
+    tokio::spawn(live.drive(actions, shells, false));
+    Ok((Antigravity { requests }, received))
+}
+
 async fn establish(
     cwd: PathBuf,
     data_dir: PathBuf,
@@ -363,7 +535,7 @@ async fn establish(
     full_access: bool,
     session: Option<String>,
 ) -> io::Result<(Connection, Value, Vec<Value>)> {
-    let mut connection = Connection::open(&cwd, &env, full_access, &super::readable(&data_dir, &env)).await?;
+    let mut connection = Connection::open_held(&data_dir, &chat_id, &cwd, &env, full_access, &super::readable(&data_dir, &env)).await?;
     let config = html::config(&data_dir, &chat_id);
     let servers = json!([{ "name": html::SERVER, "command": config["command"], "args": config["args"], "env": [] }]);
     let mut params = json!({ "cwd": cwd, "mcpServers": servers });
@@ -381,6 +553,25 @@ async fn establish(
         Ok(opened) => Ok((connection, opened, held)),
         Err(error) => { connection.close().await; Err(error) }
     }
+}
+
+#[derive(Default)]
+struct ReplayState {
+    next: u64,
+    sent: HashMap<u64, Sent>,
+    loading: Option<u64>,
+    open_pending: Option<u64>,
+    prompted: bool,
+    pending_requests: Vec<Request>,
+    replayed_tokens: Tokens,
+    saw_load: bool,
+}
+
+enum Sent {
+    Open { load: bool },
+    Prompt,
+    SetOption { id: String, value: String },
+    SetMode { mode: String },
 }
 
 struct Live {
@@ -743,8 +934,7 @@ impl Live {
                 let update = &message["params"]["update"];
                 if update["sessionUpdate"] == "current_mode_update" {
                     if let Some(mode) = update["currentModeId"].as_str() {
-                        self.transcript.mode = Some(mode.to_owned());
-                        self.transcript.settings.chosen.mode = Some(if self.full_access { "full-access" } else { mode }.to_owned());
+                        self.entered(mode);
                         self.transcript.report_settings();
                     }
                 } else {
@@ -761,6 +951,11 @@ impl Live {
             (Some(_), None) => {}
             (None, _) => if let Some(id) = response(&message) && self.prompts.remove(&id) { self.prompted(&message).await },
         }
+    }
+
+    fn entered(&mut self, mode: &str) {
+        self.transcript.mode = Some(mode.to_owned());
+        self.transcript.settings.chosen.mode = Some(if self.full_access { "full-access" } else { mode }.to_owned());
     }
 
     fn track_unsolicited(&mut self, update: &Value) {
@@ -796,7 +991,138 @@ impl Live {
         };
     }
 
+    fn replay_frame(&mut self, input: bool, message: Value, state: &mut ReplayState) {
+        if input {
+            if let Some(method) = message["method"].as_str() {
+                if let Some(id) = message["id"].as_u64() {
+                    state.next = state.next.max(id + 1);
+                    match method {
+                        "session/new" => {
+                            state.sent.insert(id, Sent::Open { load: false });
+                            state.open_pending = Some(id);
+                        }
+                        "session/load" => {
+                            state.sent.insert(id, Sent::Open { load: true });
+                            state.loading = Some(id);
+                            state.open_pending = Some(id);
+                            state.saw_load = true;
+                        }
+                        "session/prompt" => {
+                            state.sent.insert(id, Sent::Prompt);
+                            state.prompted = true;
+                            self.prompts.insert(id);
+                            let mut text_parts = Vec::new();
+                            let mut images = Vec::new();
+                            for block in message["params"]["prompt"].as_array().into_iter().flatten() {
+                                match block["type"].as_str() {
+                                    Some("text") => {
+                                        let raw = block["text"].as_str().unwrap_or_default();
+                                        let (parts, rest) = shell::parse(raw);
+                                        if !parts.is_empty() { self.transcript.shells(parts); }
+                                        if !rest.is_empty() { text_parts.push(rest.to_owned()); }
+                                    }
+                                    Some("image") => images.push(Image {
+                                        media_type: block["mimeType"].as_str().unwrap_or_default().to_owned(),
+                                        data: block["data"].as_str().unwrap_or_default().to_owned(),
+                                    }),
+                                    _ => {}
+                                }
+                            }
+                            self.record_send(&text_parts.join("\n"), &images);
+                        }
+                        "session/set_config_option" => {
+                            let config_id = message["params"]["configId"].as_str().unwrap_or_default().to_owned();
+                            let value = message["params"]["value"].as_str().unwrap_or_default().to_owned();
+                            state.sent.insert(id, Sent::SetOption { id: config_id, value });
+                        }
+                        "session/set_mode" => {
+                            let mode = message["params"]["modeId"].as_str().unwrap_or_default().to_owned();
+                            state.sent.insert(id, Sent::SetMode { mode });
+                        }
+                        _ => {}
+                    }
+                } else if method == "session/cancel" {
+                    self.interrupting = true;
+                }
+            } else if let Some(rpc) = message.get("id")
+                && let Some(id) = self.permissions.iter().find(|(_, (pending, _))| pending == rpc).map(|(id, _)| id.clone())
+            {
+                self.permissions.remove(&id);
+                state.pending_requests.retain(|request| request.id() != id);
+            }
+            return;
+        }
+        match (message["method"].as_str(), message.get("id")) {
+            (Some("session/update"), None) => {
+                let history = state.loading.is_some();
+                let update = &message["params"]["update"];
+                if update["sessionUpdate"] == "current_mode_update" {
+                    if let Some(mode) = update["currentModeId"].as_str() { self.entered(mode); }
+                } else {
+                    self.transcript.update(update, history, self.session.as_deref());
+                    if !history && self.prompts.is_empty() { self.track_unsolicited(update); }
+                }
+            }
+            (Some("session/request_permission"), Some(id)) => {
+                let request = self.record_permission(id.clone(), &message["params"]);
+                state.pending_requests.push(request);
+            }
+            (None, _) => if let Some(id) = response(&message) && let Some(sent) = state.sent.remove(&id) {
+                match sent {
+                    Sent::Open { load } => {
+                        if state.open_pending == Some(id) { state.open_pending = None; }
+                        if state.loading == Some(id) { state.loading = None; }
+                        if message.get("error").is_none() {
+                            let result = &message["result"];
+                            if let Some(session) = result["sessionId"].as_str() { self.session = Some(session.to_owned()); }
+                            if load { self.transcript.delegations = None; }
+                            self.loaded = true;
+                            self.transcript.configure(result);
+                        }
+                    }
+                    Sent::SetOption { id: config_id, value } if message.get("error").is_none() => {
+                        match message["result"]["configOptions"].as_array() {
+                            Some(options) => self.transcript.options = options.clone(),
+                            None => if let Some(option) = self.transcript.options.iter_mut().find(|option| option["id"] == config_id) { option["currentValue"] = json!(value); },
+                        }
+                        self.transcript.adopt_options();
+                    }
+                    Sent::SetMode { mode } if message.get("error").is_none() => self.entered(&mode),
+                    Sent::Prompt if self.prompts.remove(&id) => {
+                        if let Some(error) = message.get("error") { self.transcript.error(failure(error).to_string()); }
+                        let result = &message["result"];
+                        if let Some(usage) = result.get("usage") {
+                            state.replayed_tokens.input += usage["inputTokens"].as_u64().unwrap_or(0);
+                            state.replayed_tokens.output += usage["outputTokens"].as_u64().unwrap_or(0);
+                        }
+                        if self.prompts.is_empty() {
+                            let ending = match result["stopReason"].as_str() {
+                                Some("refusal") => Some("Google Antigravity refused to continue."),
+                                Some("max_tokens") => Some("Google Antigravity reached its output limit."),
+                                Some("max_turn_requests") => Some("Google Antigravity reached its limit of requests in one turn."),
+                                _ => None,
+                            };
+                            if let Some(text) = ending { self.transcript.error(text.to_owned()); }
+                            self.interrupting |= result["stopReason"] == "cancelled";
+                            self.permissions.clear();
+                            state.pending_requests.clear();
+                            self.close_turn();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+            _ => {}
+        }
+    }
+
     async fn permission(&mut self, rpc: Value, params: &Value) {
+        let request = self.record_permission(rpc, params);
+        let _ = self.transcript.events.send(Event::Request(request));
+        self.transcript.status(Status::Waiting);
+    }
+
+    fn record_permission(&mut self, rpc: Value, params: &Value) -> Request {
         let id = Uuid::new_v4().to_string();
         if self.prompts.is_empty() { self.unsolicited = true; }
         self.settle = None;
@@ -828,8 +1154,7 @@ impl Live {
         };
         let options = params["options"].as_array().cloned().unwrap_or_default();
         self.permissions.insert(id, (rpc, options));
-        let _ = self.transcript.events.send(Event::Request(Request { kind, subagent: None }));
-        self.transcript.status(Status::Waiting);
+        Request { kind, subagent: None }
     }
 
     async fn prompted(&mut self, message: &Value) {
@@ -853,9 +1178,14 @@ impl Live {
     }
 
     async fn end_turn(&mut self) {
+        self.cancel_permissions().await;
+        if self.unsolicited && let Some(connection) = &mut self.connection { connection.turn_ended().await; }
+        self.close_turn();
+    }
+
+    fn close_turn(&mut self) {
         self.unsolicited = false;
         self.settle = None;
-        self.cancel_permissions().await;
         self.transcript.tools.clear();
         self.transcript.stop_commands();
         if std::mem::take(&mut self.interrupting) { self.transcript.push(Item::interrupted()); }
@@ -1001,6 +1331,7 @@ struct Transcript {
     items: Vec<Item>,
     open: Option<(Chunk, usize)>,
     thinking: Option<Instant>,
+    activity: super::Activity,
     tools: HashMap<String, (usize, Value, Option<u64>)>,
     delegations: Option<delegation::Replay>,
     settings: Settings,
@@ -1008,6 +1339,7 @@ struct Transcript {
     options: Vec<Value>,
     mode: Option<String>,
     status: Status,
+    replaying: bool,
     tokens: Tokens,
     last_input: Option<(String, Vec<Image>)>,
     running: HashMap<usize, Running>,
@@ -1018,21 +1350,28 @@ struct Transcript {
 impl Transcript {
     fn new(data_dir: &Path, cwd: &Path, events: UnboundedSender<Event>, settings: Settings) -> Self {
         Self {
-            data_dir: data_dir.to_owned(), cwd: cwd.to_owned(), events, items: Vec::new(), open: None, thinking: None, tools: HashMap::new(), delegations: None,
-            settings, capabilities: Capabilities::default(), options: Vec::new(), mode: None, status: Status::Done, tokens: Tokens { input: 0, output: 0 },
+            data_dir: data_dir.to_owned(), cwd: cwd.to_owned(), events, items: Vec::new(), open: None, thinking: None, activity: super::Activity::default(), tools: HashMap::new(), delegations: None,
+            settings, capabilities: Capabilities::default(), options: Vec::new(), mode: None, status: Status::Done, replaying: false, tokens: Tokens { input: 0, output: 0 },
             last_input: None, running: HashMap::new(), shell: None, shell_context: Vec::new(),
         }
     }
 
     fn push(&mut self, item: Item) -> usize {
         let index = self.items.len();
-        self.items.push(item.clone());
-        let _ = self.events.send(Event::Item(index, item));
+        self.items.push(item);
+        self.changed(index);
         index
     }
 
-    fn changed(&self, index: usize) { let _ = self.events.send(Event::Item(index, self.items[index].clone())); }
-    fn status(&mut self, status: Status) { self.status = status; let _ = self.events.send(Event::Status(status)); }
+    /// Silent during a replay: nothing reads events until it ends, so every streamed chunk would queue another copy.
+    fn changed(&self, index: usize) {
+        if !self.replaying { let _ = self.events.send(Event::Item(index, self.items[index].clone())); }
+    }
+    fn status(&mut self, status: Status) {
+        if status == Status::Done { self.activity.clear(&self.events); }
+        self.status = status;
+        if !self.replaying { let _ = self.events.send(Event::Status(status)); }
+    }
     fn error(&mut self, text: String) { self.close(); self.push(Item::Notice { notice: Notice::Error, text }); }
 
     fn configure(&mut self, session: &Value) {
@@ -1050,6 +1389,7 @@ impl Transcript {
     }
 
     fn report_settings(&self) {
+        if self.replaying { return; }
         let _ = self.events.send(Event::Settings(self.settings.clone()));
         let _ = self.events.send(Event::Capabilities(self.capabilities.clone()));
     }
@@ -1100,6 +1440,7 @@ impl Transcript {
             if let Item::Text { streaming, .. } = &mut self.items[index] && *streaming { *streaming = false; self.changed(index); }
         }
         self.conclude();
+        self.activity.clear(&self.events);
         let _ = self.events.send(Event::Activity(None));
         self.status(Status::Done);
     }
@@ -1235,11 +1576,33 @@ impl Transcript {
             let Some((index, _, started_at)) = self.tools.get(id) else { return };
             (*index, *started_at)
         };
+        if !history {
+            if matches!(call["status"].as_str(), Some("completed" | "failed")) {
+                self.activity.finish(id, &self.events);
+            } else if let Some(label) = self.tool_activity(&call) {
+                self.activity.start(id, label, &self.events);
+            }
+        }
         if !matches!(self.items[index], Item::Subagent { .. }) {
             self.items[index] = self.item(&call, started_at, session.filter(|_| history));
             self.changed(index);
         }
         self.tools.insert(id.to_owned(), (index, call, started_at));
+    }
+
+    fn tool_activity(&self, call: &Value) -> Option<String> {
+        if stampede(call) == Some(questions::TOOL) { return None; }
+        if let Some(swarm) = swarm_call(call) { return Some(swarm.name); }
+        if call["kind"] == "execute" { return Some(format!("Running {}", command(call))); }
+        let title = call["title"].as_str().unwrap_or("Tool");
+        let location = call["locations"][0]["path"].as_str().map(|path| relative(&self.cwd, path));
+        Some(match call["kind"].as_str() {
+            Some("read") => format!("Reading {}", location.as_deref().unwrap_or(title)),
+            Some("edit" | "delete" | "move") => format!("Editing {}", location.as_deref().unwrap_or(title)),
+            Some("search") => format!("Searching {title}"),
+            Some("fetch") => format!("Fetching {}", call["rawInput"]["url"].as_str().unwrap_or(title)),
+            _ => format!("Using {title}"),
+        })
     }
 
     fn item(&mut self, call: &Value, started_at: Option<u64>, history_session: Option<&str>) -> Item {

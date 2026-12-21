@@ -1,7 +1,7 @@
 import { brief } from '#lib/chat/brief.ts';
 import { count } from '#lib/chat/count.ts';
 import { formatCommand } from '#lib/chat/format-command.ts';
-import { commands, waits } from '#lib/chat/shells.ts';
+import { commands, unmatchedRunning, waits } from '#lib/chat/shells.ts';
 import type { Item } from '#lib/device.svelte.ts';
 import { expect, test } from 'vitest';
 
@@ -24,7 +24,15 @@ test('running-shell sources retain nested ownership and stable item paths', () =
 	const command: Item = { kind: 'command', command: 'pnpm dev', status: 'running', output: '' };
 	const items: Item[] = [{ kind: 'text', text: 'Working', streaming: false, phase: 'commentary' }, command,
 		{ kind: 'subagent', id: 'child', name: 'Builder', task: 'Build', status: 'done', items: [command] }];
-	expect(commands(items)).toEqual([{ id: '/1', owner: 'Main', item: command }, { id: '/2/0', owner: 'Builder', item: command }]);
+	const listed = commands(items);
+	expect(listed).toEqual([{ id: '/1', owner: 'Main', item: command }, { id: '/2/0', owner: 'Builder', item: command }]);
+	expect(unmatchedRunning(listed, [
+		{ kind: 'command', label: 'pnpm dev' },
+		{ kind: 'command', label: 'pnpm dev' },
+		{ kind: 'command', label: 'cargo test' },
+		{ kind: 'command', label: 'until gh run view 1; do…' },
+		{ kind: 'subagent', label: 'Build' }
+	], ['Running until gh run view 1; do\n\tsleep 30\ndone', 'Running cargo test'])).toEqual([{ id: 'running/cargo test#0', owner: 'Subagent', item: { kind: 'command', command: 'cargo test', status: 'running', output: '' } }]);
 });
 
 test('only commands that begin by sleeping or polling count as waits', () => {

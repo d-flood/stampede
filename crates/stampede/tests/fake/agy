@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import uuid
 
 root = Path(os.environ.get('STAMPEDE_TEST_ROOT', os.environ.get('STAMPEDE_E2E_ROOT', '/tmp')))
@@ -14,6 +15,7 @@ fixture = os.environ.get('STAMPEDE_FAKE_FIXTURE', 'simple-turn')
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures/chats/antigravity'
 UPDATED = '2026-11-19T05:42:19Z'
 RECORDED = ('user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update')
+HOLD = state / 'hold'
 asked = 0
 
 
@@ -120,6 +122,7 @@ def prompt(request):
     chosen = None
     stop = 'end_turn'
     usage = None
+    wakeup = []
     for line in (FIXTURES / f'{fixture}.synthetic.jsonl').read_text().splitlines():
         step = json.loads(line.replace('{cwd}', json.dumps(session['cwd'], ensure_ascii=False)[1:-1]))
         if step.get('when', chosen) != chosen:
@@ -136,17 +139,24 @@ def prompt(request):
                 break
         elif 'usage' in step:
             usage = step['usage']
+        elif 'wakeup' in step:
+            wakeup.append(step['wakeup'])
     session['updatedAt'] = (datetime.fromisoformat(session['updatedAt'].replace('Z', '+00:00')) + timedelta(seconds=1)).isoformat().replace('+00:00', 'Z')
     save(id, session)
     result = {'stopReason': stop}
     if usage and stop != 'cancelled':
         result['usage'] = usage
     reply(request, result)
+    for value in wakeup:
+        update(id, session, value)
+    save(id, session)
 
 
 def handle(request):
     method = request.get('method', '')
     params = request.get('params', {})
+    while HOLD.exists() and HOLD.read_text() == method:
+        time.sleep(0.02)
     if method == 'initialize':
         meta = {'antigravity': {'systemPrompt': {'append': True}}} if fixture == 'simple-turn' else {}
         reply(request, {
