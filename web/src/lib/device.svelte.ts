@@ -408,6 +408,7 @@ const LAST_PATIENCE = 6000;
 const CLOUD_PATIENCE = 24000;
 const HELLO_WITHIN = 10000;
 const PONG_WITHIN = 1500;
+const RACE_AFTER = 250;
 
 export function deviceId(): string {
 	let id = sessionStorage.getItem('deviceId');
@@ -556,6 +557,8 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 	const lastPatience = host ? CLOUD_PATIENCE : LAST_PATIENCE;
 	const listeners = new Set<Listener>();
 	let socket: WebSocket | undefined;
+	/** Dialed while `socket` has yet to answer a ping; the first to respond is kept. */
+	let spare: WebSocket | undefined;
 	let connection = $state<Connection>(host ? 'reconnecting' : 'connected');
 	let delay = FIRST_RETRY;
 	let patience = FIRST_PATIENCE;
@@ -584,14 +587,20 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		dial();
 	}
 
+	function openSocket() {
+		const ws = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
+		ws.binaryType = 'arraybuffer';
+		return ws;
+	}
+
 	function dial() {
 		clearTimeout(retry);
 		greeted = false;
 		dialed = Date.now();
-		const ws = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
+		const ws = spare ?? openSocket();
+		spare = undefined;
 		socket = ws;
-		ws.binaryType = 'arraybuffer';
-		ws.onopen = () => {
+		const opened = () => {
 			const greet = () => {
 				if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
 				send({ type: 'hello', deviceId: deviceId(), browserId: browserId() });
@@ -622,7 +631,10 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 				}
 			}
 			// The Host broadcasts before it answers hello, so only hello shows a new socket works.
-			if (greeted) clearTimeout(deadline);
+			if (greeted) {
+				clearTimeout(deadline);
+				dismissSpare();
+			}
 			if (!frame) return;
 			if (prefetched.size && !(frame instanceof ArrayBuffer) && 'chatId' in frame && typeof frame.chatId === 'string') {
 				const entry = prefetched.get(frame.chatId);
@@ -634,6 +646,8 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 			else deliver(frame);
 		};
 		ws.onclose = drop;
+		ws.onopen = opened;
+		if (ws.readyState === WebSocket.OPEN) opened();
 	}
 
 	function deliver(frame: ServerMessage | ArrayBuffer) {
@@ -654,9 +668,23 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		clearTimeout(deadline);
 		deadline = setTimeout(() => {
 			if (!greeted) patience = Math.min(patience * 2, lastPatience);
-			connection = 'reconnecting';
-			reopen();
+			replace();
 		}, within);
+	}
+
+	// Proving that a sleeping phone's socket died takes longer than replacing it.
+	function race() {
+		spare = openSocket();
+		spare.onopen = replace;
+		spare.onclose = () => (spare = undefined);
+		awaitReply(PONG_WITHIN - RACE_AFTER);
+	}
+
+	function dismissSpare() {
+		if (!spare) return;
+		spare.onopen = spare.onclose = null;
+		spare.close();
+		spare = undefined;
 	}
 
 	function hangUp() {
@@ -680,15 +708,22 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		dial();
 	}
 
+	function replace() {
+		connection = 'reconnecting';
+		reopen();
+	}
+
 	function wake() {
 		// Waking fires several events, and redialing on each would discard a handshake already under way.
 		const dialing = !greeted && socket && socket.readyState <= WebSocket.OPEN;
-		if (dialing && Date.now() - dialed < FIRST_PATIENCE) return;
+		if (spare || (dialing && Date.now() - dialed < FIRST_PATIENCE)) return;
 		delay = FIRST_RETRY;
 		patience = FIRST_PATIENCE;
 		if (!greeted || socket?.readyState !== WebSocket.OPEN) return reopen();
 		send({ type: 'ping' });
-		awaitReply(PONG_WITHIN);
+		socket.onclose = replace;
+		clearTimeout(deadline);
+		deadline = setTimeout(race, RACE_AFTER);
 	}
 
 	function flushRenderErrors() {
@@ -741,6 +776,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		prefetched.clear();
 		clearTimeout(retry);
 		clearTimeout(deadline);
+		dismissSpare();
 		hangUp();
 		connection = 'reconnecting';
 	}

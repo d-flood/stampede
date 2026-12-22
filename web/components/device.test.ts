@@ -82,6 +82,28 @@ test('a reconnecting Device redials what hangs and keeps what is getting through
 		expect(device.connection).toBe('reconnecting');
 		vi.advanceTimersByTime(500);
 		expect(dials()).toBe(9);
+
+		const kept = latest();
+		kept.accept();
+		kept.say({ type: 'hello', terminals: [], chats: [] });
+		wake();
+		vi.advanceTimersByTime(250);
+		expect(dials()).toBe(10);
+		kept.say({ type: 'pong' });
+		expect(latest().readyState).toBe(FakeSocket.CLOSING);
+		vi.advanceTimersByTime(10000);
+		expect([device.connection, dials()]).toEqual(['connected', 10]);
+		wake();
+		vi.advanceTimersByTime(250);
+		latest().accept();
+		expect(kept.readyState).toBe(FakeSocket.CLOSING);
+		expect(latest().sent).toMatchObject([{ type: 'hello' }]);
+		latest().say({ type: 'hello', terminals: [], chats: [] });
+		vi.advanceTimersByTime(10000);
+		expect([device.connection, dials()]).toEqual(['connected', 11]);
+		wake();
+		latest().onclose?.();
+		expect(dials()).toBe(12);
 	} finally {
 		device.close();
 		vi.unstubAllGlobals();
