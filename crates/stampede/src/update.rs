@@ -25,6 +25,7 @@ const ARCH: &str = std::env::consts::ARCH;
 const OS: &str = std::env::consts::OS;
 const READY: Duration = Duration::from_secs(30);
 const ENDING: Duration = Duration::from_secs(5);
+const REPORT_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(clap::Args)]
 pub struct UpdateArgs {
@@ -168,7 +169,11 @@ struct Recorder {
 
 impl Recorder {
     fn set(&self, state: State, failure: Option<&str>) {
-        let progress = Progress { version: self.version.clone(), state, failure: failure.map(str::to_owned) };
+        self.record(state, None, failure);
+    }
+
+    fn record(&self, state: State, percent: Option<u8>, failure: Option<&str>) {
+        let progress = Progress { version: self.version.clone(), state, percent, failure: failure.map(str::to_owned) };
         let staged = self.path.with_extension("json.tmp");
         let written = fs::write(&staged, serde_json::to_vec(&progress).unwrap()).and_then(|()| fs::rename(&staged, &self.path));
         if let Err(error) = written {
@@ -190,7 +195,13 @@ async fn download(recorder: &Recorder, sha256: Option<&str>) -> Result<install::
     let (root, client) = (release::root()?, release::downloader()?);
     let name = release::archive_name(ARCH, OS);
     let path = format!("download/v{}/{name}", recorder.version);
-    let archive = release::fetch(&client, &root, &path).await?;
+    let mut reported = (0, Instant::now());
+    let archive = release::fetch_reporting(&client, &root, &path, |percent| {
+        if percent != reported.0 && reported.1.elapsed() >= REPORT_EVERY {
+            recorder.record(State::Downloading, Some(percent), None);
+            reported = (percent, Instant::now());
+        }
+    }).await?;
     let signature = release::fetch(&client, &root, &format!("{path}.minisig")).await?;
     recorder.set(State::Verifying, None);
     install::update_files(&name, &archive, &signature, sha256)

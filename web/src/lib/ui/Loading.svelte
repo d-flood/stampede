@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { LoadingMark } from '#lib/ui/spinners.ts';
 
-	let { label }: { label: string } = $props();
+	/** `still` drops the moving mark, for what waits its turn. */
+	let { label, percent, still = false }: { label: string; percent?: number; still?: boolean } = $props();
 </script>
 
 <p role="status">
-	<LoadingMark />
+	{#if !still}<LoadingMark />{/if}
 	{label}
+	{#if percent !== undefined}<span aria-hidden="true">{percent}%</span>{/if}
 </p>
 
 <style>
@@ -17,5 +19,11 @@
 		margin: 0;
 		color: var(--muted-fg);
 		font-size: var(--font-size-sm);
+	}
+
+	span {
+		min-width: 4ch;
+		font-variant-numeric: tabular-nums;
+		text-align: end;
 	}
 </style>

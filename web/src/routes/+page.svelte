@@ -46,7 +46,7 @@
 	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import WelcomeMark from '#lib/shell/WelcomeMark.svelte';
-	import { loadToolkit, ready, toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
+	import { loadToolkit, ready, settingUp, toolkit, trackUpdate, updateToolkit } from '#lib/toolkit.svelte.ts';
 	import { documentLabels, projectRelative } from '#lib/paths.ts';
 	import { capture, putLayout, restore, saveLayout, sendClosing } from '#lib/layout.ts';
 	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
@@ -820,7 +820,9 @@
 				break;
 			case 'origin.changed':
 				trunks = { ...elsewhere(trunks, host), ...message.trunks };
-				if (!host) update = message.update;
+				if (host) break;
+				update = message.update;
+				trackUpdate(update);
 				break;
 			case 'pr-reviews.changed':
 				prReviews = { ...prReviews, [message.projectId]: message.reviews };
@@ -2113,11 +2115,11 @@
 						<WelcomeMark />
 						<span>Stampede{#if work}{' '}<span class="edition">Work</span>{/if}</span>
 					</div>
-					{#if work && !connected && !skippedSetup}
+					{#if work && (!connected || settingUp()) && !skippedSetup}
 						<h2>Connect your AI</h2>
 						<p class="lede">Which account would you like to use with Stampede Work?</p>
 						<WorkAgents />
-						<Button variant="link" onclick={() => (skippedSetup = true)}>Skip for now</Button>
+						<Button variant="link" onclick={() => (skippedSetup = true)}>{connected ? 'Continue' : 'Skip for now'}</Button>
 					{:else}
 						{#if work}
 							<h2>Open a folder to start</h2>

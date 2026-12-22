@@ -52,6 +52,9 @@ pub struct Manifest {
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Available,
+    Queued,
+    Waiting,
+    Starting,
     Downloading,
     Verifying,
     Swapping,
@@ -60,11 +63,20 @@ pub enum State {
     Restored,
 }
 
+impl State {
+    /// Whether no Update is under way, so one may start.
+    pub fn settled(self) -> bool {
+        matches!(self, State::Available | State::Refused | State::Restored)
+    }
+}
+
 /// How far `stampede update` got with `version`, as it records it in the data dir.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     pub version: String,
     pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
 }
@@ -77,6 +89,8 @@ pub struct Available {
     pub entries: Vec<Entry>,
     pub ends_terminals: bool,
     pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
     pub interrupts: Vec<Interrupt>,
@@ -98,7 +112,17 @@ impl Available {
     pub fn with(mut self, progress: Option<&Progress>) -> Self {
         if let Some(progress) = progress.filter(|progress| progress.version == self.version) {
             self.state = progress.state;
+            self.percent = progress.percent;
             self.failure = progress.failure.clone();
+        }
+        self
+    }
+
+    /// This Release in the state `request` gives an Update to it that has yet to record progress.
+    pub fn requested(mut self, request: Option<&(String, State)>) -> Self {
+        if let Some((_, state)) = request.filter(|(version, _)| *version == self.version && self.state.settled()) {
+            self.state = *state;
+            self.failure = None;
         }
         self
     }
@@ -133,8 +157,9 @@ pub fn progress_path(data_dir: &Path) -> PathBuf {
 
 fn read_progress(data_dir: &Path) -> Option<Progress> {
     let mut progress: Progress = serde_json::from_slice(&fs::read(progress_path(data_dir)).ok()?).ok()?;
-    if matches!(progress.state, State::Downloading | State::Verifying | State::Swapping | State::Restarting) && !updating() {
+    if !progress.state.settled() && !updating() {
         progress.state = State::Refused;
+        progress.percent = None;
         progress.failure = Some("The Update was interrupted before it finished.".to_owned());
     }
     Some(progress)
@@ -233,10 +258,23 @@ pub fn downloader() -> Result<reqwest::Client, String> {
 }
 
 pub async fn fetch(client: &reqwest::Client, root: &Url, path: &str) -> Result<Vec<u8>, String> {
+    fetch_reporting(client, root, path, |_| {}).await
+}
+
+/// Fetches `path`, telling `report` what percentage has arrived when the server gives the size.
+pub async fn fetch_reporting(client: &reqwest::Client, root: &Url, path: &str, mut report: impl FnMut(u8)) -> Result<Vec<u8>, String> {
     let url = root.join(path).map_err(|error| error.to_string())?;
-    let response = client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status);
-    let body = response.map_err(|error| format!("cannot fetch {url}: {error}"))?.bytes().await;
-    Ok(body.map_err(|error| format!("cannot fetch {url}: {error}"))?.to_vec())
+    let failure = |error| format!("cannot fetch {url}: {error}");
+    let mut response = client.get(url.clone()).send().await.and_then(reqwest::Response::error_for_status).map_err(failure)?;
+    let total = response.content_length().filter(|total| *total > 0);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failure)? {
+        body.extend_from_slice(&chunk);
+        if let Some(total) = total {
+            report((body.len() as u64 * 100 / total).min(100) as u8);
+        }
+    }
+    Ok(body)
 }
 
 /// The newest Release, once its signature verifies; `Ok(None)` when it does not.
@@ -266,6 +304,7 @@ pub fn available(manifest: Manifest, running: &str, terminal: Option<u16>, chat:
         entries,
         ends_terminals,
         state: State::Available,
+        percent: None,
         failure: None,
         interrupts: Vec::new(),
         holders: manifest.holders,

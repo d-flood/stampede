@@ -36,7 +36,7 @@ export type Submodule = Git & { path: string; moved?: boolean };
 
 export type Trunk = { branch: string; behind: number };
 
-export type ReleaseState = 'available' | 'downloading' | 'verifying' | 'swapping' | 'restarting' | 'refused' | 'restored';
+export type ReleaseState = 'available' | 'queued' | 'waiting' | 'starting' | 'downloading' | 'verifying' | 'swapping' | 'restarting' | 'refused' | 'restored';
 
 export type Update =
 	| { kind: 'source'; behind: number; subjects: string[]; pulled: boolean; head: string }
@@ -46,6 +46,7 @@ export type Update =
 			entries: { version: string; notes: string[] }[];
 			endsTerminals: boolean;
 			state: ReleaseState;
+			percent?: number;
 			failure?: string;
 			interrupts: { chatId: string; owner: Owner; title: string }[];
 	  };

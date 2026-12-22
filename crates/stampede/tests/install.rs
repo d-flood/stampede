@@ -4,7 +4,7 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::connect_async;
 
 use crate::common::{Server, control, next, next_control};
@@ -12,6 +12,18 @@ use crate::common::{Server, control, next, next_control};
 async fn toolkit(server: &Server) -> Vec<Value> {
     let response = reqwest::get(format!("http://127.0.0.1:{}/api/toolkit", server.port)).await.unwrap();
     serde_json::from_str(&response.text().await.unwrap()).unwrap()
+}
+
+/// The Toolkit once no Agent is being set up or updated.
+#[cfg(unix)]
+async fn settled(server: &Server) -> Vec<Value> {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let agents = toolkit(server).await;
+            if agents.iter().all(|agent| agent["work"]["phase"].is_null()) { return agents; }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Agent setup never finished")
 }
 
 #[tokio::test]
@@ -89,14 +101,14 @@ esac
     let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
     let refused = request(json!({"action": "connect", "agent": "copilot"})).await.unwrap();
     assert_eq!(refused.status(), 400);
-    let batch = request(json!({"action": "update", "agents": ["codex", "antigravity"]})).await.unwrap();
-    let entries: Vec<Value> = serde_json::from_str(&batch.text().await.unwrap()).unwrap();
+    request(json!({"action": "update", "agents": ["codex", "antigravity"]})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
     assert!(entries.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["error"].is_string());
     assert!(entries.iter().find(|a| a["agent"] == "codex").unwrap()["work"]["error"].is_null());
     fs::write(server.root.path().join("home/retry"), "").unwrap();
     for _ in 0..2 {
-        let response = request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap();
-        let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().error_for_status().unwrap();
+        let entries = settled(&server).await;
         let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
         assert_eq!(google["signedIn"], true, "{google}");
         assert_eq!(google["work"]["required"], false);
@@ -112,8 +124,8 @@ esac
 echo '/bin/mkdir -p "$HOME/.local/bin" && /bin/mv "$HOME/claude" "$HOME/.local/bin/"'
 "#).unwrap();
     fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
-    let response = request(json!({"action": "connect", "agent": "claude-code"})).await.unwrap();
-    let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    request(json!({"action": "connect", "agent": "claude-code"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
     let claude = entries.iter().find(|a| a["agent"] == "claude-code").unwrap();
     assert_eq!(claude["signedIn"], true, "{claude}");
     assert!(!fs::read_to_string(home.join(".local/bin/calls")).unwrap().contains("auth login"));
@@ -127,7 +139,7 @@ async fn stampede_updates_any_agent_without_requiring_it() {
         ("agy", r#"#!/bin/sh
 case "$*" in
     --version) if test -f "$HOME/updated"; then echo 1.5.30; else echo 1.5.27; fi ;;
-    update) : > "$HOME/updated" ;;
+    update) while ! test -f "$HOME/finish"; do /bin/sleep 0.05; done; : > "$HOME/updated" ;;
     *) exit 1 ;;
 esac
 "#),
@@ -148,8 +160,15 @@ esac
     let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
     let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
     assert_eq!(request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().status(), 403);
-    let response = request(json!({"action": "update", "agents": ["antigravity", "copilot"]})).await.unwrap();
+    request(json!({"action": "update", "agents": ["antigravity"]})).await.unwrap().error_for_status().unwrap();
+    timeout(Duration::from_secs(20), async {
+        while find(&toolkit(&server).await, "antigravity")["phase"] != "updating" { sleep(Duration::from_millis(50)).await; }
+    }).await.expect("the Agent update never started");
+    let response = request(json!({"action": "update", "agents": ["copilot"]})).await.unwrap();
     let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!((&find(&entries, "antigravity")["phase"], &find(&entries, "copilot")["phase"]), (&json!("updating"), &json!("queued")));
+    fs::write(server.root.path().join("home/finish"), "").unwrap();
+    let entries = settled(&server).await;
     let google = find(&entries, "antigravity");
     assert_eq!(google["version"], "1.5.30", "{google}");
     assert!(google["update"].is_null() && google["error"].is_null(), "{google}");

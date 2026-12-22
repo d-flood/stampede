@@ -1,11 +1,15 @@
 <script lang="ts">
+	import ProgressLine from '#lib/ui/ProgressLine.svelte';
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
 	/** A `div` card holds its own controls, which a `button` card cannot nest. */
-	let { primary = false, element = 'button', children, ...rest }: HTMLButtonAttributes & { primary?: boolean; element?: 'button' | 'div' } = $props();
+	let { primary = false, element = 'button', busy, children, ...rest }: HTMLButtonAttributes & { primary?: boolean; element?: 'button' | 'div'; busy?: boolean } = $props();
 </script>
 
-<svelte:element this={element} type={element === 'button' ? 'button' : undefined} class="card" class:primary {...rest}>{@render children?.()}</svelte:element>
+<svelte:element this={element} type={element === 'button' ? 'button' : undefined} class={['card', { primary, progress: busy !== undefined }]} aria-busy={busy || undefined} {...rest}>
+	{@render children?.()}
+	{#if busy !== undefined}<ProgressLine active={busy} />{/if}
+</svelte:element>
 
 <style>
 	.card {
@@ -23,6 +27,11 @@
 		transition:
 			background var(--dur-fast),
 			border-color var(--dur-fast);
+	}
+
+	.progress {
+		position: relative;
+		overflow: clip;
 	}
 
 	button.card {

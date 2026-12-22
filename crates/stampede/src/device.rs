@@ -196,8 +196,8 @@ enum Control {
     },
 }
 
-/// Starts `stampede update`, which detaches into a session of its own, so the restart it makes does not end it.
-pub(crate) fn apply_update(version: &str, ends_terminals: bool) {
+/// Runs `stampede update`, which detaches into a session of its own, so the restart it makes does not end it.
+pub(crate) async fn apply_update(version: &str, ends_terminals: bool) {
     let mut update = tokio::process::Command::new(crate::program_path());
     update.args(["update", "--to", version]).stdin(Stdio::null()).stdout(Stdio::null());
     if ends_terminals {
@@ -205,7 +205,7 @@ pub(crate) fn apply_update(version: &str, ends_terminals: bool) {
     }
     match update.spawn() {
         Ok(mut update) => {
-            tokio::spawn(async move { update.wait().await });
+            let _ = update.wait().await;
         }
         Err(error) => eprintln!("cannot start stampede update: {error}"),
     }
@@ -930,7 +930,7 @@ impl Device {
             }
             Control::ApplyUpdate { version, ends_terminals, interrupts } => {
                 if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
-                    apply_update(&version, ends_terminals);
+                    toolkit::work::update_stampede(&self.app, version, ends_terminals, interrupts);
                 }
             }
         }

@@ -151,7 +151,7 @@ EOF
 case $2 in
     start) start ;;
     stop) stop ;;
-    restart) stop; start ;;
+    restart) while [ -f "${0%/*}/hold" ]; do sleep 0.05; done; stop; start ;;
     reset-failed) ;;
     *) exit 1 ;;
 esac
@@ -210,6 +210,7 @@ case $1 in
         echo "$*" >> "$dir/calls"
         shift
         [ "$1" = "-k" ] && shift
+        while [ -f "$dir/hold" ]; do sleep 0.05; done
         name=$(label "$1")
         stop "$name"
         start "$HOME/Library/LaunchAgents/$name.plist"
@@ -540,6 +541,33 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     }
 }
 
+#[cfg(unix)]
+async fn update_agent(host: &Host) -> StatusCode {
+    let request = json!({ "action": "update", "agents": ["antigravity"] }).to_string();
+    let url = format!("http://127.0.0.1:{}/api/toolkit", host.port);
+    reqwest::Client::new().post(url).header("Content-Type", "application/json").body(request).send().await.unwrap().status()
+}
+
+/// Starts an Agent update that runs until the returned file exists.
+#[cfg(unix)]
+async fn updating_agent(host: &Host) -> PathBuf {
+    let agy = host.root.path().join("bin/agy");
+    fs::write(&agy, r#"#!/bin/sh
+case "$*" in
+    --version) if test -f "$HOME/updated"; then echo 1.5.30; else echo 1.5.27; fi ;;
+    update) while ! test -f "$HOME/finish"; do sleep 0.05; done; : > "$HOME/updated" ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(update_agent(host).await, StatusCode::OK);
+    let url = format!("http://127.0.0.1:{}/api/toolkit", host.port);
+    timeout(Duration::from_secs(20), async {
+        while !reqwest::get(&url).await.unwrap().text().await.unwrap().contains(r#""phase":"updating""#) { sleep(Duration::from_millis(50)).await; }
+    }).await.expect("the Agent update never started");
+    host.root.path().join("home/finish")
+}
+
 #[tokio::test]
 async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
     let host = Host::install(release(1, &newer(), None).await).await;
@@ -553,9 +581,23 @@ async fn a_device_applies_the_update_it_was_shown_and_not_a_stale_one() {
 
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.0", "endsTerminals": false })).await;
     sleep(Duration::from_secs(2)).await;
-    assert_eq!((host.calls(), host.progress()), (host.start_call(), Some(interrupted)));
+    assert_eq!((host.calls(), host.progress()), (host.start_call(), Some(interrupted.clone())));
 
+    #[cfg(unix)]
+    let finish = updating_agent(&host).await;
     common::control(&mut socket, json!({ "type": "update.apply", "version": "0.3.1", "endsTerminals": false })).await;
+    #[cfg(unix)]
+    {
+        reaches(&mut socket, "queued").await;
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!((host.calls(), host.progress()), (host.start_call(), Some(interrupted)), "the restart would cut the Agent update short");
+        let hold = host.root.path().join("bin/hold");
+        fs::write(&hold, "").unwrap();
+        fs::write(finish, "").unwrap();
+        reaches(&mut socket, "restarting").await;
+        assert_eq!(update_agent(&host).await, StatusCode::CONFLICT, "the restart would lose the queued Agent");
+        fs::remove_file(hold).unwrap();
+    }
     timeout(Duration::from_secs(60), async {
         while !host.restarted() || host.progress().is_some() { sleep(Duration::from_millis(50)).await; }
     }).await.expect("the Update never finished");

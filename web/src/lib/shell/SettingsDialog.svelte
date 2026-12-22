@@ -12,7 +12,7 @@
 	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
-	import { loadToolkit, ready, setupBusy, setupError, toolkit } from '#lib/toolkit.svelte.ts';
+	import { checkToolkit, loadToolkit, phaseLabels, ready, setUp, setupBusy, setupError, stampedeReplacing, toolkit, underway } from '#lib/toolkit.svelte.ts';
 	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import ClipEditor from '#lib/shell/ClipEditor.svelte';
 	import RigEditor from '#lib/shell/RigEditor.svelte';
@@ -28,6 +28,7 @@
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
 	import NavList from '#lib/ui/NavList.svelte';
+	import ProgressLine from '#lib/ui/ProgressLine.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Select from '#lib/ui/Select.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
@@ -386,16 +387,20 @@
 	const work = $derived(hostInfo().edition === 'work');
 	const installed = $derived(toolkit()?.filter((entry) => entry.installed && entry.work) ?? []);
 	const updates = $derived(installed.filter((entry) => entry.work?.update));
+	const startable = $derived(updates.filter((entry) => !entry.work?.phase));
 	const busy = $derived(setupBusy() || checkingNow);
 	const shown = $derived([source?.head ?? release?.version, ...updates.map((entry) => entry.agent + entry.work?.update)].filter(Boolean).join('/') || undefined);
 	const applicable = $derived(release && ['available', 'refused', 'restored'].includes(release.state));
 	const warned = $derived(!!release && (release.interrupts.length > 0 || release.endsTerminals));
 	const includeHost = $derived(applicable && !warned ? release?.version : undefined);
-	const progress: Partial<Record<ReleaseState, string>> = { downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
+	const replacing = $derived(stampedeReplacing());
+	const agentsBusy = $derived(installed.some((entry) => entry.work?.phase));
+	const updating = $derived(agentsBusy || !!release && !applicable);
+	const progress: Partial<Record<ReleaseState, string>> = { queued: 'Queued', waiting: 'Waiting for Chats to finish…', starting: 'Starting…', downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
 	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
-		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
+		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (updating ? 'Updating…' : update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
@@ -584,7 +589,7 @@
 		checkResult = '';
 		checkError = '';
 		try {
-			if (installed.length) await loadToolkit({ action: 'check' });
+			if (installed.length) await checkToolkit();
 			if (running?.bundled || !running?.released) {
 				if (!setupError()) checkResult = 'Checked installed Agents.';
 				return;
@@ -609,9 +614,10 @@
 		}
 	}
 
-	function updateEverything() {
-		const agents = updates.map((entry) => entry.agent);
-		void loadToolkit({ action: 'update', agents, stampede: includeHost });
+	async function updateEverything() {
+		if (includeHost) sent = release;
+		const queued = await setUp({ action: 'update', agents: startable.map((entry) => entry.agent), stampede: includeHost });
+		if (!queued) sent = undefined;
 	}
 
 	function apply() {
@@ -745,9 +751,7 @@
 								<div class="row">
 									<div class="text">
 										<span class="label">{entry.name} {info.version ?? ''}</span>
-										{#if info.phase}
-											<p role="status">{info.phase === 'waiting' ? 'Waiting for Chats to finish…' : info.phase === 'signingIn' ? 'Waiting for sign-in…' : 'Updating…'}</p>
-										{:else if info.error}
+										{#if info.error}
 											<p role="alert">{info.error}</p>
 										{:else if info.update}
 											<p>Version {info.update} available</p>
@@ -755,19 +759,25 @@
 											<p>{info.unchecked ? 'Couldn’t check for updates' : updateCheck() || checkResult ? 'Up to date' : 'Automatic checks off'}</p>
 										{/if}
 									</div>
-									{#if info.update}
-										<Button disabled={busy} onclick={() => loadToolkit({ action: 'update', agents: [entry.agent] })}>{info.error ? 'Retry' : 'Update'}</Button>
+									{#if info.phase}
+										<Loading label={phaseLabels[info.phase]} still={!underway(info.phase)} />
+									{:else if info.update}
+										<Button disabled={replacing} onclick={() => setUp({ action: 'update', agents: [entry.agent] })}>{info.error ? 'Retry' : 'Update'}</Button>
 									{/if}
+									<ProgressLine active={underway(info.phase)} />
 								</div>
 							{/each}
 							{#if updates.length}
 								<div class="row">
 									<div class="text">
-										{#if includeHost}<p>Includes Stampede {includeHost}. Stampede restarts last.</p>
-										{:else if warned}<p>Update Stampede separately to review affected Chats and Terminals.</p>
+										{#if replacing}<p>Stampede is updating. Agents can update once it restarts.</p>
+										{:else if includeHost && startable.length}<p>Includes Stampede {includeHost}. Stampede restarts last.</p>
+										{:else if warned && applicable}<p>Update Stampede separately to review affected Chats and Terminals.</p>
 										{:else}<p>Updates wait for working Chats to finish.</p>{/if}
 									</div>
-									<Button variant="primary" disabled={busy} onclick={updateEverything}>Update everything ({updates.length + Number(!!includeHost)})</Button>
+									<Button variant="primary" busy={!startable.length && installed.some((entry) => underway(entry.work?.phase))} disabled={!startable.length || replacing} onclick={updateEverything}>
+										{startable.length ? `Update everything (${startable.length + Number(!!includeHost)})` : 'Updating…'}
+									</Button>
 								</div>
 							{/if}
 							{#if setupError()}<div class="row"><p role="alert">{setupError()}</p></div>{/if}
@@ -795,14 +805,16 @@
 									{:else if release.state === 'restored'}
 										<p role="alert">Stampede {release.version} did not start, so the previous Release was put back: {release.failure}</p>
 									{/if}
+									{#if applicable && warned && agentsBusy}<p>You can update Stampede once Agent updates finish.</p>{/if}
 								</div>
 								<div class="control">
 									{#if applicable}
-										<Button variant="primary" busy={sent === update} disabled={sent === update || busy} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
+										<Button variant="primary" busy={sent === update} disabled={sent === update || warned && agentsBusy} onclick={() => (warned ? (confirming = true) : apply())}>Update</Button>
 									{:else}
-										<Loading label={progress[release.state] ?? ''} />
+										<Loading label={progress[release.state] ?? ''} percent={release.percent} still={!underway(release.state)} />
 									{/if}
 								</div>
+								<ProgressLine active={replacing} percent={release.percent} />
 							</div>
 							{@render notes(release.entries, 'host')}
 						</section>
@@ -1466,6 +1478,11 @@
 
 	.update {
 		margin-bottom: var(--space-4);
+		overflow: clip;
+	}
+
+	.update .row {
+		position: relative;
 	}
 
 	.entries {

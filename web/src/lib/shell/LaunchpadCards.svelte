@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Agent } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { ready, type SetupStep, type ToolkitAgent } from '#lib/toolkit.svelte.ts';
+	import { ready, settingUp, type SetupStep, type ToolkitAgent } from '#lib/toolkit.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import AgentSetup from '#lib/shell/AgentSetup.svelte';
@@ -35,7 +35,8 @@
 	const current = $derived(items.rigs.find((item) => item.label === selected) ?? rigs[0]);
 	const unready = $derived(agents && !agents.some(ready) && (!work || !rigs.length));
 	const quickStart = $derived(work && items.tools.length > 0 && agents && !unready && current);
-	const adding = $derived(agents?.some((entry) => !ready(entry)) && !unready);
+	const finishing = $derived(work && !unready && settingUp());
+	const adding = $derived(agents?.some((entry) => !ready(entry)) && !unready && !finishing);
 </script>
 
 {#if work && !agents}
@@ -97,6 +98,12 @@
 		</div>
 	{/if}
 {/if}
+{#if finishing}
+	<section class="finishing" aria-labelledby="{id}-finishing">
+		<h3 id="{id}-finishing">Finish setting up your Agents</h3>
+		<WorkAgents />
+	</section>
+{/if}
 {#if items.tools.length && !quickStart}
 	<div class="tools" class:phone class:single={items.tools.length === 1}>
 		{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
@@ -116,6 +123,10 @@
 		margin: 0 0 var(--space-4);
 		color: var(--muted-fg);
 		font: 500 var(--font-size-sm) var(--font-ui);
+	}
+
+	.finishing {
+		margin-top: var(--space-6);
 	}
 
 	.actions:not(.phone) {

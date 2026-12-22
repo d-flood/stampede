@@ -3,7 +3,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
     time::Duration,
 };
 
@@ -11,10 +10,10 @@ use axum::{Json, extract::State, http::StatusCode};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::{process::Command, time::{Instant, sleep_until, timeout}};
+use tokio::{process::Command, sync::watch, time::{Instant, sleep_until, timeout}};
 
 use super::{Entry, name, program};
-use crate::{AppState, chats, config::{self, Agent, Config, Edition, Rig}, files::Failure, origin, programs};
+use crate::{AppState, chats, config::{self, Agent, Config, Edition, Rig}, files::Failure, origin, programs, release::State as Stage};
 
 const WORK_AGENTS: [Agent; 3] = [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity];
 const PROBE: Duration = Duration::from_secs(8);
@@ -37,8 +36,33 @@ pub struct Details {
 
 #[derive(Default)]
 pub struct Setup {
-    entries: Mutex<Vec<Entry>>,
+    entries: watch::Sender<Vec<Entry>>,
     operation: tokio::sync::Mutex<()>,
+    stampede: watch::Sender<Option<(String, Stage)>>,
+}
+
+impl Setup {
+    /// The Release that Stampede is to be updated to, until that Update records progress of its own.
+    pub fn requested(&self) -> watch::Receiver<Option<(String, Stage)>> {
+        self.stampede.subscribe()
+    }
+
+    fn request(&self, version: &str) -> bool {
+        self.stampede.send_if_modified(|requested| {
+            let free = requested.is_none();
+            if free { *requested = Some((version.to_owned(), Stage::Queued)); }
+            free
+        })
+    }
+
+    /// Commits to replacing Stampede with `version`, unless an Agent is queued. Holding `entries` keeps `queue` out until
+    /// it can see the commitment.
+    fn replace(&self, version: &str) -> bool {
+        let entries = self.entries.borrow();
+        let idle = idle(&entries);
+        if idle { self.stampede.send_replace(Some((version.to_owned(), Stage::Starting))); }
+        idle
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,25 +195,53 @@ async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry],
     Entry { agent, name: name(agent), installed, signed_in: signed, featured: work || super::featured(agent), work: Some(details) }
 }
 
-fn publish(state: &AppState, entries: &[Entry]) {
-    *state.work.entries.lock().unwrap() = entries.to_vec();
-    let _ = state.toolkit.send(entries.to_vec());
+/// Broadcasts under the lock that `change` runs under, so Devices hear of concurrent changes in order.
+fn publish(state: &AppState, change: impl FnOnce(&mut Vec<Entry>)) {
+    state.work.entries.send_modify(|entries| {
+        change(entries);
+        let _ = state.toolkit.send(entries.clone());
+    });
+}
+
+fn phase(entries: &[Entry], agent: Agent) -> Option<&'static str> {
+    entries.iter().find(|entry| entry.agent == agent)?.work.as_ref()?.phase
+}
+
+fn idle(entries: &[Entry]) -> bool {
+    entries.iter().all(|entry| phase(entries, entry.agent).is_none())
+}
+
+/// Queues those of `agents` not already queued, unless Stampede's restart is about to lose them.
+fn queue(state: &AppState, agents: &mut Vec<Agent>) -> bool {
+    state.work.entries.send_if_modified(|entries| {
+        if matches!(&*state.work.stampede.borrow(), Some((_, Stage::Starting))) { return false; }
+        agents.retain(|&agent| phase(entries, agent).is_none());
+        mark(entries, agents, "queued");
+        let _ = state.toolkit.send(entries.clone());
+        true
+    })
 }
 
 async fn refresh(state: &AppState, force: bool) -> Vec<Entry> {
     let config = state.config.borrow().clone();
-    let previous = state.work.entries.lock().unwrap().clone();
-    let entries = futures_util::future::join_all(supported(config.edition).iter().map(|&agent| inspect(agent, &config, state.chats.data_dir(), &previous, force))).await;
-    publish(state, &entries);
-    entries
+    let previous = state.work.entries.borrow().clone();
+    let mut entries = futures_util::future::join_all(supported(config.edition).iter().map(|&agent| inspect(agent, &config, state.chats.data_dir(), &previous, force))).await;
+    publish(state, |current| {
+        // An Agent may have been queued while the others were inspected.
+        for entry in &mut entries {
+            entry.work.as_mut().unwrap().phase = phase(current, entry.agent);
+        }
+        *current = entries;
+    });
+    state.work.entries.borrow().clone()
 }
 
 pub async fn report(state: &AppState, force: bool) -> Vec<Entry> {
     let Ok(_guard) = state.work.operation.try_lock() else {
-        let entries = state.work.entries.lock().unwrap().clone();
+        let entries = state.work.entries.borrow().clone();
         if !entries.is_empty() { return entries; }
         let _guard = state.work.operation.lock().await;
-        return state.work.entries.lock().unwrap().clone();
+        return state.work.entries.borrow().clone();
     };
     refresh(state, force).await
 }
@@ -241,31 +293,48 @@ async fn install(agent: Agent, env: &Env) -> bool {
     execute(cmd.env("CODEX_NON_INTERACTIVE", "1")).await
 }
 
-fn progress(state: &AppState, entries: &mut [Entry], index: usize, phase: &'static str) {
-    let details = entries[index].work.as_mut().unwrap();
-    details.phase = Some(phase);
-    details.error = None;
-    publish(state, entries);
+fn mark(entries: &mut [Entry], agents: &[Agent], phase: &'static str) {
+    for entry in entries.iter_mut().filter(|entry| agents.contains(&entry.agent)) {
+        let details = entry.work.as_mut().unwrap();
+        details.phase = Some(phase);
+        details.error = None;
+    }
 }
 
-async fn prepare(state: &AppState, entries: &mut [Entry], index: usize, connect: bool) -> Result<(), &'static str> {
+/// Inspects `agent` again and publishes what it finds, in `phase` and with `error`.
+async fn settle(state: &AppState, agent: Agent, phase: Option<&'static str>, error: Option<&str>) -> Entry {
     let config = state.config.borrow().clone();
-    let agent = entries[index].agent;
-    let env = config.rig_for(agent).env;
-    let target = entries[index].work.as_ref().unwrap().update.clone();
-    if !entries[index].installed {
+    let previous = state.work.entries.borrow().clone();
+    let mut checked = inspect(agent, &config, state.chats.data_dir(), &previous, false).await;
+    let details = checked.work.as_mut().unwrap();
+    details.phase = phase;
+    details.error = error.map(str::to_owned);
+    publish(state, |entries| if let Some(entry) = entries.iter_mut().find(|entry| entry.agent == agent) {
+        *entry = checked.clone();
+    });
+    checked
+}
+
+async fn prepare(state: &AppState, agent: Agent, connect: bool) -> Result<(), &'static str> {
+    let progress = |phase| publish(state, |entries| mark(entries, &[agent], phase));
+    progress("checking");
+    let Entry { installed, work, .. } = settle(state, agent, Some("checking"), None).await;
+    let target = work.and_then(|details| details.update);
+    if !connect && target.is_none() { return Ok(()); }
+    let env = state.config.borrow().rig_for(agent).env;
+    if !installed {
         if !connect { return Err("This Agent is no longer installed."); }
-        progress(state, entries, index, "installing");
+        progress("installing");
         if !install(agent, &env).await || !super::installed(agent, &env) {
             return Err("Installation failed. Check your internet connection and try again.");
         }
     } else if let Some(target) = target {
         let mut busy = state.chats.busy();
         if *busy.borrow() {
-            progress(state, entries, index, "waiting");
+            progress("waiting");
             let _ = busy.wait_for(|active| !*active).await;
         }
-        progress(state, entries, index, "updating");
+        progress("updating");
         let path = executable(agent, &env);
         let location = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if location.components().any(|part| {
@@ -283,7 +352,7 @@ async fn prepare(state: &AppState, entries: &mut [Entry], index: usize, connect:
     if !connect { return Ok(()); }
     let path = executable(agent, &env);
     if signed_in(agent, &path, &env).await != Some(true) {
-        progress(state, entries, index, "signingIn");
+        progress("signingIn");
         if agent == Agent::Codex {
             let _ = timeout(SETUP, chats::codex::login(&env)).await;
         } else {
@@ -305,12 +374,42 @@ async fn prepare(state: &AppState, entries: &mut [Entry], index: usize, connect:
     Ok(())
 }
 
+/// Updates Stampede as a Device asked, once no Agent is being updated, since the restart would cut that short.
+pub fn update_stampede(state: &AppState, version: String, ends_terminals: bool, interrupts: Vec<String>) {
+    if !state.work.request(&version) { return; }
+    let state = state.clone();
+    tokio::spawn(async move { finish(&state, version, ends_terminals, &interrupts, false).await });
+}
+
+async fn finish(state: &AppState, version: String, ends_terminals: bool, interrupts: &[String], patient: bool) {
+    let mut entries = state.work.entries.subscribe();
+    let mut busy = state.chats.busy();
+    let enter = |stage| { state.work.stampede.send_replace(Some((version.clone(), stage))); };
+    let _guard = loop {
+        enter(Stage::Queued);
+        let _ = entries.wait_for(|entries| idle(entries)).await;
+        if patient && *busy.borrow() {
+            enter(Stage::Waiting);
+            let _ = busy.wait_for(|active| !*active).await;
+        }
+        let guard = state.work.operation.lock().await;
+        if patient && *busy.borrow() { continue; }
+        if !state.origin.borrow().offers(&version, ends_terminals, interrupts) {
+            state.work.stampede.send_replace(None);
+            return;
+        }
+        if state.work.replace(&version) { break guard; }
+    };
+    crate::device::apply_update(&version, ends_terminals).await;
+    state.work.stampede.send_replace(None);
+}
+
 pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) -> Result<Json<Vec<Entry>>, Failure> {
     let edition = state.config.borrow().edition;
     if state.cloud.is_some() {
         return Err((StatusCode::FORBIDDEN, "Agent updates are available on a Home Host.".into()));
     }
-    let (agents, connect, stampede) = match request {
+    let (mut agents, connect, stampede) = match request {
         Request::Check => return Ok(Json(report(&state, true).await)),
         Request::Connect { agent } if edition == Edition::Work => (vec![agent], true, None),
         Request::Connect { .. } => return Err((StatusCode::FORBIDDEN, "Setup is available on a Stampede Work Home Host.".into())),
@@ -319,29 +418,28 @@ pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) ->
     if agents.is_empty() || agents.iter().any(|agent| !supported(edition).contains(agent)) {
         return Err((StatusCode::BAD_REQUEST, "Choose a supported Agent.".into()));
     }
+    if state.work.entries.borrow().is_empty() { report(&state, false).await; }
+    // Nothing from here to the spawn may await: a request dropped in between would leave its Agents queued for good.
+    if !queue(&state, &mut agents) {
+        return Err((StatusCode::CONFLICT, "Stampede is updating. Try again once it restarts.".into()));
+    }
+    let stampede = stampede.filter(|version| state.origin.borrow().applicable(version, false, &[]) && state.work.request(version));
+    let entries = state.work.entries.borrow().clone();
     tokio::spawn(async move {
-        let _guard = state.work.operation.lock().await;
-        let mut entries = refresh(&state, false).await;
-        for index in 0..entries.len() {
-            let agent = entries[index].agent;
-            if !agents.contains(&agent) || !connect && entries[index].work.as_ref().unwrap().update.is_none() { continue; }
-            let result = prepare(&state, &mut entries, index, connect).await;
-            let config = state.config.borrow().clone();
-            let mut checked = inspect(agent, &config, state.chats.data_dir(), &entries, false).await;
-            let details = checked.work.as_mut().unwrap();
-            details.phase = None;
-            details.error = result.err().map(str::to_owned);
-            entries[index] = checked;
-            publish(&state, &entries);
-        }
-        if let Some(version) = stampede
-            && entries.iter().filter(|entry| agents.contains(&entry.agent)).all(|entry| entry.work.as_ref().is_some_and(|info| info.error.is_none())) {
-            let mut busy = state.chats.busy();
-            let _ = busy.wait_for(|active| !*active).await;
-            if state.origin.borrow().applicable(&version, false, &[]) {
-                crate::device::apply_update(&version, false);
+        let mut failed = false;
+        {
+            let _guard = state.work.operation.lock().await;
+            for agent in agents {
+                let error = prepare(&state, agent, connect).await.err();
+                failed |= error.is_some();
+                settle(&state, agent, None, error).await;
             }
         }
-        Json(entries)
-    }).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Setup stopped. Try again.".into()))
+        match stampede {
+            Some(_) if failed => { state.work.stampede.send_replace(None); }
+            Some(version) => finish(&state, version, false, &[], true).await,
+            None => {}
+        }
+    });
+    Ok(Json(entries))
 }

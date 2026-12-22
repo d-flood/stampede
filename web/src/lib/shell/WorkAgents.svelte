@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { logos } from '#lib/chat/sessions.ts';
-	import { loadToolkit, ready, setupBusy, setupError, toolkit } from '#lib/toolkit.svelte.ts';
+	import { loadToolkit, phaseLabels, ready, setUp, setupError, stampedeReplacing, toolkit, underway } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -10,12 +10,7 @@
 	const id = $props.id();
 	let help = $state(false);
 	const accounts: Record<string, string> = { codex: 'ChatGPT', 'claude-code': 'Claude', antigravity: 'Google' };
-	const progress = {
-		waiting: 'Waiting for Chats to finish…',
-		installing: 'Installing…',
-		updating: 'Updating…',
-		signingIn: 'Finish signing in with your browser on the computer running Stampede Work.'
-	};
+	const progress = { ...phaseLabels, signingIn: 'Finish signing in with your browser on the computer running Stampede Work.' };
 </script>
 
 <div class="agents">
@@ -30,13 +25,13 @@
 			{@const agent = entry.agent}
 			{@const Logo = logos[agent]}
 			{#if work}
-				<Card element="div" role="group" aria-labelledby="{id}-{agent}">
+				<Card element="div" role="group" busy={underway(work.phase)} aria-labelledby="{id}-{agent}">
 					<div class="row">
 						<span class="logo"><Logo /></span>
 						<div class="info">
 							<strong id="{id}-{agent}">{settings ? entry.name : accounts[agent]}</strong>
 							{#if work.phase}
-								<p role="status">{progress[work.phase]}</p>
+								<Loading label={progress[work.phase]} still={!underway(work.phase)} />
 							{:else if work.update}
 								<p>{entry.name} {work.update} available</p>
 							{:else if !entry.installed}
@@ -51,9 +46,9 @@
 							{#if ready(entry) && !work.update}
 								<span class="ready"><Check />Ready</span>
 							{:else if work.update && entry.signedIn && work.configured}
-								<Button disabled={setupBusy()} onclick={() => loadToolkit({ action: 'update', agents: [agent] })}>{work.error ? 'Retry' : 'Update'}</Button>
+								<Button disabled={stampedeReplacing()} onclick={() => setUp({ action: 'update', agents: [agent] })}>{work.error ? 'Retry' : 'Update'}</Button>
 							{:else}
-								<Button disabled={setupBusy()} onclick={() => loadToolkit({ action: 'connect', agent })}>
+								<Button disabled={stampedeReplacing()} onclick={() => setUp({ action: 'connect', agent })}>
 									{work.error ? 'Retry' : work.update ? 'Update & connect' : entry.installed && !entry.signedIn ? 'Sign in' : 'Connect'}
 								</Button>
 							{/if}
@@ -63,8 +58,8 @@
 				</Card>
 			{/if}
 		{/each}
-		{#if !settings || toolkit()?.some((entry) => !ready(entry))}
-			<p>Stampede installs or updates the Agent you choose. You sign in directly with the provider.</p>
+		{#if !settings || stampedeReplacing() || toolkit()?.some((entry) => !ready(entry))}
+			<p>{stampedeReplacing() ? 'Stampede is updating. You can set up Agents once it restarts.' : 'Stampede installs or updates the Agent you choose. You sign in directly with the provider.'}</p>
 			{#if !settings}
 				<div>
 					<Button variant="link" aria-expanded={help} aria-controls="{id}-accounts" onclick={() => (help = !help)}>Need an account?</Button>
@@ -101,6 +96,10 @@
 		flex: 1;
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.info > :global([role='status']) {
+		line-height: 1.5;
 	}
 
 	strong {

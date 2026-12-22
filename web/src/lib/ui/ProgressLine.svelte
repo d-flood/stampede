@@ -1,8 +1,17 @@
 <script lang="ts">
-	let { active }: { active: boolean } = $props();
+	/** Sweeps until `percent` says how much is done. */
+	let { active, percent }: { active: boolean; percent?: number } = $props();
+	const measured = $derived(percent !== undefined);
 </script>
 
-<span class="line" class:active aria-hidden="true"></span>
+<span
+	class={['line', { active, measured }]}
+	style:--percent={percent}
+	role={measured ? 'progressbar' : undefined}
+	aria-label={measured ? 'Progress' : undefined}
+	aria-valuenow={percent}
+	aria-hidden={!measured}
+></span>
 
 <style>
 	.line {
@@ -34,8 +43,16 @@
 		animation: sweep 1.1s var(--ease-out) var(--pulse);
 	}
 
+	.measured::before {
+		width: calc(var(--percent) * 1%);
+		background: var(--accent);
+		transition: width var(--dur-med);
+		animation: none;
+		translate: none;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.line::before {
+		.line:not(.measured)::before {
 			width: 100%;
 			translate: none;
 		}

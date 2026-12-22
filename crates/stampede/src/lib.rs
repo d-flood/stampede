@@ -413,12 +413,13 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let search_index = Arc::new(search::Index::new(&args.data_dir, Arc::clone(&projects)));
     search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
-    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let work = Arc::<toolkit::work::Setup>::default();
+    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
     if args.cloud.is_some() {
         std::fs::write(args.data_dir.join("port"), port.to_string())?;
     }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work: Arc::default() };
+    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
     if state.cloud.is_none() { toolkit::work::schedule(&state); }
     chats::listen_delegations(delegations, state.clone());
     cloud_link::spawn(state.clone());

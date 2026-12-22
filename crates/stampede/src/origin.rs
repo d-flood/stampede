@@ -9,6 +9,7 @@ use std::{
 use serde::Serialize;
 use tokio::{
     sync::{broadcast::{self, error::RecvError}, mpsc, oneshot, watch},
+    task::JoinSet,
     time::{Instant, sleep_until, timeout},
 };
 
@@ -42,11 +43,16 @@ impl Origin {
     /// Whether a Device shown the Release `version`, with `ends_terminals` and the Chats `interrupts` names, may still
     /// apply it.
     pub fn applicable(&self, version: &str, ends_terminals: bool, interrupts: &[String]) -> bool {
+        self.offers(version, ends_terminals, interrupts)
+            && matches!(&self.update, Some(Update::Release(release)) if release.state.settled())
+    }
+
+    /// Whether what a Device was shown still holds, whatever state the Update is in.
+    pub fn offers(&self, version: &str, ends_terminals: bool, interrupts: &[String]) -> bool {
         let shown: HashSet<&str> = interrupts.iter().map(String::as_str).collect();
         matches!(&self.update, Some(Update::Release(release)) if release.version == version
             && release.ends_terminals == ends_terminals
-            && release.interrupts.iter().map(|chat| chat.chat_id.as_str()).collect::<HashSet<_>>() == shown
-            && matches!(release.state, release::State::Available | release::State::Refused | release::State::Restored))
+            && release.interrupts.iter().map(|chat| chat.chat_id.as_str()).collect::<HashSet<_>>() == shown)
     }
 }
 
@@ -83,6 +89,7 @@ pub fn spawn(
     mut terminal_changes: broadcast::Receiver<Owner>,
     config: watch::Receiver<Arc<Config>>,
     mut devices: watch::Receiver<usize>,
+    mut requested: watch::Receiver<Option<(String, release::State)>>,
     git: Git,
     cloud: bool,
     data_dir: &Path,
@@ -98,6 +105,7 @@ pub fn spawn(
         let (mut due, mut settled) = (Instant::now(), None);
         let (mut all, mut stale) = (true, HashSet::new());
         let mut newer = None;
+        let mut fetching = JoinSet::new();
         projects.mark_changed();
         loop {
             let connected = *devices.borrow_and_update() > 0;
@@ -107,8 +115,8 @@ pub fn spawn(
                 }
                 () = sleep_until(due), if connected => {
                     if config.borrow().auto_fetch {
-                        let list = projects.borrow().clone();
-                        fetch(&list, &git).await;
+                        let (list, git) = (projects.borrow().clone(), git.clone());
+                        fetching.spawn(async move { fetch(&list, &git).await });
                     }
                     if updating && config.borrow().update_check {
                         let _ = check(&mut newer).await;
@@ -116,6 +124,7 @@ pub fn spawn(
                     due = Instant::now() + EVERY;
                     all = true;
                 }
+                Some(_) = fetching.join_next() => all = true,
                 () = sleep_until(settled.unwrap_or(due)), if settled.is_some() => {}
                 changed = changes.recv() => {
                     match changed {
@@ -136,6 +145,7 @@ pub fn spawn(
                     Err(RecvError::Closed) => break,
                 },
                 changed = terminal_changes.recv(), if updating && terminals_open => terminals_open = !matches!(changed, Err(RecvError::Closed)),
+                Ok(()) = requested.changed() => {}
                 Ok(()) = progress.changed() => {
                     let named = progress.borrow_and_update().as_ref().map(|progress| progress.version.clone());
                     // An Update refused for naming an older Release records the newer one, which this check has yet to see.
@@ -160,7 +170,7 @@ pub fn spawn(
                 if let Some(newer) = newer.clone() {
                     let (terminal, chat) = (crate::holder::SPOKEN.oldest().await, crate::chats::holder::SPOKEN.oldest().await);
                     let ends_terminals = release::ends_terminals(newer.holders, terminal, chat);
-                    origin.update = Some(Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()) }));
+                    origin.update = Some(Update::Release(release::Available { ends_terminals, interrupts: chats.interrupts(), ..newer.with(progress.borrow().as_ref()).requested(requested.borrow_and_update().as_ref()) }));
                 }
             } else if source {
                 origin.update = update(Path::new(SOURCE), BUILT).await.map(Update::Source);

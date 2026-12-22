@@ -2,7 +2,7 @@ import { chatMarks } from '#lib/attention.ts';
 import { saveRig } from '#lib/config.svelte.ts';
 import type { Chat, Device } from '#lib/device.svelte.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
-import { updateToolkit } from '#lib/toolkit.svelte.ts';
+import { toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
 import Drawer from '#lib/shell/Drawer.svelte';
 import { createRawSnippet } from 'svelte';
 import { expect, test, vi } from 'vitest';
@@ -32,6 +32,20 @@ test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers
 	await expect.element(drawer.getByRole('button', { name: 'Terminal', exact: true })).not.toBeInTheDocument();
 	await expect.element(drawer.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
 	await expect.element(drawer.getByRole('button', { name: 'Codex', exact: true })).not.toBeInTheDocument();
+
+	const agent = (id: 'claude-code' | 'codex', done: boolean, details = {}) => ({ agent: id, name: id, installed: true, signedIn: done, featured: true, work: { ...work, configured: done, ...details } });
+	updateToolkit([agent('claude-code', false), agent('codex', false)]);
+	vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(toolkit()));
+	await drawer.getByRole('group', { name: 'Claude', exact: true }).getByRole('button', { name: 'Sign in' }).click();
+	await drawer.getByRole('group', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Sign in' }).click();
+	updateToolkit([agent('claude-code', true), agent('codex', false, { phase: 'signingIn' })]);
+	await expect.element(drawer.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
+	await expect.element(drawer.getByText(/Finish signing in with your browser/)).toBeVisible();
+	updateToolkit([agent('claude-code', true), agent('codex', false, { error: 'Sign-in didn’t finish.' })]);
+	await expect.element(drawer.getByRole('alert')).toHaveTextContent('Sign-in didn’t finish.');
+	updateToolkit([agent('claude-code', true), agent('codex', true)]);
+	await expect.element(drawer.getByRole('button', { name: 'Codex', exact: true })).toBeVisible();
+	await expect.element(drawer.getByRole('group', { name: 'ChatGPT', exact: true })).not.toBeInTheDocument();
 });
 
 test('a done Chat Tab carries its Attention list mark only while it needs attention', async () => {
