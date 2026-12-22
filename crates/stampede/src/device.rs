@@ -479,6 +479,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 Ok(chats::Change::Queued(chat_id, queued, revision)) => {
                     send(&device.outgoing, json!({ "type": "chat.queued", "chatId": chat_id, "queued": queued, "revision": revision }));
                 }
+                Ok(chats::Change::Unread(chat_id, unread)) => {
+                    send(&device.outgoing, json!({ "type": "chat.unread", "chatId": chat_id, "unread": unread }));
+                }
                 Ok(chats::Change::SideQuestions { chat_id, thread, progress }) => send(&device.outgoing, side_questions(&chat_id, &thread, progress)),
                 Ok(chats::Change::Item { chat_id, seq, index, item, stored }) => {
                     if let Some(attached) = device.attached.get(&chat_id) {
@@ -704,21 +707,28 @@ impl Device {
                 let Some(rig) = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned() else {
                     return eprintln!("cannot launch rig {rig} as a chat: not in the config");
                 };
-                let created = match (project_id, owner) {
+                let project = match (project_id, owner) {
                     (Some(project_id), None) => {
-                        let projects = self.projects.list();
-                        let Some(project) = projects.iter().find(|project| project.id == project_id) else {
+                        let Some(project) = self.projects.list().iter().find(|project| project.id == project_id).cloned() else {
                             return eprintln!("cannot create a chat in {project_id}: not open");
                         };
-                        self.chats.create(project, Path::new(&project.path), &rig, None, None).await
+                        Some(project)
                     }
-                    (None, Some(Owner::Drawer)) => self.chats.create_in_drawer(&rig).await,
+                    (None, Some(Owner::Drawer)) => None,
                     _ => return eprintln!("chat.create needs a projectId or owner \"drawer\""),
                 };
-                match created {
-                    Ok(chat) => send(&self.outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
-                    Err(error) => eprintln!("cannot create a chat: {error}"),
-                }
+                let chats = Arc::clone(&self.chats);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    let created = match project {
+                        Some(project) => chats.create(&project, Path::new(&project.path), &rig, None, None).await,
+                        None => chats.create_in_drawer(&rig).await,
+                    };
+                    match created {
+                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
+                        Err(error) => eprintln!("cannot create a chat: {error}"),
+                    }
+                });
             }
             Control::HandoffChat { chat_id, rig, focus } => {
                 let result = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned()

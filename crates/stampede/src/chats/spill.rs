@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{BRIEF_OUTPUT, CommandStatus, Item, Status};
+use super::{BRIEF, CommandStatus, Item, Status};
 
 const SPILL_THRESHOLD: usize = 4 << 10;
 
@@ -86,7 +86,7 @@ impl Spill {
         match item {
             Item::Command { command, status, output, elided, .. } if *status != CommandStatus::Running => {
                 let cmd = if command.len() > SPILL_THRESHOLD { self.write(command.as_bytes()) } else { None };
-                let out = if !*elided && output.len() > BRIEF_OUTPUT { self.write(output.as_bytes()) } else { None };
+                let out = if !*elided && output.len() > BRIEF { self.write(output.as_bytes()) } else { None };
                 if cmd.is_some() {
                     command.clear();
                     command.shrink_to_fit();
@@ -103,7 +103,7 @@ impl Spill {
             }
             Item::Shell { command, status, output, elided, .. } if *status != CommandStatus::Running => {
                 let cmd = if command.len() > SPILL_THRESHOLD { self.write(command.as_bytes()) } else { None };
-                let out = if !*elided && output.len() > BRIEF_OUTPUT { self.write(output.as_bytes()) } else { None };
+                let out = if !*elided && output.len() > BRIEF { self.write(output.as_bytes()) } else { None };
                 if cmd.is_some() {
                     command.clear();
                     command.shrink_to_fit();
@@ -187,14 +187,14 @@ impl Spill {
                 if let Item::Command { command, .. } = &mut hydrated {
                     *command = self.read_string(*cmd);
                 }
-                Cow::Owned(hydrated)
+                Cow::Owned(hydrated.brief().into_owned())
             }
             Some(Entry::Shell { command: Some(cmd), .. }) => {
                 let mut hydrated = item.clone();
                 if let Item::Shell { command, .. } = &mut hydrated {
                     *command = self.read_string(*cmd);
                 }
-                Cow::Owned(hydrated)
+                Cow::Owned(hydrated.brief().into_owned())
             }
             Some(Entry::Edit(_) | Entry::Thinking(_) | Entry::Html(_)) => Cow::Owned(self.full(index, item)),
         }
@@ -328,6 +328,18 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_command_is_cut_short_until_expanded() {
+        let command = format!("printf {}", "é".repeat(SPILL_THRESHOLD));
+        let mut spill = Spill::default();
+        let mut item = Item::Command { elided: false, command: command.clone(), status: CommandStatus::Ok, output: "done".to_owned(), started_at: None, powershell: false };
+        let whole = item.clone();
+        spill.put(0, &mut item);
+        let brief = spill.brief(0, &item).into_owned();
+        assert!(matches!(&brief, Item::Command { elided: true, command: shown, output, .. } if shown.len() < BRIEF + 8 && output == "done"), "{brief:?}");
+        assert_eq!(spill.full(0, &item), whole);
+    }
 
     #[test]
     fn streamed_thinking_writes_only_the_last_version() {

@@ -25,6 +25,7 @@ struct View {
     items: Vec<Value>,
     statuses: Vec<Value>,
     queued: Vec<Value>,
+    unread: Vec<Value>,
 }
 
 #[tokio::test]
@@ -277,6 +278,7 @@ impl View {
                 match message["type"].as_str().unwrap() {
                     "chat.status" => self.statuses.push(message["status"].clone()),
                     "chat.queued" => self.queued.push(message["queued"].clone()),
+                    "chat.unread" => self.unread.push(message["unread"].clone()),
                     "chat.item" => {
                         let index = message["index"].as_u64().unwrap() as usize;
                         assert!(index <= self.items.len(), "{message}");
@@ -303,6 +305,7 @@ async fn images_reach_both_agents_and_load_from_the_transcript() {
         let mut view = View::default();
         view.follow(&mut socket, &chat_id, |view| view.statuses.last().is_some_and(|status| status == "done")).await;
         assert_eq!(view.items[0]["images"], 1);
+        assert_eq!(view.unread, [json!([{ "text": "Greet the reader", "images": 1 }]), json!([])]);
         let url = view.items[0]["imageUrls"][0].as_str().unwrap().to_owned();
         let response = reqwest::get(format!("http://127.0.0.1:{}{url}", server.port)).await.unwrap();
         assert_eq!(response.status(), 200);

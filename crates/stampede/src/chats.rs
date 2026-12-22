@@ -53,7 +53,7 @@ pub use delegation::{bind as bind_delegations, listen as listen_delegations};
 
 const SIDE_CONTEXT_CHARS: usize = 100_000;
 const SIDE_TOOL_OUTPUT_CHARS: usize = 2_000;
-const BRIEF_OUTPUT: usize = 2 << 10;
+const BRIEF: usize = 2 << 10;
 /// The least JSON worth sending as the first page of a transcript, and as each page before it.
 const LATEST_PAGE: usize = 128 << 10;
 const EARLIER_PAGE: usize = 512 << 10;
@@ -282,17 +282,26 @@ fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
     }
 }
 
+fn brief_command(command: &str) -> String {
+    if command.len() <= BRIEF { return command.to_owned(); }
+    format!("{}…", &command[..command.floor_char_boundary(BRIEF)])
+}
+
+fn brief_output(output: &str) -> String {
+    if output.len() > BRIEF { String::new() } else { output.to_owned() }
+}
+
 impl Item {
-    /// Keep nested Subagents visible, but leave their histories and long command output for expansion.
+    /// Keep nested Subagents visible, but leave their histories and long commands and output for expansion.
     pub fn brief(&self) -> Cow<'_, Self> {
         match self {
             Self::Command { command, status, output, started_at, powershell, elided: _ }
-                if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Command {
-                    command: command.clone(), status: *status, output: String::new(), started_at: *started_at, powershell: *powershell, elided: true,
+                if *status != CommandStatus::Running && output.len().max(command.len()) > BRIEF => Cow::Owned(Self::Command {
+                    command: brief_command(command), status: *status, output: brief_output(output), started_at: *started_at, powershell: *powershell, elided: true,
                 }),
             Self::Shell { command, status, output, pending, started_at, elided: _ }
-                if *status != CommandStatus::Running && output.len() > BRIEF_OUTPUT => Cow::Owned(Self::Shell {
-                    command: command.clone(), status: *status, output: String::new(), pending: *pending, started_at: *started_at, elided: true,
+                if *status != CommandStatus::Running && output.len().max(command.len()) > BRIEF => Cow::Owned(Self::Shell {
+                    command: brief_command(command), status: *status, output: brief_output(output), pending: *pending, started_at: *started_at, elided: true,
                 }),
             Self::Subagent { id, conversation, origin, name, role, agent, task, status, outcome, prompt, report, model, effort, started_at, totals, activity, workflow, items, elided: _ }
                 if *status != Status::Done || !items.is_empty() => Cow::Owned(Self::Subagent {
@@ -1068,6 +1077,16 @@ struct RenderError {
     message: String,
 }
 
+/// A message sent to the Agent that its transcript doesn't show yet.
+#[derive(Clone, Serialize)]
+pub struct Unread {
+    text: String,
+    images: usize,
+    /// The driver has it, so the Agent's next new message is this one.
+    #[serde(skip)]
+    delivered: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chat {
@@ -1127,6 +1146,8 @@ pub struct Chat {
     pub queue_revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_images: Vec<Vec<Image>>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<Unread>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty", deserialize_with = "known_renders")]
     reported_renders: HashSet<ReportedRender>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1274,6 +1295,7 @@ pub enum Change {
     Background(String, Vec<Running>),
     Activity(String, Option<String>),
     Queued(String, Vec<String>, u64),
+    Unread(String, Vec<Unread>),
     Truncated(String),
     Item { chat_id: String, seq: u64, index: usize, item: Arc<Item>, stored: Stored },
     Appended { chat_id: String, seq: u64, index: usize, text: String },
@@ -1368,6 +1390,11 @@ struct Prompt {
 impl Entry {
     fn driver(&self) -> &dyn Driver {
         self.driver.get().map_or(&Inert, |driver| driver.as_ref())
+    }
+
+    fn deliver(&self, text: &str, images: &[Image]) {
+        if let Some(unread) = self.chat.lock().unwrap().unread.iter_mut().find(|unread| !unread.delivered) { unread.delivered = true; }
+        self.driver().send(text, images);
     }
 }
 
@@ -2463,6 +2490,7 @@ impl Chats {
             queued: Vec::new(),
             queue_revision: 0,
             queued_images: Vec::new(),
+            unread: Vec::new(),
             reported_renders: HashSet::new(),
             pending_render_errors: Vec::new(),
             create_epic: None,
@@ -2704,6 +2732,8 @@ impl Chats {
                 Event::Status(Status::Waiting) if auto_allowed_edit => {}
                 Event::Status(status) => {
                     auto_allowed_edit = false;
+                    // A failed or interrupted turn never shows what it was sent.
+                    if status == Status::Done { self.read(&entry, usize::MAX); }
                     let mut transcript = entry.transcript.lock().unwrap();
                     if status == Status::Done {
                         transcript.spill.finish_thinking();
@@ -2800,6 +2830,7 @@ impl Chats {
                     let _ = self.changed.send(Change::Todos { chat_id: id.clone(), todos });
                 }
                 Event::Item(index, mut item) => {
+                    let prompt = matches!(&item, Item::User { .. });
                     transform_item(&self.data_dir, &cwd, &mut item);
                     if let Item::Edit { path, .. } = &mut item {
                         let chat = entry.chat.lock().unwrap();
@@ -2817,6 +2848,7 @@ impl Chats {
                     let mut transcript = entry.transcript.lock().unwrap();
                     let user = matches!(&item, Item::User { .. });
                     if user { transcript.recoverable = false; }
+                    let read = prompt && index >= transcript.items.len();
                     let shells = matches!(&item, Item::Command { .. } | Item::Subagent { .. });
                     transcript.seq += 1;
                     let seq = transcript.seq;
@@ -2838,6 +2870,7 @@ impl Chats {
                         None => Change::Item { chat_id: id.clone(), seq, index, item: Arc::new(transcript.items[index].clone()), stored },
                     };
                     let _ = self.changed.send(change);
+                    if read { self.read(&entry, 1); }
                     if shells { self.background(&entry, &transcript); }
                     if user { self.reoffer(&entry, &transcript); }
                 }
@@ -3253,6 +3286,8 @@ impl Chats {
 
     fn send_prompt(&self, entry: &Arc<Entry>, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
         let mut chat = entry.chat.lock().unwrap();
+        chat.unread.push(Unread { text: text.to_owned(), images: images.len(), delivered: false });
+        let _ = self.changed.send(Change::Unread(chat.id.clone(), chat.unread.clone()));
         chat.create_epic = text.strip_prefix("/create-epic")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
         let continuation = chat.continuation.take();
@@ -3277,7 +3312,7 @@ impl Chats {
             _ => None,
         };
         if before.is_none() && entry.prompts.get().is_none() {
-            entry.driver().send(&prompt, images);
+            entry.deliver(&prompt, images);
             return;
         }
         let prompts = entry.prompts.get_or_init(|| self.prompts(entry));
@@ -3295,10 +3330,19 @@ impl Chats {
                     let _ = tokio::task::spawn_blocking(move || snapshots.before(&project, &cwd, turn)).await;
                 }
                 let Some(entry) = entry.upgrade() else { break };
-                entry.driver().send(&text, &images);
+                entry.deliver(&text, &images);
             }
         });
         sender
+    }
+
+    /// Drops up to `count` of the messages delivered to the Agent, oldest first.
+    fn read(&self, entry: &Entry, count: usize) {
+        let mut chat = entry.chat.lock().unwrap();
+        let read = chat.unread.iter().take(count).take_while(|unread| unread.delivered).count();
+        if read == 0 { return; }
+        chat.unread.drain(..read);
+        let _ = self.changed.send(Change::Unread(chat.id.clone(), chat.unread.clone()));
     }
 
     pub fn shell(&self, id: &str, command: &str) {
@@ -3966,6 +4010,7 @@ impl Chat {
             queued: Vec::new(),
             queue_revision: 0,
             queued_images: Vec::new(),
+            unread: Vec::new(),
             reported_renders: HashSet::new(),
             pending_render_errors: Vec::new(),
             create_epic: None,

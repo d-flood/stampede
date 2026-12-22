@@ -20,6 +20,7 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Select from '#lib/ui/Select.svelte';
 	import Queued from '#lib/chat/Queued.svelte';
+	import Unread from '#lib/chat/Unread.svelte';
 	import Rewind from '#lib/chat/Rewind.svelte';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
@@ -83,9 +84,10 @@
 		history: string[];
 		shelling: boolean;
 		prompt: number;
+		sent: number;
 	};
 	let prevSummaryItems: Item[] = [];
-	let prevSummary: ItemSummary = { subagents: [], allCommands: [], history: [], shelling: false, prompt: -1 };
+	let prevSummary: ItemSummary = { subagents: [], allCommands: [], history: [], shelling: false, prompt: -1, sent: 0 };
 	const summary = $derived.by((): ItemSummary => {
 		const list = items;
 		const structural = (item: Item) => item.kind === 'user' || item.kind === 'shell' || item.kind === 'command' || item.kind === 'subagent';
@@ -109,10 +111,12 @@
 		const historyRaw: string[] = [];
 		let shelling = false;
 		let prompt = -1;
+		let sent = 0;
 		for (let index = 0; index < list.length; index++) {
 			const item = list[index];
 			if (item.kind === 'user') {
 				prompt = index;
+				sent++;
 				const text = typed(item);
 				if (text) historyRaw.push(text);
 			} else if (item.kind === 'shell') {
@@ -125,7 +129,8 @@
 			allCommands: commands(list),
 			history: [...new Set(historyRaw.reverse())].reverse(),
 			shelling,
-			prompt
+			prompt,
+			sent
 		};
 		prevSummaryItems = list.slice();
 		prevSummary = next;
@@ -152,6 +157,7 @@
 	const saved = untrack(() => savedScrolls.get(chat.id));
 	const attachment = untrack(() => attach(device, chat.id, saved?.item ?? (landings.has(chat.id) ? chat.landing?.item : undefined)));
 	const attached = $derived(attachment.attached);
+	const empty = $derived(attached && !items.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length);
 	const capabilities = $derived(attachment.capabilities);
 	let attending = $state<string>();
 	const request = $derived(attachment.requests.find(({ subagent }) => subagent && subagent === attending) ?? attachment.requests[0]);
@@ -602,7 +608,7 @@
 </script>
 
 <!-- svelte-ignore a11y_interactive_supports_focus (Dropped images have the Attach image button as their keyboard path.) -->
-<div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && attached && !items.length && !chat.queued.length && !chat.settingChanges?.length} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
+<div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && empty} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
 	{#if !selected}
 		{#if source || handoffs.length || forks.length}
 			<div class="handoffs" aria-label="Related Chats">
@@ -618,8 +624,9 @@
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
-				{#if attached && !items.length && !chat.queued.length && !chat.settingChanges?.length}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
+				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
 				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Unread {host} unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>

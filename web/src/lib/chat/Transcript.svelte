@@ -459,7 +459,7 @@
 	}
 
 	.turn + .turn {
-		margin-top: 44px;
+		margin-top: var(--turn-gap);
 	}
 
 	.turn,
@@ -517,9 +517,4 @@
 		}
 	}
 
-	@media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
-		.turn + .turn {
-			margin-top: 32px;
-		}
-	}
 </style>

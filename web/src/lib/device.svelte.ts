@@ -129,6 +129,9 @@ export type SideProgress = 'started' | 'retrying';
 
 export type Builtin = Setting | 'compact' | 'rewind';
 
+/** A message sent to the Agent that its transcript doesn't show yet. */
+export type Unread = { text: string; images: number };
+
 export type Running = { kind: 'command' | 'subagent'; label: string };
 
 export type Chat = {
@@ -156,6 +159,7 @@ export type Chat = {
 	tokens: Tokens | null;
 	queued: string[];
 	queueRevision: number;
+	unread?: Unread[];
 	todos: Todo[];
 	answeredQuestions: AnsweredQuestions[];
 	settings: Settings;
@@ -295,6 +299,9 @@ export type ServerMessage =
 	| { type: 'sessions.preview'; previewId: string; key: SessionKey; items: Item[]; focus: number }
 	| { type: 'chat.todos'; chatId: string; todos: Todo[] }
 	| { type: 'chat.queued'; chatId: string; queued: string[]; revision: number }
+	| { type: 'chat.unread'; chatId: string; unread: Unread[] }
+	/** This Device's own, as it sends a message, so the message shows before the Host answers. */
+	| { type: 'chat.sent'; chatId: string; text: string; queue: boolean; images: number }
 	| { type: 'chat.sideQuestions'; chatId: string; thread: SideQuestion[]; progress?: SideProgress }
 	| { type: 'chat.unqueued'; chatId: string; text: string; images: Image[] }
 	| { type: 'chat.request'; chatId: string; request: Request }
@@ -743,6 +750,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (message.type !== 'hello') flushRenderErrors();
 		socket.send(JSON.stringify(outgoing(message, host)));
+		if (message.type === 'chat.send') deliver({ type: 'chat.sent', chatId: message.chatId, text: message.text, queue: message.queue, images: message.images?.length ?? 0 });
 	}
 
 	function input(channel: number, data: string) {

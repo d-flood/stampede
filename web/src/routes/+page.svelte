@@ -724,6 +724,11 @@
 				items[message.index] = message.item;
 				box.items = items;
 				if (before?.kind === 'subagent' || message.item.kind === 'subagent') syncSubagentStatus(message.chatId, items);
+				if (!before && message.item.kind === 'user') {
+					for (const chat of Object.values(chats).flat()) {
+						if (chat.id === message.chatId && chat.unread?.length) chat.unread = chat.unread.slice(1);
+					}
+				}
 				follow(message.chatId, message.index, before, message.item);
 				break;
 			}
@@ -752,6 +757,17 @@
 						chat.queued = message.queued;
 						chat.queueRevision = message.revision;
 					}
+				}
+				break;
+			case 'chat.unread':
+				for (const chat of Object.values(chats).flat()) {
+					if (chat.id === message.chatId) chat.unread = message.unread;
+				}
+				break;
+			case 'chat.sent':
+				for (const chat of Object.values(chats).flat()) {
+					if (chat.id !== message.chatId || chat.dormant || (message.queue && chat.status !== 'done')) continue;
+					chat.unread = [...(chat.unread ?? []), { text: message.text, images: message.images }];
 				}
 				break;
 			case 'chat.settings':

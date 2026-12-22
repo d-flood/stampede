@@ -126,6 +126,7 @@
 	--space-8: 24px;
 	--space-10: 30px;
 	--measure: var(--measure-prose);
+	--turn-gap: 44px;
 	--measure-prose: 41rem;
 	--font-title: 550 calc(2.25 * var(--font-size-base))/1.25 var(--font-chat);
 	--font-document: var(--chat-size, 17px);
@@ -244,6 +245,7 @@
 
 @media (pointer: coarse) and ((max-width: 767px) or (max-height: 767px)) {
 	:root {
+		--turn-gap: 32px;
 		--font-size-base: var(--ui-size, 16px);
 		--font-size-chat: var(--chat-size, 17px);
 		--font-size-code: var(--code-size, 16px);
