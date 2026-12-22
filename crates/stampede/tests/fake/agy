@@ -15,7 +15,6 @@ fixture = os.environ.get('STAMPEDE_FAKE_FIXTURE', 'simple-turn')
 FIXTURES = Path(__file__).resolve().parent.parent / 'fixtures/chats/antigravity'
 UPDATED = '2026-11-19T05:42:19Z'
 RECORDED = ('user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update')
-HOLD = state / 'hold'
 asked = 0
 
 
@@ -155,7 +154,7 @@ def prompt(request):
 def handle(request):
     method = request.get('method', '')
     params = request.get('params', {})
-    while HOLD.exists() and HOLD.read_text() == method:
+    while (state / f"hold-{method.replace('/', '-')}").exists():
         time.sleep(0.02)
     if method == 'initialize':
         meta = {'antigravity': {'systemPrompt': {'append': True}}} if fixture == 'simple-turn' else {}

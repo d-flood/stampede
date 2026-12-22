@@ -284,13 +284,17 @@ async fn antigravity_survives_a_mid_turn_server_restart_with_running_shell_and_p
     assert!(!final_items.iter().any(|item| item["kind"] == "notice" && item["notice"] == "interrupted"), "{final_items:?}");
     assert!(final_items.iter().any(|item| item["kind"] == "text" && item["text"] == "done"), "{final_items:?}");
 
-    control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
-    timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap();
-    server.stop().await;
-    fs::remove_dir_all(&work).unwrap();
-    server.restart().await;
-    assert_eq!(restored(server.port, &id).await["dormant"], true);
-    assert!(!server.root.path().join(format!("data/chats/{id}.sock")).exists(), "agy kept running behind a Dormant Chat");
+    // Windows refuses to remove a running Agent's directory.
+    #[cfg(unix)]
+    {
+        control(&mut socket, json!({ "type": "chat.send", "chatId": id, "text": "Run the probe" })).await;
+        timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap();
+        server.stop().await;
+        fs::remove_dir_all(&work).unwrap();
+        server.restart().await;
+        assert_eq!(restored(server.port, &id).await["dormant"], true);
+        assert!(!server.root.path().join(format!("data/chats/{id}.sock")).exists(), "agy kept running behind a Dormant Chat");
+    }
 }
 
 #[tokio::test]
@@ -315,14 +319,14 @@ async fn antigravity_keeps_a_finished_wakeup_done_across_a_restart() {
 async fn antigravity_opens_with_the_rigs_settings_after_a_restart_while_starting() {
     for held in ["initialize", "session/new"] {
         let (mut server, mut socket, project) = start(&rig("simple-turn", "model = 'claude-opus-4-6-thinking'\neffort = 'low'\n")).await;
-        let hold = server.root.path().join("agy/hold");
+        let hold = server.root.path().join(format!("agy/hold-{}", held.replace('/', "-")));
         fs::create_dir_all(hold.parent().unwrap()).unwrap();
-        fs::write(&hold, held).unwrap();
+        fs::write(&hold, "").unwrap();
         let chat = open(&mut socket, &project).await;
         let id = chat["id"].as_str().unwrap();
         let socket_path = server.root.path().join(format!("data/chats/{id}.sock"));
         timeout(Duration::from_secs(10), async {
-            while !socket_path.exists() || !server.root.path().join("agy/received.jsonl").exists() || !received(&server).iter().any(|call| call["method"] == held) {
+            while !server.root.path().join("agy/received.jsonl").exists() || !received(&server).iter().any(|call| call["method"] == held) || !stampede::ipc::alive(&socket_path).await {
                 sleep(Duration::from_millis(20)).await;
             }
         }).await.unwrap();
