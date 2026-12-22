@@ -1,3 +1,12 @@
+## 0.16.0
+
+- An Agent delegating to a Rig can now override its model or effort for that one task, and can follow up with a Subagent that has already returned, which continues its conversation with the settings it ran with. Each call gets its own row in the transcript; opening any of them shows the whole Subagent conversation, and its header shows the model and effort that ran.
+- Returning to Stampede on a phone that has been asleep reconnects sooner, so the Chat you tap no longer waits on a dead connection.
+- Long Chats now open at their latest messages almost instantly, however long the transcript is, and earlier messages load in the background. Your reading position holds while they arrive.
+- Google Antigravity Chats now stay alive across Stampede restarts instead of being interrupted, and restarted Chats preserve running-shell, wait, and background-task feedback across Claude Code, Codex, OpenCode, and Antigravity.
+- A Subagent's Prompt now expands in every browser, and expanding it, or anything else in a Chat that is scrolled to the latest reply, no longer jumps the view to the bottom. On narrow screens a Subagent's task keeps its room in the transcript, with its status on a second line.
+- A Claude Code Workflow now has its own view: its Subagents grouped by phase, with queued ones, retries and a done count, and a Tray chip that shows the current phase while it runs. Codex's `ultra` effort now says that it delegates to Subagents.
+
 ## 0.15.3
 
 - Tables in the Markdown and Write views of a Markdown file, and in Epic and review drafts, no longer break words and numbers mid-way in narrow columns. Wide tables now scroll sideways inside their own frame, as they do in Preview.
