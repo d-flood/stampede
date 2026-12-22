@@ -247,12 +247,12 @@
 		margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-3)) calc(-1 * var(--space-1)) calc(-1 * var(--space-4));
 		padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
 		overflow-y: auto;
+		scrollbar-width: none;
 	}
 
 	ol {
 		gap: var(--space-3);
 		list-style: none;
-		scrollbar-width: none;
 	}
 
 	.tree {

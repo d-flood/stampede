@@ -19,6 +19,7 @@
 <style>
 	:global(html) {
 		overscroll-behavior-y: none;
+		scrollbar-color: var(--border-strong) transparent;
 	}
 
 	:global(body) {
