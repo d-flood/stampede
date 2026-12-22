@@ -190,7 +190,7 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 					if (!data.startsWith('{"type":"chat.items"')) return;
 					const at = performance.now();
 					new PerformanceObserver((list, observer) => {
-						const { chatId, items } = JSON.parse(data);
+						const { chatId, start, items } = JSON.parse(data);
 						const painted = list.getEntriesByName(`painted:${chatId}`)[0];
 						if (!painted) return;
 						observer.disconnect();
@@ -199,7 +199,7 @@ test('a long Chat paints within 300 ms of loading, switches back within 150 ms, 
 						const view = panel?.getBoundingClientRect();
 						const box = reply?.getBoundingClientRect();
 						const latest = view && box && box.top < view.bottom && box.bottom > view.top ? reply?.textContent : null;
-						window.loaded = { id: chatId, count: items.length, received: at, painted: painted.startTime, latest };
+						window.loaded = { id: chatId, count: start + items.length, received: at, painted: painted.startTime, latest };
 					}).observe({ type: 'mark' });
 				});
 			}

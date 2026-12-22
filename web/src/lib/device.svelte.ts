@@ -69,7 +69,9 @@ export type Item =
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }
 	| { kind: 'command'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; elided?: true; powershell?: true }
 	| { kind: 'shell'; command: string; status: 'running' | 'ok' | 'failed'; output: string; startedAt?: number; pending?: true; elided?: true }
-	| { kind: 'notice'; notice: 'compacted' | 'error' | 'limit' | 'interrupted' | 'rewound' | 'tickets' | 'speed' | 'unprotected'; text: string };
+	| { kind: 'notice'; notice: 'compacted' | 'error' | 'limit' | 'interrupted' | 'rewound' | 'tickets' | 'speed' | 'unprotected'; text: string }
+	/** Stands in for an item until its page arrives. */
+	| { kind: 'unloaded' };
 
 export type Request = (
 	| { kind: 'command'; id: string; words: string[][]; suggestion: string[][]; sessionPrefixes: boolean; allowRules?: boolean; powershell?: true }
@@ -279,7 +281,9 @@ export type ServerMessage =
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }
-	| { type: 'chat.items'; chatId: string; items: Item[] }
+	/** A transcript's latest page. `outline` has the items before `start` that show outside the transcript, by index. */
+	| { type: 'chat.items'; chatId: string; items: Item[]; start?: number; outline?: [number, Item][] }
+	| { type: 'chat.earlier'; chatId: string; start: number; items: Item[] }
 	| { type: 'chat.item'; chatId: string; index: number; item: Item }
 	| { type: 'chat.append'; chatId: string; index: number; text: string }
 	| { type: 'chat.status'; chatId: string; status: Status; since?: number }
@@ -354,7 +358,10 @@ export type ClientMessage =
 	| { type: 'chat.send'; chatId: string; text: string; queue: boolean; images?: Image[] }
 	| { type: 'chat.unqueue'; chatId: string; index: number; revision: number }
 	| { type: 'chat.shell'; chatId: string; command: string }
-	| { type: 'chat.close' | 'chat.attach' | 'chat.detach' | 'chat.interrupt'; chatId: string }
+	| { type: 'chat.close' | 'chat.detach' | 'chat.interrupt'; chatId: string }
+	/** `from` is an item the first page must reach back to. */
+	| { type: 'chat.attach'; chatId: string; from: number }
+	| { type: 'chat.earlier'; chatId: string; before: number }
 	| { type: 'chat.sideQuestion'; chatId: string; question: string }
 	| { type: 'chat.sideQuestion.cancel' | 'chat.sideQuestion.dismiss'; chatId: string }
 	| { type: 'chat.expand'; chatId: string; index: number }
@@ -466,6 +473,9 @@ export function browserId(): string {
 	}
 	return id;
 }
+
+/** Attaches a Chat from its latest page alone. */
+export const LATEST = Number.MAX_SAFE_INTEGER;
 
 type Prefetched = { sent: boolean; buffered: ServerMessage[]; timer?: ReturnType<typeof setTimeout> };
 type PrefetchController = {
@@ -604,7 +614,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 					if (knownChats.has(chatId)) {
 						entry.buffered = [];
 						entry.sent = true;
-						send({ type: 'chat.attach', chatId });
+						send({ type: 'chat.attach', chatId, from: LATEST });
 					} else {
 						clearTimeout(entry.timer);
 						prefetched.delete(chatId);
@@ -756,7 +766,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 					if (prefetched.delete(chatId)) send({ type: 'chat.detach', chatId });
 				}, 3000);
 				prefetched.set(chatId, entry);
-				send({ type: 'chat.attach', chatId });
+				send({ type: 'chat.attach', chatId, from: LATEST });
 			} else {
 				const entry: Prefetched = { sent: false, buffered: [] };
 				entry.timer = setTimeout(() => {

@@ -8,6 +8,7 @@
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
+	import { earlierPage, latestPage, loadedFrom } from '#lib/chat/pages.ts';
 	import { waits } from '#lib/chat/shells.ts';
 	import MessageNav from '#lib/chat/MessageNav.svelte';
 	import type ChatViewInstance from '#lib/chat/ChatView.svelte';
@@ -696,11 +697,20 @@
 				break;
 			case 'chat.items': {
 				pendingAppends.delete(message.chatId);
-				chatBox(message.chatId).items = message.items;
-				syncSubagentStatus(message.chatId, message.items);
+				const box = chatBox(message.chatId);
+				const items = (box.items = latestPage(message, box.items));
+				syncSubagentStatus(message.chatId, items);
 				const opened = openSubagents[message.chatId];
-				const elided = message.items.some((item) => item.kind === 'subagent' && item.id === opened?.[0] && item.elided);
-				if (opened && !elided && !subagents(message.items).some(({ path }) => same(path, opened))) delete openSubagents[message.chatId];
+				const elided = items.some((item) => item.kind === 'subagent' && item.id === opened?.[0] && item.elided);
+				if (opened && !elided && !subagents(items).some(({ path }) => same(path, opened))) delete openSubagents[message.chatId];
+				break;
+			}
+			case 'chat.earlier': {
+				flushAppends(message.chatId);
+				const box = chatBoxes.get(message.chatId);
+				if (!box) break;
+				box.items = earlierPage(message, box.items);
+				syncSubagentStatus(message.chatId, box.items);
 				break;
 			}
 			case 'chat.item': {
@@ -1504,7 +1514,8 @@
 			const id = new OpenArtifact(projectId, artifact).id;
 			changers.set(id, chatId);
 			if (path !== `${artifact}/index.html` || offered.has(id) || !turning.has(chatId) || !showing(chatId)) continue;
-			if ((before && wrote(path)(before)) || itemsOf(chatId).slice(0, index).some(wrote(path))) continue;
+			const earlier = itemsOf(chatId).slice(0, index);
+			if ((before && wrote(path)(before)) || loadedFrom(earlier) || earlier.some(wrote(path))) continue;
 			offered.add(id);
 			openBeside(projectId, artifact, chatId);
 		}

@@ -145,7 +145,9 @@ enum Control {
     #[serde(rename = "chat.close")]
     CloseChat { chat_id: String },
     #[serde(rename = "chat.attach")]
-    AttachChat { chat_id: String },
+    AttachChat { chat_id: String, #[serde(default)] from: usize },
+    #[serde(rename = "chat.earlier")]
+    EarlierChat { chat_id: String, before: usize },
     #[serde(rename = "chat.detach")]
     DetachChat { chat_id: String },
     #[serde(rename = "chat.expand")]
@@ -238,6 +240,24 @@ impl Drop for Connected {
     }
 }
 
+/// What a Device has been sent of a Chat's transcript.
+struct Attached {
+    from: usize,
+    /// Where each page starts and the transcript's `seq` when it was read, latest page first.
+    pages: Vec<(usize, u64)>,
+}
+
+impl Attached {
+    /// Whether a change at `seq` is news to the Device. An item before every page isn't: its page will have the change.
+    fn lacks(&self, index: usize, seq: u64) -> bool {
+        self.pages.iter().find(|(start, _)| *start <= index).is_some_and(|&(_, read)| seq > read)
+    }
+
+    fn since(&self, seq: u64) -> bool {
+        seq > self.pages[0].1
+    }
+}
+
 struct Device {
     local: bool,
     cloud: Option<Service>,
@@ -249,7 +269,7 @@ struct Device {
     sessions: Arc<Sessions>,
     session_requests: HashMap<Option<String>, AbortHandle>,
     session_search: Option<tokio::task::AbortHandle>,
-    attached: HashMap<String, u64>,
+    attached: HashMap<String, Attached>,
     expanded: HashMap<(String, usize), u64>,
     attention: Arc<Feed>,
     usage: Arc<Usage>,
@@ -452,8 +472,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                     send(&device.outgoing, json!({ "type": "chat.activity", "chatId": chat_id, "activity": activity }));
                 }
                 Ok(chats::Change::Truncated(chat_id)) => {
-                    if device.attached.contains_key(&chat_id) {
-                        device.attach_chat(chat_id);
+                    if let Some(from) = device.attached.get(&chat_id).map(|attached| attached.from) {
+                        device.attach_chat(chat_id, from);
                     }
                 }
                 Ok(chats::Change::Queued(chat_id, queued, revision)) => {
@@ -461,8 +481,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 }
                 Ok(chats::Change::SideQuestions { chat_id, thread, progress }) => send(&device.outgoing, side_questions(&chat_id, &thread, progress)),
                 Ok(chats::Change::Item { chat_id, seq, index, item, stored }) => {
-                    if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
+                    if let Some(attached) = device.attached.get(&chat_id) {
                         match device.expanded.get(&(chat_id.clone(), index)) {
+                            None if !attached.lacks(index, seq) => (),
                             Some(&expanded) if seq <= expanded => (),
                             Some(_) => match stored {
                                 chats::Stored::InMemory => device.send_chat_item(&chat_id, index, &item),
@@ -481,17 +502,17 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                     }
                 }
                 Ok(chats::Change::Appended { chat_id, seq, index, text }) => {
-                    if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
+                    if device.attached.get(&chat_id).is_some_and(|attached| attached.lacks(index, seq)) {
                         send(&device.outgoing, json!({ "type": "chat.append", "chatId": chat_id, "index": index, "text": text }));
                     }
                 }
                 Ok(chats::Change::Request { chat_id, seq, request }) => {
-                    if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
+                    if device.attached.get(&chat_id).is_some_and(|attached| attached.since(seq)) {
                         send(&device.outgoing, json!({ "type": "chat.request", "chatId": chat_id, "request": request }));
                     }
                 }
                 Ok(chats::Change::Resolved { chat_id, seq, request_id }) => {
-                    if device.attached.get(&chat_id).is_some_and(|&attached| seq > attached) {
+                    if device.attached.get(&chat_id).is_some_and(|attached| attached.since(seq)) {
                         send(&device.outgoing, json!({ "type": "chat.resolved", "chatId": chat_id, "requestId": request_id }));
                     }
                 }
@@ -516,8 +537,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                         device.chats_changed(&Owner::Project(project.id.clone()));
                     }
                     device.chats_changed(&Owner::Drawer);
-                    for chat_id in device.attached.keys().cloned().collect::<Vec<_>>() {
-                        device.attach_chat(chat_id);
+                    for (chat_id, from) in device.attached.iter().map(|(chat_id, attached)| (chat_id.clone(), attached.from)).collect::<Vec<_>>() {
+                        device.attach_chat(chat_id, from);
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -851,7 +872,8 @@ impl Device {
             Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
             Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
             Control::CloseChat { chat_id } => self.chats.close(&chat_id),
-            Control::AttachChat { chat_id } => self.attach_chat(chat_id),
+            Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),
+            Control::EarlierChat { chat_id, before } => self.send_earlier(chat_id, before),
             Control::DetachChat { chat_id } => {
                 self.attached.remove(&chat_id);
             }
@@ -1228,10 +1250,10 @@ impl Device {
         send(&self.outgoing, ChatItem { chat_id, index, item });
     }
 
-    fn attach_chat(&mut self, chat_id: String) {
-        let Some((seq, items_json, requests)) = self.chats.attach_serialized(&chat_id) else { return };
+    fn attach_chat(&mut self, chat_id: String, from: usize) {
+        let Some((page, requests)) = self.chats.attach_serialized(&chat_id, from) else { return };
         self.expanded.retain(|(expanded, _), _| *expanded != chat_id);
-        self.outgoing.queue(items_json.len(), Message::Text(items_json.into()));
+        self.outgoing.queue(page.json.len(), Message::Text(page.json.into()));
         for request in requests {
             send(&self.outgoing, json!({ "type": "chat.request", "chatId": chat_id, "request": request }));
         }
@@ -1239,7 +1261,17 @@ impl Device {
         send(&self.outgoing, json!({ "type": "chat.capabilities", "chatId": chat_id, "capabilities": capabilities }));
         let (thread, progress) = self.chats.side_questions(&chat_id).unwrap_or_default();
         send(&self.outgoing, side_questions(&chat_id, &thread, progress));
-        self.attached.insert(chat_id, seq);
+        self.attached.insert(chat_id, Attached { from, pages: vec![(page.start, page.seq)] });
+    }
+
+    fn send_earlier(&mut self, chat_id: String, before: usize) {
+        let Some(attached) = self.attached.get_mut(&chat_id) else { return };
+        // A request can cross a transcript sent afresh, which starts elsewhere.
+        if attached.pages.last().is_none_or(|&(start, _)| start != before) { return }
+        let expanded = |index| self.expanded.contains_key(&(chat_id.clone(), index));
+        let Some(page) = self.chats.earlier_serialized(&chat_id, before, expanded) else { return };
+        self.outgoing.queue(page.json.len(), Message::Text(page.json.into()));
+        attached.pages.push((page.start, page.seq));
     }
 
     fn list_sessions(&mut self, project_id: String, request_id: Option<String>, limit: usize, cursor: Option<String>) {

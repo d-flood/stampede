@@ -25,6 +25,16 @@ export function afterPaint(start: () => void) {
 	else waiting.push(start);
 }
 
+/** Runs `start` once the browser is idle, unless cancelled first. */
+export function whenIdle(start: () => void): () => void {
+	if (typeof requestIdleCallback !== 'function') {
+		const timer = setTimeout(start);
+		return () => clearTimeout(timer);
+	}
+	const idle = requestIdleCallback(start);
+	return () => cancelIdleCallback(idle);
+}
+
 export function lazy<T>(load: () => Promise<{ default: T }>): () => T | undefined {
 	let component = $state.raw<T>();
 	afterPaint(() => load().then((module) => (component = module.default)));

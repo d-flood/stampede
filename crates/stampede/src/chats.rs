@@ -22,6 +22,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicUsize, Ordering}},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -53,6 +54,9 @@ pub use delegation::{bind as bind_delegations, listen as listen_delegations};
 const SIDE_CONTEXT_CHARS: usize = 100_000;
 const SIDE_TOOL_OUTPUT_CHARS: usize = 2_000;
 const BRIEF_OUTPUT: usize = 2 << 10;
+/// The least JSON worth sending as the first page of a transcript, and as each page before it.
+const LATEST_PAGE: usize = 128 << 10;
+const EARLIER_PAGE: usize = 512 << 10;
 
 const CLOSING: Duration = Duration::from_secs(5);
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
@@ -298,6 +302,25 @@ impl Item {
                     items: items.iter().filter(|item| matches!(item, Self::Subagent { .. })).map(|item| item.brief().into_owned()).collect(),
                 }),
             _ => Cow::Borrowed(self),
+        }
+    }
+
+    /// What stands in for an item until its page is sent: only what the interface shows outside the transcript.
+    fn outline(&self) -> Option<Cow<'_, Self>> {
+        fn trim(item: &mut Item) {
+            if let Item::Subagent { prompt, report, items, elided, .. } = item {
+                (*prompt, *report, *elided) = (None, None, true);
+                items.iter_mut().for_each(trim);
+            }
+        }
+        match self {
+            Self::User { .. } => Some(Cow::Borrowed(self)),
+            Self::Subagent { .. } => {
+                let mut item = self.brief().into_owned();
+                trim(&mut item);
+                Some(Cow::Owned(item))
+            }
+            _ => None,
         }
     }
 
@@ -1382,6 +1405,13 @@ impl Driver for Inert {
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
 }
 
+/// Serialized items of a transcript from `start`, as they were at `seq`.
+pub struct Page {
+    pub start: usize,
+    pub seq: u64,
+    pub json: String,
+}
+
 struct Transcript {
     recoverable: bool,
     seq: u64,
@@ -1437,26 +1467,44 @@ impl Transcript {
         Some(self.spill.brief(index, self.items.get(index)?).into_owned())
     }
 
-    fn serialize_chat_items(&self, chat_id: &str) -> String {
-        struct BriefItems<'a>(&'a Transcript);
-        impl Serialize for BriefItems<'_> {
+    /// Where the page ending at `end` starts, reaching back to at least `from`. A page starts at a message,
+    /// so no run of activity or Subagents, which the interface groups, is split between pages.
+    fn page_start(&self, end: usize, from: usize, least: usize) -> usize {
+        let mut start = end.min(from);
+        let mut size = 0;
+        while start > 0 && (size < least || !matches!(self.items[start], Item::User { .. } | Item::Text { .. })) {
+            start -= 1;
+            size += serde_json::to_vec(self.spill.brief(start, &self.items[start]).as_ref()).map_or(0, |json| json.len());
+        }
+        start
+    }
+
+    fn serialize_page(&self, kind: &str, chat_id: &str, range: Range<usize>, outline: bool, expanded: &dyn Fn(usize) -> bool) -> String {
+        struct Items<'a>(&'a Transcript, Range<usize>, &'a dyn Fn(usize) -> bool);
+        impl Serialize for Items<'_> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                use serde::ser::SerializeSeq;
-                let mut seq = serializer.serialize_seq(Some(self.0.items.len()))?;
-                for (index, item) in self.0.items.iter().enumerate() {
-                    seq.serialize_element(self.0.spill.brief(index, item).as_ref())?;
-                }
-                seq.end()
+                let Self(transcript, range, expanded) = self;
+                serializer.collect_seq(range.clone().map(|index| {
+                    let item = &transcript.items[index];
+                    if expanded(index) { Cow::Owned(transcript.spill.full(index, item)) } else { transcript.spill.brief(index, item) }
+                }))
             }
         }
         #[derive(Serialize)]
-        #[serde(tag = "type", rename = "chat.items", rename_all = "camelCase")]
-        struct ChatItems<'a> {
+        #[serde(rename_all = "camelCase")]
+        struct Page<'a> {
+            #[serde(rename = "type")]
+            kind: &'a str,
             chat_id: &'a str,
-            items: BriefItems<'a>,
+            start: usize,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            outline: Vec<(usize, Cow<'a, Item>)>,
+            items: Items<'a>,
         }
-        let mut buf = Vec::with_capacity(64 + self.items.len().saturating_mul(256));
-        serde_json::to_writer(&mut buf, &ChatItems { chat_id, items: BriefItems(self) }).expect("chat.items serializes to JSON");
+        let start = range.start;
+        let outline = self.items[..if outline { start } else { 0 }].iter().enumerate().filter_map(|(index, item)| Some((index, item.outline()?))).collect();
+        let mut buf = Vec::with_capacity(64 + range.len().saturating_mul(256));
+        serde_json::to_writer(&mut buf, &Page { kind, chat_id, start, outline, items: Items(self, range, expanded) }).expect("a page serializes to JSON");
         String::from_utf8(buf).expect("serde_json produces valid UTF-8")
     }
 
@@ -2986,11 +3034,26 @@ impl Chats {
         transcript.brief_item(index)
     }
 
-    pub fn attach_serialized(&self, id: &str) -> Option<(u64, String, Vec<Request>)> {
+    /// The latest page of a transcript, reaching back to at least `from`, with an outline of what comes before it.
+    pub fn attach_serialized(&self, id: &str, from: usize) -> Option<(Page, Vec<Request>)> {
         let entry = self.get(id)?;
         let transcript = entry.transcript.lock().unwrap();
-        let json = transcript.serialize_chat_items(id);
-        Some((transcript.seq, json, transcript.requests.clone()))
+        let end = transcript.items.len();
+        let start = transcript.page_start(end, from, LATEST_PAGE);
+        let json = transcript.serialize_page("chat.items", id, start..end, true, &|_| false);
+        Some((Page { start, seq: transcript.seq, json }, transcript.requests.clone()))
+    }
+
+    /// The page before `end`, with the items the Device has `expanded` in full.
+    pub fn earlier_serialized(&self, id: &str, end: usize, expanded: impl Fn(usize) -> bool) -> Option<Page> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        if end > transcript.items.len() {
+            return None;
+        }
+        let start = transcript.page_start(end, end, EARLIER_PAGE);
+        let json = transcript.serialize_page("chat.earlier", id, start..end, false, &expanded);
+        Some(Page { start, seq: transcript.seq, json })
     }
 
     pub fn cut_off(&self, id: &str) -> Option<String> {

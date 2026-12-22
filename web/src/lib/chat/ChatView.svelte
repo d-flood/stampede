@@ -31,6 +31,7 @@
 	import Handoff from '#lib/chat/Handoff.svelte';
 	import { landings, mark, matcher, says } from '#lib/chat/landing.ts';
 	import { listOptions, type Options } from '#lib/chat/options.ts';
+	import { latestPage, loadedFrom } from '#lib/chat/pages.ts';
 	import { canMove } from '#lib/chat/MoveToProject.svelte';
 	import FolderSimple from '~icons/ph/folder-simple';
 	import MoveToWorktree from '#lib/chat/MoveToWorktree.svelte';
@@ -148,7 +149,8 @@
 	let forkError = $state('');
 	let forkFailed = $state(false);
 	let failedTitle = $state('Could not fork');
-	const attachment = untrack(() => attach(device, chat.id));
+	const saved = untrack(() => savedScrolls.get(chat.id));
+	const attachment = untrack(() => attach(device, chat.id, saved?.item ?? (landings.has(chat.id) ? chat.landing?.item : undefined)));
 	const attached = $derived(attachment.attached);
 	const capabilities = $derived(attachment.capabilities);
 	let attending = $state<string>();
@@ -169,12 +171,12 @@
 
 	let unmark: (() => void) | undefined;
 	let pinMain: ((bottom: boolean) => void) | undefined;
-	const saved = untrack(() => savedScrolls.get(chat.id));
+	const loaded = $derived(loadedFrom(items));
 	let spot = saved;
 	let restoring = $state(!!saved);
 
 	$effect(() => {
-		if (!restoring || !active || selected || !items.length || !transcript) return;
+		if (!restoring || !active || selected || !items.length || !transcript || spot!.item < loaded) return;
 		const { item, offset } = spot!;
 		let current = true;
 		let laidOut: ResizeObserver | undefined;
@@ -201,7 +203,10 @@
 
 	$effect(() => {
 		const landing = chat.landing;
-		if (!landings.has(chat.id) || !chat.dormant || landing?.item === undefined || !active || !attached || !items.length || !scroller) return;
+		if (!landings.has(chat.id) || !chat.dormant || landing?.item === undefined || !active || !attached || !items.length || !scroller || landing.item < loaded) return;
+		const pattern = landing.query ? matcher(landing.query) : undefined;
+		// Looking for another match needs every message.
+		if (loaded && pattern && !says(items[landing.item], pattern)) return;
 		landings.delete(chat.id);
 		untrack(() => land(landing.item!, landing.query));
 	});
@@ -358,7 +363,7 @@
 	function message(message: ServerMessage) {
 		switch (message.type) {
 			case 'chat.items':
-				if (message.chatId === chat.id && opened.length) expand(opened, message.items);
+				if (message.chatId === chat.id && opened.length) expand(opened, latestPage(message));
 				break;
 			case 'chat.item':
 				if (message.chatId === chat.id && opened.length === 1 && selected && joins(message.item, selected)) device.send({ type: 'chat.expand', chatId: chat.id, index: message.index });

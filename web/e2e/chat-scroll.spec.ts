@@ -1,4 +1,4 @@
-import type { Item, ServerMessage } from '#lib/device.svelte.ts';
+import type { ClientMessage, Item, ServerMessage } from '#lib/device.svelte.ts';
 import { expect, test } from './fixtures.ts';
 import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
@@ -64,12 +64,14 @@ test('chat follows messages until scrolled up and resumes at the bottom', { tag:
 });
 
 test('an evicted Chat ignores late items and restores its reading position', { tag: '@desktop' }, async ({ page }, { project, repeatEachIndex }) => {
-	const items = Array.from({ length: 12 }, (_, index): Item[] => [
+	const items = Array.from({ length: 40 }, (_, index): Item[] => [
 		{ kind: 'user', text: `Question ${index + 1}`, images: 0 },
 		{ kind: 'text', text: 'A paragraph of conversation.\n\n'.repeat(60), streaming: false, phase: 'final' }
 	]).flat();
 	const ids: string[] = [];
 	let detached = 0;
+	let from = 0;
+	let sendEarlier: (() => void) | undefined;
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
 		server.onMessage((data) => {
@@ -77,15 +79,20 @@ test('an evicted Chat ignores late items and restores its reading position', { t
 			const message: ServerMessage = JSON.parse(data);
 			if (message.type === 'chat.created') ids.push(message.chat.id);
 			if (message.type !== 'chat.items' || message.chatId !== ids[0]) return socket.send(data);
-			const snapshot = JSON.stringify({ ...message, items });
-			if (detached) setTimeout(() => socket.send(snapshot), 150);
-			else socket.send(snapshot);
+			if (!detached) return socket.send(JSON.stringify({ ...message, items }));
+			const start = Math.max(0, from - (from % 2) - 2);
+			const outline = items.slice(0, start).flatMap((item, index) => (item.kind === 'user' ? [[index, item]] : []));
+			setTimeout(() => socket.send(JSON.stringify({ ...message, start, outline, items: items.slice(start) })), 150);
 		});
 		socket.onMessage((data) => {
+			const message: ClientMessage | undefined = typeof data === 'string' ? JSON.parse(data) : undefined;
+			if (message?.type === 'chat.earlier' && message.chatId === ids[0]) {
+				sendEarlier = () => socket.send(JSON.stringify({ type: 'chat.earlier', chatId: ids[0], start: 0, items: items.slice(0, message.before) }));
+				return;
+			}
 			server.send(data);
-			if (typeof data !== 'string') return;
-			const message = JSON.parse(data);
-			if (message.type !== 'chat.detach' || message.chatId !== ids[0]) return;
+			if (message?.type === 'chat.attach' && message.chatId === ids[0]) from = message.from;
+			if (message?.type !== 'chat.detach' || message.chatId !== ids[0]) return;
 			const item: Item = { kind: 'text', text: 'Late', streaming: false, phase: 'final' };
 			socket.send(JSON.stringify({ type: 'chat.item', chatId: ids[0], index: items.length, item }));
 			detached++;
@@ -117,6 +124,12 @@ test('an evicted Chat ignores late items and restores its reading position', { t
 		}
 		await expect.poll(() => detached).toBe(round + 1);
 		await showTab(page, ids[0]);
+		await expect(turn(item)).toBeAttached();
+		await expect(turn(0)).not.toBeAttached();
+		await expect.poll(() => past(item)).toBeLessThan(2);
+		await expect.poll(() => !!sendEarlier).toBe(true);
+		sendEarlier!();
+		sendEarlier = undefined;
 		await expect(turn(0)).toBeAttached();
 		await expect.poll(() => past(item)).toBeLessThan(2);
 	}

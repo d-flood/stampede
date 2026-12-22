@@ -363,3 +363,27 @@ test('approval reviews stay in Activity, stay quiet when approved, and surface d
 	await expect.poll(() => view.container.querySelector('.current-command pre')?.textContent).toBe('cargo test');
 	await expect.poll(() => view.container.scrollWidth <= view.container.clientWidth).toBe(true);
 });
+
+test('a turn cut off by a page keeps its elements when the rest loads, and a reveal waits for its message', async () => {
+	const said = (text: string): Item => ({ kind: 'text', text, phase: 'commentary', streaming: false });
+	const asked = (text: string): Item => ({ kind: 'user', text, images: 0 });
+	const whole: Item[] = [asked('First'), said('One'), asked('Second'), said('Two'), { kind: 'command', command: 'ls', status: 'ok', output: '' }, said('Three'), asked('Third'), said('Four')];
+	const from = (start: number) => whole.map((item, index) => (index < start && item.kind !== 'user' ? { kind: 'unloaded' } as const : item));
+	const changes = [{ after: 1, setting: 'model' as const, from: 'a', to: 'b' }];
+	const view = await render(Transcript, { host: undefined, ...handlers, items: from(5), changes });
+	const three = view.getByText('Three', { exact: true }).element();
+	expect(view.container.querySelectorAll('.turn')).toHaveLength(2);
+	await expect.element(view.getByText('Loading earlier messages…')).toBeVisible();
+	const land = vi.fn();
+	void view.component.reveal(1, land);
+
+	await view.rerender({ items: from(3) });
+	expect(view.container.querySelectorAll('.turn')).toHaveLength(2);
+	expect(view.getByText('Three', { exact: true }).element()).toBe(three);
+	expect(land).not.toHaveBeenCalled();
+	await view.rerender({ items: whole });
+	expect(view.container.querySelectorAll('.turn')).toHaveLength(3);
+	expect(view.getByText('Three', { exact: true }).element()).toBe(three);
+	await expect.poll(() => land.mock.calls[0]?.[0].textContent).toContain('One');
+	await expect.element(view.getByText('Loading earlier messages…')).not.toBeInTheDocument();
+});

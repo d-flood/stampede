@@ -823,6 +823,55 @@ async fn an_ended_session_continues_in_a_new_chat_with_its_messages_as_context()
 }
 
 /// A server whose home holds the fixture Claude sessions, with a Device on the home Project.
+#[tokio::test]
+async fn a_long_transcript_sent_in_pages_adds_up_to_the_whole() {
+    let (server, mut socket, project_id) = start(RIGS, Vec::new()).await;
+    let mut entries: Vec<Value> = Vec::new();
+    let mut push = |role: &str, content: Value| {
+        let parent = entries.last().map(|entry| entry["uuid"].clone());
+        entries.push(json!({ "type": role, "uuid": format!("entry-{}", entries.len()), "parentUuid": parent, "message": { "role": role, "content": content } }));
+    };
+    for turn in 0..60 {
+        push("user", json!(format!("Prompt {turn}")));
+        for step in 0..20 {
+            if step % 10 == 0 {
+                push("assistant", json!([{ "type": "text", "text": format!("Step {step}") }]));
+            }
+            let id = format!("run-{turn}-{step}");
+            push("assistant", json!([{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": format!("run {id} {}", "x".repeat(1000)) } }]));
+            push("user", json!([{ "type": "tool_result", "tool_use_id": id, "content": "ok" }]));
+        }
+    }
+    fs::write(sessions(&server).join(format!("{COLOR}.jsonl")), entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let chat = open(&mut socket, &project_id, "claude-code", COLOR).await;
+    let chat_id = chat["id"].as_str().unwrap();
+    let whole = attach(&mut socket, chat_id).await;
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id, "from": whole.len() * 2 })).await;
+    let latest = next_control(&mut socket, "chat.items").await;
+    let mut start = latest["start"].as_u64().unwrap() as usize;
+    let mut items = latest["items"].as_array().unwrap().clone();
+    assert!(start > whole.len() / 2, "the first page has {} of {} items", items.len(), whole.len());
+    let prompts: Vec<_> = whole[..start].iter().enumerate().filter(|(_, item)| item["kind"] == "user").map(|(index, item)| json!([index, item])).collect();
+    assert_eq!(latest["outline"], json!(prompts));
+    // Only a request that continues from the last page is answered.
+    control(&mut socket, json!({ "type": "chat.earlier", "chatId": chat_id, "before": start - 1 })).await;
+    while start > 0 {
+        control(&mut socket, json!({ "type": "chat.earlier", "chatId": chat_id, "before": start })).await;
+        let page = next_control(&mut socket, "chat.earlier").await;
+        let earlier = page["items"].as_array().unwrap();
+        assert!(["user", "text"].contains(&items[0]["kind"].as_str().unwrap()), "a page starts inside a run of activity");
+        assert_eq!(page["start"].as_u64().unwrap() as usize + earlier.len(), start);
+        start -= earlier.len();
+        items.splice(0..0, earlier.iter().cloned());
+    }
+    assert!(items == whole, "the pages differ from the whole transcript");
+
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": chat_id, "from": whole.len() / 2 })).await;
+    let start = next_control(&mut socket, "chat.items").await["start"].as_u64().unwrap() as usize;
+    assert!((1..=whole.len() / 2).contains(&start), "the first page starts at {start} of {} items", whole.len());
+}
+
 async fn start(config: &str, env: Vec<(&'static str, OsString)>) -> (Server, Socket, Value) {
 
     let server = Server::with_env("chat", config, env).await;

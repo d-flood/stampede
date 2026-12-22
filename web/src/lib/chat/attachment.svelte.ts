@@ -1,5 +1,6 @@
 import { clearDraft } from '#lib/chat/questions.ts';
-import { claimPrefetchedChat, type Capabilities, type Device, type Request, type ServerMessage, type SideProgress, type SideQuestion } from '#lib/device.svelte.ts';
+import { claimPrefetchedChat, LATEST, type Capabilities, type Device, type Request, type ServerMessage, type SideProgress, type SideQuestion } from '#lib/device.svelte.ts';
+import { whenIdle } from '#lib/paint.svelte.ts';
 
 /** What attaching a Chat delivers, shared by every holder of that Chat on one Device. */
 export class Attachment {
@@ -11,16 +12,32 @@ export class Attachment {
 	readonly close: () => void;
 
 	constructor(device: Device, chatId: string, buffered?: ServerMessage[]) {
+		let length = 0;
+		let cancel = () => {};
+		const loadBefore = (before: number) => {
+			cancel();
+			if (before) cancel = whenIdle(() => device.send({ type: 'chat.earlier', chatId, before }));
+		};
 		const handle = (message: ServerMessage) => {
 			switch (message.type) {
 				case 'hello':
 					this.attached = false;
-					device.send({ type: 'chat.attach', chatId });
+					cancel();
+					// Reaches back to what is already shown, so reconnecting leaves no gap above the latest page.
+					device.send({ type: 'chat.attach', chatId, from: length || LATEST });
 					break;
 				case 'chat.items':
 					if (message.chatId !== chatId) break;
 					this.attached = true;
 					this.requests = [];
+					length = (message.start ?? 0) + message.items.length;
+					loadBefore(message.start ?? 0);
+					break;
+				case 'chat.earlier':
+					if (message.chatId === chatId) loadBefore(message.start);
+					break;
+				case 'chat.item':
+					if (message.chatId === chatId) length = Math.max(length, message.index + 1);
 					break;
 				case 'chat.request':
 					if (message.chatId === chatId) this.requests = [...this.requests.filter(({ id }) => id !== message.request.id), message.request];
@@ -39,14 +56,18 @@ export class Attachment {
 			}
 		};
 		if (buffered) for (const message of buffered) handle(message);
-		this.close = device.listen({ message: handle });
+		const unlisten = device.listen({ message: handle });
+		this.close = () => {
+			unlisten();
+			cancel();
+		};
 	}
 }
 
 const held = new WeakMap<Device, Map<string, Attachment>>();
 
-/** Holds a Chat attached on a Device. The Host keeps one attachment per Device, so only the first holder attaches. */
-export function attach(device: Device, chatId: string): Attachment {
+/** Holds a Chat attached on a Device. The Host keeps one attachment per Device, so only the first holder attaches, with `from` in its first page. */
+export function attach(device: Device, chatId: string, from = LATEST): Attachment {
 	let chats = held.get(device);
 	if (!chats) held.set(device, (chats = new Map()));
 	let attachment = chats.get(chatId);
@@ -54,7 +75,7 @@ export function attach(device: Device, chatId: string): Attachment {
 		const prefetched = claimPrefetchedChat(device, chatId);
 		attachment = new Attachment(device, chatId, prefetched?.buffered);
 		chats.set(chatId, attachment);
-		if (!prefetched?.sent) device.send({ type: 'chat.attach', chatId });
+		if (!prefetched?.sent) device.send({ type: 'chat.attach', chatId, from });
 	}
 	attachment.holders++;
 	return attachment;

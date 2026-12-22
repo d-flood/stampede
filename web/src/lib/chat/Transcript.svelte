@@ -9,12 +9,15 @@
 	import Spawn from '#lib/chat/Spawn.svelte';
 	import Text from '#lib/chat/Text.svelte';
 	import User from '#lib/chat/User.svelte';
+	import { loadedFrom } from '#lib/chat/pages.ts';
 	import Questions from '#lib/chat/Questions.svelte';
 	import Shell from '#lib/chat/Shell.svelte';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { AnsweredQuestions, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
+	import { whenIdle } from '#lib/paint.svelte.ts';
 	import type { Made as Artifact } from '#lib/snapshots.ts';
-	import { tick } from 'svelte';
+	import Loading from '#lib/ui/Loading.svelte';
+	import { tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 	import { SvelteSet } from 'svelte/reactivity';
 
@@ -76,6 +79,12 @@
 		});
 	}
 
+	const loaded = $derived(loadedFrom(items));
+	/** The keys of turns that were first shown cut off by a page, by where they turned out to start. */
+	const cutKeys = new Map<number, number>();
+	const startOf = (turn: Block[]) => turn[0].indices[0];
+	const keyOf = (turn: Block[]) => cutKeys.get(startOf(turn)) ?? startOf(turn);
+
 	let prevItems: Item[] = [];
 	let prevAnnotated = false;
 	let prevLayout: Layout = { positions: new Map(), prompts: new Map(), turns: [] };
@@ -92,7 +101,7 @@
 				return prevLayout;
 			}
 			const tailOnly = list.length === minLen && samePrefix === minLen - 1;
-			const lastTurnStart = prevLayout.turns.at(-1)![0].indices[0];
+			const lastTurnStart = startOf(prevLayout.turns.at(-1)!);
 			if (samePrefix >= lastTurnStart) {
 				const positions = prevLayout.positions;
 				const prompts = prevLayout.prompts;
@@ -125,12 +134,14 @@
 			positions.set(item, index);
 			if (item.kind === 'user') prompts.set(item, { index, number: prompts.size + 1 });
 		}
+		let first = loaded;
 		const entries: Entry[] = hasAnnotations
 			? (() => {
 					const built: Entry[] = [];
 					for (let index = 0; index < list.length; index++) {
 						const group = annotations.get(index);
 						if (group) built.push(...group);
+						if (loaded && index === loaded) first = built.length;
 						built.push(list[index]);
 					}
 					for (const [after, records] of annotations) {
@@ -140,9 +151,20 @@
 				})()
 			: list;
 		const built: Block[][] = [];
-		for (let index = 0; index < entries.length; index++) pushEntry(built, entries[index], index);
-		const prevTurns = prevLayout.turns;
-		const reused = built.map((turn, index) => (same(turn, prevTurns[index]) ? prevTurns[index] : turn));
+		for (let index = first; index < entries.length; index++) pushEntry(built, entries[index], index);
+		const before = new Map(prevLayout.turns.map((turn) => [startOf(turn), turn]));
+		const reused = built.map((turn) => {
+			const old = before.get(startOf(turn));
+			return old && same(turn, old) ? old : turn;
+		});
+		const starts = new Set(reused.map(startOf));
+		const cut = prevLayout.turns[0];
+		if (cut && !starts.has(startOf(cut))) {
+			const whole = reused.findLast((turn) => startOf(turn) < startOf(cut));
+			if (whole) cutKeys.set(startOf(whole), keyOf(cut));
+			cutKeys.delete(startOf(cut));
+		}
+		for (const [start, key] of cutKeys) if (starts.has(key) || !starts.has(start)) cutKeys.delete(start);
 		prevItems = list.slice();
 		prevAnnotated = hasAnnotations;
 		prevLayout = { positions, prompts, turns: reused };
@@ -167,15 +189,29 @@
 			limit = Infinity;
 			return;
 		}
-		if (typeof requestIdleCallback !== 'function') {
-			const timer = setTimeout(() => (limit += idleBatch));
-			return () => clearTimeout(timer);
-		}
-		const idle = requestIdleCallback(() => (limit += idleBatch));
-		return () => cancelIdleCallback(idle);
+		return whenIdle(() => (limit += idleBatch));
 	});
 
 	let root = $state<HTMLElement>();
+	const anchors = CSS.supports('overflow-anchor', 'auto');
+	const top = $derived(shown.length ? startOf(shown[0]) : undefined);
+	let settle: (() => void) | undefined;
+
+	// Browsers that anchor scrolling still don't at offset 0, so turns added above would push the reader's place down.
+	$effect.pre(() => {
+		if (top === undefined) return;
+		const scroller = untrack(() => root?.closest('.transcript'));
+		if (!scroller?.clientHeight || (anchors && scroller.scrollTop)) return;
+		const height = scroller.scrollHeight;
+		settle = () => (scroller.scrollTop += scroller.scrollHeight - height);
+	});
+
+	$effect(() => {
+		void top;
+		settle?.();
+		settle = undefined;
+	});
+
 	const near = new SvelteSet<number>();
 	const pinned = new SvelteSet<number>();
 	const interacted = new SvelteSet<number>();
@@ -245,7 +281,7 @@
 	function isHydrated(turn: Block[], shownIndex: number, key: number): boolean {
 		if (interacted.has(key) || turnHasLive(turn)) return true;
 		if (hidden) return false;
-		if (turns.length <= hydrateAllUnder) return true;
+		if (!loaded && turns.length <= hydrateAllUnder) return true;
 		if (shownIndex >= shown.length - keepRecent) return true;
 		if (near.has(key) || pinned.has(key)) return true;
 		if (turnHasOutlined(turn)) return true;
@@ -269,7 +305,21 @@
 		return text;
 	}
 
+	let awaited = $state.raw<{ item: number; land: (node: HTMLElement) => void }>();
+
+	$effect(() => {
+		if (!awaited || awaited.item < loaded) return;
+		const { item, land } = awaited;
+		awaited = undefined;
+		untrack(() => void reveal(item, land));
+	});
+
 	export async function reveal(item: number, land: (node: HTMLElement) => void) {
+		if (item < loaded) {
+			awaited = { item, land };
+			return;
+		}
+		awaited = undefined;
 		const target = items[item];
 		const at = turns.findIndex((turn) => turn.some((block) => block.entries.includes(target)));
 		if (at < 0) return;
@@ -280,7 +330,7 @@
 		}
 		for (let offset = -1; offset <= 1; offset++) {
 			const neighbor = turns[at + offset];
-			if (neighbor) pinned.add(neighbor[0].indices[0]);
+			if (neighbor) pinned.add(keyOf(neighbor));
 		}
 		// A turn above keeps the target off scroll offset 0, where browsers stop anchoring as older turns render in.
 		limit = Math.max(limit, turns.length - at + 1);
@@ -352,9 +402,10 @@
 	{/if}
 {/snippet}
 
+{#if loaded}<div class="earlier"><Loading label="Loading earlier messages…" /></div>{/if}
 <div class="turns" bind:this={root} {@attach attachRoot}>
-	{#each shown as turn, shownIndex (turn[0].indices[0])}
-		{@const key = turn[0].indices[0]}
+	{#each shown as turn, shownIndex (keyOf(turn))}
+		{@const key = keyOf(turn)}
 		{@const first = turn[0].entries[0]}
 		{@const hydrated = isHydrated(turn, shownIndex, key)}
 		{@const height = heights.get(key)}
@@ -398,6 +449,13 @@
 <style>
 	.turns {
 		display: block;
+	}
+
+	.earlier {
+		display: flex;
+		justify-content: center;
+		padding-bottom: var(--space-6);
+		font-family: var(--font-ui);
 	}
 
 	.turn + .turn {
