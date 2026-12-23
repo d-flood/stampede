@@ -264,12 +264,17 @@ pub enum Notice {
     Limit,
     Interrupted,
     Rewound,
+    Delegation,
     Tickets,
     Speed,
     Unprotected,
 }
 
 fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
+    if let Item::User { text, .. } = item && let Some(report) = delegation::delivery(text) {
+        *item = report;
+        return;
+    }
     crate::media::cache_images(data, item);
     crate::canvas::recognize(data, cwd, item);
     if let Item::User { text, template, .. } = item
@@ -1245,6 +1250,7 @@ fn unresumable(error: &io::Error) -> Option<&Unresumable> {
 /// What a new Chat starts with besides its Rig.
 #[derive(Default)]
 struct Seed {
+    id: Option<String>,
     handoff_from: Option<String>,
     forked_from: Option<String>,
     continued_from: Option<String>,
@@ -1360,7 +1366,6 @@ pub struct Chats {
     cloud: Option<Service>,
     config: watch::Receiver<Arc<Config>>,
     snapshots: Arc<crate::snapshots::Snapshots>,
-    continuing: Mutex<HashSet<String>>,
 }
 
 struct Entry {
@@ -1440,6 +1445,7 @@ pub struct Page {
 }
 
 struct Transcript {
+    delegations: HashMap<String, delegation::Pending>,
     recoverable: bool,
     seq: u64,
     items: Vec<Item>,
@@ -1650,7 +1656,6 @@ impl Chats {
             cloud,
             config,
             snapshots,
-            continuing: Mutex::default(),
         }
     }
 
@@ -1867,6 +1872,7 @@ impl Chats {
             handoff_from: seed.handoff_from, forked_from: seed.forked_from, continued_from: seed.continued_from, draft: seed.draft, draft_images: seed.draft_images,
             parent, duty, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
         };
+        if let Some(id) = seed.id { chat.id = id; }
         if cwd.is_none() {
             chat.cwd = drawer_dir(&self.data_dir, &chat.id);
             fs::create_dir_all(&chat.cwd)?;
@@ -1935,7 +1941,7 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let mut transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let mut transcript = Transcript { delegations: HashMap::new(), recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         transcript.replace_all(items);
         let side_questions = Self::asks(&chat, &transcript);
         let entry = Arc::new(Entry {
@@ -2551,7 +2557,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let transcript = Transcript { delegations: HashMap::new(), recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -2773,7 +2779,9 @@ impl Chats {
                     transcript.reported = status;
                     if status == Status::Done {
                         let pending: Vec<_> =
-                            transcript.requests.iter().map(|request| request.id().to_owned()).collect();
+                            transcript.requests.iter().filter(|request| !transcript.delegations.values().any(|run| {
+                                request.id().split_once('/').is_some_and(|(child, _)| child == run.conversation)
+                            })).map(|request| request.id().to_owned()).collect();
                         for request_id in pending {
                             self.resolve(&mut transcript, &id, &request_id);
                         }
@@ -2848,7 +2856,7 @@ impl Chats {
                     let mut transcript = entry.transcript.lock().unwrap();
                     let user = matches!(&item, Item::User { .. });
                     if user { transcript.recoverable = false; }
-                    let read = prompt && index >= transcript.items.len();
+                    let read = prompt && index >= transcript.items.len() && !matches!(item, Item::Notice { notice: Notice::Delegation, .. });
                     let shells = matches!(&item, Item::Command { .. } | Item::Subagent { .. });
                     transcript.seq += 1;
                     let seq = transcript.seq;
@@ -2984,7 +2992,9 @@ impl Chats {
     }
 
     fn settle(&self, entry: &Entry, transcript: &Transcript) {
-        let status = if transcript.requests.is_empty() { transcript.reported } else { Status::Waiting };
+        let status = if !transcript.requests.is_empty() { Status::Waiting }
+            else if transcript.reported == Status::Done && !transcript.delegations.is_empty() { Status::Working }
+            else { transcript.reported };
         let mut chat = entry.chat.lock().unwrap();
         if chat.dormant { return; }
         let changed = chat.status != status;
@@ -3352,9 +3362,6 @@ impl Chats {
 
     /// Stops the running turn and drops what was queued behind it.
     pub fn interrupt(&self, id: &str) {
-        for child in self.children(id) {
-            self.close(&child);
-        }
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
         transcript.recoverable = false;
@@ -3369,7 +3376,10 @@ impl Chats {
             chat.queued_images.clear();
             self.queued(&entry, chat);
         }
+        for run in transcript.delegations.values_mut() { run.cancelled = true; }
         entry.driver().interrupt();
+        drop(transcript);
+        for child in self.children(id) { self.close(&child); }
     }
 
     pub fn unqueue(&self, id: &str, index: usize, revision: u64) -> Option<(String, Vec<Image>)> {
@@ -4443,7 +4453,7 @@ mod tests {
             Reading::new(chat.agent, Window::FiveHour, 1.0, Some(97_200_000)),
             Reading::new(chat.agent, Window::Weekly, 0.91, Some(345_600_000)),
         ]);
-        let mut transcript = Transcript { recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let mut transcript = Transcript { delegations: HashMap::new(), recoverable: false, seq: 0, items: vec![Item::Notice { notice: Notice::Limit, text: "Usage limit".to_owned() }], spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 1, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
         let summary = |transcript: &Transcript| transcript.attention_reason(Status::Done, &chat, &usage, since).0.unwrap().text;
         assert_eq!(summary(&transcript), "Usage limit reached · resets 03:00 UTC");
         transcript.items[0] = Item::Notice { notice: Notice::Limit, text: "Usage limit · resets 04:00 UTC".to_owned() };

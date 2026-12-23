@@ -393,7 +393,8 @@ def turn(session_id, user, script=None):
             say('session.tool.called', {'assistantMessageID': message_id, 'id': call, 'input': arguments, 'executed': True})
             result = call_tool(session_id, step['mcp'], arguments)
             if step.get('save'):
-                Path(session['location']['directory'], step['save']).write_text(json.dumps(result))
+                saved = call_tool(session_id, 'wait_for_subagent', {'subagent': result['structuredContent']['id']}) if step['mcp'] == 'delegate_to_rig' else result
+                Path(session['location']['directory'], step['save']).write_text(json.dumps(saved))
             content = [block for block in result['content'] if block.get('type') == 'text']
             if result.get('isError'):
                 error = {'type': 'mcp', 'message': content[0]['text'] if content else 'failed'}

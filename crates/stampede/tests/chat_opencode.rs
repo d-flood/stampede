@@ -366,7 +366,7 @@ async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
         "timeout": { "execution": 86_400_000 },
     }));
     let tools: Vec<&str> = registered[0]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review", "epic"]);
+    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review", "epic"]);
     let client = reqwest::Client::new();
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
     for authorization in [None, Some("Bearer wrong".to_owned()), Some(format!("Basic {token}"))] {
@@ -387,7 +387,7 @@ async fn opencode_hides_and_refuses_the_stampede_tools_a_chat_may_not_use() {
     let (chat, mut items) = open(&mut socket, &project, "Limited").await;
     turn(&mut socket, chat["id"].as_str().unwrap(), &mut items, "Go", json!([])).await;
     let denied: Vec<String> = rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect();
-    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_render_html", "stampede_chat_epic"]);
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_render_html", "stampede_chat_epic"]);
     assert_eq!(refusal(&calls_of(&server, "render_html")[0]), ("This tool is turned off for this Rig.", true));
     assert_eq!(refusal(&calls_of(&server, "list_rigs")[0]), ("This tool is turned off for this Rig.", true));
     assert_eq!(refusal(&calls_of(&server, "epic")[0]), ("this Chat has no part in a Run", true));

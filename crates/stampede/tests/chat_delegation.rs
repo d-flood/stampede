@@ -22,6 +22,51 @@ async fn codex_delegates_a_review_to_claude_then_fixes_the_finding() {
 }
 
 #[tokio::test]
+async fn a_subagent_outlives_the_calling_turn_and_wakes_main_with_its_report() {
+    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", Some("relay")).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": source["id"], "text": "Review this with the other rig." })).await;
+    gate(&server, "review").await;
+    let id = timeout(Duration::from_secs(10), async {
+        let mut child = None;
+        let mut finished = false;
+        loop {
+            let message = next(&mut socket).await;
+            let item = &message["item"];
+            if item["text"] == "Authentication discussed." { finished = true; }
+            if item["kind"] == "subagent" { child = Some(item["id"].clone()); }
+            if finished && let Some(id) = &child { break id.clone(); }
+        }
+    }).await.unwrap();
+    let query = json!({ "subagent": id });
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let progress = call(&server, &source, "read_subagent", query.clone()).await;
+            assert_eq!(progress["structuredContent"]["status"], "working", "{progress}");
+            if progress["structuredContent"]["messages"][0] == "Preparing context." { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    fs::remove_file(server.root.path().join("home/review")).unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next(&mut socket).await;
+            if message["type"] == "chat.status" && message["chatId"] == source["id"] && message["status"] == "done" { break; }
+        }
+    }).await.unwrap();
+    let received = fs::read_to_string(server.root.path().join("home/source-received.jsonl")).unwrap();
+    assert_eq!(received.matches(FINDING).count(), 1, "{received}");
+    let result = call(&server, &source, "read_subagent", query).await;
+    assert_eq!(result["structuredContent"]["report"], FINDING);
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": source["id"] })).await;
+    let attached = next_control(&mut socket, "chat.items").await;
+    let items = attached["items"].as_array().unwrap();
+    assert_eq!(items.iter().filter(|item| item["kind"] == "user").count(), 1, "{attached}");
+    assert!(items.iter().any(|item| item["notice"] == "delegation"), "{attached}");
+    assert_eq!(items.last().unwrap()["text"], "Review complete; fixed the issue.");
+    close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
 async fn oversized_delegation_reports_stay_complete_after_restart() {
     let finding = format!("{FINDING}\n{}", "界".repeat(5000));
     review("claude-code", "codex", &finding).await;
@@ -29,7 +74,7 @@ async fn oversized_delegation_reports_stay_complete_after_restart() {
 }
 
 async fn review(agent: &str, target: &str, finding: &str) {
-    let (mut server, mut socket, source, fixtures) = launch(agent, target, true).await;
+    let (mut server, mut socket, source, fixtures) = launch(agent, target, Some("delegate")).await;
     if finding != FINDING {
         fixture(&fixtures.path().join("target.jsonl"), target, None, true, finding);
     }
@@ -90,7 +135,7 @@ async fn review(agent: &str, target: &str, finding: &str) {
     let catalog = catalog(&server, &child).await;
     let names: Vec<_> = catalog["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review"]);
-    for name in ["list_rigs", "delegate_to_rig"] {
+    for name in ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent"] {
         assert_eq!(call(&server, &child, name, json!({ "rig": "source", "task": TASK })).await["isError"], true);
     }
     if target == "codex" {
@@ -145,7 +190,8 @@ async fn review(agent: &str, target: &str, finding: &str) {
         let mut resumed = entries.iter().find(|entry| entry["stdout"]["result"]["thread"].is_object()).unwrap()["stdout"].clone();
         let mut items: Vec<_> = entries.iter().filter(|entry| entry["stdout"]["method"] == "item/completed").map(|entry| entry["stdout"]["params"]["item"].clone()).collect();
         items.insert(items.len() - 1, json!({ "type": "mcpToolCall", "id": "rig-review", "server": "stampede_chat", "tool": "delegate_to_rig",
-            "arguments": { "rig": "target", "task": TASK }, "status": "completed", "result": result }));
+            "arguments": { "rig": "target", "task": TASK }, "status": "completed",
+            "result": { "structuredContent": { "id": id, "rig": "target", "status": "working" } } }));
         resumed["id"] = json!(91);
         resumed["result"]["thread"]["turns"] = json!([{ "id": "handoff-turn-0", "status": "completed", "items": items }]);
         entries.extend([
@@ -209,6 +255,7 @@ async fn starter_rigs_are_editable_discoverable_and_delegatable_and_survive_rest
         "rig": "Reviewer", "task": "Greet the reader in one short sentence with one word in **bold**. Use no names and no tools.",
     })).await;
     assert_eq!(result["isError"], false);
+    let result = wait(&server, &source, &result).await;
     assert_eq!(result["structuredContent"]["outcome"], "completed");
     assert_eq!(result["structuredContent"]["rig"], "Reviewer");
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
@@ -222,7 +269,7 @@ async fn starter_rigs_are_editable_discoverable_and_delegatable_and_survive_rest
 
 #[tokio::test]
 async fn saved_rig_names_are_discoverable_and_can_be_used_for_delegation_after_renaming() {
-    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", false).await;
+    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", None).await;
     let client = reqwest::Client::new();
     for (original, name, agent, model, effort, mode) in [
         (Some("source"), "Writer", "claude-code", "opus", "high", "auto"),
@@ -243,15 +290,15 @@ async fn saved_rig_names_are_discoverable_and_can_be_used_for_delegation_after_r
     assert_eq!(rigs[0]["name"], "Writer");
     assert_eq!(rigs[1]["name"], "Careful Reviewer");
     assert_eq!(rigs[2]["name"], "Quick Reviewer");
-    let worker = tool(&server, &source, "delegate_to_rig", json!({ "rig": "Careful Reviewer", "task": TASK })).await;
+    let launch = call(&server, &source, "delegate_to_rig", json!({ "rig": "Careful Reviewer", "task": TASK })).await;
     gate(&server, "review").await;
     fs::remove_file(server.root.path().join("home/review")).unwrap();
-    let output = timeout(Duration::from_secs(10), worker.wait_with_output()).await.unwrap().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["isError"], false);
-    assert_eq!(result["result"]["structuredContent"]["outcome"], "completed");
-    assert_eq!(result["result"]["structuredContent"]["report"], FINDING);
+    let result = wait(&server, &source, &launch).await;
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["outcome"], "completed");
+    assert_eq!(result["structuredContent"]["report"], FINDING);
     let gemini = call(&server, &source, "delegate_to_rig", json!({ "rig": "Gemini", "task": TASK })).await;
+    let gemini = wait(&server, &source, &gemini).await;
     assert_eq!(gemini["structuredContent"]["outcome"], "completed", "{gemini}");
     assert_eq!(gemini["structuredContent"]["report"], "Welcome—**glad** you’re here.");
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
@@ -259,7 +306,7 @@ async fn saved_rig_names_are_discoverable_and_can_be_used_for_delegation_after_r
 
 #[tokio::test]
 async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_children() {
-    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", false).await;
+    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", None).await;
     let client = reqwest::Client::new();
     for (name, agent, disabled) in [("Antigravity", "antigravity", json!([])), ("Limited", "claude-code", json!(["render_html", "delegate_to_rig"]))] {
         let response = client.put(format!("http://127.0.0.1:{}/api/rigs", server.port)).header("Content-Type", "application/json")
@@ -284,11 +331,17 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
         (json!({ "subagent": unknown, "task": TASK, "effort": "high" }), malformed),
         (json!({ "subagent": unknown, "task": TASK }), "No subagent of this chat has that id"),
     ] {
-        let refused = call(&server, &source, "delegate_to_rig", arguments).await;
+        let result = call(&server, &source, "delegate_to_rig", arguments).await;
+        let refused = if result["isError"] == true { result } else { wait(&server, &source, &result).await };
         assert_eq!(refused["isError"], true);
-        assert!(refused["content"][0]["text"].as_str().unwrap().contains(reason), "{refused}");
+        let message = refused["structuredContent"]["report"].as_str().unwrap_or_else(|| refused["content"][0]["text"].as_str().unwrap());
+        assert!(message.contains(reason), "{refused}");
     }
-    assert_eq!(fs::read_dir(server.root.path().join("data/chats")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "json")).count(), 1);
+    timeout(Duration::from_secs(10), async {
+        while fs::read_dir(server.root.path().join("data/chats")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "json")).count() != 1 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
     control(&mut socket, json!({ "type": "chat.create", "projectId": source["owner"]["project"], "rig": "Limited" })).await;
     let limited = next_control(&mut socket, "chat.created").await["chat"].clone();
     let catalog = catalog(&server, &limited).await;
@@ -304,7 +357,7 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
 async fn a_returned_subagent_continues_its_session_with_the_overrides_it_ran_with() {
     const FOLLOW_UP: &str = "Now check the corrected value.";
     const SECOND: &str = "The corrected value is right.";
-    let (server, mut socket, source, fixtures) = launch("claude-code", "codex", false).await;
+    let (server, mut socket, source, fixtures) = launch("claude-code", "codex", None).await;
     let path = fixtures.path().join("target.jsonl");
     fixture(&path, "codex", None, false, FINDING);
     let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -327,6 +380,7 @@ async fn a_returned_subagent_continues_its_session_with_the_overrides_it_ran_wit
     fs::write(&path, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
 
     let first = call(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK, "model": "terra", "effort": "xhigh" })).await;
+    let first = wait(&server, &source, &first).await;
     assert_eq!((&first["isError"], &first["structuredContent"]["report"]), (&json!(false), &json!(FINDING)), "{first}");
     let conversation = first["structuredContent"]["id"].as_str().unwrap();
     let record = server.root.path().join(format!("data/chats/{conversation}.json"));
@@ -335,11 +389,15 @@ async fn a_returned_subagent_continues_its_session_with_the_overrides_it_ran_wit
 
     control(&mut socket, json!({ "type": "chat.create", "projectId": source["owner"]["project"], "rig": "source" })).await;
     let stranger = next_control(&mut socket, "chat.created").await["chat"].clone();
+    for name in ["read_subagent", "wait_for_subagent"] {
+        assert_eq!(call(&server, &stranger, name, json!({ "subagent": conversation })).await["isError"], true);
+    }
     let refused = call(&server, &stranger, "delegate_to_rig", json!({ "subagent": conversation, "task": FOLLOW_UP })).await;
     assert_eq!(refused["isError"], true);
     assert!(refused["content"][0]["text"].as_str().unwrap().contains("No subagent of this chat has that id"), "{refused}");
 
     let second = call(&server, &source, "delegate_to_rig", json!({ "subagent": conversation, "task": FOLLOW_UP })).await;
+    let second = wait(&server, &source, &second).await;
     let reply = &second["structuredContent"];
     assert_eq!((&second["isError"], &reply["report"], &reply["rig"]), (&json!(false), &json!(SECOND), &json!("target")), "{second}");
     let follow_up = reply["id"].as_str().unwrap();
@@ -374,7 +432,7 @@ async fn a_returned_subagent_continues_its_session_with_the_overrides_it_ran_wit
 
 #[tokio::test]
 async fn a_delegated_approval_is_answered_from_the_calling_chat() {
-    let (server, mut socket, source, fixtures) = launch("codex", "claude-code", false).await;
+    let (server, mut socket, source, fixtures) = launch("codex", "claude-code", None).await;
     let path = fixtures.path().join("target.jsonl");
     let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let at = entries.iter().position(|entry| entry.get("gate").is_some()).unwrap();
@@ -385,18 +443,20 @@ async fn a_delegated_approval_is_answered_from_the_calling_chat() {
         json!({ "stdin": { "type": "control_response", "response": { "request_id": "review-approval" } } }),
     ]);
     fs::write(&path, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-    let worker = tool(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
+    let launch = call(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
     gate(&server, "review").await;
     fs::remove_file(server.root.path().join("home/review")).unwrap();
     let asked = timeout(Duration::from_secs(10), next_control(&mut socket, "chat.request")).await.unwrap();
     assert_eq!(asked["chatId"], source["id"]);
     assert_eq!(asked["request"]["kind"], "command");
     let child = asked["request"]["subagent"].as_str().unwrap();
+    assert_eq!(child, launch["structuredContent"]["id"]);
+    let progress = call(&server, &source, "read_subagent", json!({ "subagent": child })).await;
+    assert_eq!(progress["structuredContent"]["status"], "waiting", "{progress}");
     assert!(asked["request"]["id"].as_str().unwrap().starts_with(&format!("{child}/")));
     control(&mut socket, json!({ "type": "chat.answer", "chatId": source["id"], "requestId": asked["request"]["id"], "answer": { "allow": true } })).await;
-    let output = timeout(Duration::from_secs(10), worker.wait_with_output()).await.unwrap().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["isError"], false);
+    let result = wait(&server, &source, &launch).await;
+    assert_eq!(result["isError"], false);
     let received = fs::read_to_string(server.root.path().join("home/target-received.jsonl")).unwrap();
     let answer = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|message| message["type"] == "control_response" && message["response"]["request_id"] == "review-approval").unwrap();
     assert_eq!(answer["response"]["response"]["behavior"], "allow");
@@ -414,7 +474,7 @@ async fn a_delegated_approval_is_answered_from_the_calling_chat() {
 
 #[tokio::test]
 async fn a_failed_review_returns_an_error_and_keeps_its_partial_report() {
-    let (server, mut socket, source, fixtures) = launch("codex", "claude-code", false).await;
+    let (server, mut socket, source, fixtures) = launch("codex", "claude-code", None).await;
     let path = fixtures.path().join("target.jsonl");
     let mut entries: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let result = entries.iter_mut().find(|entry| entry["stdout"]["type"] == "result").unwrap();
@@ -422,27 +482,26 @@ async fn a_failed_review_returns_an_error_and_keeps_its_partial_report() {
     result["stdout"]["is_error"] = json!(true);
     result["stdout"]["errors"] = json!(["Review turn limit reached."]);
     fs::write(&path, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-    let worker = tool(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
+    let launch = call(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
     gate(&server, "review").await;
     fs::remove_file(server.root.path().join("home/review")).unwrap();
-    let output = timeout(Duration::from_secs(10), worker.wait_with_output()).await.unwrap().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["isError"], true);
-    assert_eq!(result["result"]["structuredContent"]["outcome"], "failed");
-    assert!(result["result"]["structuredContent"]["report"].as_str().unwrap().contains(FINDING));
+    let result = wait(&server, &source, &launch).await;
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["outcome"], "failed");
+    assert!(result["structuredContent"]["report"].as_str().unwrap().contains(FINDING));
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 
 #[tokio::test]
 async fn stopping_the_caller_stops_a_delegated_review() {
-    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", false).await;
-    let worker = tool(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
+    let (server, mut socket, source, _fixtures) = launch("claude-code", "codex", None).await;
+    let launch = call(&server, &source, "delegate_to_rig", json!({ "rig": "target", "task": TASK })).await;
     gate(&server, "review").await;
     control(&mut socket, json!({ "type": "chat.close", "chatId": source["id"] })).await;
-    let output = timeout(Duration::from_secs(15), worker.wait_with_output()).await.unwrap().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["isError"], true);
-    assert_eq!(result["result"]["structuredContent"]["outcome"], "stopped");
+    let report = server.root.path().join(format!("data/delegations/{}.json", launch["structuredContent"]["id"].as_str().unwrap()));
+    timeout(Duration::from_secs(15), async { while !report.exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap();
+    let result: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(result["outcome"], "stopped");
     fs::remove_file(server.root.path().join("home/review")).unwrap();
 }
 
@@ -493,15 +552,15 @@ async fn opencode_delegates_to_opencode_whose_child_cannot_delegate_again() {
     }
     let child = lines("received.jsonl").into_iter().find(|call| call["method"] == "POST" && call["path"] == "/api/session" && call["pid"] == refused[0]["pid"]).unwrap();
     let denied: Vec<_> = child["body"]["permissions"].as_array().unwrap().iter().filter(|rule| rule["effect"] == "deny").map(|rule| rule["action"].as_str().unwrap()).collect();
-    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_epic"]);
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_epic"]);
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 
-async fn launch(agent: &str, target: &str, delegates: bool) -> (Server, Socket, Value, tempfile::TempDir) {
+async fn launch(agent: &str, target: &str, delegation: Option<&str>) -> (Server, Socket, Value, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.jsonl");
     let child = directory.path().join("target.jsonl");
-    fixture(&source, agent, if delegates { Some(json!({ "rig": "target", "task": TASK })) } else { None }, false, "Review complete; fixed the issue.");
+    fixture(&source, agent, delegation, false, "Review complete; fixed the issue.");
     fixture(&child, target, None, true, FINDING);
     let (model, mode) = if target == "codex" { ("gpt-6-luna", "read-only") } else { ("sonnet", "default") };
     if target == "claude-code" {
@@ -535,16 +594,21 @@ env = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_GATES = ".", STAMPEDE_FAKE_
     (server, socket, source, directory)
 }
 
-fn fixture(path: &Path, agent: &str, delegation: Option<Value>, gated: bool, answer: &str) {
+fn fixture(path: &Path, agent: &str, delegation: Option<&str>, gated: bool, answer: &str) {
     let recorded = format!("{}/tests/fixtures/chats/{agent}/handoff.synthetic.jsonl", env!("CARGO_MANIFEST_DIR"));
     let entries: Vec<Value> = fs::read_to_string(recorded).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let arguments = json!({ "rig": "target", "task": TASK });
     let mut output;
     if agent == "claude-code" {
         output = entries[..4].to_vec();
         if gated { output.push(json!({ "gate": "review" })); }
-        if let Some(arguments) = delegation {
+        if let Some(action) = delegation {
             output.push(json!({ "stdout": { "type": "assistant", "message": { "id": "delegate-message", "content": [{ "type": "tool_use", "id": "rig-review", "name": "mcp__stampede_chat__delegate_to_rig", "input": arguments }] } } }));
-            output.push(json!({ "delegate": arguments }));
+            output.push(json!({ (action): arguments }));
+            if action == "relay" {
+                output.extend_from_slice(&entries[4..11]);
+                output.push(json!({ "stdin": { "type": "user" } }));
+            }
         }
         for event in [
             json!({ "type": "message_start", "message": { "id": "final", "content": [] } }),
@@ -556,15 +620,15 @@ fn fixture(path: &Path, agent: &str, delegation: Option<Value>, gated: bool, ans
         output.push(json!({ "stdout": { "type": "assistant", "message": { "id": "final", "content": [{ "type": "text", "text": answer }] } } }));
         output.push(json!({ "stdout": { "type": "result", "subtype": "success" } }));
     } else {
-        output = entries[..11].to_vec();
+        output = entries[..12].to_vec();
         let thread = entries[8]["stdout"]["params"]["threadId"].clone();
         let turn = entries[8]["stdout"]["params"]["turn"]["id"].clone();
         if gated { output.push(json!({ "gate": "review" })); }
-        if let Some(arguments) = delegation {
+        if let Some(action) = delegation {
             output.push(json!({ "stdout": { "method": "item/started", "params": { "threadId": thread, "turnId": turn, "item": {
                 "type": "mcpToolCall", "id": "rig-review", "server": "stampede_chat", "tool": "delegate_to_rig", "arguments": arguments, "status": "inProgress",
             } } } }));
-            output.push(json!({ "delegate": arguments, "thread": thread, "turn": turn }));
+            output.push(json!({ (action): arguments, "thread": thread, "turn": turn }));
         }
         output.push(json!({ "stdout": { "method": "item/completed", "params": { "threadId": thread, "turnId": turn, "item": { "type": "agentMessage", "id": "final", "phase": "final_answer", "text": answer } } } }));
         output.push(json!({ "stdout": { "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": turn, "status": "completed", "items": [] } } } }));
@@ -574,23 +638,23 @@ fn fixture(path: &Path, agent: &str, delegation: Option<Value>, gated: bool, ans
     fs::write(path, output.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
 }
 
+async fn wait(server: &Server, source: &Value, launch: &Value) -> Value {
+    assert_eq!(launch["structuredContent"]["status"], "working", "{launch}");
+    call(server, source, "wait_for_subagent", json!({ "subagent": launch["structuredContent"]["id"] })).await
+}
+
 async fn gate(server: &Server, name: &str) {
     timeout(Duration::from_secs(10), async {
         while !server.root.path().join("home").join(name).exists() { sleep(Duration::from_millis(20)).await; }
     }).await.unwrap();
 }
 
-async fn tool(server: &Server, source: &Value, name: &str, arguments: Value) -> tokio::process::Child {
+async fn call(server: &Server, source: &Value, name: &str, arguments: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data"))
         .arg("--chat-id").arg(source["id"].as_str().unwrap())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
     child.stdin.take().unwrap().write_all(format!("{}\n", json!({ "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } })).as_bytes()).await.unwrap();
-    child
-}
-
-async fn call(server: &Server, source: &Value, name: &str, arguments: Value) -> Value {
-    let child = tool(server, source, name, arguments).await;
     let output = timeout(Duration::from_secs(10), child.wait_with_output()).await.unwrap().unwrap();
     assert!(output.status.success());
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
