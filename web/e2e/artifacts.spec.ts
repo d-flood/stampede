@@ -167,9 +167,20 @@ test('An artifact a shown Chat makes opens beside it and sends its script error 
 	await panel.getByRole('textbox', { name: 'Composer' }).fill('Make a quiz.');
 	await panel.getByRole('button', { name: 'Send' }).click();
 	const quiz = page.getByRole('region', { name: 'Quiz', exact: true });
-	await expect(quiz.frameLocator('iframe').getByRole('heading')).toHaveText('Ready');
+	const heading = quiz.frameLocator('iframe').getByRole('heading');
+	await expect(heading).toHaveText('Ready');
 	await expect(page.getByRole('tablist', { name: 'Right Tabs' }).getByRole('tab', { name: 'Quiz' })).toHaveAttribute('aria-selected', 'true');
 	await expect(quiz.getByRole('alert')).toContainText('missingQuiz');
 	await expect.poll(() => errors[0]).toEqual({ type: 'chat.render.error', chatId, artifact: '.stampede/artifacts/quiz', message: expect.stringContaining('missingQuiz') });
+	await panel.getByRole('textbox', { name: 'Composer' }).click();
+	await heading.click();
+	const prevented = await heading.evaluate((element) => {
+		const key = new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true });
+		element.dispatchEvent(key);
+		return key.defaultPrevented;
+	});
+	expect(prevented).toBe(true);
+	await expect(quiz).toHaveCount(0);
+	await expect(panel).toBeVisible();
 	await closeProject(page, name);
 });

@@ -2,6 +2,7 @@
 	import type { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { painted } from '#lib/paint.svelte.ts';
+	import { frameClose } from '#lib/shell/frame-close.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
@@ -9,7 +10,7 @@
 	import ArrowClockwise from '~icons/ph/arrow-clockwise';
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 
-	let { browser, focused = false }: { browser: OpenBrowser; focused?: boolean } = $props();
+	let { browser, focused = false, onclose }: { browser: OpenBrowser; focused?: boolean; onclose(): void } = $props();
 	let address = $state('http://localhost:5173');
 	let src = $state('');
 	let pending = $state(false);
@@ -111,7 +112,7 @@
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{#if src}
 		{#key revision}
-			<iframe bind:this={iframe} title="Host preview" {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe bind:this={iframe} {@attach frameClose(onclose)} title="Host preview" {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{:else}
 		<div class="empty"><p>Open a development server on the Host.</p><p>localhost points to the Host here.</p></div>

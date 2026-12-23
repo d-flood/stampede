@@ -1961,7 +1961,7 @@
 					<div class="view" hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
 						<LazyTab active={showing(browser.id)}>
 							{#await loadBrowser() then { default: Browser }}
-								<Browser {browser} focused={browser.id === activeTab} />
+								<Browser {browser} focused={browser.id === activeTab} onclose={() => closeBrowser(browser)} />
 							{/await}
 						</LazyTab>
 					</div>
@@ -1971,7 +1971,7 @@
 				<div class="view" hidden={!showing(artifact.id)} style:grid-area={area(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
 					<LazyTab active={showing(artifact.id)}>
 						{#await loadArtifactView() then { default: ArtifactView }}
-							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
+							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onclose={() => closeArtifact(artifact)} onerror={(message) => relay(artifact, message)} />
 						{/await}
 					</LazyTab>
 				</div>

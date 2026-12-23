@@ -4,6 +4,7 @@
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import type { OpenArtifact } from '#lib/open-artifact.svelte.ts';
+	import { frameClose } from '#lib/shell/frame-close.ts';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -12,7 +13,7 @@
 	import ArrowSquareOut from '~icons/ph/arrow-square-out';
 	import DotsThree from '~icons/ph/dots-three';
 
-	let { artifact, device, onerror }: { artifact: OpenArtifact; device: Device; onerror?: (message: string) => void } = $props();
+	let { artifact, device, onclose, onerror }: { artifact: OpenArtifact; device: Device; onclose(): void; onerror?: (message: string) => void } = $props();
 	const id = $props.id();
 	let frame = $state<HTMLIFrameElement>();
 	let src = $state('');
@@ -100,7 +101,7 @@
 	{#if src}
 		<ScriptError --inset="var(--space-3)" {frame} doc={`${src}#${revision}`} {onerror} />
 		{#key revision}
-			<iframe bind:this={frame} title={artifact.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe bind:this={frame} {@attach frameClose(onclose)} title={artifact.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{/if}
 </section>
