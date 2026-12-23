@@ -822,6 +822,7 @@ pub enum Event {
     Moved { session: String, directory: Option<PathBuf>, verified: oneshot::Sender<PathBuf> },
     Recoverable,
     Session(String),
+    Version(String),
     SessionCleared,
     ResumeAt(Option<String>),
     PlanResolved(String),
@@ -1133,6 +1134,9 @@ pub struct Chat {
     pub created: u128,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
+    /// The version its running Agent reports, for Agents that a restart moves to the installed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
     #[serde(default)]
     pub session_store: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1402,6 +1406,8 @@ struct Entry {
     side: Mutex<Side>,
     handoff: Mutex<Side>,
     forgotten: std::sync::atomic::AtomicBool,
+    /// Takes this entry's place in a restarted Chat, and starts its Agent once this one's has stopped.
+    successor: OnceLock<Arc<Entry>>,
     /// Set by the first prompt that waits on a "before" Snapshot; every later prompt follows it in order.
     prompts: OnceLock<UnboundedSender<Prompt>>,
 }
@@ -1414,6 +1420,19 @@ struct Prompt {
 }
 
 impl Entry {
+    fn dormant(chat: Chat, transcript: Transcript, capabilities: Capabilities) -> Self {
+        Self {
+            chat: Mutex::new(chat),
+            writing: Mutex::default(),
+            transcript: Mutex::new(transcript),
+            capabilities: Mutex::new(capabilities),
+            driver: OnceLock::new(),
+            storage: OnceLock::new(),
+            started: watch::Sender::new(None),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
+        }
+    }
+
     fn driver(&self) -> &dyn Driver {
         self.driver.get().map_or(&Inert, |driver| driver.as_ref())
     }
@@ -1486,6 +1505,10 @@ struct Transcript {
 }
 
 impl Transcript {
+    fn new(reported: Status) -> Self {
+        Self { delegations: HashMap::new(), recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None }
+    }
+
     fn put(&mut self, index: usize, mut item: Item) -> Stored {
         let stored = self.spill.put(index, &mut item);
         match self.items.get_mut(index) {
@@ -1962,19 +1985,10 @@ impl Chats {
 
     fn adopt_dormant(self: &Arc<Self>, chat: Chat, items: Vec<Item>) -> Arc<Entry> {
         let forks = chat.ended.is_none() && !chat.gone && matches!(chat.agent, Agent::ClaudeCode | Agent::Codex | Agent::Copilot | Agent::Opencode);
-        let mut transcript = Transcript { delegations: HashMap::new(), recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: Status::Done, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let mut transcript = Transcript::new(Status::Done);
         transcript.replace_all(items);
         let side_questions = Self::asks(&chat, &transcript);
-        let entry = Arc::new(Entry {
-            chat: Mutex::new(chat),
-            writing: Mutex::default(),
-            transcript: Mutex::new(transcript),
-            capabilities: Mutex::new(Capabilities { ready: true, forks, side_questions, ..Capabilities::default() }),
-            driver: OnceLock::new(),
-            storage: OnceLock::new(),
-            started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), prompts: OnceLock::new(),
-        });
+        let entry = Arc::new(Entry::dormant(chat, transcript, Capabilities { ready: true, forks, side_questions, ..Capabilities::default() }));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
         entry
     }
@@ -2168,6 +2182,7 @@ impl Chats {
             let _ = entry.storage.set(storage);
             (!chat.closing).then(|| {
                 chat.dormant = false;
+                chat.agent_version = None;
                 chat.restore_settings = false;
                 chat.rigs.clear();
                 let owner = chat.owner.clone();
@@ -2316,6 +2331,7 @@ impl Chats {
             let reattached = match chat.agent {
                 Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env, self.cloud.is_some()).await {
                     Err(error) if crate::ipc::gone(&error) => {
+                        chat.agent_version = None;
                         self.resume(&chat, env).await
                     }
                     reattached => reattached.map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
@@ -2384,6 +2400,46 @@ impl Chats {
             return Err(io::Error::other("Wait for the Side question to finish before moving the Chat."));
         }
         Ok(chat.clone())
+    }
+
+    /// Replaces an idle Chat's Agent with a newly started one that resumes its Session.
+    pub async fn restart(&self, id: &str) -> io::Result<()> {
+        let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
+        let (agent, session) = { let chat = entry.chat.lock().unwrap(); (chat.agent, chat.agent_session.clone()) };
+        // Claude Code deletes old history even under a running Session, which only its current process could then continue.
+        if agent == Agent::ClaudeCode && let (Some(session), Some(storage)) = (session, entry.storage.get()) {
+            let env = storage.env.clone();
+            if tokio::task::spawn_blocking(move || claude::missing(&env, &session)).await.map_err(io::Error::other)?? {
+                return Err(io::Error::other("Claude Code no longer has this Session's history, so only its running Agent can continue it."));
+            }
+        }
+        let owner = {
+            let mut transcript = entry.transcript.lock().unwrap();
+            let mut chats = self.chats.lock().unwrap();
+            let chat = entry.chat.lock().unwrap();
+            if chat.closing || chat.dormant || chat.location_error.is_some() || chat.agent_session.is_none() || chat.agent_version.is_none() {
+                return Err(io::Error::other("This Chat's Agent can't restart."));
+            }
+            if working(chat.status, chat.background) || transcript.reported != Status::Done || !transcript.requests.is_empty()
+                || !chat.queued.is_empty() || !chat.unread.is_empty() || chat.side_questions.iter().any(|side| side.state == SideState::Asking) {
+                return Err(io::Error::other("Wait for the Chat to finish before restarting its Agent."));
+            }
+            let index = chats.iter().position(|other| Arc::ptr_eq(other, &entry)).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
+            let next = Chat { dormant: true, restore_settings: true, agent_version: None, ..chat.clone() };
+            {
+                let _writing = entry.writing.lock().unwrap();
+                write_record(&self.data_dir, &next)?;
+            }
+            let shown = Transcript { seq: transcript.seq, items: std::mem::take(&mut transcript.items), spill: std::mem::take(&mut transcript.spill), starting: true, ..Transcript::new(Status::Done) };
+            let capabilities = entry.capabilities.lock().unwrap().clone();
+            let next = entry.successor.get_or_init(|| Arc::new(Entry::dormant(next, shown, capabilities)));
+            chats[index] = Arc::clone(next);
+            chat.owner.clone()
+        };
+        entry.handoff.lock().unwrap().retire();
+        entry.driver().close();
+        let _ = self.changed.send(Change::Chats(owner));
+        Ok(())
     }
 
     pub async fn stop(&self, id: &str) -> io::Result<()> {
@@ -2567,7 +2623,8 @@ impl Chats {
         self.open(chat, storage).await
     }
 
-    async fn open(self: &Arc<Self>, chat: Chat, storage: crate::storage::Session) -> io::Result<Chat> {
+    async fn open(self: &Arc<Self>, mut chat: Chat, storage: crate::storage::Session) -> io::Result<Chat> {
+        chat.agent_version = None;
         write_record(&self.data_dir, &chat)?;
         let (driver, events) = self.resume(&chat, &storage.env).await.inspect_err(|_| {
             let _ = fs::remove_file(record_path(&self.data_dir, &chat.id));
@@ -2578,7 +2635,7 @@ impl Chats {
     }
 
     fn adopt(self: &Arc<Self>, chat: Chat, driver: Box<dyn Driver>, events: UnboundedReceiver<Event>, storage: crate::storage::Session) -> oneshot::Receiver<()> {
-        let transcript = Transcript { delegations: HashMap::new(), recoverable: false, seq: 0, items: Vec::new(), spill: spill::Spill::default(), requests: Vec::new(), reported: chat.status, turns: 0, questions: HashMap::new(), websites: HashMap::new(), starting: false, selections: Vec::new(), settled: None };
+        let transcript = Transcript::new(chat.status);
         let entry = Arc::new(Entry {
             storage: OnceLock::from(storage),
             chat: Mutex::new(chat),
@@ -2587,7 +2644,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
         });
         let _ = fs::create_dir_all(folder(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -2672,6 +2729,7 @@ impl Chats {
                     event
                 }
             };
+            if entry.successor.get().is_some() { continue; }
             match event {
                 Event::Moved { session, directory, verified } => {
                     if let Some(destination) = self.follow_main(&entry, &session, directory).await {
@@ -2713,6 +2771,14 @@ impl Chats {
                     } else {
                         chat.answered_questions.push(record);
                     }
+                    let owner = chat.owner.clone();
+                    self.save(&entry, chat);
+                    let _ = self.changed.send(Change::Chats(owner));
+                }
+                Event::Version(version) => {
+                    let mut chat = entry.chat.lock().unwrap();
+                    if chat.agent_version.as_ref() == Some(&version) { continue; }
+                    chat.agent_version = Some(version);
                     let owner = chat.owner.clone();
                     self.save(&entry, chat);
                     let _ = self.changed.send(Change::Chats(owner));
@@ -2969,7 +3035,10 @@ impl Chats {
             let pending: Vec<_> = transcript.questions.keys().chain(transcript.websites.keys()).cloned().collect();
             for request in pending { self.resolve(&mut transcript, &id, &request); }
         }
-        self.forget(&entry);
+        match entry.successor.get() {
+            Some(next) => if self.get(&id).is_some_and(|open| Arc::ptr_eq(&open, next)) { self.wake(Arc::clone(next)); },
+            None => self.forget(&entry),
+        }
     }
 
     /// Drops a Chat whose Agent has stopped, or never started, along with its record.
@@ -3077,6 +3146,7 @@ impl Chats {
 
     /// Writes the Chat's record once its lock is released, in the order its changes were made.
     fn save(&self, entry: &Entry, chat: MutexGuard<'_, Chat>) {
+        if entry.successor.get().is_some() { return; }
         let record = chat.clone();
         let _writing = entry.writing.lock().unwrap();
         drop(chat);
@@ -4022,6 +4092,7 @@ impl Chat {
             snapshot_gap: None,
             created,
             agent_session: session.map(str::to_owned),
+            agent_version: None,
             session_store,
             title: None,
             resume_at: None,

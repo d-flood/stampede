@@ -93,6 +93,8 @@ enum Control {
     MoveChat { chat_id: String, branch: String, move_changes: Option<bool> },
     #[serde(rename = "chat.move.project")]
     MoveChatToProject { chat_id: String, project_id: String },
+    #[serde(rename = "chat.restart")]
+    RestartChat { chat_id: String },
     #[serde(rename = "chat.fork")]
     ForkChat { chat_id: String, index: Option<usize>, rig: Option<String>, draft: Option<String> },
     #[serde(rename = "chat.rig")]
@@ -782,6 +784,15 @@ impl Device {
                     match runs.move_chat_to_project(&chat_id, &project_id).await {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.moved", "chatId": chat_id, "chat": chat.for_device() })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": error })),
+                    }
+                });
+            }
+            Control::RestartChat { chat_id } => {
+                let chats = Arc::clone(&self.chats);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = chats.restart(&chat_id).await {
+                        send(&outgoing, json!({ "type": "chat.restart.error", "chatId": chat_id, "error": error.to_string() }));
                     }
                 });
             }

@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::connect_async;
 
-use crate::common::{Server, control, next, next_control};
+use crate::common::{Server, chat_turn, control, next, next_control};
 
 async fn toolkit(server: &Server) -> Vec<Value> {
     let response = reqwest::get(format!("http://127.0.0.1:{}/api/toolkit", server.port)).await.unwrap();
@@ -148,7 +148,11 @@ esac
         fs::write(bin.path().join(name), script).unwrap();
         fs::set_permissions(bin.path().join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let server = Server::with_env("agent-updates-", "update_check = false\n", vec![
+    let gates = TempDir::new().unwrap();
+    let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake");
+    let path = std::env::join_paths(std::iter::once(fakes).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let config = format!("update_check = false\n[[rig]]\nname = \"claude\"\nagent = \"claude-code\"\nenv = {{ PATH = {path:?}, STAMPEDE_FAKE_FIXTURE = \"long-turn\", STAMPEDE_FAKE_GATES = {:?} }}\n", gates.path());
+    let server = Server::with_env("agent-updates-", &config, vec![
         ("PATH", bin.path().into()), ("AGY_CLI_PATH", "agy".into()), ("COPILOT_CLI_PATH", "copilot".into())
     ]).await;
     let find = |agents: &[Value], agent: &str| agents.iter().find(|a| a["agent"] == agent).unwrap()["work"].clone();
@@ -160,10 +164,20 @@ esac
     let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
     let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
     assert_eq!(request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().status(), 403);
+
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project_id = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project_id, "rig": "claude" })).await;
+    let chat = next_control(&mut socket, "chat.created").await["chat"].clone();
+    chat_turn(&mut socket, chat["id"].as_str().unwrap(), &chat["status"], "Say hello in exactly three words.").await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat["id"], "text": "Count from 1 to 40 in words, one per line, then say Done. No tools." })).await;
+    while next_control(&mut socket, "chat.status").await["status"] != "working" {}
     request(json!({"action": "update", "agents": ["antigravity"]})).await.unwrap().error_for_status().unwrap();
     timeout(Duration::from_secs(20), async {
         while find(&toolkit(&server).await, "antigravity")["phase"] != "updating" { sleep(Duration::from_millis(50)).await; }
-    }).await.expect("the Agent update never started");
+    }).await.expect("the Agent update waited for a Chat with another Agent");
     let response = request(json!({"action": "update", "agents": ["copilot"]})).await.unwrap();
     let entries: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!((&find(&entries, "antigravity")["phase"], &find(&entries, "copilot")["phase"]), (&json!("updating"), &json!("queued")));

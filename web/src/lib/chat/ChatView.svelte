@@ -16,6 +16,7 @@
 	import Activity from '#lib/chat/Activity.svelte';
 	import { conversation, conversationId, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
+	import { newerVersion } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Select from '#lib/ui/Select.svelte';
@@ -297,6 +298,11 @@
 		if (shelling) return 'Wait for running commands to finish, or interrupt first.';
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
+	const newer = $derived(
+		!host && live && chat.status === 'done' && !chat.dormant && !chat.closing && !chat.background && !chat.locationError && !chat.queued.length && !chat.unread?.length
+			? newerVersion(chat.agent, chat.agentVersion)
+			: undefined
+	);
 	let choosing = $state(false);
 	let token = $state('');
 	const checkout = $derived(chat.recovery?.find((option) => option.token === token));
@@ -382,6 +388,12 @@
 				break;
 			case 'chat.created':
 				if (message.chat.forkedFrom === chat.id) continuing = undefined;
+				break;
+			case 'chat.restart.error':
+				if (message.chatId !== chat.id) break;
+				failedTitle = 'Could not restart';
+				forkError = message.error;
+				forkFailed = true;
 				break;
 			case 'chat.fork.error':
 			case 'chat.continue.error':
@@ -668,7 +680,7 @@
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if current}<Activity status={current.status} activity={current.activity} />{/if}
-		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
+		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} newer={selected ? undefined : newer && `${agentNames[chat.agent]} ${newer}`} onrestart={() => device.send({ type: 'chat.restart', chatId: chat.id })} {onchanges} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}

@@ -3,7 +3,7 @@ import type { Update } from '#lib/git.ts';
 import { hostInfo } from '#lib/host-info.svelte.ts';
 import { SvelteSet } from 'svelte/reactivity';
 
-type Phase = 'queued' | 'checking' | 'waiting' | 'installing' | 'updating' | 'signingIn';
+type Phase = 'queued' | 'checking' | 'installing' | 'updating' | 'signingIn';
 type WorkDetails = {
 	version: string | null;
 	update: string | null;
@@ -20,7 +20,6 @@ type Request = { action: 'connect'; agent: Agent } | { action: 'update'; agents:
 export const phaseLabels: Record<Phase, string> = {
 	queued: 'Queued',
 	checking: 'Checking…',
-	waiting: 'Waiting for Chats to finish…',
 	installing: 'Installing…',
 	updating: 'Updating…',
 	signingIn: 'Waiting for sign-in…'
@@ -41,6 +40,12 @@ const connecting = new SvelteSet<Agent>();
 
 export function toolkit() {
 	return agents;
+}
+
+/** The Home Host's installed version of an Agent, when it is newer than the one `running`. */
+export function newerVersion(agent: Agent, running?: string) {
+	const installed = agents?.find((entry) => entry.agent === agent)?.work?.version;
+	return running && installed && installed.localeCompare(running, undefined, { numeric: true }) > 0 ? installed : undefined;
 }
 
 export function setupBusy() {

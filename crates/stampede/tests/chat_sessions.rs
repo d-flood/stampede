@@ -582,10 +582,21 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
         json!({ "kind": "user", "text": "Now name a fruit in one word.", "images": 0 }),
         json!({ "kind": "text", "text": "Mango", "streaming": false, "phase": "final" }),
     ];
-    assert_eq!(attach(&mut socket, chat_id).await, [color, fruit].concat());
+    let resumed = [color, fruit.clone()].concat();
+    assert_eq!(attach(&mut socket, chat_id).await, resumed);
     let record: Value =
         serde_json::from_slice(&fs::read(server.root.path().join(format!("data/chats/{chat_id}.json"))).unwrap()).unwrap();
     assert_eq!(record["agentSession"], COLOR);
+    assert!(record["agentVersion"].is_string());
+
+    control(&mut socket, json!({ "type": "chat.restart", "chatId": chat_id })).await;
+    while !next_control(&mut socket, "chats.changed").await["chats"].as_array().unwrap().iter().any(|chat| chat["id"] == chat_id && chat["dormant"] == true) {}
+    assert_eq!(turn(&mut socket, chat_id, "Now name a fruit in one word.").await, ["working", "done"], "a message sent during the restart was lost");
+    assert_eq!(resumes(), before + 2);
+    assert_eq!(attach(&mut socket, chat_id).await, [resumed, fruit.to_vec()].concat());
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat_id, "text": "Never interrupted." })).await;
+    control(&mut socket, json!({ "type": "chat.restart", "chatId": chat_id })).await;
+    next_control(&mut socket, "chat.restart.error").await;
     close_chat(&mut socket, server.root.path(), chat_id).await;
 
     let root = server.root.path();

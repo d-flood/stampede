@@ -329,11 +329,6 @@ async fn prepare(state: &AppState, agent: Agent, connect: bool) -> Result<(), &'
             return Err("Installation failed. Check your internet connection and try again.");
         }
     } else if let Some(target) = target {
-        let mut busy = state.chats.busy();
-        if *busy.borrow() {
-            progress("waiting");
-            let _ = busy.wait_for(|active| !*active).await;
-        }
         progress("updating");
         let path = executable(agent, &env);
         let location = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());

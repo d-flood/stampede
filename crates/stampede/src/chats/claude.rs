@@ -2871,6 +2871,9 @@ impl Transcript {
                     self.session = Some(session.to_owned());
                     self.forking = false;
                     let _ = self.events.send(Event::Session(session.to_owned()));
+                    if let Some(version) = message["claude_code_version"].as_str() {
+                        let _ = self.events.send(Event::Version(version.to_owned()));
+                    }
                 }
                 if message["subtype"] == "init" {
                     // A finished background Workflow wakes Claude for a turn nobody sent.

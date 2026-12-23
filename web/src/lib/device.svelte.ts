@@ -150,6 +150,8 @@ export type Chat = {
 	statusSince?: number;
 	closing?: true;
 	agentSession?: string;
+	/** The version its running Agent reports. */
+	agentVersion?: string;
 	sessionStore?: string;
 	title?: string;
 	activity?: string | null;
@@ -280,6 +282,7 @@ export type ServerMessage =
 	| { type: 'chat.handoff.error'; chatId: string; error: string }
 	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
+	| { type: 'chat.restart.error'; chatId: string; error: string }
 	| { type: 'chat.continue.error'; chatId: string; error: string }
 	| { type: 'chat.relocated'; from: string; chat: Chat }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
@@ -352,6 +355,7 @@ export type ClientMessage =
 	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move.project'; chatId: string; projectId: string }
 	| { type: 'chat.move'; chatId: string; branch: string; moveChanges: boolean }
+	| { type: 'chat.restart'; chatId: string }
 	| { type: 'chat.fork'; chatId: string; index?: number; rig?: string; draft?: string }
 	| { type: 'chat.rig'; chatId: string; rig: string }
 	| { type: 'chat.recover'; chatId: string; token: string; fork: boolean }

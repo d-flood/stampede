@@ -11,6 +11,7 @@
 	import Menu from '#lib/ui/Menu.svelte';
 	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
+	import ArrowClockwise from '~icons/ph/arrow-clockwise';
 	import CheckCircle from '~icons/ph/check-circle';
 	import GitBranch from '~icons/ph/git-branch';
 
@@ -18,7 +19,7 @@
 	const LINGER = 1000;
 	const DOTS = 3;
 
-	let { items, subagents: precomputedSubagents, allCommands, todos = [], changes = 0, branch, onchanges, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; changes?: number; branch?: string; onchanges?(): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
+	let { items, subagents: precomputedSubagents, allCommands, todos = [], changes = 0, branch, newer, onrestart, onchanges, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; changes?: number; branch?: string; newer?: string; onrestart?(): void; onchanges?(): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
 	const completed = $derived(todos.length > 0 && todos.every((todo) => todo.status === 'done'));
 
 	const all = $derived(allCommands ?? commands(items));
@@ -103,7 +104,7 @@
 	</Chip>
 {/snippet}
 
-{#if subagents.length || shells.length || completed || (changes && onchanges)}
+{#if subagents.length || shells.length || completed || newer || (changes && onchanges)}
 	<section class="tray" aria-label="Tray">
 		{#if changes && onchanges}
 			<Chip variant="ghost" title="Review changes" onclick={onchanges}><GitBranch aria-hidden="true" /><span>{branch ? `${branch} · ` : ''}{changes} changed {changes === 1 ? 'file' : 'files'}</span></Chip>
@@ -140,6 +141,9 @@
 			</section>
 		{/if}
 		{#if shells.length}<Shells {shells} />{/if}
+		{#if newer}
+			<Chip variant="ghost" title="This Chat still runs the version it started with" onclick={onrestart}><ArrowClockwise aria-hidden="true" /><span>Restart to use {newer}</span></Chip>
+		{/if}
 	</section>
 {/if}
 
