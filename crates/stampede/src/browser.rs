@@ -315,7 +315,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            include_str!("browser-console.js"),
+            concat!(include_str!("../../../web/src/lib/shell/frame-shortcuts.js"), include_str!("browser-console.js")),
         )
             .into_response());
     }

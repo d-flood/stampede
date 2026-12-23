@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { shortcutFrame } from '#lib/shell/shortcuts.ts';
 	import { sandboxed } from '#lib/chat/html.ts';
 
 	let { text, title }: { text: string; title: string } = $props();
@@ -21,7 +22,7 @@ addEventListener('scroll', () => parent.postMessage({ type: 'stampede-preview-sc
 <svelte:window onmessage={scrolled} />
 
 <div class="preview" role="region" aria-label="HTML preview" bind:clientWidth={width}>
-	<iframe bind:this={frame} {title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+	<iframe {@attach shortcutFrame} bind:this={frame} {title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
 </div>
 
 <style>

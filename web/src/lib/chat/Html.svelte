@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { shortcutFrame } from '#lib/shell/shortcuts.ts';
 	import { form } from '#lib/form.ts';
 	import { getHtmlPreview, sandboxed, type HtmlItem } from '#lib/chat/html.ts';
 	import ScriptError from '#lib/chat/ScriptError.svelte';
@@ -54,7 +55,7 @@
 	{#if !item.elided}
 		<ScriptError {frame} doc={loaded} onerror={report} />
 		{#key phone ? loaded : undefined}
-			<iframe bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
+			<iframe {@attach shortcutFrame} bind:this={frame} title={item.title} srcdoc={loaded} sandbox="allow-scripts" referrerpolicy="no-referrer" style:height={full ? undefined : `${height}px`}></iframe>
 		{/key}
 	{/if}
 </section>

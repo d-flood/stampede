@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { shortcutFrame } from '#lib/shell/shortcuts.ts';
 	import ScriptError from '#lib/chat/ScriptError.svelte';
 	import type { Device } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
@@ -100,7 +101,7 @@
 	{#if src}
 		<ScriptError --inset="var(--space-3)" {frame} doc={`${src}#${revision}`} {onerror} />
 		{#key revision}
-			<iframe bind:this={frame} title={artifact.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe {@attach shortcutFrame} bind:this={frame} title={artifact.name} {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{/if}
 </section>

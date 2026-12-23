@@ -171,13 +171,6 @@
 		if (event.target === panel && event.propertyName === 'transform') slidOpen = open;
 	}
 
-	function keydown(event: KeyboardEvent) {
-		if (event.code !== 'Backquote' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-		event.preventDefault();
-		event.stopPropagation();
-		toggle();
-	}
-
 	function closeTab(id: string, confirmed = false) {
 		const chat = chats.find((chat) => chat.id === id);
 		if (chat) return onclosechat(chat);
@@ -198,7 +191,7 @@
 	}
 </script>
 
-<svelte:window onkeydowncapture={keydown} bind:innerHeight={viewport} />
+<svelte:window bind:innerHeight={viewport} />
 
 <section aria-label="Drawer" tabindex="-1" class:open class:offscreen={!onscreen} class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
 	<div class="strip">

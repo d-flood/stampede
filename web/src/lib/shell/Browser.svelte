@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { shortcutFrame } from '#lib/shell/shortcuts.ts';
 	import type { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { hostOf } from '#lib/host.ts';
 	import { painted } from '#lib/paint.svelte.ts';
@@ -111,7 +112,7 @@
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{#if src}
 		{#key revision}
-			<iframe bind:this={iframe} title="Host preview" {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
+			<iframe {@attach shortcutFrame} bind:this={iframe} title="Host preview" {src} sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 		{/key}
 	{:else}
 		<div class="empty"><p>Open a development server on the Host.</p><p>localhost points to the Host here.</p></div>

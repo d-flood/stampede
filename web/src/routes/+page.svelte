@@ -1430,9 +1430,10 @@
 		open();
 	}
 
-	function closeActiveTab() {
+	function closeActiveTab(target: Element | null) {
 		if (drawer?.ownsFocus()) return drawer.closeActiveTab();
-		if (activeTab) closeAny(openTabs.get(activeTab));
+		const id = target instanceof HTMLIFrameElement ? target.closest<HTMLElement>('[data-tab-view]')?.dataset.tabView : activeTab;
+		if (id && showing(id)) closeAny(openTabs.get(id));
 	}
 
 	/** Closes a Tab, returning false when it asks to confirm first. */
@@ -1958,7 +1959,7 @@
 		<div class="tabs" class:unavailable class:uneven={uneven && !unavailable}>
 			{#each Object.values(browsers).flat() as browser (browser.id)}
 				{#if supports(projectHost(browser.projectId), 'dev-browser')}
-					<div class="view" hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
+					<div class="view" data-tab-view={browser.id} hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
 						<LazyTab active={showing(browser.id)}>
 							{#await loadBrowser() then { default: Browser }}
 								<Browser {browser} focused={browser.id === activeTab} />
@@ -1968,7 +1969,7 @@
 				{/if}
 			{/each}
 			{#each Object.values(openArtifacts).flat() as artifact (artifact.id)}
-				<div class="view" hidden={!showing(artifact.id)} style:grid-area={area(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
+				<div class="view" data-tab-view={artifact.id} hidden={!showing(artifact.id)} style:grid-area={area(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
 					<LazyTab active={showing(artifact.id)}>
 						{#await loadArtifactView() then { default: ArtifactView }}
 							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
@@ -2052,6 +2053,7 @@
 				<div
 					class="view"
 					hidden={!showing(chat.id)}
+					data-tab-view={chat.id}
 					style:grid-area={area(chat.id)}
 					onfocusin={() => choose(projectId, chat.id)}
 				>
@@ -2093,6 +2095,7 @@
 					<div
 						class="view"
 						hidden={!active}
+						data-tab-view={file.id}
 						style:grid-area={area(file.id)}
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
@@ -2351,6 +2354,7 @@
 	onfiles={() => focused && openPalette('files')}
 	onsearch={openSearch}
 	onclose={closeActiveTab}
+	ondrawer={() => drawer?.toggle()}
 	onpalette={() => openPalette('all')}
 	onrig={launch}
 	onnext={next}
