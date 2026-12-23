@@ -169,7 +169,15 @@ fn tool(part: &Value, cwd: &Path, data_dir: &Path) -> Vec<Item> {
         "edit" | "write" | "patch" | "apply_patch" => (ToolKind::Other, path.unwrap_or_default()),
         _ => (if stampede(name).is_some() { ToolKind::Mcp } else { ToolKind::Other }, if input.is_null() { String::new() } else { input.to_string() }),
     };
-    vec![Item::Tools { calls: vec![ToolCall::new(kind, name, detail)] }]
+    let mut call = ToolCall::new(kind, name, detail);
+    if kind == ToolKind::Mcp {
+        call.status = Some(match status {
+            Some("completed") => CommandStatus::Ok,
+            Some("error") => CommandStatus::Failed,
+            _ => CommandStatus::Running,
+        });
+    }
+    vec![Item::Tools { calls: vec![call] }]
 }
 
 /// The Subagent Session a `subagent` call started, once OpenCode reports it.
@@ -617,9 +625,7 @@ impl Transcript {
 
     pub(super) fn stop_commands(&mut self) {
         for index in 0..self.items.len() {
-            if let Item::Command { status, started_at, .. } | Item::Shell { status, started_at, .. } = &mut self.items[index] && *status == CommandStatus::Running {
-                *status = CommandStatus::Failed;
-                *started_at = None;
+            if self.items[index].stop_command() {
                 let _ = self.events.send(Event::Item(index, self.items[index].clone()));
             }
         }

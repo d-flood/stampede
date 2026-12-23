@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import Elapsed from '#lib/chat/Elapsed.svelte';
 	import { totals } from '#lib/chat/agents.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
@@ -20,7 +21,7 @@
 			{#if subagent.role}<span class="role">{subagent.role}</span>{/if}
 			{#if retry}<span class="role">retry {retry}</span>{/if}
 		</span>
-		{#if subagent.status !== 'done' && subagent.activity}<span class="activity">{subagent.activity}</span>{/if}
+		{#if subagent.status !== 'done' && subagent.activity}<span class="activity">{activityLabel(subagent.activity)}</span>{/if}
 	</span>
 	<span class="meta">
 		{#if subagent.status === 'waiting'}

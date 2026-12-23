@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import { DRAWER, ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
@@ -316,7 +317,7 @@
 		lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
 		{title}
 		project={nested ? undefined : named(row.root)}
-		detail={why?.text ?? (mark === 'working' ? chat?.activity || 'Working…' : undefined)}
+		detail={why?.text ?? (mark === 'working' ? activityLabel(chat?.activity || 'Working…') : undefined)}
 		code={why?.code}
 		failed={row.item?.failed}
 		age={ageOf(row)}

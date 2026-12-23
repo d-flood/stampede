@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { activityLabel, stampedeLabel } from '#lib/chat/stampede-tools.ts';
 	import { chatHost } from '#lib/chat/host-context.ts';
 	import { basename, isAbsolute } from '#lib/paths.ts';
 	import Approval from '#lib/chat/Approval.svelte';
@@ -45,6 +46,7 @@
 	let watching = $state(false);
 	let shown = $state<Record<number, boolean>>({});
 	let shownTools = $state<Record<string, boolean>>({});
+	const label = $derived(activity && activityLabel(activity));
 	const segments = $derived(summarize(items));
 	const edits = $derived(chips(items));
 	const running = $derived(items.flatMap((item) => (item.kind === 'command' && activity === `Running ${item.command}` ? [item] : []))[0]);
@@ -53,6 +55,7 @@
 	const latest = $derived(items.findLast((item) => item.kind !== 'tools' || item.calls.some((call) => call.kind !== 'approval')));
 	const command = $derived(latest?.kind === 'command' && activity === `Running ${latest.command}` ? latest : undefined);
 	const tool = $derived(current?.kind === 'tools' && activity === `Using ${current.calls.at(-1)?.name}` ? current.calls.at(-1) : undefined);
+	const single = $derived(items.length === 1 && current?.kind === 'tools' && current.calls.length === 1 ? current.calls[0] : undefined);
 	const args = $derived(watching && tool ? formatJson(tool.detail) : undefined);
 	const rail = $derived(watching && command ? items.filter((item) => item !== command) : items);
 	const verbs: Partial<Record<ToolCall['kind'], string>> = { read: 'Read', search: 'Search', fetch: 'Fetch', web: 'Web search' };
@@ -81,13 +84,23 @@
 {/snippet}
 
 <div class="calls">
+	{#if single && (!activity || tool) && stampedeLabel(single)}
+		<div class="single">
+			<Tool call={single} active={!!tool} bind:open={() => shownTools['0:0'] ?? false, (value) => (shownTools['0:0'] = value)} />
+		</div>
+	{:else}
+		{@render group()}
+	{/if}
+</div>
+
+{#snippet group()}
 	<div class="head">
 		<button class="summary" aria-expanded={expanded} onclick={toggle}>
-			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if activity && !command && !tool}<span class="live" title={activity}>{#if running}{' · Running '}<code><Code code={brief(running.command, host()).slice(0, ROW_CHARACTERS)} path={running.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${brief(activity, host())}`}{/if}</span>{/if}</span>
+			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if label && !command && !tool}<span class="live" title={label}>{#if running}{' · Running '}<code><Code code={brief(running.command, host()).slice(0, ROW_CHARACTERS)} path={running.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${brief(label, host())}`}{/if}</span>{/if}</span>
 		</button>
-		{#if activity && (command || tool)}
-			<button class="live" aria-expanded={watching} title={activity} onclick={() => (watching = !watching)}>
-				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, host()).slice(0, ROW_CHARACTERS)} path={command.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${command ? 'Running' : brief(activity, host())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
+		{#if label && (command || tool)}
+			<button class="live" aria-expanded={watching} title={label} onclick={() => (watching = !watching)}>
+				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, host()).slice(0, ROW_CHARACTERS)} path={command.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${command ? 'Running' : brief(label, host())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
 			</button>
 		{/if}
 	</div>
@@ -111,7 +124,7 @@
 						<div class="step" data-dot={state}>
 							{@render marker(toolIcon(call), state === 'running')}
 							{#if call.kind === 'mcp' || call.kind === 'other' || call.kind === 'swarm'}
-								<Tool {call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />
+								<Tool {call} active={tool === call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />
 							{:else if call.kind === 'approval'}
 								<Approval {call} bind:open={() => shownTools[`${index}:${number}`] ?? false, (value) => (shownTools[`${index}:${number}`] = value)} />
 							{:else}
@@ -146,7 +159,7 @@
 			<CodeBlock code={tool.detail} formatted={args ?? tool.detail} path={args === undefined ? 'arguments.txt' : 'arguments.json'} />
 		</div>
 	{/if}
-</div>
+{/snippet}
 
 <style>
 	.calls {
@@ -154,6 +167,11 @@
 		flex-direction: column;
 		gap: var(--space-1);
 		font-family: var(--font-ui);
+	}
+
+	.single {
+		font-size: var(--font-size-md);
+		color: var(--muted-fg);
 	}
 
 	/* Hang the Caret in the padding so a wrapped live button aligns with the segments. */

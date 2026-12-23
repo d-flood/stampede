@@ -297,6 +297,27 @@ fn brief_output(output: &str) -> String {
 }
 
 impl Item {
+    fn stop_command(&mut self) -> bool {
+        match self {
+            Self::Command { status, started_at, .. } | Self::Shell { status, started_at, .. } if *status == CommandStatus::Running => {
+                *status = CommandStatus::Failed;
+                *started_at = None;
+                true
+            }
+            Self::Tools { calls } => {
+                let mut stopped = false;
+                for call in calls {
+                    if call.status == Some(CommandStatus::Running) {
+                        call.status = Some(CommandStatus::Failed);
+                        stopped = true;
+                    }
+                }
+                stopped
+            }
+            _ => false,
+        }
+    }
+
     /// Keep nested Subagents visible, but leave their histories and long commands and output for expansion.
     pub fn brief(&self) -> Cow<'_, Self> {
         match self {

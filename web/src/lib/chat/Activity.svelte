@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { brief } from '#lib/chat/brief.ts';
 	import { chatHost } from '#lib/chat/host-context.ts';
 	import { waits } from '#lib/chat/shells.ts';
@@ -16,7 +17,7 @@
 
 	const host = chatHost();
 	const background = $derived(status === 'done' ? !!shell : status === 'working' && waits(activity));
-	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : activity || 'Working…');
+	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : activityLabel(activity || 'Working…'));
 
 	function finish(_: Element) {
 		return {

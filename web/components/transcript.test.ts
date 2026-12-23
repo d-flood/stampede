@@ -299,6 +299,18 @@ test('the live Activity reveals the current command or tool arguments on demand 
 	await page.elementLocator(live()).click();
 	expect(view.container.querySelector('.current-tool')).toBeNull();
 	expect(view.container.querySelector('.rail .tool')).not.toBeNull();
+
+	const name = 'mcp__stampede_chat__search_project';
+	const search: Item = { kind: 'tools', calls: [{ kind: 'mcp', name, detail: '{"query":"budget"}' }] };
+	await view.rerender({ items: [...items, search], activity: `Using ${name}` });
+	expect(live().textContent).toContain('Searching Project files');
+	expect(view.container.textContent).not.toContain(name);
+	expect(view.container.textContent).not.toContain('budget');
+	await page.elementLocator(live()).click();
+	expect(view.container.querySelector('.current-tool pre')?.textContent).toContain('budget');
+	await view.rerender({ items: [{ kind: 'tools', calls: [{ kind: 'mcp', name: 'stampede_chat.wait_for_subagent', detail: '{"subagent":"abc"}' }] }], activity: null });
+	await expect.element(view.getByText('Waited for a Subagent’s reply')).toBeVisible();
+	expect(view.container.textContent).not.toContain('abc');
 	await expect.poll(() => view.container.scrollWidth <= view.container.clientWidth).toBe(true);
 });
 

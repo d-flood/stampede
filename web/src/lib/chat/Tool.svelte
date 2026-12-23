@@ -1,18 +1,20 @@
 <script lang="ts">
+	import { stampedeLabel } from '#lib/chat/stampede-tools.ts';
 	import Code from '#lib/chat/Code.svelte';
 	import CodeBlock from '#lib/chat/CodeBlock.svelte';
 	import { formatJson } from '#lib/chat/format-json.ts';
 	import type { ToolCall } from '#lib/device.svelte.ts';
 	import Caret from '#lib/ui/Caret.svelte';
 
-	let { call, open = $bindable(false) }: { call: ToolCall; open?: boolean } = $props();
+	let { call, active = false, open = $bindable(false) }: { call: ToolCall; active?: boolean; open?: boolean } = $props();
+	const label = $derived(stampedeLabel(call, active));
 	const formatted = $derived(open ? formatJson(call.detail) : undefined);
 </script>
 
 <details class="tool" bind:open>
 	<summary>
-		<Caret /><span class="name" title={call.name}>{#if call.status === 'failed'}Failed: {/if}{call.name}</span>
-		{#if !open}<span class="preview" title={call.detail}><Code code={call.detail} path="arguments.json" /></span>{/if}
+		<Caret /><span class="name" class:description={!!label} title={label ?? call.name}>{#if call.status === 'failed'}Failed: {/if}{label ?? call.name}</span>
+		{#if !open && !label}<span class="preview" title={call.detail}><Code code={call.detail} path="arguments.json" /></span>{/if}
 	</summary>
 	{#if open}<CodeBlock code={call.detail} formatted={formatted ?? call.detail} path={formatted === undefined ? 'arguments.txt' : 'arguments.json'} />{/if}
 </details>
@@ -39,6 +41,7 @@
 		white-space: nowrap;
 	}
 
+	.description,
 	details[open] .name { white-space: normal; overflow-wrap: anywhere; }
 
 	.preview {

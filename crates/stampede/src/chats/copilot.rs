@@ -1077,11 +1077,7 @@ impl Transcript {
 
     fn stop_commands(&mut self) {
         for index in 0..self.items.len() {
-            if let Item::Command { status, started_at, .. } | Item::Shell { status, started_at, .. } = &mut self.items[index]
-                && *status == CommandStatus::Running
-            {
-                *status = CommandStatus::Failed;
-                *started_at = None;
+            if self.items[index].stop_command() {
                 self.changed(index);
             }
         }
@@ -1323,8 +1319,13 @@ impl Transcript {
         let args = &data["arguments"];
         let item = if let Some(command) = args["command"].as_str().filter(|_| matches!(name, "bash" | "powershell" | "shell" | "local_shell")) {
             Item::Command { elided: false, command: command.to_owned(), status: CommandStatus::Running, output: String::new(), started_at: Some(started_at), powershell: cfg!(windows) }
-        } else if data["mcpServerName"] == html::SERVER && data["mcpToolName"] == html::TOOL {
-            html::item(args).unwrap_or_else(|| tool(name, args, ToolKind::Mcp))
+        } else if data["mcpServerName"] == html::SERVER && let Some(method) = data["mcpToolName"].as_str() {
+            let call = || {
+                let mut call = ToolCall::new(ToolKind::Mcp, format!("{}.{method}", html::SERVER), args.to_string());
+                call.status = Some(CommandStatus::Running);
+                Item::Tools { calls: vec![call] }
+            };
+            if method == html::TOOL { html::item(args).unwrap_or_else(call) } else { call() }
         } else {
             tool(name, args, match name { "view" | "read_file" => ToolKind::Read, "grep" | "glob" => ToolKind::Search, "web_fetch" => ToolKind::Fetch, "web_search" => ToolKind::Web, _ if data["mcpServerName"].is_string() => ToolKind::Mcp, _ => ToolKind::Other })
         };
@@ -1361,6 +1362,12 @@ impl Transcript {
                 self.items[index] = Item::edit(relative(&self.cwd, path), unified(old, new), start["toolName"] == "create");
                 self.changed(index);
             }
+        }
+        if let Item::Tools { calls } = &mut self.items[index]
+            && let [call] = calls.as_mut_slice() && call.status == Some(CommandStatus::Running)
+        {
+            call.status = Some(if data["success"] == true { CommandStatus::Ok } else { CommandStatus::Failed });
+            self.changed(index);
         }
     }
 }
@@ -1496,14 +1503,18 @@ mod tests {
             ("tool.execution_complete", json!({ "toolCallId": "done", "success": true })),
             ("tool.user_requested", json!({ "toolCallId": "user", "arguments": { "command": "make" } })),
             ("tool.shell_output", json!({ "toolCallId": "user", "text": "cc main.c\n" })),
+            ("tool.execution_start", json!({ "toolCallId": "search", "toolName": "search_project", "mcpServerName": html::SERVER, "mcpToolName": "search_project", "arguments": {} })),
         ].into_iter().enumerate() {
             let event = serde_json::from_value::<SessionEvent>(json!({ "id": index.to_string(), "timestamp": "", "parentId": null, "type": kind, "data": data })).unwrap();
             transcript.read(&event, true);
         }
+        assert!(matches!(&transcript.items[3], Item::Tools { calls }
+            if calls[0].name == "stampede_chat.search_project" && calls[0].status == Some(CommandStatus::Running)));
         transcript.stop_commands();
         assert!(matches!(&transcript.items[0], Item::Command { status: CommandStatus::Failed, output, .. } if output == "Ready"));
         assert!(matches!(&transcript.items[1], Item::Command { status: CommandStatus::Ok, .. }));
         assert!(matches!(&transcript.items[2], Item::Shell { status: CommandStatus::Failed, output, .. } if output == "cc main.c\n"));
+        assert!(matches!(&transcript.items[3], Item::Tools { calls } if calls[0].status == Some(CommandStatus::Failed)));
     }
 
     #[test]
