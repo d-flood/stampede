@@ -265,10 +265,7 @@ pub(crate) fn title(dir: &Path) -> String {
 }
 
 async fn errors() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"), ("cross-origin-resource-policy", "same-origin")],
-        concat!(include_str!("../frame-close.js"), include_str!("errors.js")),
-    )
+    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-store"), ("cross-origin-resource-policy", "same-origin")], include_str!("errors.js"))
 }
 
 /// Answers only requests addressed to the Artifact's own origin and, over Tailscale, from a login the Host allows.

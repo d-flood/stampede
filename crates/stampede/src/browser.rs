@@ -315,7 +315,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            concat!(include_str!("frame-close.js"), include_str!("browser-console.js")),
+            include_str!("browser-console.js"),
         )
             .into_response());
     }
