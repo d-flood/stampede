@@ -83,18 +83,7 @@ pub struct Reach {
 }
 
 impl CloudHosts {
-    pub fn load(data_dir: &FsPath, attention: Arc<Feed>, projects: Arc<Projects>, config: watch::Receiver<Arc<config::Config>>) -> io::Result<Self> {
-        fs::create_dir_all(data_dir)?;
-        let identity = data_dir.join("host-id");
-        let home_id = match fs::read_to_string(&identity) {
-            Ok(id) => id,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let id = Uuid::new_v4().simple().to_string();
-                fs::write(identity, &id)?;
-                id
-            }
-            Err(error) => return Err(error),
-        };
+    pub fn load(data_dir: &FsPath, home_id: String, attention: Arc<Feed>, projects: Arc<Projects>, config: watch::Receiver<Arc<config::Config>>) -> io::Result<Self> {
         let programs = data_dir.join("cloud-programs");
         crate::release::prune(&programs);
         let file = data_dir.join("cloud-hosts.json");
