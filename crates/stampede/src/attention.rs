@@ -55,8 +55,6 @@ pub enum Tab {
 pub enum Source {
     Chats,
     Epics,
-    Cloud(String),
-    CloudSetup(String),
 }
 
 #[derive(Clone)]

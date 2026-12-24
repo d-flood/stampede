@@ -8,7 +8,6 @@
 
 	type Props = {
 		text: string;
-		projectId: string;
 		agent: Agent;
 		settings: Settings;
 		capabilities: Capabilities;
@@ -31,9 +30,9 @@
 		choose(): void;
 	};
 
-	let { text, projectId, agent, settings, capabilities, choices, working, cloud = false, drawer = false, replace: replaceText, onrun }: Props = $props();
+	let { text, agent, settings, capabilities, choices, working, cloud = false, drawer = false, replace: replaceText, onrun }: Props = $props();
 	/** Templates that need a Project on the Home Host. */
-	const homeOnly = ['create-epic', 'cloud-setup'];
+	const homeOnly = ['create-epic'];
 	let browsing = $state<string>();
 	const query = $derived(browsing === text ? '/' : text);
 	const typed = $derived(query.match(/^\/(\S*)$/)?.[1]);
@@ -69,7 +68,7 @@
 		}
 		if (typed === undefined) return [];
 		const model = choices.model.find((choice) => choice.value === settings.model);
-		const usable = templates(projectId).filter(({ name }) => (!cloud && !drawer) || !homeOnly.includes(name));
+		const usable = templates().filter(({ name }) => (!cloud && !drawer) || !homeOnly.includes(name));
 		const stampede: Row[] = [
 			{ key: '/effort', label: '/effort', choices: choices.effort, current: settings.effort, choose: () => replace('/effort ') },
 			{ key: '/model', label: '/model', detail: model?.label ?? settings.model ?? '', choose: () => replace('/model ') },

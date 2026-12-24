@@ -3,9 +3,7 @@ import { basename, separator, splitPath, type HostPath } from '#lib/paths.ts';
 import type { ChatSummary, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
 import { ownerKey } from '#lib/owner.ts';
 
-export type Cloud = Pick<NonNullable<Project['cloud']>, 'setup' | 'state' | 'inSync'>;
-
-export type Tile = { id: string; mark: string; status?: Status | 'background' | 'stopping'; needs?: number; cloud?: Cloud };
+export type Tile = { id: string; mark: string; status?: Status | 'background' | 'stopping'; needs?: number };
 
 export function labels(projects: Project[]): Map<string, string> {
 	const own = projects.filter((project) => !project.worktree);
@@ -45,15 +43,15 @@ export function worktrees(projects: Project[], epics: Record<string, Epic[]>, ch
 		if ('ticket' in worktree.role) return worktree.role.ticket;
 		return 1e9 + worktree.role.reviewer;
 	};
-	const nested = projects.flatMap(({ id, path, worktree, cloud }) => (worktree ? [{ id, path, worktree, cloud }] : []));
+	const nested = projects.flatMap(({ id, path, worktree }) => (worktree ? [{ id, path, worktree }] : []));
 	const tiles = new Map<string, Tile[]>();
-	for (const { id, path, worktree, cloud } of nested.sort((a, b) => rank(a.worktree) - rank(b.worktree))) {
+	for (const { id, path, worktree } of nested.sort((a, b) => rank(a.worktree) - rank(b.worktree))) {
 		const statuses = chats.filter((chat) => ownerKey(chat) === id).map(statusOf);
 		// Waiting shows through the attention count, so it yields to the activity marks.
 		const active = (['working', 'background', 'waiting'] as const).find((status) => statuses.includes(status));
 		if (!('epic' in worktree)) {
 			const mark = monogram('branch' in worktree ? worktree.branch : path, 'branch' in worktree ? { os: 'linux', home: '' } : projectHost(id));
-			tiles.set(worktree.parent, [...(tiles.get(worktree.parent) ?? []), { id, mark, status: active, needs: needs.get(id), ...(cloud && { cloud: { setup: cloud.setup, state: cloud.state, inSync: cloud.inSync } }) }]);
+			tiles.set(worktree.parent, [...(tiles.get(worktree.parent) ?? []), { id, mark, status: active, needs: needs.get(id) }]);
 			continue;
 		}
 		const { parent, epic: slug, role } = worktree;

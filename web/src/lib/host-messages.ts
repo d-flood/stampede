@@ -12,9 +12,6 @@ export function incoming(message: ServerMessage, host?: string): ServerMessage |
 	if (message.type === 'attention.changed' && !host) {
 		return { ...message, items: message.items.map((item) => (item.projectId ? { ...item, projectId: projectId(item.projectId, item.host) } : item)) };
 	}
-	if (message.type === 'cloud.chats') {
-		return host ? undefined : { ...message, hosts: Object.fromEntries(Object.entries(message.hosts).map(([id, chats]) => [id, chats.map((chat) => (chat.owner === 'drawer' ? chat : { ...chat, owner: { project: projectId(chat.owner.project, id) } }))])) };
-	}
 	if (!host) return message;
 	const named = (id: string) => projectId(id, host);
 	const chat = (chat: Chat) => (chat.owner === 'drawer' ? chat : { ...chat, owner: { project: named(chat.owner.project) } });

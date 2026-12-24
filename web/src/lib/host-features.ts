@@ -1,6 +1,6 @@
 import type { HostInfo, Tool } from '#lib/paths.ts';
 
-type Feature = Tool | 'cloud-hosts' | 'desktop';
+type Feature = Tool | 'desktop';
 
 export function supports(host: HostInfo, feature: Feature): boolean {
 	switch (feature) {
@@ -9,7 +9,6 @@ export function supports(host: HostInfo, feature: Feature): boolean {
 			return host.tools.includes(feature);
 		case 'language-servers':
 			return host.os !== 'windows' && host.tools.includes('language-servers');
-		case 'cloud-hosts':
 		case 'desktop':
 			return host.os !== 'windows';
 	}

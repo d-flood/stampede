@@ -140,7 +140,7 @@
 	const stoppable = $derived(working || shelling);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	const drawer = $derived(chat.owner === 'drawer');
-	const command = (text: string) => recognize(text, ownerKey(chat), capabilities, choices);
+	const command = (text: string) => recognize(text, capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (chat.locationError || !live || reading || (!text.trim() && !images.length)) return false;
@@ -306,7 +306,7 @@
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
 		{#if !chat.locationError}
-			<SlashMenu bind:this={slash} {text} projectId={ownerKey(chat)} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
+			<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
 			{#if !slash?.isOpen() && chat.owner !== 'drawer'}
 				<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
 			{/if}

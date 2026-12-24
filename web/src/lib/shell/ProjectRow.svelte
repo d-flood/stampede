@@ -4,7 +4,7 @@
 	import { form } from '#lib/form.ts';
 	import { failures, perform, progress } from '#lib/git-busy.svelte.ts';
 	import { pullTrunk, type Trunk } from '#lib/git.ts';
-	import { hue, type Cloud, type Tile } from '#lib/projects.ts';
+	import { hue, type Tile } from '#lib/projects.ts';
 	import { BackgroundMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
@@ -16,8 +16,6 @@
 	import type { Snippet } from 'svelte';
 	import ArrowDown from '~icons/ph/arrow-down';
 	import ArrowDownBold from '~icons/ph/arrow-down-bold';
-	import CloudBold from '~icons/ph/cloud-bold';
-	import CloudFill from '~icons/ph/cloud-fill';
 
 	type Props = {
 		project: Project;
@@ -44,13 +42,12 @@
 		onfocus(id: string): void;
 		onclose(id: string): void;
 		ondelete(id: string): void;
-		onsetup(id: string): void;
 		onworktree(project: Project): void;
 		onmenu(id: string): void;
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onsetup, onworktree, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
@@ -62,15 +59,6 @@
 	const tint = $derived(hue(project.path));
 	const pulling = $derived(progress[project.id]?.action === 'trunk');
 	const failed = $derived(failures[project.id]?.action === 'trunk' ? failures[project.id].text : undefined);
-
-	function look({ setup, state, inSync }: Cloud): { text?: string; tile?: 'lost' | 'failed'; hollow?: boolean; spinning?: boolean } {
-		if (state === 'gone' || state === 'unreachable') return { text: state, tile: 'lost', hollow: true };
-		if (setup === 'failed') return { text: 'setup failed', tile: 'failed' };
-		if (setup !== 'ready') return { text: 'setting up', spinning: true };
-		if (!inSync) return { text: 'out of sync' };
-		if (state === 'asleep') return { text: 'asleep', hollow: true };
-		return {};
-	}
 
 	function named<T>(heading: string, items: T[]) {
 		return phone ? [{ heading, items }] : items;
@@ -112,14 +100,10 @@
 
 {#snippet worktree(tile: Tile)}
 	{@const name = labels.get(tile.id) ?? tile.mark}
-	{@const cloud = tile.cloud && look(tile.cloud)}
-	{@const description = [name, cloud && 'on a Cloud Host', cloud?.text, tile.status].filter(Boolean).join(', ')}
+	{@const description = [name, tile.status].filter(Boolean).join(', ')}
 	<Menu
 		context
-		items={named(name, [
-			...(tile.cloud?.setup === 'failed' ? [{ label: 'Run Cloud Setup again', onselect: () => onsetup(tile.id) }] : []),
-			{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }
-		])}
+		items={named(name, [{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }])}
 	>
 		{#snippet trigger(props)}
 			<button
@@ -130,16 +114,15 @@
 				aria-label={description}
 				aria-current={tile.id === focused}
 				aria-haspopup={!wide && tile.id === focused ? 'dialog' : undefined}
-				title={cloud ? description : tile.status ? `${name} ${tile.status}` : name}
+				title={tile.status ? `${name} ${tile.status}` : name}
 				onclick={(event) => select(event, tile.id)}
 			>
-				<span class="tile squircle {cloud?.tile ?? tile.status ?? ''}">
+				<span class="tile squircle {tile.status ?? ''}">
 					<span class="mark">{tile.mark}</span>
-					{#if cloud}<span class="cloud" class:hollow={cloud.hollow}>{#if cloud.hollow}<CloudBold />{:else}<CloudFill />{/if}</span>{/if}
 					{#if tile.needs}<span class="attention" title="{tile.needs} {tile.needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{tile.needs}</span></span>{/if}
-					{#if cloud?.spinning}<span class="spinner" title="setting up"><WorkingMark /></span>{:else if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><BackgroundMark /></span>{/if}
+					{#if tile.status === 'working'}<span class="spinner" title="working"><WorkingMark /></span>{:else if tile.status === 'background'}<span class="shell" title="background"><BackgroundMark /></span>{/if}
 				</span>
-				{#if wide}<span class="name">{name}{#if cloud?.text}<span class="state">{' · '}{cloud.text}</span>{/if}</span>{/if}
+				{#if wide}<span class="name">{name}</span>{/if}
 			</button>
 		{/snippet}
 	</Menu>
@@ -406,7 +389,6 @@
 	.attention,
 	.behind,
 	.count,
-	.cloud,
 	.spinner,
 	.shell {
 		position: absolute;
@@ -492,17 +474,6 @@
 
 	li.counted {
 		margin-bottom: var(--space-1);
-	}
-
-	.cloud {
-		bottom: calc(-1 * var(--space-1) - var(--border-width));
-		left: calc(-1 * var(--space-1) - var(--border-width));
-		color: var(--color-fg);
-		transition: color var(--dur-fast);
-	}
-
-	.cloud.hollow {
-		color: var(--muted-fg);
 	}
 
 	.spinner,
@@ -615,20 +586,12 @@
 	}
 
 	.tile .attention,
-	.tile .cloud,
 	.tile .spinner,
 	.tile .shell {
 		font-size: 8px;
 	}
 
-	.tile.failed {
-		border-width: 2px;
-		border-color: currentColor;
-		color: var(--ansi-1);
-	}
-
-	.tile.stopping,
-	.tile.lost {
+	.tile.stopping {
 		border-style: dashed;
 		color: var(--muted-fg);
 	}
@@ -802,11 +765,6 @@
 
 	.wide .worktree:not(.focused):hover {
 		background: var(--hover);
-	}
-
-	.state {
-		color: var(--muted-fg);
-		font-weight: 400;
 	}
 
 	@container (width < 15em) {

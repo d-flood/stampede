@@ -34,8 +34,7 @@ use crate::{
     attention::{Attention, Feed},
     chats::{self, Builtin, Chats, sessions::{SessionKey, Sessions}},
     cloud::{self, Service},
-    cloud_hosts::CloudHosts,
-    cloud_setup::Run,
+    cloud_records::Recovery,
     config::{Agent, Config, Edition, Tool},
     epics::Epics,
     git,
@@ -83,6 +82,8 @@ enum Control {
     SetupInstall { agent: Agent, project_id: String },
     #[serde(rename = "setup.signin")]
     SetupSignIn { agent: Agent, project_id: String },
+    #[serde(rename = "cloud.recovery.acknowledge")]
+    AcknowledgeRecovery,
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "chat.handoff")]
@@ -275,8 +276,7 @@ struct Device {
     usage: Arc<Usage>,
     projects: Arc<Projects>,
     artifact_server: Arc<ArtifactServer>,
-    cloud_hosts: Arc<CloudHosts>,
-    cloud_setup: watch::Receiver<Option<Run>>,
+    recovery: watch::Receiver<Option<Recovery>>,
     config: watch::Receiver<Arc<Config>>,
     outgoing: Outgoing,
     resyncs: mpsc::UnboundedSender<u32>,
@@ -297,7 +297,7 @@ struct Device {
 }
 
 async fn connect(socket: WebSocket, app: AppState, local: bool) {
-    let AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
+    let AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -313,12 +313,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut heartbeat = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
     let mut list = projects.subscribe();
-    let mut cloud_list = cloud_hosts.subscribe();
-    let mut cloud_chats = cloud_hosts.subscribe_chats();
-    let mut cloud_held = cloud_hosts.subscribe_held();
-    let mut cloud_failures = cloud_hosts.subscribe_failures();
-    let mut setup = cloud_setup.subscribe();
-    setup.mark_unchanged();
+    let mut recovered = recovery.subscribe();
     let mut changes = terminals.subscribe();
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
@@ -348,8 +343,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
         usage,
         projects,
         artifact_server,
-        cloud_hosts,
-        cloud_setup: setup.clone(),
+        recovery: recovered.clone(),
         config: config.clone(),
         outgoing,
         resyncs,
@@ -414,13 +408,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 device.epic_projects.retain(|project_id, _| projects.iter().any(|project| project.id == *project_id));
                 device.review_projects.retain(|project_id, _| projects.iter().any(|project| project.id == *project_id));
             }
-            Ok(()) = cloud_list.changed() => device.projects_changed(),
-            Ok(()) = cloud_chats.changed() => send(&device.outgoing, json!({ "type": "cloud.chats", "hosts": &*cloud_chats.borrow_and_update() })),
-            Ok(()) = cloud_held.changed() => device.projects_changed(),
-            Ok(()) = cloud_failures.changed() => device.projects_changed(),
-            Ok(()) = setup.changed() => {
-                setup.mark_unchanged();
-                device.setup_changed();
+            Ok(()) = recovered.changed() => {
+                send(&device.outgoing, json!({ "type": "cloud.recovery", "recovery": &*recovered.borrow_and_update() }));
             }
             changed = changes.recv() => match changed {
                 Ok(owner) => device.terminals_changed(&owner),
@@ -590,19 +579,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
 }
 
 impl Device {
-    fn setup_changed(&self) {
-        if let Some(run) = self.cloud_setup.borrow().as_ref() {
-            let mut message = json!(run);
-            message["type"] = json!("cloud.setup");
-            send(&self.outgoing, message);
-        }
-    }
-
     fn projects_json(&self) -> Vec<Value> {
-        let list = self.projects.list();
-        let mut projects: Vec<Value> = list.iter().map(|project| json!(project)).collect();
-        projects.extend(self.cloud_hosts.projects(&list));
-        projects
+        self.projects.list().iter().map(|project| json!(project)).collect()
     }
 
     fn projects_changed(&self) {
@@ -639,16 +617,15 @@ impl Device {
                     "projects": self.projects_json(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
+                    "cloudRecovery": &*self.recovery.borrow(),
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
-                send(&self.outgoing, json!({ "type": "cloud.chats", "hosts": &*self.cloud_hosts.subscribe_chats().borrow() }));
                 self.usage_changed(&self.usage.snapshot());
                 send(&self.outgoing, json!(*self.origin.borrow()));
                 if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
                 }
-                self.setup_changed();
             }
             Control::Create { project_id, owner } if !self.config.borrow().edition.has(Tool::Terminals) => {
                 let mut error = json!({
@@ -680,6 +657,11 @@ impl Device {
                         send(&self.outgoing, json!({ "type": "terminal.created", "terminal": terminal }))
                     }
                     Err(error) => eprintln!("cannot create a terminal: {error}"),
+                }
+            }
+            Control::AcknowledgeRecovery => {
+                if let Err(error) = self.app.recovery.acknowledge() {
+                    eprintln!("cannot acknowledge the Cloud Host recovery notice: {error}");
                 }
             }
             Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,

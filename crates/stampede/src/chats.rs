@@ -1664,13 +1664,6 @@ impl Chats {
         self.chats.lock().unwrap().iter().map(|entry| entry.chat.lock().unwrap().clone()).filter(|chat| chat.parent.is_none()).collect()
     }
 
-    pub(crate) fn summaries(&self) -> Vec<crate::cloud_link::ChatSummary> {
-        self.chats.lock().unwrap().iter().filter_map(|entry| {
-            let chat = entry.chat.lock().unwrap();
-            chat.parent.is_none().then(|| crate::cloud_link::ChatSummary::from(&*chat))
-        }).collect()
-    }
-
     /// The working Chats a server restart would interrupt: Claude Code's and Antigravity's holders, Codex's Unix daemon
     /// and OpenCode's detached daemon carry a turn across one, while Copilot's processes end with the server, and
     /// delegated Chats close on restoration.

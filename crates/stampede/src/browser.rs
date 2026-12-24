@@ -29,7 +29,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    AppState, cloud, cloud_hosts::{self, CloudHosts},
+    AppState,
     device::{PING_EVERY, SILENT_FOR},
 };
 
@@ -46,12 +46,7 @@ type Failure = (StatusCode, String);
 pub struct Browsers {
     port: u16,
     client: Client,
-    previews: Mutex<HashMap<(String, String, Option<String>), Preview>>,
-}
-
-struct Preview {
-    endpoint: Endpoint,
-    forward: Option<cloud::Forward>,
+    previews: Mutex<HashMap<(String, String), Endpoint>>,
 }
 
 /// A server on a fresh loopback port, at an origin of its own that a Device can reach: the loopback port itself for a
@@ -122,7 +117,6 @@ impl Drop for Endpoint {
 #[derive(Clone)]
 struct Proxy {
     target: Url,
-    // Differs from `target` for Cloud Hosts, whose dev servers Home reaches through a local forward.
     logical: Url,
     origin: String,
     parent_origin: String,
@@ -134,7 +128,8 @@ const CONSOLE_PATH: &str = "/__stampede/console.js";
 #[derive(Deserialize)]
 pub struct Open {
     url: String,
-    host: Option<String>,
+    #[serde(default)]
+    host: Option<serde::de::IgnoredAny>,
 }
 
 impl Browsers {
@@ -155,14 +150,10 @@ impl Browsers {
         &self,
         target: &Url,
         device: &Url,
-        host: Option<String>,
-        cloud_hosts: &CloudHosts,
     ) -> Result<String, Failure> {
         let mut previews = self.previews.lock().await;
         let target_port = target.port_or_known_default().unwrap();
-        if host.is_none()
-            && (target_port == self.port || previews.values().any(|preview| preview.endpoint.port == target_port))
-        {
+        if target_port == self.port || previews.values().any(|endpoint| endpoint.port == target_port) {
             return Err(bad(
                 "Choose a development server port, rather than a Stampede port.",
             ));
@@ -170,33 +161,18 @@ impl Browsers {
         let key = (
             device.origin().ascii_serialization(),
             target.origin().ascii_serialization(),
-            host,
         );
-        if let Some(preview) = previews.get_mut(&key)
-            && preview.forward.as_mut().is_none_or(cloud::Forward::running)
-            && preview.endpoint.alive()
+        if let Some(endpoint) = previews.get_mut(&key)
+            && endpoint.alive()
         {
-            return Ok(preview.endpoint.origin.clone());
+            return Ok(endpoint.origin.clone());
         }
         previews.remove(&key);
-        let cloud_forward = if let Some(host) = &key.2 {
-            let sprite = cloud_hosts.sprite(host).map_err(upstream)?;
-            if cloud_hosts::remote_port(&sprite).await.map_err(upstream)? == target_port {
-                return Err(bad("Choose a development server port, rather than a Stampede port."));
-            }
-            Some(sprite.forward(target_port).await.map_err(upstream)?)
-        } else {
-            None
-        };
         let mut logical = target.clone();
         logical.set_path("/");
         logical.set_query(None);
         logical.set_fragment(None);
-        let mut base = logical.clone();
-        if let Some(forward) = &cloud_forward {
-            base.set_host(Some("127.0.0.1")).unwrap();
-            base.set_port(Some(forward.port)).unwrap();
-        }
+        let base = logical.clone();
         let parent_origin = device.origin().ascii_serialization();
         let client = self.client.clone();
         let endpoint = Endpoint::serve(device, |origin| {
@@ -205,15 +181,8 @@ impl Browsers {
         })
         .await?;
         let origin = endpoint.origin.clone();
-        previews.insert(key, Preview { endpoint, forward: cloud_forward });
+        previews.insert(key, endpoint);
         Ok(origin)
-    }
-
-    pub async fn release(&self, host: &str) {
-        self.previews
-            .lock()
-            .await
-            .retain(|(_, _, key), _| key.as_deref() != Some(host));
     }
 }
 
@@ -239,10 +208,10 @@ pub async fn open(
         ));
     }
     let origin = device(&headers)?;
-    if input.host.as_ref().is_some_and(|host| !state.cloud_hosts.contains(host)) {
-        return Err(bad("Cloud Host not found."));
+    if input.host.is_some() {
+        return Err(bad(crate::cloud::RETIRED));
     }
-    let preview = state.browsers.open(&target, &origin, input.host, &state.cloud_hosts).await?;
+    let preview = state.browsers.open(&target, &origin).await?;
     let mut src = Url::parse(&preview).unwrap();
     src.set_path(target.path());
     src.set_query(target.query());
