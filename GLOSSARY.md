@@ -203,8 +203,12 @@ The Assistant for a Project, shared across a repository's local worktrees but no
 _Avoid_: Project Agent, Main, lead Chat
 
 **Thread**:
-One conversation with an Assistant, distinct from its other conversations. A Thread can span several Sessions when the Agent changes.
+One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent
+
+**Linked Chat**:
+A Project Chat an Assistant starts from a Thread, with a lasting link back to that Thread. It is a full Chat the user can direct, not a Subagent.
+_Avoid_: child Agent, Subagent, Thread
 
 **Core memory**:
 The small set of facts and preferences an Assistant brings to every conversation.
@@ -215,7 +219,7 @@ What an Assistant has learned and can recall when relevant, distinct from the co
 _Avoid_: Session history, transcript
 
 **Automation**:
-A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent.
+A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
 
 ### Pages
