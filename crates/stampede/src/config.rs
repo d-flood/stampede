@@ -650,11 +650,6 @@ pub fn check(text: &str) -> Option<Invalid> {
     Some(Invalid { line, message: error.message().to_owned() })
 }
 
-/// The config as a Cloud Host is sent it.
-pub fn shared(path: &Path) -> Result<String, Error> {
-    with_host_name(fs::read_to_string(path)?, None)
-}
-
 pub fn write_theme(path: &Path, name: &str) -> Result<Theme, Error> {
     let theme = Theme::resolve(name)?;
     let text = match fs::read_to_string(path) {
@@ -675,15 +670,6 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
     let text = with_host_name(text, name)?;
     fs::write(path, text)?;
     Ok(name.map(str::to_owned))
-}
-
-pub fn write_fly_organization(path: &Path, slug: Option<&str>) -> Result<(), Error> {
-    let text = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        text => text?,
-    };
-    fs::write(path, with_top_level(text, "fly_organization", slug)?)?;
-    Ok(())
 }
 
 pub fn write_edition(path: &Path, edition: Edition) -> Result<Edition, Error> {

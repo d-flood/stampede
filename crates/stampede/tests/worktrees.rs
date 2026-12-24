@@ -43,6 +43,11 @@ async fn an_adhoc_worktree_branches_from_any_ref_beside_its_project_until_delete
     for (branch, from, error) in refused {
         assert_eq!(http.create(&project_id, branch, from).await, (400, json!(error)));
     }
+    let (status, retired) = http.post(&project_id, json!({ "branch": "stale", "from": "master", "cloud": "sprite" })).await;
+    assert_eq!(status, 410, "{retired}");
+    assert!(retired.as_str().unwrap().starts_with("Cloud Hosts are retired."));
+    assert!(!path.with_file_name("stale").exists());
+    assert!(!Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "-q", "--verify", "refs/heads/stale"]).output().unwrap().status.success());
     fs::create_dir(repo.join("sub")).unwrap();
     let (_, sub) = open(server.port, &repo.join("sub")).await;
     assert_eq!(http.get(&format!("/api/projects/{sub}/git")).await["isRoot"], false);

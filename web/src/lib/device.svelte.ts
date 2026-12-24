@@ -14,9 +14,14 @@ import { on } from 'svelte/events';
 export { tabOf, type Attention } from '#lib/attention.ts';
 export { DRAWER, ownerKey, type Owner } from '#lib/owner.ts';
 
-export type Project = { id: string; host?: string; path: string; icon?: string; worktree?: Worktree; cloud?: { setup: 'creating' | CloudSetup['state']; setupTerminal: string | null; state: 'awake' | 'asleep' | 'unreachable' | 'gone'; reason: string | null; tip: string | null; inSync: boolean } };
+export type Project = { id: string; host?: string; path: string; icon?: string; worktree?: Worktree };
 
-export type CloudSetup = { projectId: string; state: 'running' | 'ready' | 'failed'; status?: number; terminalId: string; startedAt: number };
+type Recorded<T> = { state: 'missing' } | { state: 'unreadable'; error: string } | { state: 'found'; value: T };
+
+/** What this Host recorded about one former Cloud Host; none of it says what the Sprite holds now. */
+export type FormerHost = { sprite: string | null; address: string | null; parent: string | null; project: string | null; branch: string | null; path: string | null; tip: string | null; inSync: boolean | null };
+
+export type CloudRecovery = { acknowledged: boolean; organization: Recorded<string>; hosts: Recorded<FormerHost[]>; records: string; config: string };
 
 export type Worktree = { parent: string } & ({ epic: string; role: 'integration' | { ticket: number } | { reviewer: number } } | { branch: string } | { commit: string });
 
@@ -264,7 +269,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[] }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; cloudRecovery?: CloudRecovery | null }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -305,8 +310,7 @@ export type ServerMessage =
 	| { type: 'host.changed'; host: HostInfo }
 	| { type: 'pong' }
 	| { type: 'projects.changed'; projects: Project[] }
-	| ({ type: 'cloud.setup' } & CloudSetup)
-	| { type: 'cloud.chats'; hosts: Record<string, ChatSummary[]> }
+	| { type: 'cloud.recovery'; recovery: CloudRecovery | null }
 	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
@@ -330,6 +334,7 @@ export type ServerMessage =
 
 export type ClientMessage =
 	| { type: 'hello'; deviceId: string; browserId: string }
+	| { type: 'cloud.recovery.acknowledge' }
 	| { type: 'terminal.create'; projectId: string }
 	| { type: 'terminal.create'; owner: 'drawer' }
 	| { type: 'setup.install' | 'setup.signin'; agent: Agent; projectId: string }

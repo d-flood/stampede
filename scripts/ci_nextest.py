@@ -11,7 +11,7 @@ import tarfile
 
 
 VERSION = "0.9.152"
-NATIVE_TESTS = ("update::", "install::", "language_servers::", "cloud::", "export::", "terminal_", "watcher::", "data_compatibility::")
+NATIVE_TESTS = ("update::", "install::", "language_servers::", "export::", "terminal_", "watcher::", "data_compatibility::")
 TARGETS = {
     "Linux-X64": ("x86_64-unknown-linux-gnu", "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"),
     "Linux-ARM64": ("aarch64-unknown-linux-gnu", "ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07"),

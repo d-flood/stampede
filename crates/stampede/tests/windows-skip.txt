@@ -1,4 +1,3 @@
-cloud:: # Windows Home Hosts do not support Cloud Hosts.
 language_servers:: # Windows Hosts do not support language servers.
 chat_codex_restart:: # Codex Chats do not survive Stampede restarts (Ticket 17; compiled only on Unix).
 chat_requests::a_pending_codex_request_is_replayed_after_a_server_restart # Codex restart survival (Ticket 17; Unix-only).

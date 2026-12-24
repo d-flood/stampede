@@ -12,7 +12,7 @@
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Gear from '~icons/ph/gear';
 
-	let { update, running, device, projectId, ondeletehost, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, device, projectId, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; onstageterminal?: (terminalId: string) => void } = $props();
 
 	let mounted = $state(false);
 	$effect(() => {
@@ -34,7 +34,7 @@
 
 {#if mounted}
 	{#await loadSettingsDialog() then { default: SettingsDialog }}
-		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {device} {projectId} {ondeletehost} {onstageterminal} />
+		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {device} {projectId} {onstageterminal} />
 	{/await}
 {/if}
 

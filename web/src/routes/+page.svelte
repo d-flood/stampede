@@ -31,8 +31,7 @@
 		type ServerMessage,
 		type Session,
 		type Status,
-		type Terminal,
-		type CloudSetup
+		type Terminal
 	} from '#lib/device.svelte.ts';
 	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
@@ -58,6 +57,7 @@
 	import HistoryButton from '#lib/shell/HistoryButton.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
 	import Settings, { openSettings } from '#lib/shell/Settings.svelte';
+	import { cloudRecovery } from '#lib/cloud-recovery.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
@@ -129,7 +129,6 @@
 	let projects = $state<Project[]>([]);
 	let terminals = $state<Record<string, Terminal[]>>({});
 	let chats = $state<Record<string, Chat[]>>({});
-	let cloudChats = $state<Record<string, ChatSummary[]>>({});
 	const EMPTY_ITEMS: Item[] = [];
 	class ChatBox {
 		items = $state.raw<Item[]>(EMPTY_ITEMS);
@@ -252,7 +251,6 @@
 		const merged = [id, ...list.filter((other) => other !== id)];
 		return { next: merged.slice(0, limit), evicted: merged.slice(limit) };
 	}
-	let setups = $state<Record<string, CloudSetup>>({});
 	/** A closed worktree's selected Chat, which its parent selects once it lists it. */
 	let adopting: { projectId: string; tabId: string } | undefined;
 	let splits = $state<Record<string, Split>>(restored.splits);
@@ -320,12 +318,7 @@
 	const allChats = $derived(Object.values(chats).flat());
 	const drawerChats = $derived(chats[DRAWER] ?? []);
 	const attentionChats = $derived([
-		...projects.flatMap(({ id, host }) => {
-			if (host && devices.at(host)?.connection !== 'connected' && cloudChats[host]) {
-				return cloudChats[host].filter((chat) => ownerKey(chat) === id);
-			}
-			return chats[id] ?? [];
-		}),
+		...projects.flatMap(({ id }) => chats[id] ?? []),
 		...drawerChats
 	]);
 	const working = $derived(
@@ -342,24 +335,9 @@
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
 	const host = $derived(focused?.host);
-	const connectableHost = $derived(focused?.cloud?.state === 'gone' ? undefined : host);
-	const unavailable = $derived(focused?.cloud?.state === 'unreachable' || focused?.cloud?.state === 'gone');
-	let retrying = $state(false);
-
-	async function retryCloud() {
-		if (!host) return;
-		retrying = true;
-		try { await fetch(`/api/cloud-hosts/${encodeURIComponent(host)}/retry`, { method: 'POST' }); }
-		finally { retrying = false; }
-	}
-
-	function deleteCloudWorktree(host: string) {
-		const project = projects.find((project) => project.host === host);
-		if (project) removeWorktree(project.id);
-	}
 	function visibleTerminals(projectId: string) {
 		const owned = terminals[projectId] ?? [];
-		return supports(projectHost(projectId), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false || terminal.id === setups[projectId]?.terminalId);
+		return supports(projectHost(projectId), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false);
 	}
 	function otherTabs(id: string) {
 		const browser = supports(projectHost(id), 'dev-browser') ? browsers[id] ?? [] : [];
@@ -463,11 +441,11 @@
 	);
 
 	$effect(() => {
-		if (connectableHost && visible) return devices.show(connectableHost);
+		if (host && visible) return devices.show(host);
 	});
 	const peekHost = $derived(peeked && hostOf(ownerKey(peeked)));
 	$effect(() => {
-		if (peekHost && visible && projects.some((project) => project.host === peekHost && project.cloud?.state !== 'gone')) return devices.show(peekHost);
+		if (peekHost && visible && projects.some((project) => project.host === peekHost)) return devices.show(peekHost);
 	});
 	$effect(() => {
 		view();
@@ -583,6 +561,7 @@
 				afterPaint(() => void loadToolkit());
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
+				cloudRecovery.current = message.cloudRecovery ?? null;
 				subscribed.clear();
 				if (message.projects) applyProjects(message.projects);
 				else home.send({ type: 'projects.list' });
@@ -591,23 +570,8 @@
 			case 'attention.changed':
 				attentionList = message.items;
 				break;
-			case 'cloud.chats':
-				for (const [host, summaries] of Object.entries(message.hosts)) {
-					const previous = cloudChats[host] ?? [];
-					const byId = new Map(previous.map((chat) => [chat.id, chat]));
-					const next = summaries.map((summary) => {
-						const chat = byId.get(summary.id);
-						if (!chat) return summary;
-						Object.assign(chat, summary, { title: summary.title, background: summary.background, dormant: summary.dormant, closing: summary.closing });
-						return chat;
-					});
-					if (previous.length !== next.length || next.some((chat, index) => chat !== previous[index])) cloudChats[host] = next;
-					else cloudChats[host] ??= next;
-				}
-				for (const host in cloudChats) if (!(host in message.hosts)) delete cloudChats[host];
-				break;
-			case 'cloud.setup':
-				setups[message.projectId] = message;
+			case 'cloud.recovery':
+				cloudRecovery.current = message.recovery;
 				break;
 			case 'usage.changed':
 				usage = message.readings;
@@ -889,10 +853,7 @@
 		}
 		listed = true;
 		if (!projects.length) home.send({ type: 'picker.list' });
-		for (const project of opened) {
-			staleGit.add(project.id);
-			if (project.cloud?.setupTerminal) chosenTabs[project.id] ??= project.cloud.setupTerminal;
-		}
+		for (const project of opened) staleGit.add(project.id);
 		if (left?.worktree && !projects.some((project) => project.id === left.id)) {
 			const { parent } = left.worktree;
 			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
@@ -1132,10 +1093,9 @@
 		deleting = true;
 		try {
 			const warning = await deleteWorktree(projectId, previous);
-			deletion = warning && { projectId, warning, changed: !!previous && 'confirmation' in warning };
+			deletion = warning && { projectId, warning, changed: !!previous };
 		} catch (cause) {
-			const warning = previous && 'cloud' in previous ? previous : undefined;
-			deletion = { projectId, warning, error: cause instanceof Error ? cause.message : String(cause) };
+			deletion = { projectId, error: cause instanceof Error ? cause.message : String(cause) };
 		} finally {
 			deleting = false;
 		}
@@ -1234,7 +1194,7 @@
 	}
 
 	function showing(tabId: string) {
-		return !unavailable && groups.some((group) => group.active === tabId);
+		return groups.some((group) => group.active === tabId);
 	}
 
 	function area(tabId: string) {
@@ -1333,7 +1293,7 @@
 			};
 		}
 		if ('state' in tab) return {
-			variant: 'terminal', label: tab.id === projects.find((project) => project.id === projectId)?.cloud?.setupTerminal ? 'Cloud Setup' : tab.label,
+			variant: 'terminal', label: tab.label,
 			ended: tab.state === 'ended', closing: tab.state === 'closing'
 		};
 		const agent = { variant: 'agent', label: tab.title ?? tab.rig, agent: tab.agent } as const;
@@ -1370,14 +1330,6 @@
 				rename();
 			}
 		};
-	}
-
-	async function runSetupAgain(projectId: string) {
-		const response = await fetch(hostUrl(hostOf(projectId), '/api/cloud-setup/again'), { method: 'POST' });
-		if (!response.ok) return;
-		const { terminalId }: CloudSetup = await response.json();
-		focus(projectId);
-		choose(projectId, terminalId);
 	}
 
 	function closeTab(projectId: string, terminalId: string, confirmed = false) {
@@ -1665,7 +1617,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 	<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 {/snippet}
 
@@ -1829,19 +1781,9 @@
 	<main
 		bind:this={main}
 		class:bottom={phone}
-		style:grid-template-columns={unavailable ? undefined : split &&
+		style:grid-template-columns={split &&
 			`minmax(0, ${split.ratio}fr) var(--border-width) minmax(0, ${1 - split.ratio}fr)`}
 	>
-		{#if unavailable && focused}
-			<div class="cloud-unavailable" role="status">
-				<h2>{focused.cloud?.state === 'gone' ? 'Cloud Host gone' : 'Cloud Host unreachable'}</h2>
-				<p>{focused.cloud?.state === 'gone' ? `This Cloud Host no longer exists. Commits up to ${focused.cloud.tip?.slice(0, 7) ?? 'an unknown commit'} reached the Home Host.` : focused.cloud?.reason}</p>
-				<div class="cloud-actions">
-					{#if focused.cloud?.state === 'unreachable'}<Button variant="primary" busy={retrying} disabled={retrying} onclick={retryCloud}>Retry</Button>{/if}
-					<Button variant="danger" disabled={deleting} onclick={() => removeWorktree(focused!.id)}>Delete worktree</Button>
-				</div>
-			</div>
-		{:else}
 		<TooltipGroup>
 			{#each focused || phone ? strips : [] as { index, active, tabs } (index)}
 				<div
@@ -1938,8 +1880,7 @@
 				onpointermove={resize}
 			></div>
 		{/if}
-		{/if}
-		<div class="tabs" class:unavailable class:uneven={uneven && !unavailable}>
+		<div class="tabs" class:uneven>
 			{#each Object.values(browsers).flat() as browser (browser.id)}
 				{#if supports(projectHost(browser.projectId), 'dev-browser')}
 					<div class="view" hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
@@ -1985,7 +1926,6 @@
 				{@const project = projects.find((project) => project.id === projectId)}
 				{#each visibleTerminals(projectId) as terminal (terminal.id)}
 					{@const ended = terminal.state === 'ended'}
-					{@const setup = setups[projectId]?.terminalId === terminal.id ? setups[projectId] : undefined}
 					<div
 						class="view"
 						hidden={!showing(terminal.id)}
@@ -2011,17 +1951,6 @@
 											<span class="message"><Power /> Lost to a Host reboot; showing its last output.</span>
 											<div class="choices">
 												<Button onclick={() => closeTab(projectId, terminal.id)}>Dismiss</Button>
-											</div>
-										</div>
-									{:else if setup?.state === 'running'}
-										<div class="ended" role="status">
-											<span class="message"><TabMarks status="working" /> Cloud Setup running · {clock(setup.startedAt)}</span>
-										</div>
-									{:else if setup?.state === 'failed'}
-										<div class="ended failed" role="status">
-											<span class="message"><Warning aria-hidden="true" /> Cloud Setup failed{setup.status != null ? `, exit ${setup.status}` : ''}. Fix it in this Terminal or in a Chat, then run it again.</span>
-											<div class="choices">
-												<Button size="sm" onclick={() => runSetupAgain(projectId)}>Run again</Button>
 											</div>
 										</div>
 									{/if}
@@ -2107,7 +2036,7 @@
 					<div class="zone" class:over={dragging.over === 'right'} style:flex-grow={1 - ratio}></div>
 				</div>
 			{/if}
-			{#if !unavailable && focused && known(focused.id) && tabIds.every((id) => closingTabs.has(id))}
+			{#if focused && known(focused.id) && tabIds.every((id) => closingTabs.has(id))}
 				{@render launchpad(focused)}
 			{:else if !focused && listed && !picking}
 				<div class="empty">
@@ -2167,13 +2096,13 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} ondeletehost={deleteCloudWorktree} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />
 			<Rail
 				phone
-				actions={railActions && focused && !unavailable ? projectActions : undefined}
+				actions={railActions && focused ? projectActions : undefined}
 				bind:folded
 				projects={ownProjects}
 				labels={projectLabels}
@@ -2187,7 +2116,6 @@
 				onreorder={reorder}
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
-				onsetup={runSetupAgain}
 				onworktree={(project) => (branching = project)}
 				onmenu={freshen}
 				onpick={pick}
@@ -2214,7 +2142,7 @@
 		<div class="shell" class:adjacent>
 			<Rail
 				{meters}
-				actions={railActions && focused && !unavailable ? projectActions : undefined}
+				actions={railActions && focused ? projectActions : undefined}
 				{tabList}
 				{adjacent}
 				bind:open={rail}
@@ -2231,7 +2159,6 @@
 				onreorder={reorder}
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
-				onsetup={runSetupAgain}
 				onworktree={(project) => (branching = project)}
 				onmenu={freshen}
 				onpick={pick}
@@ -2316,7 +2243,7 @@
 	</dialog>
 {/if}
 
-{#if home.connection === 'reconnecting' || (!unavailable && devices.at(host).connection === 'reconnecting')}
+{#if home.connection === 'reconnecting' || devices.at(host).connection === 'reconnecting'}
 	<FloatingBar edge="top" tone="waiting" passive role="status"><span class="reconnecting"><WifiSlash /> Reconnecting…</span></FloatingBar>
 {:else if movedTo}
 	<FloatingBar edge="top" role="status" passive><span class="destination">Chat moved to {movedTo.label}</span></FloatingBar>
@@ -2324,6 +2251,12 @@
 	<FloatingBar edge="top" tone="waiting" role="status">
 		<span>{dirty ? 'Save your edits to reload the update.' : 'Stampede updated.'}</span>
 		<Button disabled={dirty} onclick={async () => { await putLayout(deviceLayout); location.reload(); }}>Reload</Button>
+	</FloatingBar>
+{:else if cloudRecovery.current && !cloudRecovery.current.acknowledged && !(phone && (panel || drawerOpen))}
+	<FloatingBar edge="top" tone="waiting" role="status" aria-label="Former Cloud Hosts" belowDialogs>
+		<span>Former Cloud Hosts may still hold work or bill you.</span>
+		<Button onclick={() => openSettings('cloud-hosts')}>Review</Button>
+		<IconButton label="Dismiss" title="Settings › Cloud Hosts keeps these records" onclick={() => home.send({ type: 'cloud.recovery.acknowledge' })}><X /></IconButton>
 	</FloatingBar>
 {/if}
 
@@ -2506,7 +2439,6 @@
 	bind:open={() => !!deletion, (open) => !open && (deletion = undefined)}
 	dismissible={!deleting}
 	title={deletion?.warning ? `Delete ${deletionTarget}?` : `Could not delete ${deletionTarget}`}
-	description={deletion?.warning && 'cloud' in deletion.warning ? deletion.warning.cloud : undefined}
 >
 	{#if deletion?.error}<p class="deletion-error" role="alert">{deletion.error}</p>{/if}
 	{#if deletion?.warning && 'path' in deletion.warning}
@@ -2685,33 +2617,6 @@
 		min-width: 0;
 		margin: 0;
 		font-size: var(--font-size-lg);
-	}
-
-	.tabs.unavailable { display: none; }
-
-	.cloud-unavailable {
-		grid-row: 1 / -1;
-		align-self: center;
-		justify-self: center;
-		padding: var(--space-6);
-		text-align: center;
-		overflow-wrap: anywhere;
-		min-width: 0;
-	}
-	.cloud-unavailable h2 {
-		font-size: var(--font-size-xl);
-		margin: 0 0 var(--space-3);
-	}
-	.cloud-unavailable p {
-		color: var(--muted-fg);
-		white-space: pre-wrap;
-	}
-	.cloud-actions {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: center;
-		gap: var(--space-2);
-		margin-top: var(--space-4);
 	}
 
 	main {
@@ -2961,14 +2866,6 @@
 		border-bottom: var(--border-width) solid var(--border);
 		background: var(--surface-1);
 		color: var(--muted-fg);
-	}
-
-	.failed {
-		background: var(--error-bg);
-	}
-
-	.failed :global(svg) {
-		color: var(--ansi-1);
 	}
 
 	.message {

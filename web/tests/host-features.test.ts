@@ -7,7 +7,7 @@ const stampede = (os: HostInfo['os']): HostInfo => ({ os, home: '', edition: 'st
 const work = (os: HostInfo['os']): HostInfo => ({ os, home: '', edition: 'work', tools: [], local: false });
 
 test('Windows Hosts lack the deferred features and Work Hosts lack Host-level developer tools', () => {
-	for (const feature of ['cloud-hosts', 'language-servers', 'desktop'] as const) {
+	for (const feature of ['language-servers', 'desktop'] as const) {
 		expect(supports(stampede('windows'), feature)).toBe(false);
 		expect(supports(stampede('linux'), feature)).toBe(true);
 		expect(supports(stampede('macos'), feature)).toBe(true);
@@ -19,6 +19,5 @@ test('Windows Hosts lack the deferred features and Work Hosts lack Host-level de
 	}
 	expect(supports(stampede('windows'), 'terminals')).toBe(true);
 	expect(supports(stampede('windows'), 'dev-browser')).toBe(true);
-	expect(supports(work('linux'), 'cloud-hosts')).toBe(true);
 	expect(supports(work('linux'), 'desktop')).toBe(true);
 });

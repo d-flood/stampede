@@ -31,7 +31,6 @@ git = ["git", "-C", str(alpha), "-c", "init.defaultBranch=main", "-c", "user.nam
 for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "Initial commit"]):
     subprocess.run(git + args, check=True)
 
-write(root / "sprite.json", '{"organization":"test-org"}\n')
 threads = json.loads((chats / "codex/threads.recorded.json").read_text(encoding="utf-8"))
 listed = []
 for form in forms:
@@ -44,7 +43,7 @@ for form in forms:
         listed.append(thread)
 write(root / "codex-threads.json", json.dumps(listed, ensure_ascii=False))
 
-config = ['fly_organization = "test-org"', f"roots = [{json.dumps(str(root / 'projects'), ensure_ascii=False)}]"]
+config = [f"roots = [{json.dumps(str(root / 'projects'), ensure_ascii=False)}]"]
 claude = {"CLAUDE_CONFIG_DIR": root / "claude"}
 codex = {"CODEX_HOME": root / "codex"}
 

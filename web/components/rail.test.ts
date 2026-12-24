@@ -10,26 +10,13 @@ import { render } from 'vitest-browser-svelte';
 import RailTabs from './RailTabs.svelte';
 import { page, userEvent } from 'vitest/browser';
 
-type Cloud = NonNullable<Project['cloud']>;
-
 const parent: Project = { id: 'p', path: '/home/david/repos/stampede' };
-const cloud = (rest: Partial<Cloud>): Cloud => ({ setup: 'ready', setupTerminal: null, state: 'awake', reason: null, tip: null, inSync: true, ...rest });
-const rows: { branch: string; cloud: Cloud; text?: string; hollow: boolean }[] = [
-	{ branch: 'gone', cloud: cloud({ state: 'gone', setup: 'failed', inSync: false }), text: 'gone', hollow: true },
-	{ branch: 'unreachable', cloud: cloud({ state: 'unreachable', setup: 'failed' }), text: 'unreachable', hollow: true },
-	{ branch: 'failed', cloud: cloud({ setup: 'failed', state: 'asleep', inSync: false }), text: 'setup failed', hollow: false },
-	{ branch: 'creating', cloud: cloud({ setup: 'creating', inSync: false }), text: 'setting up', hollow: false },
-	{ branch: 'running', cloud: cloud({ setup: 'running', state: 'asleep' }), text: 'setting up', hollow: false },
-	{ branch: 'diverged', cloud: cloud({ inSync: false, state: 'asleep' }), text: 'out of sync', hollow: false },
-	{ branch: 'asleep', cloud: cloud({ state: 'asleep' }), text: 'asleep', hollow: true },
-	{ branch: 'awake', cloud: cloud({}), hollow: false }
-];
 
-test('a Cloud Host worktree tile under its parent shows the cloud mark and its state', async () => {
+test('a worktree tile under its parent shares the parent fill until it is focused', async () => {
 	const projects: Project[] = [
 		parent,
 		{ id: 'local', path: '/w/local', worktree: { parent: 'p', branch: 'local' } },
-		...rows.map(({ branch, cloud }) => ({ id: branch, host: branch, path: `/w/${branch}`, worktree: { parent: 'p', branch }, cloud }))
+		{ id: 'sibling', path: '/w/sibling', worktree: { parent: 'p', branch: 'sibling' } }
 	];
 	const tiles = worktrees(projects, {}, [], () => 'done', new Map()).get('p')!;
 	const view = await render(ProjectRow, {
@@ -43,7 +30,6 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 		onfocus: vi.fn(),
 		onclose: vi.fn(),
 		ondelete: vi.fn(),
-		onsetup: vi.fn(),
 		onworktree: vi.fn(),
 		onmenu: vi.fn(),
 		onicon: vi.fn()
@@ -52,20 +38,11 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 	const local = group.getByRole('button', { name: 'local', exact: true });
 	await expect.element(local).toBeVisible();
 	await expect.element(local).toHaveAttribute('title', 'local');
-	expect(local.element().querySelector('.cloud')).toBeNull();
-	for (const { branch, text, hollow } of rows) {
-		const description = [branch, 'on a Cloud Host', text].filter(Boolean).join(', ');
-		const tile = group.getByRole('button', { name: description, exact: true });
-		await expect.element(tile).toHaveAttribute('title', description);
-		const mark = tile.element().querySelector<HTMLElement>('.cloud');
-		await expect.element(mark!).toBeVisible();
-		expect(mark!.classList.contains('hollow'), branch).toBe(hollow);
-	}
 
 	await view.rerender({ wide: true, focused: 'local', working: true });
 	const head = view.getByRole('button', { name: 'stampede', exact: true }).element().querySelector('.square')!;
 	const selected = local.element().querySelector('.tile')!;
-	const sibling = group.getByRole('button', { name: /awake/ }).element().querySelector('.tile')!;
+	const sibling = group.getByRole('button', { name: 'sibling', exact: true }).element().querySelector('.tile')!;
 	const fill = (node: Element) => getComputedStyle(node).backgroundColor;
 	expect(fill(head)).toBe(fill(sibling));
 	expect(fill(selected)).not.toBe(fill(head));
@@ -75,7 +52,7 @@ test('a Cloud Host worktree tile under its parent shows the cloud mark and its s
 });
 
 test('the expanded Project rail reopens at the width it was given', async () => {
-	const props = { projects: [parent], labels: labels([parent]), worktrees: new Map(), epics: {}, roots: new Set<string>(), working: new Set<string>(), background: new Set<string>(), needs: new Map(), trunks: {}, onfocus: vi.fn(), onreorder: vi.fn(), onclose: vi.fn(), ondelete: vi.fn(), onsetup: vi.fn(), onworktree: vi.fn(), onmenu: vi.fn(), onpick: vi.fn(), onicon: vi.fn() };
+	const props = { projects: [parent], labels: labels([parent]), worktrees: new Map(), epics: {}, roots: new Set<string>(), working: new Set<string>(), background: new Set<string>(), needs: new Map(), trunks: {}, onfocus: vi.fn(), onreorder: vi.fn(), onclose: vi.fn(), ondelete: vi.fn(), onworktree: vi.fn(), onmenu: vi.fn(), onpick: vi.fn(), onicon: vi.fn() };
 	const first = await render(Rail, { ...props, open: true });
 	const rail = first.getByRole('navigation', { name: 'Projects' });
 	const initial = rail.element().clientWidth;

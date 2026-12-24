@@ -31,7 +31,6 @@ mod chat_sessions;
 mod chat_storage;
 mod chat_terminals;
 mod chat_transcript;
-mod cloud;
 mod data_compatibility;
 mod edition;
 mod export;

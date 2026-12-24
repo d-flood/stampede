@@ -1,4 +1,4 @@
-import { hostOf, projectId as hostedId, projectUrl } from '#lib/host.ts';
+import { projectUrl } from '#lib/host.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 import type { Owner } from '#lib/owner.ts';
 
@@ -225,31 +225,13 @@ export async function refs(projectId: string): Promise<Refs> {
 	return json(await fetch(projectUrl(projectId, 'git/refs')));
 }
 
-export type CloudStep = 'create' | 'install' | 'repository' | 'carry' | 'toolkit';
-
-type CloudLine = { step: CloudStep } | { error: string } | { projectId: string; host: string };
-
-/** Resolves to the new Project's id; with `onstep`, creates it on a Cloud Host and reports each step. */
-export async function createWorktree(projectId: string, from: string, branch?: string, onstep?: (step: CloudStep) => void): Promise<string> {
-	const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ branch, from, cloud: onstep && 'sprite' }) };
-	const response = await fetch(projectUrl(projectId, 'worktrees'), init);
-	if (!onstep) return (await json<{ projectId: string }>(response)).projectId;
-	if (!response.ok || !response.body) throw new RequestError(response.status, await response.text());
-	let pending = '';
-	for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-		const lines = (pending + chunk).split('\n');
-		pending = lines.pop()!;
-		for (const line of lines.filter(Boolean).map((text) => JSON.parse(text) as CloudLine)) {
-			if ('step' in line) onstep(line.step);
-			else if ('error' in line) throw new Error(line.error);
-			else return hostedId(line.projectId, line.host);
-		}
-	}
-	throw new Error('Creating the Cloud Host stopped without an answer.');
+export async function createWorktree(projectId: string, from: string, branch?: string): Promise<string> {
+	const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ branch, from }) };
+	return (await json<{ projectId: string }>(await fetch(projectUrl(projectId, 'worktrees'), init))).projectId;
 }
 
 export type Losses = { count: number; examples: string[] };
-export type DeletionWarning = { cloud: string } | {
+export type DeletionWarning = {
 	confirmation: string;
 	path: string;
 	branch: string | null;
@@ -259,11 +241,9 @@ export type DeletionWarning = { cloud: string } | {
 };
 
 export async function deleteWorktree(projectId: string, warning?: DeletionWarning): Promise<DeletionWarning | undefined> {
-	const host = hostOf(projectId);
-	const retry = warning && 'confirmation' in warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
-	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${!!warning && 'cloud' in warning}` : projectUrl(projectId, `worktree${retry}`);
-	const response = await fetch(url, { method: 'DELETE' });
-	if (response.status === 409) return host ? { cloud: await response.text() } : response.json();
+	const retry = warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
+	const response = await fetch(projectUrl(projectId, `worktree${retry}`), { method: 'DELETE' });
+	if (response.status === 409) return response.json();
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 

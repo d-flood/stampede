@@ -3,9 +3,8 @@
 	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, iconSettings, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveIconSetting, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
-	import { ago } from '#lib/chat/sessions.ts';
+	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { supports } from '#lib/host-features.ts';
 	import type { Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
@@ -24,6 +23,7 @@
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -49,7 +49,7 @@
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, ondeletehost, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; onstageterminal?: (terminalId: string) => void } = $props();
 
 	syncPush();
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
@@ -68,50 +68,6 @@
 		} finally {
 			pushPending = false;
 		}
-	}
-
-	type Listed = { id: string; createdAt: string; worktree?: { project: string; branch: string }; state?: 'awake' | 'asleep' | 'unreachable'; home: { name: string; own: boolean } };
-	let hosts = $state<Listed[]>();
-	let listError = $state<string>();
-	let destroying = $state<string>();
-	let foreign = $state<Listed>();
-
-	async function loadHosts(signal?: AbortSignal) {
-		try {
-			const response = await fetch('/api/cloud-hosts', { signal });
-			if (!response.ok) throw new Error(await response.text());
-			const entries: Listed[] = await response.json();
-			if (!signal?.aborted) { hosts = entries; listError = undefined; }
-		} catch (error) {
-			if (!signal?.aborted) listError = (error as Error).message;
-		}
-	}
-
-	$effect(() => {
-		if (!cloudSupported || !open || current !== 'cloud-hosts' || cloud?.access !== 'ready') return;
-		const controller = new AbortController();
-		hosts = undefined;
-		void loadHosts(controller.signal);
-		return () => controller.abort();
-	});
-
-	async function destroyHost(item: Listed, confirmed = false) {
-		if (item.home.own && item.worktree) {
-			open = false;
-			ondeletehost?.(item.id);
-			return;
-		}
-		if (!item.home.own && !confirmed) { foreign = item; return; }
-		destroying = item.id;
-		try {
-			const response = await fetch(`/api/cloud-hosts/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-			if (!response.ok) throw new Error(await response.text());
-			foreign = undefined;
-			await loadHosts();
-		} catch (error) {
-			foreign = undefined;
-			listError = (error as Error).message;
-		} finally { destroying = undefined; }
 	}
 
 	let refusal = $state<string | null>(null);
@@ -133,14 +89,6 @@
 	let reporting = $state(false);
 	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
-	let cloud = $state<{ access: 'unset' | 'refused' | 'ready'; organization?: string; reason?: string; claudeToken: boolean }>();
-	let savingOrganization = $state(false);
-	let organizationRefusal = $state<string | null>(null);
-	let cloudError = $state(false);
-	let claudeToken = $state('');
-	let replacingToken = $state(false);
-	let savingToken = $state(false);
-	let tokenRefusal = $state<string | null>(null);
 	type BrowserStatus = {
 		browseInstalled: boolean;
 		browserName: string | null;
@@ -398,7 +346,8 @@
 	const updating = $derived(agentsBusy || !!release && !applicable);
 	const progress: Partial<Record<ReleaseState, string>> = { queued: 'Queued', waiting: 'Waiting for Chats to finish…', starting: 'Starting…', downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
-	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
+	const recovery = $derived(cloudRecovery.current);
+	const formerHosts = $derived(recovery?.hosts.state === 'found' ? recovery.hosts.value : []);
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (updating ? 'Updating…' : update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
@@ -407,9 +356,9 @@
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
 		{ id: 'browser', label: 'Browser', icon: Globe, summary: () => browser?.paired ? 'Ready' : 'Not set up' },
-		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.access === 'ready' ? 'Ready' : 'Not set up' }
+		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => (recovery?.hosts.state === 'unreadable' ? 'Records unreadable' : formerHosts.length ? `${count(formerHosts.length, 'record')} to review` : 'Review your Sprites') }
 	];
-	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || cloudSupported));
+	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || recovery));
 	const page = $derived(pages.find(({ id }) => id === current));
 	const roles: { role: FontRole; description: string }[] = [
 		{ role: 'ui', description: 'Menus, buttons, tabs and labels.' },
@@ -442,26 +391,10 @@
 			reporting = false;
 			checkResult = '';
 			checkError = '';
-			claudeToken = '';
-			replacingToken = false;
-			tokenRefusal = null;
-			organizationRefusal = null;
 			return;
 		}
 		const controller = new AbortController();
 		void loadBrowser(controller.signal);
-		if (cloudSupported) {
-			cloud = undefined;
-			cloudError = false;
-			fetch('/api/cloud', { signal: controller.signal }).then((response) => {
-				if (!response.ok) throw new Error();
-				return response.json();
-			}).then((status) => {
-				if (!controller.signal.aborted) cloud = status;
-			}).catch(() => {
-				if (!controller.signal.aborted) cloudError = true;
-			});
-		}
 		return () => controller.abort();
 	});
 
@@ -529,40 +462,6 @@
 			window.removeEventListener('focus', refresh);
 		};
 	});
-
-	async function saveOrganization(input: HTMLInputElement) {
-		savingOrganization = true;
-		try {
-			const response = await fetch('/api/cloud/organization', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input.value)
-			});
-			if (!response.ok) throw new Error(await response.text());
-			cloud = await response.json();
-			organizationRefusal = null;
-		} catch (error) {
-			organizationRefusal = (error as Error).message;
-		} finally {
-			savingOrganization = false;
-		}
-	}
-
-	async function saveClaudeToken(token: string | null) {
-		savingToken = true;
-		try {
-			const response = await fetch('/api/cloud/claude-token', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(token)
-			});
-			if (!response.ok) throw new Error(await response.text());
-			if (cloud) cloud.claudeToken = !!token;
-			claudeToken = '';
-			replacingToken = false;
-			tokenRefusal = null;
-		} catch (error) {
-			tokenRefusal = (error as Error).message;
-		} finally {
-			savingToken = false;
-		}
-	}
 
 	async function toggleMode(agent: Agent, input: HTMLInputElement) {
 		const chosen = modes(agent).filter((mode) => (mode.value === input.value ? input.checked : mode.available));
@@ -1245,76 +1144,63 @@
 					{:else}
 						{#if grants}<div class="group"><p class="row none">No websites allowed yet.</p></div>{/if}
 					{/each}
-				{:else if cloudSupported && current === 'cloud-hosts'}
-					{#if !phone}<p class="lede">A worktree can run on a Fly.io Sprite that is created for it and destroyed with it.</p>{/if}
-					<div class="group">
-						<section class="row" aria-labelledby="fly-label">
-							<div class="text">
-								<label id="fly-label" for="fly-organization">Fly.io organization</label>
-								{#if savingOrganization || (!cloud && !cloudError)}
-									<p>Checking Fly.io…</p>
-								{:else if cloud?.access === 'ready'}
-									<p>Sprites are created here, over SSH.</p>
-								{:else if cloud?.access === 'refused'}
-									<p>{cloud.reason}</p>
-									<p>If this Host's SSH key isn't approved yet, run <code>ssh {cloud.organization}@sprites.dev</code> in a Terminal and follow its link.</p>
-								{:else if cloudError}
-									<p>Could not check Fly.io.</p>
-								{:else}
-									<p>The slug of an organization that uses Sprites 2, such as <code>my-org</code>.</p>
-								{/if}
-								{#if organizationRefusal}<p role="alert">{organizationRefusal}</p>{/if}
-							</div>
-							{#if cloud?.access === 'ready' && !savingOrganization}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
-							{#if cloud}
-								<div class="control"><TextField id="fly-organization" value={cloud.organization ?? ''} placeholder="my-org" autocomplete="off" autocapitalize="off" spellcheck={false} disabled={savingOrganization} onchange={(event) => saveOrganization(event.currentTarget)} /></div>
-							{/if}
-						</section>
-						<section class="row" aria-labelledby="claude-login-label">
-							<div class="text">
-								<label id="claude-login-label" for="claude-token">Claude Code login</label>
-								<p>Paste the token from <code>claude setup-token</code>. It is stored on this Host and never shown again.</p>
-								{#if tokenRefusal}<p role="alert">{tokenRefusal}</p>{/if}
-							</div>
-							{#if cloud}
-								<div class="control cloud-login">
-									{#if cloud.claudeToken && !replacingToken}
-										<TextField id="claude-token" type="password" value="" placeholder="••••••••••••" disabled />
-										<Button onclick={() => (replacingToken = true)}>Replace</Button>
+				{:else if recovery && current === 'cloud-hosts'}
+					<p class="lede">Stampede no longer creates or connects to Cloud Hosts. This is what this Host last recorded. It has not contacted Fly.io since, so each Sprite may still hold work and keep billing until you delete it.</p>
+					{#if recovery.organization.state !== 'missing'}
+						<div class="group">
+							<section class="row" aria-labelledby="fly-organization-label">
+								<div class="text">
+									<span id="fly-organization-label" class="label">Fly.io organization</span>
+									{#if recovery.organization.state === 'found'}
+										<p><code>{recovery.organization.value}</code>. Other Hosts may also have created Sprites in it.</p>
 									{:else}
-										<TextField id="claude-token" type="password" bind:value={claudeToken} placeholder="Token" autocomplete="off" spellcheck={false} disabled={savingToken} />
-										<Button disabled={savingToken || !claudeToken.trim()} onclick={() => saveClaudeToken(claudeToken.trim())}>Save</Button>
-										{#if replacingToken}<Button disabled={savingToken} onclick={() => saveClaudeToken(null)}>Clear</Button>{/if}
+										<InlineWarning role="alert">Cannot read it from <code>{recovery.config}</code>: {recovery.organization.error}</InlineWarning>
 									{/if}
 								</div>
-							{/if}
-						</section>
-						<section class="row" aria-labelledby="automatic-logins-label">
-							<div class="text">
-								<span id="automatic-logins-label" class="label">Codex and GitHub logins</span>
-								<p>Copied from this Host each time a Cloud Host is created.</p>
-							</div>
-							<Badge tone="outline">Automatic</Badge>
-						</section>
-					</div>
-					{#if cloud?.access === 'ready'}
-						<h4>Cloud Hosts on Fly.io</h4>
-						{#if listError}<p role="alert">{listError}</p>{/if}
-						<div class="group">
-							{#each hosts ?? [] as item (item.id)}
-								<section class="row cloud-host">
-									<div class="text">
-										<span class="label">{item.worktree?.branch ?? item.id}</span>
-										<p class:waiting={!item.worktree}>{item.worktree?.project ?? 'No worktree uses it'}{item.state ? ` · ${item.state}` : ''} · created {ago(Date.parse(item.createdAt))}</p>
-										{#if !item.home.own}<p>{item.home.name}</p>{/if}
-									</div>
-									<Button variant="danger" size="sm" disabled={!!destroying} onclick={() => destroyHost(item)}>Destroy</Button>
-								</section>
-							{:else}
-								<p class="row">{hosts ? 'No Cloud Hosts' : listError ? 'Could not list Cloud Hosts' : 'Listing Cloud Hosts…'}</p>
-							{/each}
+							</section>
 						</div>
 					{/if}
+					<h4>Recorded Cloud Hosts</h4>
+					{#if recovery.hosts.state === 'unreadable'}
+						<InlineWarning role="alert">Cannot read <code>{recovery.records}</code>: {recovery.hosts.error}. Open it in an editor to find your Sprites' names. Stampede left it as it was.</InlineWarning>
+					{:else if formerHosts.length}
+						<div class="group">
+							{#each formerHosts as host, index (index)}
+								{@const commands = rescue(host)}
+								<section class="row former" aria-label={host.branch ?? host.sprite ?? 'Cloud Host'}>
+									<div class="text">
+										<span class="label">{host.branch ?? 'Unknown branch'}</span>
+										<p>{host.project ?? (host.parent ? `A closed Project, ${host.parent}` : 'Unknown Project')}</p>
+										<p>Sprite <code>{host.sprite ?? 'unknown'}</code>{#if host.path}, worktree at <code>{host.path}</code>{/if}</p>
+										{#if host.inSync === false}
+											<p class="waiting">Had commits this Host never received{host.tip ? `. Last mirrored at ${host.tip.slice(0, 7)}` : ''}.</p>
+										{:else if host.inSync}
+											<p>Last known in step at {host.tip?.slice(0, 7) ?? 'an unknown commit'}. Later work may never have arrived.</p>
+										{:else}
+											<p class="waiting">Mirror state unknown.</p>
+										{/if}
+										{#if host.sprite}
+											<pre><code>{commands.status}</code></pre>
+											<pre><code>{commands.fetch}</code></pre>
+											<pre><code>{commands.copy}</code></pre>
+										{/if}
+									</div>
+								</section>
+							{/each}
+						</div>
+					{:else}
+						<p>This Host recorded none.</p>
+					{/if}
+					<h4>Rescue work, then retire each Sprite</h4>
+					<ol class="steps">
+						<li>Reach the Sprite yourself over SSH at <code>&lt;sprite&gt;--default--&lt;organization&gt;@sprites.dev</code>. If Fly.io refuses this computer's key, run <code>ssh &lt;organization&gt;@sprites.dev</code> and follow its link.</li>
+						<li>List what only the Sprite has: uncommitted and untracked files, and commits on no remote.</li>
+						<li>From your local repository, save its commits under <code>refs/cloud-hosts/&lt;sprite&gt;/</code>. Your branches stay as they are; merge what you need.</li>
+						<li>Copy its uncommitted and untracked files, for example as an archive of the whole worktree.</li>
+						<li>Copy any Agent Session data you want from the Sprite's home, such as <code>~/.claude</code> or <code>~/.codex</code>. Stampede cannot import it.</li>
+						<li>Check the copies before deleting anything.</li>
+						<li>Delete the Sprite with Fly.io and check your Fly.io billing. Revoke the Claude Code token you gave Cloud Hosts, and review the GitHub and Codex logins copied to each Sprite.</li>
+					</ol>
 				{:else if current === 'rigs'}
 					<section aria-label="Rigs">
 						{#if !editingRig}
@@ -1369,20 +1255,12 @@
 	{/snippet}
 </Dialog>
 
-<Dialog bind:open={() => !!foreign, (open) => !open && (foreign = undefined)} title="Destroy Cloud Host?" description={foreign && `${foreign.id} was made by ${foreign.home.name}. Destroy it anyway?`}>
-	{#snippet actions()}
-		<Button disabled={!!destroying} onclick={() => (foreign = undefined)}>Cancel</Button>
-		<Button variant="primary" tone="danger" disabled={!!destroying} onclick={() => foreign && destroyHost(foreign, true)}>Destroy</Button>
-	{/snippet}
-</Dialog>
-
 <style>
-	.cloud-host,
 	.row.location {
 		flex-wrap: nowrap;
 		gap: var(--space-3);
 	}
-	.cloud-host .text,
+	.former .text,
 	.location .text {
 		overflow-wrap: anywhere;
 	}
@@ -1622,7 +1500,8 @@
 		gap: var(--space-3);
 	}
 
-	.pairing-steps {
+	.pairing-steps,
+	.steps {
 		margin: 0;
 		padding-left: var(--space-6);
 		color: var(--muted-fg);
@@ -1661,12 +1540,6 @@
 		min-width: 0;
 		max-width: 100%;
 		margin-left: auto;
-	}
-
-	.cloud-login {
-		display: flex;
-		gap: var(--space-2);
-		align-items: center;
 	}
 
 	.cards {
@@ -1795,6 +1668,26 @@
 	code {
 		font-family: var(--font-mono);
 		font-size: var(--font-size-code);
+	}
+
+	.former code,
+	.steps code {
+		font-size: inherit;
+	}
+
+	pre {
+		font-size: var(--font-size-sm);
+		margin: var(--space-2) 0 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--plane);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		user-select: all;
+	}
+
+	.steps li + li {
+		margin-top: var(--space-1);
 	}
 
 	.phone .icon {

@@ -1659,32 +1659,6 @@ pub(crate) struct ExportedSession {
     messages: Vec<(i64, String, String)>,
 }
 
-impl ExportedSession {
-    pub fn assets(&self) -> BTreeSet<String> {
-        fn collect(items: &serde_json::Value, assets: &mut BTreeSet<String>) {
-            for item in items.as_array().into_iter().flatten() {
-                match item["kind"].as_str() {
-                    Some("user") => {
-                        for url in item["imageUrls"].as_array().into_iter().flatten() {
-                            if let Some(asset) = url.as_str().and_then(|url| url.strip_prefix("/api/media/")) {
-                                assets.insert(asset.to_owned());
-                            }
-                        }
-                    }
-                    Some("media") => {
-                        if let Some(asset) = item["asset"].as_str() { assets.insert(asset.to_owned()); }
-                    }
-                    Some("subagent") => collect(&item["items"], assets),
-                    _ => (),
-                }
-            }
-        }
-        let mut assets = BTreeSet::new();
-        if let Some((_, items)) = &self.snapshot { collect(items, &mut assets); }
-        assets
-    }
-}
-
 impl Sessions {
     async fn final_refresh(self: &Arc<Self>) -> io::Result<()> {
         let rigs = self.rigs().await?;
@@ -1709,33 +1683,6 @@ impl Sessions {
         if finished.is_err() || !stale.is_empty() || pending != 0 {
             return Err(io::Error::other(format!("Session refresh incomplete: {pending} stale snapshots; failed stores {stale:?}; unfinished stores {running:?}")));
         }
-        Ok(())
-    }
-
-    pub async fn import_cloud(&self, session: ExportedSession, parent: Project) -> io::Result<()> {
-        self.write(move |_, archive| {
-            let transaction = archive.transaction().map_err(io::Error::other)?;
-            let id: i64 = transaction.query_row("
-                INSERT INTO sessions(agent, store, session_id, directory, project, title, updated_at, revision, snapshot_revision, ended, ended_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'cloud', ?)
-                ON CONFLICT(agent, store, session_id) DO UPDATE SET directory=excluded.directory, project=excluded.project,
-                title=excluded.title, updated_at=excluded.updated_at, revision=excluded.revision, snapshot_revision=excluded.snapshot_revision,
-                ended=excluded.ended, ended_at=excluded.ended_at RETURNING id",
-                params![session.key.agent.name(), session.key.store, session.key.session_id, parent.path, parent.id, session.title,
-                    session.updated_at, session.revision, session.snapshot_revision, super::now() as i64],
-                |row| row.get(0)).map_err(io::Error::other)?;
-            transaction.execute("DELETE FROM snapshots WHERE session=?", [id]).map_err(io::Error::other)?;
-            transaction.execute("DELETE FROM messages WHERE session=?", [id]).map_err(io::Error::other)?;
-            if let Some((version, items)) = session.snapshot {
-                let items = serde_json::to_vec(&items).map_err(io::Error::other)?;
-                transaction.execute("INSERT INTO snapshots VALUES (?, ?, ?)", params![id, version, items]).map_err(io::Error::other)?;
-            }
-            for (item, role, text) in session.messages {
-                transaction.execute("INSERT INTO messages(session, item, role, text) VALUES (?, ?, ?, ?)", params![id, item, role, text]).map_err(io::Error::other)?;
-            }
-            transaction.commit().map_err(io::Error::other)
-        }).await?;
-        self.notify();
         Ok(())
     }
 }
