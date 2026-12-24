@@ -188,6 +188,24 @@ _Avoid_: service tier, priority, fast mode
 A Claude Code setting, separate from effort, that lets Claude run Workflows on its own for substantive tasks.
 _Avoid_: ultra effort
 
+### Assistants
+
+**Assistant**:
+A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes.
+_Avoid_: Agent, bot, Rig
+
+**Core memory**:
+The small set of facts and preferences an Assistant brings to every conversation.
+_Avoid_: context window, history
+
+**Long-term memory**:
+What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from.
+_Avoid_: Session history, transcript
+
+**Automation**:
+A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent.
+_Avoid_: Run, Workflow, cron job
+
 ### Pages
 
 **Artifact**:
