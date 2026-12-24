@@ -87,7 +87,7 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel, opened over any Project, of Chats and Terminals that belong to no Project, for quick one-offs; a Chat there can be moved to a Project. Stampede Work's Drawer holds only Chats.
+A slide-in panel over any Project with direct access to Home and the Project assistant, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project; Stampede Work's Drawer has no Terminals.
 _Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
@@ -193,6 +193,18 @@ _Avoid_: ultra effort
 **Assistant**:
 A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes.
 _Avoid_: Agent, bot, Rig
+
+**Home**:
+The personal Assistant shared across the Projects and Devices of one Host. Each Host other than a Cloud Host has its own Home.
+_Avoid_: global Agent, Home Host, Drawer Chat
+
+**Project assistant**:
+The Assistant for a Project, shared across a repository's local worktrees but not across clones.
+_Avoid_: Project Agent, Main, lead Chat
+
+**Thread**:
+One conversation with an Assistant, distinct from its other conversations. A Thread can span several Sessions when the Agent changes.
+_Avoid_: Session, Subagent
 
 **Core memory**:
 The small set of facts and preferences an Assistant brings to every conversation.
