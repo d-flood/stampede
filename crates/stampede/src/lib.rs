@@ -10,6 +10,7 @@ pub mod cloud;
 mod cloud_hosts;
 mod cloud_link;
 mod cloud_logins;
+pub mod cloud_records;
 mod cloud_setup;
 mod config;
 mod device;
@@ -321,6 +322,22 @@ pub fn program_path() -> &'static FsPath {
     &PROGRAM
 }
 
+/// This Host's stable identity, created on first start and kept across Updates.
+fn host_id(data_dir: &FsPath) -> std::io::Result<String> {
+    let path = data_dir.join("host-id");
+    match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(data_dir)?;
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let mut temporary = tempfile::NamedTempFile::new_in(data_dir)?;
+            std::io::Write::write_all(&mut temporary, id.as_bytes())?;
+            temporary.persist_noclobber(&path).map_err(|error| error.error)?;
+            Ok(id)
+        }
+        read => read.map_err(|error| std::io::Error::new(error.kind(), format!("cannot read {}: {error}", path.display()))),
+    }
+}
+
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     #[cfg(windows)]
     if args.login_task { install::prepare_login_task()?; }
@@ -331,7 +348,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let config = config::watch(&args.config, args.cloud.is_some())?;
     let attention = Arc::new(Feed::default());
     let projects = Arc::new(Projects::load(&args.data_dir)?);
-    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects), config.clone())?);
+    let host_id = host_id(&args.data_dir)?;
+    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, host_id.clone(), Arc::clone(&attention), Arc::clone(&projects), config.clone())?);
     let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
@@ -352,7 +370,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let addresses = addresses::Addresses::new(port, config.clone());
     let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
     let artifacts = Arc::new(artifacts::Artifacts::load(&args.data_dir)?);
-    let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &cloud_hosts.home_id, config.clone(), Arc::clone(&addresses))?);
+    let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &host_id, config.clone(), Arc::clone(&addresses))?);
     artifact_server.follow(projects.subscribe());
     let busy = watch::Sender::new(false);
     let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
@@ -376,7 +394,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
     terminals.restore().await?;
     cloud_setup.interrupted(&terminals)?;
-    let sessions = chats::sessions::Sessions::new(&args.data_dir, cloud_hosts.home_id.clone(), projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
+    let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id, projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     if let Some(cloud::Service::Sprite) = args.cloud {
