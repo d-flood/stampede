@@ -1,21 +1,26 @@
 <script lang="ts">
 	import { brief } from '#lib/chat/brief.ts';
+	import { live, progress } from '#lib/chat/compute.ts';
+	import Elapsed from '#lib/chat/Elapsed.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { waits } from '#lib/chat/shells.ts';
-	import type { Status } from '#lib/device.svelte.ts';
+	import type { ComputeJob, Status } from '#lib/device.svelte.ts';
 	import { BackgroundMark, WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import { fade } from 'svelte/transition';
 	import CheckBold from '~icons/ph/check-bold';
 
-	let { status, activity, shell, composer = false }: {
+	let { status, activity, shell, compute, composer = false }: {
 		status: Status;
 		activity?: string | null;
 		shell?: string;
+		/** The Chat's latest Compute job, which its turn waits on while it is live. */
+		compute?: ComputeJob;
 		composer?: boolean;
 	} = $props();
 
 	const background = $derived(status === 'done' ? !!shell : status === 'working' && waits(activity));
-	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : activity || 'Working…');
+	const job = $derived(status === 'working' && compute && live(compute) ? compute : undefined);
+	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : job ? progress(job, 'Compute') : activity || 'Working…');
 
 	function finish(_: Element) {
 		return {
@@ -36,6 +41,7 @@
 				<WorkingMark wide={composer} />
 			{/if}
 			<span class="label">{composer ? brief(label, hostInfo()) : label}</span>
+			{#if job}<Elapsed startedAt={job.startedAt ?? job.submittedAt} />{/if}
 			{#if background}<span class="after">· Agent waiting</span>{/if}
 		</div>
 		{#if composer}

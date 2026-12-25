@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { color, latest, progress, same, subagents as flatten, type Placed } from '#lib/chat/agents.ts';
+	import Compute from '#lib/chat/Compute.svelte';
 	import Shells from '#lib/chat/Shells.svelte';
 	import { commands, type Shell as Tracked } from '#lib/chat/shells.ts';
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
 	import SubagentRow from '#lib/chat/SubagentRow.svelte';
 	import SubagentSheet from '#lib/chat/SubagentSheet.svelte';
-	import type { Item, Todo } from '#lib/device.svelte.ts';
+	import type { ComputeJob, Item, Todo } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
@@ -18,7 +19,7 @@
 	const LINGER = 1000;
 	const DOTS = 3;
 
-	let { items, subagents: precomputedSubagents, allCommands, todos = [], changes = 0, branch, onchanges, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; changes?: number; branch?: string; onchanges?(): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
+	let { items, subagents: precomputedSubagents, allCommands, todos = [], compute = [], changes = 0, branch, onchanges, oncancel, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; compute?: ComputeJob[]; changes?: number; branch?: string; onchanges?(): void; oncancel?(job: string): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
 	const completed = $derived(todos.length > 0 && todos.every((todo) => todo.status === 'done'));
 
 	const all = $derived(allCommands ?? commands(items));
@@ -103,7 +104,7 @@
 	</Chip>
 {/snippet}
 
-{#if subagents.length || shells.length || completed || (changes && onchanges)}
+{#if subagents.length || shells.length || completed || (compute.length && oncancel) || (changes && onchanges)}
 	<section class="tray" aria-label="Tray">
 		{#if changes && onchanges}
 			<Chip variant="ghost" title="Review changes" onclick={onchanges}><GitBranch aria-hidden="true" /><span>{branch ? `${branch} · ` : ''}{changes} changed {changes === 1 ? 'file' : 'files'}</span></Chip>
@@ -139,6 +140,7 @@
 				{/if}
 			</section>
 		{/if}
+		{#if compute.length && oncancel}<Compute jobs={compute} {oncancel} />{/if}
 		{#if shells.length}<Shells {shells} />{/if}
 	</section>
 {/if}

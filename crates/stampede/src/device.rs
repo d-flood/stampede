@@ -144,6 +144,8 @@ enum Control {
     },
     #[serde(rename = "chat.close")]
     CloseChat { chat_id: String },
+    #[serde(rename = "compute.cancel")]
+    CancelCompute { chat_id: String, job_id: String },
     #[serde(rename = "chat.attach")]
     AttachChat { chat_id: String, #[serde(default)] from: usize },
     #[serde(rename = "chat.earlier")]
@@ -453,6 +455,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 }
                 Ok(chats::Change::Background(chat_id, running)) => {
                     send(&device.outgoing, json!({ "type": "chat.background", "chatId": chat_id, "background": !running.is_empty(), "running": running }));
+                }
+                Ok(chats::Change::Compute(chat_id, jobs)) => {
+                    send(&device.outgoing, json!({ "type": "chat.compute", "chatId": chat_id, "jobs": jobs }));
                 }
                 Ok(chats::Change::Activity(chat_id, activity)) => {
                     send(&device.outgoing, json!({ "type": "chat.activity", "chatId": chat_id, "activity": activity }));
@@ -848,6 +853,7 @@ impl Device {
             Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
             Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
             Control::CloseChat { chat_id } => self.chats.close(&chat_id),
+            Control::CancelCompute { chat_id, job_id } => self.app.compute.cancel(&chat_id, &job_id, "Cancelled by the user."),
             Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),
             Control::EarlierChat { chat_id, before } => self.send_earlier(chat_id, before),
             Control::DetachChat { chat_id } => {

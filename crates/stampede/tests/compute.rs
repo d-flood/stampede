@@ -39,15 +39,22 @@ async fn chat(socket: &mut Socket, path: &Path) -> String {
     next_control(socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned()
 }
 
+fn spawn_call(server: &Server, chat: &str, arguments: Value) -> tokio::task::JoinHandle<Value> {
+    let (data, chat) = (server.root.path().join("data"), chat.to_owned());
+    tokio::spawn(async move {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
+            .arg("chat-tools").arg("--data-dir").arg(data).arg("--chat-id").arg(chat)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(format!("{}\n", json!({
+            "id": 1, "method": "tools/call", "params": { "name": "run_compute", "arguments": arguments },
+        })).as_bytes()).await.unwrap();
+        let output = timeout(Duration::from_secs(60), child.wait_with_output()).await.unwrap().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    })
+}
+
 async fn call(server: &Server, chat: &str, arguments: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
-        .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data")).arg("--chat-id").arg(chat)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(format!("{}\n", json!({
-        "id": 1, "method": "tools/call", "params": { "name": "run_compute", "arguments": arguments },
-    })).as_bytes()).await.unwrap();
-    let output = timeout(Duration::from_secs(60), child.wait_with_output()).await.unwrap().unwrap();
-    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    spawn_call(server, chat, arguments).await.unwrap()
 }
 
 fn refused(result: &Value, reason: &str) {
@@ -123,27 +130,65 @@ async fn a_chat_runs_a_script_on_a_private_copy_of_its_dirty_linked_worktree() {
     fs::remove_file(ticket.join("escape")).unwrap();
     assert!(scratch(&server).is_empty());
 
-    let started = server.root.path().join("started");
-    let held = format!("touch {0}; while [ -e {0} ]; do sleep 0.05; done", started.display());
-    let holding = tokio::spawn({
-        let (server_root, worktree, held) = (server.root.path().to_owned(), worktree.clone(), held.clone());
-        async move {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
-                .arg("chat-tools").arg("--data-dir").arg(server_root.join("data")).arg("--chat-id").arg(&worktree)
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-            child.stdin.take().unwrap().write_all(format!("{}\n", json!({
-                "id": 1, "method": "tools/call", "params": { "name": "run_compute", "arguments": { "command": held } },
-            })).as_bytes()).await.unwrap();
-            let output = timeout(Duration::from_secs(60), child.wait_with_output()).await.unwrap().unwrap();
-            serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
-        }
-    });
-    timeout(Duration::from_secs(30), async { while !started.exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap();
-    let busy = call(&server, &main, json!({ "command": "true" })).await;
-    assert_eq!(busy["structuredContent"]["state"], "busy", "{busy}");
-    put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "enabled": false })).await;
-    let revoked = holding.await.unwrap();
-    assert_eq!(revoked["structuredContent"]["state"], "cancelled", "{revoked}");
-    assert!(scratch(&server).is_empty());
     assert_eq!(status(&ticket), before);
+}
+
+/// Waits until `chat` shows a job queued for `reason`, and returns its id.
+async fn queued(socket: &mut Socket, chat: &str, reason: &str) -> String {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let message = next_control(socket, "chat.compute").await;
+            if message["chatId"] != chat { continue; }
+            if let Some(job) = message["jobs"].as_array().unwrap().iter().find(|job| job["phase"] == "queued" && job["reason"] == reason) {
+                return job["id"].as_str().unwrap().to_owned();
+            }
+        }
+    }).await.unwrap_or_else(|_| panic!("{chat} never queued for {reason}"))
+}
+
+#[tokio::test]
+async fn a_queued_job_runs_its_submitted_files_once_and_a_cancelled_or_revoked_waiter_never_runs() {
+    let server = Server::with_env("compute", "[[rig]]\nname = \"source\"\nagent = \"claude-code\"\n", vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
+    let root = server.root.path().to_owned();
+    let (one, two) = (init(&root, "one"), init(&root, "two"));
+    for repo in [&one, &two] {
+        fs::write(repo.join("input.txt"), "submitted\n").unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]);
+    }
+    let mut socket = connect(server.port).await;
+    let (a, b, c) = (chat(&mut socket, &one).await, chat(&mut socket, &two).await, chat(&mut socket, &one).await);
+    for repo in [&one, &two] { put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "enabled": true })).await; }
+    let (mut other, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut other, json!({ "type": "hello", "deviceId": "other" })).await;
+    next_control(&mut other, "hello").await;
+
+    let held = root.join("held");
+    let holding = spawn_call(&server, &a, json!({ "command": format!("touch {0}; while [ -e {0} ]; do sleep 0.05; done", held.display()) }));
+    timeout(Duration::from_secs(30), async { while !held.exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap();
+    let cancelling = spawn_call(&server, &b, json!({ "command": format!("touch {}", root.join("b-ran").display()) }));
+    let b_job = queued(&mut socket, &b, "1 job ahead").await;
+    let running = spawn_call(&server, &c, json!({ "command": format!("cat input.txt; echo ran >> {}", root.join("c-ran").display()) }));
+    let c_job = queued(&mut socket, &c, "2 jobs ahead").await;
+    fs::write(one.join("input.txt"), "edited\n").unwrap();
+
+    control(&mut other, json!({ "type": "compute.cancel", "chatId": a, "jobId": c_job })).await;
+    control(&mut other, json!({ "type": "compute.cancel", "chatId": b, "jobId": b_job })).await;
+    let cancelled = timeout(Duration::from_secs(10), cancelling).await.unwrap().unwrap();
+    assert_eq!(cancelled["structuredContent"]["state"], "cancelled", "{cancelled}");
+    let revoking = spawn_call(&server, &b, json!({ "command": format!("touch {}", root.join("d-ran").display()) }));
+    queued(&mut socket, &b, "2 jobs ahead").await;
+    put(&server, "/api/compute", json!({ "repository": two.join(".git"), "enabled": false })).await;
+    let revoked = timeout(Duration::from_secs(10), revoking).await.unwrap().unwrap();
+    assert_eq!(revoked["structuredContent"]["state"], "cancelled", "{revoked}");
+    assert!(held.exists() && !root.join("b-ran").exists() && !root.join("d-ran").exists());
+
+    fs::remove_file(&held).unwrap();
+    assert_eq!(holding.await.unwrap()["structuredContent"]["exitCode"], 0);
+    let ran = running.await.unwrap();
+    assert_eq!((&ran["structuredContent"]["exitCode"], &ran["structuredContent"]["outputTail"]), (&json!(0), &json!("submitted\n")), "{ran}");
+    assert_eq!(fs::read_to_string(root.join("c-ran")).unwrap(), "ran\n");
+    assert_eq!(timeout(Duration::from_secs(10), call(&server, &a, json!({ "command": "true" }))).await.unwrap()["structuredContent"]["exitCode"], 0);
+    assert!(scratch(&server).is_empty());
+    assert_eq!(fs::read_to_string(root.join("data/compute-jobs.json")).unwrap(), "[]");
 }

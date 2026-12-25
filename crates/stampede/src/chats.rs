@@ -1111,6 +1111,8 @@ pub struct Chat {
     pub background: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<Running>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub compute: Vec<crate::compute::Job>,
     pub viewed_since_done: bool,
     #[serde(default)]
     pub context: Option<Context>,
@@ -1271,6 +1273,7 @@ pub enum Change {
     Chats(Owner),
     Status(String, Status, u64),
     Background(String, Vec<Running>),
+    Compute(String, Vec<crate::compute::Job>),
     Activity(String, Option<String>),
     Queued(String, Vec<String>, u64),
     Truncated(String),
@@ -2443,6 +2446,7 @@ impl Chats {
             activity: None,
             background: false,
             running: Vec::new(),
+            compute: Vec::new(),
             viewed_since_done: true,
             context: None,
             tokens: None,
@@ -3817,6 +3821,16 @@ impl Chats {
         showing.filter_map(|(browser, _)| browser.clone()).collect()
     }
 
+    /// Changes the Compute jobs a Chat shows, unless it has closed.
+    pub(crate) fn compute(&self, id: &str, change: impl FnOnce(&mut Vec<crate::compute::Job>)) {
+        let Some(entry) = self.get(id) else { return };
+        let mut chat = entry.chat.lock().unwrap();
+        change(&mut chat.compute);
+        let jobs = chat.compute.clone();
+        drop(chat);
+        let _ = self.changed.send(Change::Compute(id.to_owned(), jobs));
+    }
+
     fn background(self: &Arc<Self>, entry: &Arc<Entry>, transcript: &Transcript) {
         let running = running(&transcript.items);
         let mut chat = entry.chat.lock().unwrap();
@@ -3946,6 +3960,7 @@ impl Chat {
             activity: None,
             background: false,
             running: Vec::new(),
+            compute: Vec::new(),
             viewed_since_done: true,
             context: None,
             tokens: None,
