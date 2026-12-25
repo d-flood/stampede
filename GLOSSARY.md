@@ -210,6 +210,10 @@ _Avoid_: Session, Subagent
 A Project Chat an Assistant starts from a Thread, with a lasting link back to that Thread. It is a full Chat the user can direct, not a Subagent.
 _Avoid_: child Agent, Subagent, Thread
 
+**Takeover**:
+The transfer of direction of a Linked Chat from its Assistant to the user, explicitly or with the user's first direct instruction. The Assistant can follow progress but cannot direct the Chat again until the user hands it back.
+_Avoid_: Handoff, Fork
+
 **Core memory**:
 The small set of facts and preferences an Assistant brings to every conversation.
 _Avoid_: context window, history
@@ -221,6 +225,10 @@ _Avoid_: Session history, transcript
 **Automation**:
 A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
+
+**Automation approval**:
+The user's revocable authorization for an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
+_Avoid_: Desktop access, Rig permission
 
 ### Pages
 
