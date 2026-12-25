@@ -10,6 +10,7 @@ use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessi
 pub mod briefing;
 pub mod drafts;
 pub mod home;
+pub mod integrations;
 pub mod scope;
 
 use scope::{Copied, Excluded};
@@ -34,6 +35,10 @@ pub struct Assistant {
     pub scope_revision: i64,
     /// Moves on with every change to a Chat draft.
     pub drafted: i64,
+    /// Moves on with every change to its integrations.
+    pub integrated: i64,
+    /// How many integration proposals wait for the user's decision.
+    pub proposals: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -416,6 +421,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 3;")?;
         transaction.commit()?;
     }
+    if version < 4 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(integrations::TABLES)?;
+        transaction.pragma_update(None, "user_version", 4)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -430,9 +441,9 @@ fn links(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Link>> {
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted FROM assistants WHERE enabled = 1 ORDER BY created")?;
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, threads: Vec::new(), excluded: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
@@ -440,7 +451,7 @@ fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
             let id: String = row.get(0)?;
             Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
         })?.collect::<rusqlite::Result<_>>()?;
-        Ok(Assistant { threads, excluded, ..assistant })
+        Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, ..assistant })
     }).collect()
 }
 

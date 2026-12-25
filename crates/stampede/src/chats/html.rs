@@ -106,6 +106,10 @@ fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
     }
     let body = body.join("\n\n").lines().filter(enabled).collect::<Vec<_>>().join("\n");
     let mut text = format!("{}\n\n{body}", summary.join(" "));
+    if let Some(skills) = data_dir.zip(chat).filter(|(_, chat)| unavailable(chat, crate::assistants::integrations::TOOL).is_none())
+        .and_then(|(data_dir, chat)| crate::assistants::integrations::advertised(data_dir, chat)) {
+        text.push_str(&format!("\n\n{skills}"));
+    }
     if let Some(sentence) = data_dir.and_then(templates::data_dir_sentence) {
         text.push_str(&format!("\n\n{sentence}"));
     }
@@ -207,6 +211,7 @@ pub fn shown(tool: &str, result: &Value) -> Option<Item> {
         crate::media::TOOL => crate::media::item(result),
         crate::automations::TOOL => crate::automations::item(result),
         crate::assistants::home::TOOL => crate::assistants::drafts::item(result),
+        crate::assistants::integrations::TOOL => crate::assistants::integrations::item(result),
         _ => None,
     }
 }

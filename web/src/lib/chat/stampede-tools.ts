@@ -14,6 +14,7 @@ const tools: Record<string, Labels> = {
 	search_project: ['Searching Project files', 'Searched Project files'],
 	project_automation: ['Preparing an Automation', 'Prepared an Automation'],
 	home_projects: ['Looking across your Projects', 'Looked across your Projects'],
+	assistant_integrations: ['Working on skills and scripts for Home', 'Worked on skills and scripts for Home'],
 	render_html: ['Preparing a preview', 'Prepared a preview'],
 	render_media: ['Showing an image or recording', 'Showed an image or recording'],
 	pr_review: ['Reviewing a pull request', 'Reviewed a pull request'],

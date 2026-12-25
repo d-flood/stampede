@@ -214,6 +214,14 @@ _Avoid_: Project Agent, Main, lead Chat
 A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at the destination Assistant. Approval to install is distinct from making tools available or authorizing unattended actions.
 _Avoid_: hook, installation command
 
+**Skill**:
+Instructions an Assistant reads when a task calls for them. It names every approved Skill to its Agent but gives the text only on request, and a Skill grants no permission.
+_Avoid_: Template, Clip, script
+
+**Script**:
+One executable file kept for an Assistant, which only the user can run, in a Terminal, as the exact revision they approved.
+_Avoid_: Automation, Skill, staged command
+
 **Thread**:
 One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent

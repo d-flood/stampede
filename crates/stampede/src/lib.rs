@@ -77,6 +77,7 @@ use config::{Agent, Config, Edition, Editor, Font, FontRole, Keybar, Rig, Tool};
 use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
+pub use assistants::integrations::{RunScriptArgs, run_script};
 pub use holder::{HoldArgs, hold};
 pub use install::tray::run as tray;
 #[cfg(not(target_os = "linux"))]
@@ -234,6 +235,9 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/projects/{id}", put(assistants::scope::choose))
         .route("/api/home/sources/{id}", get(assistants::scope::source))
         .route("/api/home/drafts/{id}", get(assistants::drafts::inspect).post(assistants::drafts::act))
+        .route("/api/home/integrations", get(assistants::integrations::list))
+        .route("/api/home/integrations/{id}", get(assistants::integrations::inspect).post(assistants::integrations::act))
+        .route("/api/home/integrations/{id}/run", post(assistants::integrations::run))
         .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))

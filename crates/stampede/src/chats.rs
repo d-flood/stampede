@@ -94,6 +94,8 @@ pub enum Item {
     Automation { id: String, message: String },
     /// A Chat Home drafted, shown live from the Host's record of it.
     Draft { id: String, title: String },
+    /// An integration the Agent proposed or offered, shown live from the Host's record of it.
+    Integration { id: String, name: String },
     Edit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -253,7 +255,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -400,7 +402,7 @@ fn relative(cwd: &Path, path: &str) -> String {
     Path::new(path).strip_prefix(cwd).ok().and_then(crate::paths::wire).unwrap_or_else(|| path.to_owned())
 }
 
-fn unified(old: &str, new: &str) -> String {
+pub(crate) fn unified(old: &str, new: &str) -> String {
     if old == new {
         return String::new();
     }
@@ -4485,6 +4487,7 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
             Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
             Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
+            Item::Integration { name, .. } => (false, vec![format!("- Showed an integration for Home: {name}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
             Item::Notice { text, .. } => (false, vec![format!("- {text}")]),
             Item::Thinking { .. } => continue,

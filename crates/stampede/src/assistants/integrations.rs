@@ -1,0 +1,704 @@
+//! Integrations: the skills and scripts an Assistant gains, each only as the exact revision the user approved for it.
+
+use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, sync::Arc};
+
+use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params, types::Type};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::{Assistants, new_id, now, private_dir};
+use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner};
+
+pub const TOOL: &str = "assistant_integrations";
+pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__assistant_integrations";
+const NAME_CHARS: usize = 80;
+const DESCRIPTION_CHARS: usize = 500;
+const DETAIL_CHARS: usize = 300;
+const DETAILS: usize = 12;
+const CONTENT_BYTES: usize = 64 * 1024;
+const ARGUMENTS: usize = 64;
+const ARGUMENT_BYTES: usize = 4096;
+
+const HOME_ONLY: &str = "Only Home can look at or change its integrations. From here you can only propose a new one.";
+const NO_HOME: &str = "Home isn't set up on this Host. The user can set it up from the Drawer.";
+const UNKNOWN: &str = "Home has no integration with that id.";
+const CHANGED: &str = "This proposal changed since you reviewed it. Review it again.";
+const ALTERED: &str = "The stored file no longer matches what was reviewed, so Stampede won't use it. Ask for a new version.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+#[value(rename_all = "lowercase")]
+pub enum Interpreter {
+    Sh,
+    Bash,
+    Python,
+    Node,
+    PowerShell,
+}
+
+impl Interpreter {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Sh | Self::Bash => "sh",
+            Self::Python => "py",
+            Self::Node => "mjs",
+            Self::PowerShell => "ps1",
+        }
+    }
+
+    /// The program that runs it, if this Host has one.
+    fn program(self) -> Option<PathBuf> {
+        let names: &[&str] = match self {
+            Self::Sh => &["sh"],
+            Self::Bash => &["bash"],
+            Self::Python if cfg!(windows) => &["python", "py"],
+            Self::Python => &["python3", "python"],
+            Self::Node => &["node"],
+            Self::PowerShell => &["pwsh", "powershell"],
+        };
+        #[cfg(unix)]
+        return names.iter().find_map(|name| crate::install::find_program(name, None));
+        #[cfg(windows)]
+        names.iter().map(|name| crate::programs::resolve(name, None)).find(|program| program.is_file())
+    }
+}
+
+/// What a revision is, which decides how it may be used. A new kind is a new variant with its own review.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Material {
+    /// Instructions the Assistant may read.
+    Skill,
+    /// A program only the user can run.
+    Script { interpreter: Interpreter },
+}
+
+impl Material {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Script { .. } => "script",
+        }
+    }
+
+    fn file(self) -> String {
+        match self {
+            Self::Skill => "SKILL.md".to_owned(),
+            Self::Script { interpreter } => format!("script.{}", interpreter.extension()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Proposed,
+    /// One revision is approved, though a later one may wait for review.
+    Installed,
+    Declined,
+    Removed,
+}
+
+/// What the proposing Agent claims, which Stampede shows but can't verify.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Claims {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    dependencies: Vec<String>,
+    access: Vec<String>,
+    risks: Vec<String>,
+}
+
+/// The Chat a revision came from, by the Host's own record of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Origin {
+    chat_id: String,
+    title: String,
+    /// Absent for one of the Assistant's own Threads and for a Drawer Chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    own: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Revision {
+    revision: i64,
+    name: String,
+    description: String,
+    #[serde(flatten)]
+    material: Material,
+    digest: String,
+    claims: Claims,
+    origin: Origin,
+    created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decided_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Integration {
+    id: String,
+    #[serde(skip)]
+    assistant: String,
+    status: Status,
+    /// The latest revision, whatever became of it.
+    revision: i64,
+    /// The revision in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active: Option<Revision>,
+    /// The revision waiting for the user's decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<Revision>,
+    updated_at: i64,
+}
+
+/// An integration with the exact text of its revisions, for the user alone.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    #[serde(flatten)]
+    integration: Integration,
+    /// Absent once a stored file no longer matches what was submitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_text: Option<String>,
+    /// What the waiting revision changes in the one in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<String>,
+    /// The program on this Host that would run each revision of a script.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_program: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_program: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proposal {
+    kind: String,
+    name: String,
+    description: String,
+    content: String,
+    interpreter: Option<Interpreter>,
+    source: Option<String>,
+    version: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
+    #[serde(default)]
+    access: Vec<String>,
+    #[serde(default)]
+    risks: Vec<String>,
+    integration: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum Ask {
+    Propose(Proposal),
+    List {},
+    Read { integration: String },
+    Offer { integration: String },
+}
+
+pub fn tool() -> Value {
+    let text = |description: &str, limit: usize| json!({ "type": "string", "minLength": 1, "maxLength": limit, "description": description });
+    let list = |description: &str| json!({ "type": "array", "maxItems": DETAILS, "items": { "type": "string", "minLength": 1, "maxLength": DETAIL_CHARS }, "description": description });
+    json!({
+        "name": TOOL,
+        "description": crate::templates::tools::ASSISTANT_INTEGRATIONS,
+        "inputSchema": {
+            "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["propose", "list", "read", "offer"] },
+                "kind": { "type": "string", "enum": ["skill", "script"], "description": "`skill`: Markdown instructions. `script`: one executable file." },
+                "name": text("A short name.", NAME_CHARS),
+                "description": text("What it does and when to use it, in one or two sentences.", DESCRIPTION_CHARS),
+                "content": { "type": "string", "minLength": 1, "maxLength": CONTENT_BYTES, "description": "The complete text, up to 64 KiB with LF line endings. Never include a secret." },
+                "interpreter": { "type": "string", "enum": ["sh", "bash", "python", "node", "powershell"], "description": "For a script: what runs it. Node runs it as an ES module." },
+                "source": text("Where the content came from, such as a URL, unless you wrote it here.", DETAIL_CHARS),
+                "version": text("The exact version or commit at that source.", DETAIL_CHARS),
+                "dependencies": list("Programs and packages it needs. Nothing is installed for you."),
+                "access": list("Every file, service, device and privilege it uses."),
+                "risks": list("What could go wrong, and what can't be undone."),
+                "integration": text("In Home: the id to act on. With `propose`, submits a new version of it.", 64),
+            }, "required": ["action"], "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+    })
+}
+
+pub fn refusal(chat: &Chat) -> Option<&'static str> {
+    if chat.parent.is_some() {
+        Some("Integrations are unavailable in delegated chats. Return your result to the calling agent.")
+    } else if chat.duty.is_some() {
+        Some("An Epic's Chats can't propose integrations.")
+    } else {
+        None
+    }
+}
+
+/// Characters that could make a reviewer see something other than what would be used.
+fn deceptive(ch: char) -> bool {
+    ch.is_control() && !matches!(ch, '\n' | '\t')
+        || matches!(ch, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+}
+
+fn line(what: &str, text: String, limit: usize) -> Result<String, String> {
+    if text.chars().any(|ch| deceptive(ch) && !ch.is_whitespace()) { return Err(format!("The {what} contains hidden or direction-changing characters. Remove them.")); }
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() || text.chars().count() > limit { return Err(format!("Provide a {what} of 1–{limit} characters.")); }
+    Ok(text)
+}
+
+struct Draft {
+    name: String,
+    description: String,
+    material: Material,
+    claims: Claims,
+    content: String,
+}
+
+impl Proposal {
+    fn check(self) -> Result<Draft, String> {
+        let material = match (self.kind.as_str(), self.interpreter) {
+            ("skill", None) => Material::Skill,
+            ("skill", Some(_)) => return Err("A skill is instructions, so it has no `interpreter`. Propose a script to run something.".to_owned()),
+            ("script", Some(interpreter)) => Material::Script { interpreter },
+            ("script", None) => return Err("Provide the script's `interpreter`.".to_owned()),
+            _ => return Err("Provide a `kind`: skill or script.".to_owned()),
+        };
+        let details = |what: &str, details: Vec<String>| {
+            if details.len() > DETAILS { return Err(format!("List at most {DETAILS} {what}.")); }
+            details.into_iter().map(|detail| line(what, detail, DETAIL_CHARS)).collect::<Result<Vec<_>, _>>()
+        };
+        let mut content = self.content;
+        if content.trim().is_empty() || content.len() > CONTENT_BYTES { return Err("Provide the complete `content`, up to 64 KiB.".to_owned()); }
+        if content.chars().any(deceptive) {
+            return Err("The content contains carriage returns, or hidden or direction-changing characters, that a reviewer couldn't see. Use LF line endings and escape the rest.".to_owned());
+        }
+        if !content.ends_with('\n') { content.push('\n'); }
+        Ok(Draft {
+            name: line("name", self.name, NAME_CHARS)?,
+            description: line("description", self.description, DESCRIPTION_CHARS)?,
+            material,
+            claims: Claims {
+                source: self.source.map(|source| line("source", source, DETAIL_CHARS)).transpose()?,
+                version: self.version.map(|version| line("version", version, DETAIL_CHARS)).transpose()?,
+                dependencies: details("dependencies", self.dependencies)?,
+                access: details("access", self.access)?,
+                risks: details("risks", self.risks)?,
+            },
+            content,
+        })
+    }
+}
+
+/// Reads a stored file, or nothing unless it is still exactly what `digest` names.
+fn matching(path: &Path, digest: &str) -> Option<Vec<u8>> {
+    if !fs::symlink_metadata(path).ok()?.is_file() { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(CONTENT_BYTES as u64 + 2).read_to_end(&mut bytes).ok()?;
+    (files::hash(&bytes) == digest).then_some(bytes)
+}
+
+fn store(path: &Path, content: &str) -> io::Result<()> {
+    private_dir(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()
+}
+
+fn stored<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(column)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error)))
+}
+
+fn text(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("serialize an integration")
+}
+
+fn revision(db: &Connection, id: &str, number: Option<i64>) -> rusqlite::Result<Option<Revision>> {
+    let Some(number) = number else { return Ok(None) };
+    db.query_row("SELECT * FROM integration_revisions WHERE integration = ? AND revision = ?", params![id, number], |row| Ok(Revision {
+        revision: row.get("revision")?, name: row.get("name")?, description: row.get("description")?, material: stored(row, "material")?,
+        digest: row.get("digest")?, claims: stored(row, "claims")?,
+        origin: Origin { chat_id: row.get("chat")?, title: row.get("chat_title")?, project: row.get("project")?, own: row.get("own")? },
+        created_at: row.get("created")?, decided_at: row.get("decided")?,
+    })).optional()
+}
+
+/// An Assistant's integrations matching `condition`.
+fn select(db: &Connection, assistant: &str, condition: &str, value: Option<&str>) -> rusqlite::Result<Vec<Integration>> {
+    let mut query = db.prepare(&format!("SELECT * FROM integrations WHERE assistant = ?1 AND (?2 IS NULL OR id = ?2) AND {condition} ORDER BY created, id"))?;
+    let rows = query.query_map(params![assistant, value], |row| {
+        let id: String = row.get("id")?;
+        Ok(Integration {
+            assistant: row.get("assistant")?, status: stored(row, "status")?, revision: row.get("revision")?,
+            active: revision(db, &id, row.get("active")?)?, pending: revision(db, &id, row.get("pending")?)?, updated_at: row.get("updated")?, id,
+        })
+    })?;
+    rows.collect()
+}
+
+fn find(db: &Connection, assistant: &str, id: &str) -> rusqlite::Result<Option<Integration>> {
+    Ok(select(db, assistant, "1", Some(id))?.pop())
+}
+
+fn current(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Integration>> {
+    select(db, assistant, "status IN ('\"proposed\"', '\"installed\"')", None)
+}
+
+/// How many revisions wait for the user's decision.
+pub(super) fn waiting(db: &Connection, assistant: &str) -> rusqlite::Result<i64> {
+    db.query_row("SELECT COUNT(*) FROM integrations WHERE assistant = ? AND pending IS NOT NULL", [assistant], |row| row.get(0))
+}
+
+pub(super) const TABLES: &str = "
+    ALTER TABLE assistants ADD COLUMN integrated INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE integrations (
+        id TEXT PRIMARY KEY, assistant TEXT NOT NULL REFERENCES assistants(id), status TEXT NOT NULL,
+        revision INTEGER NOT NULL, active INTEGER, pending INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL
+    );
+    CREATE INDEX assistant_integrations ON integrations(assistant);
+    CREATE TABLE integration_revisions (
+        integration TEXT NOT NULL REFERENCES integrations(id), revision INTEGER NOT NULL,
+        name TEXT NOT NULL, description TEXT NOT NULL, material TEXT NOT NULL, digest TEXT NOT NULL, claims TEXT NOT NULL,
+        chat TEXT NOT NULL, chat_title TEXT NOT NULL, project TEXT, own INTEGER NOT NULL, created INTEGER NOT NULL, decided INTEGER,
+        PRIMARY KEY (integration, revision)
+    );";
+
+/// Saves what became of an integration and moves its Assistant's Devices on.
+fn settle(db: &Transaction, integration: &Integration, status: Status, active: Option<i64>, pending: Option<i64>) -> rusqlite::Result<()> {
+    db.execute("UPDATE integrations SET status = ?, active = ?, pending = ?, updated = ? WHERE id = ?", params![text(&status), active, pending, now(), integration.id])?;
+    db.execute("UPDATE assistants SET integrated = integrated + 1 WHERE id = ?", [&integration.assistant]).map(|_| ())
+}
+
+/// What the user decides about the revision a Device showed them.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Action {
+    /// `digest` names the text the Device showed.
+    Approve { revision: i64, digest: String },
+    Decline { revision: i64 },
+    Remove { revision: i64 },
+}
+
+/// What the user runs: the approved revision a Device showed them, with arguments passed as they are.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    revision: i64,
+    digest: String,
+    #[serde(default)]
+    arguments: Vec<String>,
+}
+
+impl Assistants {
+    fn integration_dir(&self, assistant: &str, id: &str) -> PathBuf {
+        self.dir.join(assistant).join("integrations").join(id)
+    }
+
+    fn material(&self, integration: &Integration, revision: &Revision) -> PathBuf {
+        self.integration_dir(&integration.assistant, &integration.id).join(revision.revision.to_string()).join(revision.material.file())
+    }
+
+    fn intact(&self, integration: &Integration, revision: &Revision) -> Option<String> {
+        String::from_utf8(matching(&self.material(integration, revision), &revision.digest)?).ok()
+    }
+
+    fn discard(&self, integration: &Integration, revision: &Revision) {
+        if let Some(dir) = self.material(integration, revision).parent() { let _ = fs::remove_dir_all(dir); }
+    }
+
+    fn integrations(&self, assistant: &str) -> io::Result<Vec<Integration>> {
+        current(&self.db.lock().unwrap(), assistant).map_err(io::Error::other)
+    }
+
+    fn integration(&self, assistant: &str, id: &str) -> io::Result<Option<Integration>> {
+        find(&self.db.lock().unwrap(), assistant, id).map_err(io::Error::other)
+    }
+
+    /// Records a revision for the user to review at `assistant`, replacing one still waiting. Whatever is in use stays in use.
+    async fn submit(self: &Arc<Self>, assistant: String, target: Option<String>, origin: Origin, draft: Draft) -> io::Result<Result<String, String>> {
+        let assistants = Arc::clone(self);
+        let submitted = self.write(move |db| {
+            let known = match &target {
+                Some(id) => match find(db, &assistant, id)? {
+                    Some(known) if matches!(known.status, Status::Declined | Status::Removed) => return Ok(Err("The user declined or removed that integration. Propose a new one only if they ask.".to_owned())),
+                    Some(known) if known.pending.iter().chain(&known.active).any(|revision| revision.material.kind() != draft.material.kind()) => return Ok(Err("An integration can't change its kind. Propose a new one.".to_owned())),
+                    Some(known) => Some(known),
+                    None => return Ok(Err(UNKNOWN.to_owned())),
+                },
+                None => None,
+            };
+            let created = now();
+            let integration = match known {
+                Some(known) => known,
+                None => {
+                    let id = new_id();
+                    db.execute("INSERT INTO integrations(id, assistant, status, revision, created, updated) VALUES (?, ?, ?, 0, ?, ?)", params![id, assistant, text(&Status::Proposed), created, created])?;
+                    Integration { id, assistant, status: Status::Proposed, revision: 0, active: None, pending: None, updated_at: created }
+                }
+            };
+            let next = Revision {
+                revision: integration.revision + 1, name: draft.name, description: draft.description, material: draft.material,
+                digest: files::hash(draft.content.as_bytes()), claims: draft.claims, origin, created_at: created, decided_at: None,
+            };
+            assistants.discard(&integration, &next);
+            if let Err(error) = store(&assistants.material(&integration, &next), &draft.content) { return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(error))); }
+            db.execute("INSERT INTO integration_revisions(integration, revision, name, description, material, digest, claims, chat, chat_title, project, own, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![integration.id, next.revision, next.name, next.description, text(&next.material), next.digest, text(&next.claims), next.origin.chat_id, next.origin.title, next.origin.project, next.origin.own, created])?;
+            db.execute("UPDATE integrations SET revision = ? WHERE id = ?", params![next.revision, integration.id])?;
+            settle(db, &integration, integration.status, integration.active.as_ref().map(|active| active.revision), Some(next.revision))?;
+            Ok(Ok(integration))
+        }).await?;
+        Ok(submitted.map(|before| {
+            if let Some(replaced) = &before.pending { self.discard(&before, replaced); }
+            before.id
+        }))
+    }
+
+    /// Carries out the user's decision once, whichever Device makes it first.
+    async fn decide(self: &Arc<Self>, assistant: String, id: String, action: Action) -> io::Result<Result<(), String>> {
+        let assistants = Arc::clone(self);
+        let discarded = self.write(move |db| {
+            let Some(integration) = find(db, &assistant, &id)? else { return Ok(Err(UNKNOWN.to_owned())) };
+            let (active, pending) = (integration.active.as_ref(), integration.pending.as_ref());
+            let decided = |number: i64| db.execute("UPDATE integration_revisions SET decided = ? WHERE integration = ? AND revision = ?", params![now(), id, number]);
+            let discarded: Vec<Revision> = match action {
+                // The same request from a second Device changes nothing.
+                Action::Approve { revision, digest } if active.is_some_and(|active| active.revision == revision && active.digest == digest) => return Ok(Ok(None)),
+                Action::Remove { .. } if integration.status == Status::Removed => return Ok(Ok(None)),
+                Action::Decline { revision } if pending.is_none() && active.is_none_or(|active| active.revision != revision) && integration.revision == revision => return Ok(Ok(None)),
+                Action::Approve { revision, digest } => {
+                    let Some(pending) = pending.filter(|pending| pending.revision == revision && pending.digest == digest) else { return Ok(Err(CHANGED.to_owned())) };
+                    if assistants.intact(&integration, pending).is_none() { return Ok(Err(ALTERED.to_owned())); }
+                    decided(revision)?;
+                    settle(db, &integration, Status::Installed, Some(revision), None)?;
+                    active.cloned().into_iter().collect()
+                }
+                Action::Decline { revision } => {
+                    let Some(pending) = pending.filter(|pending| pending.revision == revision) else { return Ok(Err(CHANGED.to_owned())) };
+                    decided(revision)?;
+                    settle(db, &integration, if active.is_some() { Status::Installed } else { Status::Declined }, active.map(|active| active.revision), None)?;
+                    vec![pending.clone()]
+                }
+                Action::Remove { revision } => {
+                    if active.is_none_or(|active| active.revision != revision) { return Ok(Err(CHANGED.to_owned())); }
+                    settle(db, &integration, Status::Removed, None, None)?;
+                    active.into_iter().chain(pending).cloned().collect()
+                }
+            };
+            Ok(Ok(Some((integration, discarded))))
+        }).await?;
+        Ok(discarded.map(|settled| {
+            if let Some((integration, revisions)) = settled {
+                for revision in revisions { self.discard(&integration, &revision); }
+            }
+        }))
+    }
+}
+
+/// What a Chat's Agent gets for a proposal it made: enough to show the user, and nothing about the destination.
+fn submitted(id: &str, name: &str) -> Value {
+    let value = json!({ "integration": id, "name": name, "status": "Sent to Home for the user to review there. Nothing is installed, and nothing can run, until they approve it. Their reply in this Chat is not approval." });
+    json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false })
+}
+
+pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
+    let ask = match serde_json::from_value(arguments) {
+        Ok(ask) => ask,
+        Err(error) => return tool_reply(format!("Invalid call: {error}"), true),
+    };
+    match answer(state, chat, ask).await {
+        Ok(value) => value,
+        Err(reason) => tool_reply(reason, true),
+    }
+}
+
+async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String> {
+    let assistants = &state.assistants;
+    let own = matches!(chat.owner, Owner::Assistant(_));
+    let home = if own { assistants.holding(&chat.id).map(|(home, _)| home) } else { assistants.home() }.ok_or(NO_HOME)?;
+    let broken = |error: io::Error| error.to_string();
+    let found = |id: &str| -> Result<(Integration, Revision, String), String> {
+        let integration = assistants.integration(&home.id, id).map_err(broken)?.ok_or(UNKNOWN)?;
+        let active = integration.active.clone().ok_or("The user hasn't approved that integration, so it can't be used.")?;
+        let content = assistants.intact(&integration, &active).ok_or(ALTERED)?;
+        Ok((integration, active, content))
+    };
+    match ask {
+        Ask::Propose(proposal) => {
+            if !own && proposal.integration.is_some() { return Err(HOME_ONLY.to_owned()); }
+            let target = proposal.integration.clone();
+            let draft = proposal.check()?;
+            let name = draft.name.clone();
+            let project = chats::project(&chat).and_then(|id| state.projects.list().iter().find(|project| project.id == id).map(|project| project.path.clone()));
+            let origin = Origin { title: chat.title.unwrap_or(chat.rig), chat_id: chat.id, project, own };
+            let id = assistants.submit(home.id, target, origin, draft).await.map_err(broken)??;
+            Ok(submitted(&id, &name))
+        }
+        _ if !own => Err(HOME_ONLY.to_owned()),
+        Ask::List {} => {
+            let integrations: Vec<_> = assistants.integrations(&home.id).map_err(broken)?.iter().filter_map(|integration| {
+                let shown = integration.active.as_ref().or(integration.pending.as_ref())?;
+                let status = match (&integration.active, &integration.pending) {
+                    (Some(active), _) if assistants.intact(integration, active).is_none() => "unusable: its stored file changed after approval",
+                    (Some(_), Some(_)) => "approved, with a new version waiting for the user's review",
+                    (Some(_), None) => "approved",
+                    _ => "waiting for the user's review",
+                };
+                Some(json!({ "integration": integration.id, "kind": shown.material.kind(), "name": shown.name, "description": shown.description, "status": status }))
+            }).collect();
+            Ok(tool_reply(json!({ "integrations": integrations }), false))
+        }
+        Ask::Read { integration } => {
+            let (_, active, content) = found(&integration)?;
+            let about = match active.material {
+                Material::Skill => "Instructions the user approved for you to follow when the task calls for them. They grant no permission and prove nothing was done.",
+                Material::Script { .. } => "Executable code, shown so you can explain or revise it. Only the user can run it, from its card; don't run it or a copy yourself.",
+            };
+            Ok(tool_reply(format!("# {} ({})\n{about}\n\n{content}", active.name, active.material.kind()), false))
+        }
+        Ask::Offer { integration } => {
+            let (integration, active, _) = found(&integration)?;
+            if active.material == Material::Skill { return Err("A skill has nothing to run. Read it instead.".to_owned()); }
+            let value = json!({ "integration": integration.id, "name": active.name, "status": "Shown to the user, who alone can run it. You won't be told whether they do or what it prints, so ask." });
+            Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
+        }
+    }
+}
+
+/// The card a proposal's result shows in its transcript.
+pub fn item(result: &Value) -> Option<Item> {
+    #[derive(Deserialize)]
+    struct Shown { integration: String, name: String }
+    let Shown { integration: id, name } = chats::structured(result)?;
+    (id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(Item::Integration { id, name })
+}
+
+/// Names the approved skills to an Assistant's Agent as it starts, leaving their text for it to read on demand.
+pub fn advertised(data_dir: &Path, chat: &Chat) -> Option<String> {
+    let Owner::Assistant(assistant) = &chat.owner else { return None };
+    let db = Connection::open_with_flags(data_dir.join(super::DIR).join("assistants.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let _ = db.busy_timeout(std::time::Duration::from_secs(1));
+    let skills: Vec<_> = current(&db, assistant).ok()?.into_iter().filter_map(|integration| {
+        let active = integration.active.filter(|active| active.material == Material::Skill)?;
+        Some(format!("- {} (`{}`): {}", active.name, integration.id, active.description))
+    }).collect();
+    (!skills.is_empty()).then(|| format!("Skills the user approved for you. When one fits the task, `read` it with {TOOL} first:\n{}", skills.join("\n")))
+}
+
+fn home(state: &AppState) -> Result<String, Failure> {
+    state.assistants.home().map(|home| home.id).ok_or((StatusCode::NOT_FOUND, NO_HOME.to_owned()))
+}
+
+fn located(state: &AppState, id: &str) -> Result<Integration, Failure> {
+    state.assistants.integration(&home(state)?, id).map_err(files::failure)?.ok_or((StatusCode::NOT_FOUND, "This integration no longer exists.".to_owned()))
+}
+
+pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Integration>>, Failure> {
+    state.assistants.integrations(&home(&state)?).map(Json).map_err(files::failure)
+}
+
+pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Review>, Failure> {
+    let integration = located(&state, &id)?;
+    let content = |revision: &Option<Revision>| revision.as_ref().and_then(|revision| state.assistants.intact(&integration, revision));
+    let (active_text, pending_text) = (content(&integration.active), content(&integration.pending));
+    let diff = active_text.as_ref().zip(pending_text.as_ref()).map(|(active, pending)| chats::unified(active, pending));
+    let program = |revision: &Option<Revision>| match revision.as_ref()?.material {
+        Material::Skill => None,
+        Material::Script { interpreter } => interpreter.program(),
+    };
+    let (active_program, pending_program) = (program(&integration.active), program(&integration.pending));
+    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program }))
+}
+
+pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
+    state.assistants.decide(home(&state)?, id, action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Launched {
+    terminal_id: String,
+}
+
+/// Runs an approved script in a Drawer Terminal, where the user can answer and stop it.
+pub async fn run(State(state): State<AppState>, Param(id): Param<String>, Json(launch): Json<Launch>) -> Result<Json<Launched>, Failure> {
+    let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
+    let integration = located(&state, &id)?;
+    let active = integration.active.as_ref().filter(|active| active.revision == launch.revision && active.digest == launch.digest).ok_or_else(|| conflict(CHANGED))?;
+    let Material::Script { interpreter } = active.material else { return Err(conflict("A skill has nothing to run.")) };
+    if launch.arguments.len() > ARGUMENTS || launch.arguments.iter().any(|argument| argument.len() > ARGUMENT_BYTES || argument.chars().any(char::is_control)) {
+        return Err(conflict("Provide at most 64 arguments of up to 4 KiB, each on one line."));
+    }
+    if state.assistants.intact(&integration, active).is_none() { return Err(conflict(ALTERED)); }
+    if interpreter.program().is_none() { return Err(conflict("This Host has no program to run it with.")); }
+    let workspace = state.assistants.workspace(&integration.assistant);
+    private_dir(&workspace).map_err(files::failure)?;
+    let interpreter = clap::ValueEnum::to_possible_value(&interpreter).expect("a named interpreter");
+    let command = [
+        crate::processes::executable().map_err(files::failure)?.into_os_string(), "run-script".into(), "--digest".into(), active.digest.clone().into(),
+        "--interpreter".into(), interpreter.get_name().into(), state.assistants.material(&integration, active).into_os_string(), "--".into(),
+    ].into_iter().chain(launch.arguments.into_iter().map(Into::into)).collect();
+    let scrollback = state.config.borrow().scrollback;
+    let terminal = state.terminals.run(Owner::Drawer, &workspace, active.name.clone(), command, &Default::default(), scrollback).await.map_err(files::failure)?;
+    Ok(Json(Launched { terminal_id: terminal.id }))
+}
+
+#[derive(clap::Args)]
+pub struct RunScriptArgs {
+    #[arg(long)]
+    digest: String,
+    #[arg(long, value_enum)]
+    interpreter: Interpreter,
+    file: PathBuf,
+    #[arg(last = true)]
+    arguments: Vec<String>,
+}
+
+/// Runs a stored script in its Terminal if it is still what the user approved, then keeps its output on screen.
+pub fn run_script(args: RunScriptArgs) -> io::Result<()> {
+    let ended = match (matching(&args.file, &args.digest), args.interpreter.program()) {
+        (None, _) => format!("{ALTERED} Nothing ran."),
+        (_, None) => "This Host has no program to run it with. Nothing ran.".to_owned(),
+        (Some(content), Some(program)) => {
+            // The interpreter gets its own copy, so changing the stored file now can't change what runs.
+            let mut copy = tempfile::Builder::new().prefix("stampede-script-").suffix(&format!(".{}", args.interpreter.extension())).tempfile()?;
+            copy.write_all(&content)?;
+            let copy = copy.into_temp_path();
+            #[cfg(unix)]
+            outlive_interrupts()?;
+            let mut command = Command::new(program);
+            if args.interpreter == Interpreter::PowerShell { command.args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]); }
+            match command.arg(&copy).args(&args.arguments).status() {
+                Ok(status) if status.success() => "Finished.".to_owned(),
+                Ok(status) => format!("Stopped: {status}."),
+                Err(error) => format!("Could not start: {error}."),
+            }
+        }
+    };
+    println!("\r\n{ended} Press Enter to close this Tab.");
+    io::stdin().read_line(&mut String::new())?;
+    Ok(())
+}
+
+/// Lets Ctrl+C stop the script but not this process. A handler, unlike ignoring the signal, isn't inherited by the script.
+#[cfg(unix)]
+fn outlive_interrupts() -> io::Result<()> {
+    use nix::sys::signal::{SigHandler, Signal, signal};
+    extern "C" fn nothing(_: std::ffi::c_int) {}
+    // SAFETY: the handler does nothing, so it is async-signal-safe.
+    unsafe { signal(Signal::SIGINT, SigHandler::Handler(nothing)) }.map(|_| ()).map_err(io::Error::from)
+}
