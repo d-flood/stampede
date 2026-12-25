@@ -26,6 +26,8 @@ const NAME: usize = 80;
 const ALIAS: usize = 255;
 const CAPABILITY: usize = 32;
 const CAPABILITIES: usize = 32;
+/// The most jobs at a time Settings allow on one computer.
+pub const MAX_CAPACITY: u32 = 64;
 const CONNECT_TIMEOUT: u64 = 10;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_OUTPUT: u64 = 64 * 1024;
@@ -101,11 +103,17 @@ pub struct Destination {
 
 fn one() -> u32 { 1 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Local {
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default = "one")]
+    pub capacity: u32,
+}
+
+impl Default for Local {
+    fn default() -> Self { Self { capabilities: Vec::new(), capacity: 1 } }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -164,8 +172,13 @@ pub struct Ready {
     pub alias: String,
     pub platform: String,
     pub arch: String,
+    pub shell: String,
     pub capabilities: Vec<String>,
-    pub capacity: u32,
+}
+
+/// Whether a destination declares every required label, counting its platform, such as `linux`, as one.
+pub fn fits(capabilities: &[String], platform: &str, requires: &[String]) -> bool {
+    requires.iter().all(|label| label == platform || capabilities.contains(label))
 }
 
 impl Destinations {
@@ -173,22 +186,45 @@ impl Destinations {
     pub fn ready(&self, id: &str) -> Result<Ready, String> {
         let stored = self.stored.lock().unwrap();
         let destination = stored.destinations.iter().find(|destination| destination.id == id).ok_or_else(|| format!("No computer has the id {id}."))?;
-        let name = &destination.name;
-        match &destination.check {
-            Some(Check { alias, probed: Probed::Ready { platform, arch, .. }, .. }) if *alias == destination.alias => Ok(Ready {
-                id: destination.id.clone(), name: name.clone(), alias: alias.clone(), platform: platform.clone(), arch: arch.clone(),
-                capabilities: destination.capabilities.clone(), capacity: destination.capacity,
-            }),
-            Some(Check { alias, probed: Probed::Failed { message, .. }, .. }) if *alias == destination.alias => {
-                Err(format!("{name} failed its last check: {message} Ask the user to fix it and check it again in Settings › Compute."))
-            }
-            _ => Err(format!("{name} hasn't been checked since its SSH alias was set. Ask the user to check it in Settings › Compute.")),
-        }
+        readiness(destination)
+    }
+
+    /// Every destination jobs may go to now, in the order the user added them.
+    pub fn all_ready(&self) -> Vec<Ready> {
+        self.stored.lock().unwrap().destinations.iter().filter_map(|destination| readiness(destination).ok()).collect()
+    }
+
+    pub fn host(&self) -> Local {
+        self.stored.lock().unwrap().host.clone()
+    }
+
+    /// How many jobs may run at once on this Host, or on the computer `id` while it keeps `alias`.
+    pub fn capacity(&self, on: Option<(&str, &str)>) -> usize {
+        let stored = self.stored.lock().unwrap();
+        let capacity = match on {
+            None => stored.host.capacity,
+            Some((id, alias)) => stored.destinations.iter().find(|destination| destination.id == id && destination.alias == alias).map_or(0, |destination| destination.capacity),
+        };
+        capacity as usize
     }
 
     /// Each destination's id, alias and name.
     pub fn targets(&self) -> Vec<(String, String, String)> {
         self.stored.lock().unwrap().destinations.iter().map(|destination| (destination.id.clone(), destination.alias.clone(), destination.name.clone())).collect()
+    }
+}
+
+fn readiness(destination: &Destination) -> Result<Ready, String> {
+    let name = &destination.name;
+    match &destination.check {
+        Some(Check { alias, probed: Probed::Ready { platform, arch, shell, .. }, .. }) if *alias == destination.alias => Ok(Ready {
+            id: destination.id.clone(), name: name.clone(), alias: alias.clone(), platform: platform.clone(), arch: arch.clone(),
+            shell: shell.clone(), capabilities: destination.capabilities.clone(),
+        }),
+        Some(Check { alias, probed: Probed::Failed { message, .. }, .. }) if *alias == destination.alias => {
+            Err(format!("{name} failed its last check: {message} Ask the user to fix it and check it again in Settings › Compute."))
+        }
+        _ => Err(format!("{name} hasn't been checked since its SSH alias was set. Ask the user to check it in Settings › Compute.")),
     }
 }
 
@@ -234,6 +270,11 @@ fn alias(raw: &str) -> Result<String, Failure> {
         return Err(invalid("Enter a Host alias from your SSH config, such as gpu-box or me@build.lan, without spaces or options."));
     }
     Ok(alias.to_owned())
+}
+
+fn capacity(capacity: u32) -> Result<u32, Failure> {
+    if !(1..=MAX_CAPACITY).contains(&capacity) { return Err(invalid(format!("Allow from 1 to {MAX_CAPACITY} jobs at a time."))); }
+    Ok(capacity)
 }
 
 /// Lowercases and deduplicates labels such as `CUDA` or `gpu-24gb`.
@@ -291,8 +332,7 @@ impl Fields {
         if stored.destinations.iter().any(|other| Some(other.id.as_str()) != id && other.name.to_lowercase() == name.to_lowercase()) {
             return Err((StatusCode::CONFLICT, format!("Another computer is already named “{name}”.")));
         }
-        if self.capacity == Some(0) { return Err(invalid("Allow at least one job at a time.")); }
-        Ok((name, alias(&self.alias)?, capabilities(&self.capabilities)?, self.capacity))
+        Ok((name, alias(&self.alias)?, capabilities(&self.capabilities)?, self.capacity.map(capacity).transpose()?))
     }
 }
 
@@ -303,6 +343,7 @@ pub async fn create(State(state): State<AppState>, Json(fields): Json<Fields>) -
         stored.destinations.push(destination.clone());
         Ok(destination)
     })?;
+    state.compute.reschedule();
     Ok((StatusCode::CREATED, Json(shown(&state.destinations, destination))))
 }
 
@@ -317,6 +358,7 @@ pub async fn update(State(state): State<AppState>, Route(id): Route<String>, Jso
         Ok((destination.clone(), retargeted))
     })?;
     if retargeted { state.compute.forget(&id, &format!("The user changed {}'s SSH alias.", destination.name)).map_err(crate::files::failure)?; }
+    state.compute.reschedule();
     Ok(Json(shown(&state.destinations, destination)))
 }
 
@@ -333,14 +375,19 @@ pub async fn remove(State(state): State<AppState>, Route(id): Route<String>) -> 
 #[serde(deny_unknown_fields)]
 pub struct HostFields {
     capabilities: Vec<String>,
+    capacity: Option<u32>,
 }
 
 pub async fn host(State(state): State<AppState>, Json(fields): Json<HostFields>) -> Result<Json<Local>, Failure> {
     let capabilities = capabilities(&fields.capabilities)?;
-    state.destinations.change(|stored| {
+    let limit = fields.capacity.map(capacity).transpose()?;
+    let host = state.destinations.change(|stored| {
         stored.host.capabilities = capabilities;
-        Ok(Json(stored.host.clone()))
-    })
+        if let Some(limit) = limit { stored.host.capacity = limit; }
+        Ok(stored.host.clone())
+    })?;
+    state.compute.reschedule();
+    Ok(Json(host))
 }
 
 /// Checks one destination now, at the user's request; nothing else ever connects to it from Settings.
@@ -352,6 +399,7 @@ pub async fn check(State(state): State<AppState>, Route(id): Route<String>) -> R
     let probed = probe(&alias).await;
     drop(checking);
     let destination = destinations.record(&id, &alias, probed)?;
+    state.compute.reschedule();
     Ok(Json(shown(destinations, destination)))
 }
 

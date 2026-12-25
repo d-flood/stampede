@@ -21,7 +21,7 @@ use crate::{
     AppState,
     chats::{self, Chat, Chats, Lifecycle, Status, shell},
     config::{Agent, Edition},
-    destinations::Ready,
+    destinations::{self, Destinations, Ready},
     files::Failure,
     holder::Owner,
     processes,
@@ -45,6 +45,7 @@ const GRACE: Duration = Duration::from_secs(2);
 const RECHECK: Duration = Duration::from_secs(5);
 const RECONCILE_MAX: Duration = Duration::from_secs(300);
 const OFF: &str = "Compute is off for this repository. Ask the user to turn it on in Settings › Compute.";
+const STRANDED: &str = "Nothing this job may run on matches it anymore after a change in Settings › Compute, so it never ran.";
 const RESTARTED: &str = "Stampede restarted before this job finished, and didn't rerun it.";
 const UNCONFIRMED: &str = "Stampede couldn't confirm the command stopped, so it holds this Host's Compute slot until it does.";
 const RESOLVED: &str = "You marked it stopped, which freed its slot. Stampede didn't rerun it.";
@@ -57,7 +58,8 @@ pub fn tool() -> Value {
             "type": "object", "properties": {
                 "command": { "type": "string", "minLength": 1, "maxLength": MAX_COMMAND, "description": "Non-interactive command for the destination's shell, exactly as you would type it." },
                 "cwd": { "type": "string", "description": "Directory relative to the worktree root. Defaults to this Chat's working directory." },
-                "destination": { "type": "string", "default": "auto", "description": "auto or local runs on this Host. A computer's id pins the job to that computer, with no fallback." },
+                "destination": { "type": "string", "default": "auto", "description": "auto, local for this Host, or a computer's id. auto takes the first free match, this Host first; a pinned job runs only there." },
+                "requires": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1 }, "description": "Labels the destination must all declare, such as cuda, or its platform: linux, macos or windows. Never relaxed." },
                 "outputs": { "type": "array", "maxItems": results::MAX_REQUESTS, "items": { "type": "string", "minLength": 1 }, "description": "Files or directories to return, such as screenshots, traces or reports, relative to the worktree root, not cwd. Collected whether or not the command succeeds." },
             }, "required": ["command"], "additionalProperties": false,
         },
@@ -65,16 +67,38 @@ pub fn tool() -> Value {
     })
 }
 
-/// `run_compute` as a Chat sees it: naming the computers its repository may use, if any.
+/// `run_compute` as a Chat sees it: naming the destinations its repository may use, if any.
 pub async fn tool_for(state: &AppState, chat_id: Option<&str>) -> Value {
     let mut tool = tool();
     if let Ok((_, repository, _)) = caller(state, chat_id).await {
-        let eligible = eligible(state, &repository);
-        if !eligible.is_empty() {
-            tool["description"] = json!(format!("{} {}", crate::templates::tools::RUN_COMPUTE, computers(&eligible)));
+        let shell = shell(state.config.borrow().shell.as_deref());
+        if let Some(choices) = state.compute.choices(&repository, shell) {
+            tool["description"] = json!(format!("{} {choices}", crate::templates::tools::RUN_COMPUTE));
         }
     }
     tool
+}
+
+/// The shell family this Host runs commands in, which automatic placement keeps a command within.
+#[cfg(unix)]
+fn shell(_: Option<&[String]>) -> &'static str { "sh" }
+
+#[cfg(windows)]
+fn shell(setting: Option<&[String]>) -> &'static str {
+    match crate::terminals::shell_name(&crate::terminals::command_shell(setting)).as_str() {
+        "pwsh" | "powershell" => "powershell",
+        "cmd" => "cmd",
+        _ => "sh",
+    }
+}
+
+fn platform(platform: &str) -> &str {
+    match platform {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,7 +107,7 @@ struct Request {
     command: String,
     cwd: Option<String>,
     destination: Option<String>,
-    requires: Option<Value>,
+    requires: Option<Vec<String>>,
     outputs: Option<Vec<String>>,
 }
 
@@ -120,6 +144,27 @@ fn same(a: Option<&Remote>, b: Option<&Remote>) -> bool {
         (Some(a), Some(b)) => a.id == b.id && a.alias == b.alias,
         _ => false,
     }
+}
+
+fn named(on: Option<&Remote>) -> &str {
+    on.map_or(HOST, |remote| &remote.name)
+}
+
+/// Where a job may go: wherever fits first, or only this Host or one computer.
+#[derive(Clone)]
+enum Placement {
+    Auto,
+    Local,
+    Computer(Remote),
+}
+
+/// What a job asks of its destination, matched again whenever it could be dispatched.
+#[derive(Clone)]
+struct Want {
+    placement: Placement,
+    requires: Vec<String>,
+    /// The shell family an automatic job's command was written for: this Host's.
+    shell: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,10 +223,20 @@ struct Journaled {
 struct Live {
     entry: Journaled,
     repository: PathBuf,
+    want: Want,
+    /// The computer an automatic job couldn't start on, after which it may not move again.
+    excluded: Option<Remote>,
+    /// Why the job runs where it does, once it moved.
+    note: Option<String>,
     captured: bool,
-    capacity: usize,
     cancel: watch::Sender<Option<String>>,
     shown: Option<Job>,
+}
+
+impl Live {
+    fn queued(&self) -> bool {
+        self.entry.job.phase == Phase::Queued && self.cancel.borrow().is_none()
+    }
 }
 
 enum Holder {
@@ -219,6 +274,7 @@ pub struct Compute {
     board: Mutex<Board>,
     freed: Notify,
     chats: Arc<Chats>,
+    destinations: Arc<Destinations>,
 }
 
 /// Holds a slot from dispatch until the job's command is known to have ended, freeing it exactly once.
@@ -387,12 +443,12 @@ fn save(file: &Path, grants: &[Grant]) -> io::Result<()> {
 
 impl Compute {
     /// Loads grants and reconciles what jobs a previous run of this Host left behind, never rerunning one.
-    pub async fn load(data_dir: &Path, chats: Arc<Chats>) -> Arc<Self> {
+    pub async fn load(data_dir: &Path, chats: Arc<Chats>, destinations: Arc<Destinations>) -> Arc<Self> {
         let file = data_dir.join("compute.json");
         let grants = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let journal = data_dir.join("compute-jobs.json");
         let left: Vec<Journaled> = fs::read(&journal).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let compute = Arc::new(Self { file, journal, scratch: data_dir.join("storage").join("compute"), results: data_dir.join("storage").join("scratch"), grants: Mutex::new(grants), board: Mutex::default(), freed: Notify::new(), chats });
+        let compute = Arc::new(Self { file, journal, scratch: data_dir.join("storage").join("compute"), results: data_dir.join("storage").join("scratch"), grants: Mutex::new(grants), board: Mutex::default(), freed: Notify::new(), chats, destinations });
         let mut kept = Vec::new();
         for mut entry in left {
             entry.job.ended_at = Some(now());
@@ -469,14 +525,16 @@ impl Compute {
         save(&self.file, &changed)?;
         *grants = changed;
         drop(grants);
+        let reason = format!("The user turned off Compute on {name} for this repository.");
+        let mut board = self.board.lock().unwrap();
         if !enabled {
-            let reason = format!("The user turned off Compute on {name} for this repository.");
-            for live in self.board.lock().unwrap().live.iter().filter(|live| live.repository == repository) {
+            for live in board.live.iter().filter(|live| live.repository == repository && live.entry.job.phase != Phase::Queued) {
                 if computer.as_ref().map(|granted| granted.id.as_str()) == live.entry.remote.as_ref().map(|remote| remote.id.as_str()) {
                     live.cancel.send_replace(Some(reason.clone()));
                 }
             }
         }
+        self.settle(&mut board, if enabled { STRANDED } else { &reason });
         Ok(())
     }
 
@@ -489,10 +547,17 @@ impl Compute {
         save(&self.file, &changed)?;
         *grants = changed;
         drop(grants);
-        for live in self.board.lock().unwrap().live.iter().filter(|live| live.entry.remote.as_ref().is_some_and(|remote| remote.id == id)) {
+        let mut board = self.board.lock().unwrap();
+        for live in board.live.iter().filter(|live| live.entry.job.phase != Phase::Queued && live.entry.remote.as_ref().is_some_and(|remote| remote.id == id)) {
             live.cancel.send_replace(Some(reason.to_owned()));
         }
+        self.settle(&mut board, reason);
         Ok(())
+    }
+
+    /// Matches waiting jobs again after Settings change a destination's limit, labels or readiness.
+    pub fn reschedule(&self) {
+        self.settle(&mut self.board.lock().unwrap(), STRANDED);
     }
 
     /// Stops a job that belongs to `chat`, whether it waits or runs.
@@ -520,24 +585,85 @@ impl Compute {
         });
     }
 
-    /// Explains each queued job's wait, then shows and records whatever changed.
-    fn sync(&self, board: &mut Board) {
-        for index in 0..board.live.len() {
-            let live = &board.live[index];
-            if live.entry.job.phase != Phase::Queued { continue; }
-            let on = live.entry.remote.as_ref();
-            let reason = if !live.captured {
-                "Copying submitted files".to_owned()
-            } else {
-                let (taken, unconfirmed) = board.taken(on);
-                let ahead = board.live[..index].iter().filter(|other| other.captured && other.entry.job.phase == Phase::Queued && same(other.entry.remote.as_ref(), on)).count();
-                if unconfirmed >= live.capacity {
-                    "Waiting for an interrupted job to stop".to_owned()
-                } else {
-                    match (taken + ahead + 1).saturating_sub(live.capacity) { 0 => "Starting".to_owned(), 1 => "1 job ahead".to_owned(), count => format!("{count} jobs ahead") }
-                }
+    /// Where a job could run now, in the order automatic placement tries: this Host, then computers in the order the user added them.
+    fn candidates(&self, repository: &Path, want: &Want, excluded: Option<&Remote>) -> Vec<Option<Remote>> {
+        let grants = self.grants.lock().unwrap();
+        let Some(grant) = grants.iter().find(|grant| grant.repository == repository) else { return Vec::new() };
+        let mut places = Vec::new();
+        if matches!(want.placement, Placement::Auto | Placement::Local) && grant.local {
+            let host = self.destinations.host();
+            if destinations::fits(&host.capabilities, std::env::consts::OS, &want.requires) { places.push(None); }
+        }
+        if matches!(want.placement, Placement::Local) { return places; }
+        for ready in self.destinations.all_ready() {
+            let remote = Remote { id: ready.id, alias: ready.alias, name: ready.name };
+            let wanted = match &want.placement {
+                Placement::Computer(pinned) => same(Some(pinned), Some(&remote)),
+                _ => ready.shell == want.shell && !excluded.is_some_and(|excluded| same(Some(excluded), Some(&remote))),
             };
-            board.live[index].entry.job.reason = Some(reason);
+            let granted = grant.computers.iter().any(|granted| granted.id == remote.id && granted.alias == remote.alias);
+            if wanted && granted && destinations::fits(&ready.capabilities, &ready.platform, &want.requires) { places.push(Some(remote)); }
+        }
+        places
+    }
+
+    fn limit(&self, on: Option<&Remote>) -> usize {
+        self.destinations.capacity(on.map(|remote| (remote.id.as_str(), remote.alias.as_str())))
+    }
+
+    fn sync(&self, board: &mut Board) {
+        self.settle(board, STRANDED);
+    }
+
+    /// Cancels waiting jobs nothing matches anymore, for `stranded`; gives each free slot to the earliest waiting job that may use it;
+    /// explains every other wait; then shows and records whatever changed.
+    fn settle(&self, board: &mut Board, stranded: &str) {
+        let matched: Vec<Vec<Option<Remote>>> = board.live.iter().map(|live| {
+            if live.entry.job.phase == Phase::Queued { self.candidates(&live.repository, &live.want, live.excluded.as_ref()) } else { Vec::new() }
+        }).collect();
+        let mut dispatched = false;
+        for (index, places) in matched.iter().enumerate() {
+            let live = &board.live[index];
+            if !live.queued() { continue; }
+            if places.is_empty() {
+                live.cancel.send_replace(Some(stranded.to_owned()));
+                continue;
+            }
+            if !live.captured { continue; }
+            let Some(on) = places.iter().find(|on| board.taken(on.as_ref()).0 < self.limit(on.as_ref())) else { continue };
+            board.held.push(Held { on: on.clone(), holder: Holder::Job(live.entry.job.id.clone()) });
+            let live = &mut board.live[index];
+            live.entry.job.destination = named(on.as_ref()).to_owned();
+            (live.entry.remote, live.entry.job.phase, live.entry.job.reason) = (on.clone(), Phase::Preparing, live.note.clone());
+            dispatched = true;
+        }
+        for (index, places) in matched.iter().enumerate() {
+            let live = &board.live[index];
+            if !live.queued() || places.is_empty() { continue; }
+            let names: Vec<&str> = places.iter().map(|on| named(on.as_ref())).collect();
+            let destination = match names.as_slice() {
+                [one] => (*one).to_owned(),
+                [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+                [] => unreachable!(),
+            };
+            let reason = if live.captured {
+                let waits: Vec<usize> = places.iter().filter_map(|on| {
+                    let (taken, unconfirmed) = board.taken(on.as_ref());
+                    let limit = self.limit(on.as_ref());
+                    let ahead = board.live[..index].iter().zip(&matched[..index]).filter(|(other, theirs)| other.captured && other.queued() && theirs.iter().any(|their| same(their.as_ref(), on.as_ref()))).count();
+                    (unconfirmed < limit).then(|| (taken + ahead + 1).saturating_sub(limit))
+                }).collect();
+                match waits.into_iter().min() {
+                    None => "Waiting for an interrupted job to stop".to_owned(),
+                    Some(0) => "Starting".to_owned(),
+                    Some(1) => "1 job ahead".to_owned(),
+                    Some(count) => format!("{count} jobs ahead"),
+                }
+            } else {
+                "Copying submitted files".to_owned()
+            };
+            let live = &mut board.live[index];
+            (live.entry.job.destination, live.entry.job.reason) = (destination, Some(reason));
         }
         let mut changed = false;
         for live in &mut board.live {
@@ -547,6 +673,7 @@ impl Compute {
             changed = true;
         }
         if changed { self.persist(board); }
+        if dispatched { self.freed.notify_waiters(); }
     }
 
     fn persist(&self, board: &Board) {
@@ -567,13 +694,12 @@ impl Compute {
         self.persist(&board);
     }
 
-    fn submit(self: &Arc<Self>, chat: &str, repository: &Path, command: &str, remote: Option<Remote>, capacity: usize) -> (Submitted, watch::Receiver<Option<String>>) {
+    fn submit(self: &Arc<Self>, chat: &str, repository: &Path, command: &str, want: Want) -> (Submitted, watch::Receiver<Option<String>>) {
         let id = format!("{:016x}", uuid::Uuid::new_v4().as_u64_pair().1);
         let (cancel, cancelled) = watch::channel(None);
-        let destination = remote.as_ref().map_or(HOST, |remote| &remote.name).to_owned();
-        let job = Job { id: id.clone(), command: label(command), destination, phase: Phase::Queued, reason: None, submitted_at: now(), started_at: None, ended_at: None, exit_code: None };
+        let job = Job { id: id.clone(), command: label(command), destination: String::new(), phase: Phase::Queued, reason: None, submitted_at: now(), started_at: None, ended_at: None, exit_code: None };
         let mut board = self.board.lock().unwrap();
-        board.live.push(Live { entry: Journaled { chat: chat.to_owned(), job, group: None, remote, launched: false }, repository: repository.to_owned(), captured: false, capacity, cancel, shown: None });
+        board.live.push(Live { entry: Journaled { chat: chat.to_owned(), job, group: None, remote: None, launched: false }, repository: repository.to_owned(), want, excluded: None, note: None, captured: false, cancel, shown: None });
         self.sync(&mut board);
         (Submitted { compute: Arc::clone(self), id, chat: chat.to_owned(), done: false }, cancelled)
     }
@@ -582,37 +708,43 @@ impl Compute {
         let mut board = self.board.lock().unwrap();
         if let Some(live) = board.live.iter_mut().find(|live| live.entry.job.id == id) { live.captured = true; }
         self.sync(&mut board);
-        drop(board);
-        self.freed.notify_waiters();
     }
 
-    /// Waits until the job is the earliest captured one for its destination and a slot there is free, then takes it.
-    async fn dispatched(self: &Arc<Self>, id: &str) -> Reservation {
+    /// Waits until the scheduler gives the job a slot, then returns it with where the job runs.
+    async fn dispatched(self: &Arc<Self>, id: &str) -> (Reservation, Option<Remote>) {
         loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
-            {
-                let mut board = self.board.lock().unwrap();
-                if let Some((on, capacity)) = board.live.iter().find(|live| live.entry.job.id == id).map(|live| (live.entry.remote.clone(), live.capacity)) {
-                    let next = board.live.iter().find(|live| live.captured && live.entry.job.phase == Phase::Queued && same(live.entry.remote.as_ref(), on.as_ref())).map(|live| live.entry.job.id.clone());
-                    if board.taken(on.as_ref()).0 < capacity && next.as_deref() == Some(id) {
-                        board.held.push(Held { on, holder: Holder::Job(id.to_owned()) });
-                        if let Some(live) = board.live.iter_mut().find(|live| live.entry.job.id == id) {
-                            (live.entry.job.phase, live.entry.job.reason) = (Phase::Preparing, None);
-                        }
-                        self.sync(&mut board);
-                        return Reservation { compute: Arc::clone(self), id: id.to_owned() };
-                    }
-                }
-            }
+            let placed = self.board.lock().unwrap().live.iter().find(|live| live.entry.job.id == id && live.entry.job.phase != Phase::Queued).map(|live| live.entry.remote.clone());
+            if let Some(on) = placed { return (Reservation { compute: Arc::clone(self), id: id.to_owned() }, on); }
             freed.await;
         }
+    }
+
+    /// Whether an automatic job that couldn't start on `on` may try once more elsewhere: it never moved, and another destination matches.
+    fn may_move(&self, id: &str, on: &Remote) -> bool {
+        let board = self.board.lock().unwrap();
+        board.live.iter().find(|live| live.entry.job.id == id).is_some_and(|live| {
+            matches!(live.want.placement, Placement::Auto) && live.excluded.is_none() && !self.candidates(&live.repository, &live.want, Some(on)).is_empty()
+        })
+    }
+
+    /// Queues a job again, in its original place, after `on` proved it never started there.
+    fn requeue(&self, id: &str, on: Remote, note: String) {
+        let mut board = self.board.lock().unwrap();
+        if let Some(live) = board.live.iter_mut().find(|live| live.entry.job.id == id) {
+            (live.entry.job.phase, live.entry.job.started_at, live.entry.remote, live.entry.launched) = (Phase::Queued, None, None, false);
+            (live.excluded, live.note) = (Some(on), Some(note));
+        }
+        self.sync(&mut board);
     }
 
     fn finish(&self, chat: &str, id: &str, phase: Phase, reason: Option<String>, exit_code: Option<i32>) {
         let mut board = self.board.lock().unwrap();
         let Some(at) = board.live.iter().position(|live| live.entry.job.id == id) else { return };
+        // A job cancelled once dispatched but before it claimed its slot leaves that slot to free here.
+        board.held.retain(|held| !matches!(&held.holder, Holder::Job(held) if held.as_str() == id));
         let mut job = board.live.remove(at).entry.job;
         (job.phase, job.reason, job.exit_code, job.ended_at) = (phase, reason, exit_code, Some(now()));
         self.show(chat, &job);
@@ -700,31 +832,52 @@ async fn caller(state: &AppState, chat_id: Option<&str>) -> Result<(Chat, PathBu
     Ok((chat, repository, toplevel))
 }
 
-/// The computers a repository may use now: allowed for their current SSH target and ready at their latest check.
-fn eligible(state: &AppState, repository: &Path) -> Vec<Ready> {
-    let granted: Vec<Granted> = state.compute.grants.lock().unwrap().iter().filter(|grant| grant.repository == repository).flat_map(|grant| grant.computers.clone()).collect();
-    granted.into_iter().filter_map(|granted| state.destinations.ready(&granted.id).ok().filter(|ready| ready.alias == granted.alias)).collect()
+impl Compute {
+    /// The destinations a repository may use now, for the Agent: this Host if allowed, then each allowed computer ready at its latest check.
+    fn choices(&self, repository: &Path, shell: &'static str) -> Option<String> {
+        let local = self.granted(repository, None);
+        let granted: Vec<Granted> = self.grants.lock().unwrap().iter().filter(|grant| grant.repository == repository).flat_map(|grant| grant.computers.clone()).collect();
+        let ready: Vec<Ready> = self.destinations.all_ready().into_iter().filter(|ready| granted.iter().any(|granted| granted.id == ready.id && granted.alias == ready.alias)).collect();
+        if !local && ready.is_empty() { return None; }
+        let labels = |capabilities: &[String]| if capabilities.is_empty() { String::new() } else { format!("; declares {}", capabilities.join(", ")) };
+        let mut choices = Vec::new();
+        if local {
+            let host = self.destinations.host();
+            choices.push(format!("`local` {HOST} ({} {}, {shell}{})", platform(std::env::consts::OS), std::env::consts::ARCH, labels(&host.capabilities)));
+        }
+        for ready in &ready {
+            let pinned = if ready.shell == shell { "" } else { ", pin only" };
+            choices.push(format!("`{}` {} ({} {}, {}{pinned}{})", ready.id, ready.name, platform(&ready.platform), ready.arch, ready.shell, labels(&ready.capabilities)));
+        }
+        Some(format!("Destinations this repository may use, in the order auto tries them: {}.", choices.join("; ")))
+    }
+
+    /// Why nothing can take a job, so the Agent can fix its request rather than wait forever.
+    fn unmatched(&self, repository: &Path, want: &Want) -> String {
+        let choices = self.choices(repository, want.shell);
+        let Some(choices) = choices else { return OFF.to_owned() };
+        let requires = want.requires.iter().map(|label| format!("`{label}`")).collect::<Vec<_>>().join(" and ");
+        let declare = "Ask the user to declare it in Settings › Compute if it's there, or leave it out of requires.";
+        match &want.placement {
+            Placement::Local if !self.granted(repository, None) => format!("Compute is off on {HOST} for this repository. Ask the user to turn it on in Settings › Compute. {choices}"),
+            Placement::Local => format!("{HOST} doesn't declare {requires}, so the job won't run there or anywhere else. {declare} {choices}"),
+            Placement::Computer(remote) => format!("{} doesn't declare {requires}, so the job won't run there or anywhere else. {declare} {choices}", remote.name),
+            Placement::Auto if want.requires.is_empty() => format!("No destination this repository may use runs {} commands; pin one to run a command written for its shell. {choices}", want.shell),
+            Placement::Auto => format!("No destination this repository may use declares {requires}, so the job didn't run anywhere. {declare} {choices}"),
+        }
+    }
 }
 
-fn computers(eligible: &[Ready]) -> String {
-    if eligible.is_empty() { return "This repository may not use any other computer yet.".to_owned(); }
-    let computers = eligible.iter().map(|ready| {
-        let platform = if ready.platform == "macos" { "macOS" } else { "Linux" };
-        let labels = if ready.capabilities.is_empty() { String::new() } else { format!("; {}", ready.capabilities.join(", ")) };
-        format!("`{}` {} ({platform} {}{labels})", ready.id, ready.name, ready.arch)
-    }).collect::<Vec<_>>().join(", ");
-    format!("Computers this repository may use, by destination id: {computers}.")
-}
-
-/// The computer a pinned job goes to, if this repository may use it now, with its capacity.
-fn target(state: &AppState, repository: &Path, id: &str) -> Result<(Remote, usize), String> {
-    let note = || computers(&eligible(state, repository));
+/// The computer a pinned job goes to, if this repository may use it now.
+fn target(state: &AppState, repository: &Path, id: &str) -> Result<Remote, String> {
+    let shell = shell(state.config.borrow().shell.as_deref());
+    let note = || state.compute.choices(repository, shell).unwrap_or_default();
     let ready = state.destinations.ready(id).map_err(|reason| format!("{reason} {}", note()))?;
     let remote = Remote { id: ready.id, alias: ready.alias, name: ready.name };
     if !state.compute.granted(repository, Some(&remote)) {
         return Err(format!("This repository may not use {}. Ask the user to allow it in Settings › Compute. {}", remote.name, note()));
     }
-    Ok((remote, ready.capacity.max(1) as usize))
+    Ok(remote)
 }
 
 /// Whether a Chat may still run a job in `repository` on its destination, rechecked before any files leave and before the command starts.
@@ -781,9 +934,12 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     let request = match serde_json::from_value::<Request>(arguments) {
         Ok(request) if !request.command.trim().is_empty() && request.command.len() <= MAX_COMMAND
             && !request.command.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t')) => request,
-        _ => return error("Provide a nonempty command up to 64 KiB without control characters, and optionally cwd, destination and outputs."),
+        _ => return error("Provide a nonempty command up to 64 KiB without control characters, and optionally cwd, destination, requires and outputs."),
     };
-    if request.requires.is_some() { return error("Compute can't match capabilities yet. Leave out requires, or pin a computer with destination."); }
+    let requires = match destinations::capabilities(request.requires.as_deref().unwrap_or_default()) {
+        Ok(requires) => requires,
+        Err((_, reason)) => return error(reason),
+    };
     let requests = match results::requests(request.outputs.as_deref().unwrap_or_default()) {
         Ok(requests) => requests,
         Err(reason) => return error(reason),
@@ -792,18 +948,22 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
         Ok(caller) => caller,
         Err(reason) => return error(reason),
     };
-    let edition = state.config.borrow().edition;
+    let (edition, shell) = {
+        let config = state.config.borrow();
+        (config.edition, shell(config.shell.as_deref()))
+    };
     if let Some(reason) = unenforced(chat.agent, chat.settings.chosen.mode.as_deref(), edition) { return error(reason); }
     let compute = &state.compute;
-    let (remote, capacity) = match request.destination.as_deref() {
-        None | Some("auto" | LOCAL) if compute.granted(&repository, None) => (None, 1),
-        None | Some("auto" | LOCAL) => return error(OFF),
+    let (placement, requested) = match request.destination.as_deref() {
+        None | Some("auto") => (Placement::Auto, "auto"),
+        Some(LOCAL) => (Placement::Local, LOCAL),
         Some(id) => match target(state, &repository, id) {
-            Ok((remote, capacity)) => (Some(remote), capacity),
+            Ok(remote) => (Placement::Computer(remote), id),
             Err(reason) => return error(reason),
         },
     };
-    let destination = remote.as_ref().map_or(LOCAL, |remote| &remote.id).to_owned();
+    let want = Want { placement, requires, shell };
+    if compute.candidates(&repository, &want, None).is_empty() { return error(compute.unmatched(&repository, &want)); }
     let directory = match &request.cwd {
         Some(cwd) => relative(cwd),
         None => chat.cwd.strip_prefix(&root).ok().map(Path::to_path_buf),
@@ -811,7 +971,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     let Some(directory) = directory else { return error("Give cwd relative to the worktree root, without `..`.") };
     let changes = state.chats.subscribe();
     let lifecycle = state.chats.lifecycle();
-    let (submitted, mut cancelled) = compute.submit(&chat.id, &repository, &request.command, remote.clone(), capacity);
+    let (mut submitted, mut cancelled) = compute.submit(&chat.id, &repository, &request.command, want);
     let job_id = submitted.id.clone();
     let stopped = async {
         tokio::select! {
@@ -824,7 +984,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
         }
     };
     tokio::pin!(stopped);
-    let scratch = Scratch(compute.scratch.join(&job_id));
+    let mut scratch = Scratch(compute.scratch.join(&job_id));
     let (minimum, setting) = {
         let config = state.config.borrow();
         (config.storage.min_free_gib, config.shell.clone())
@@ -839,7 +999,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
         reason = &mut stopped => {
             halted.store(true, Ordering::Relaxed);
             drop(capturing.await);
-            let outcome = Outcome::cancelled(&job_id, &destination, reason);
+            let outcome = Outcome::cancelled(&job_id, requested, reason);
             discard(scratch).await;
             submitted.finish(&outcome);
             return outcome.reply();
@@ -847,25 +1007,52 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     };
     let copy = match captured {
         Ok(copy) => copy,
-        Err(cause) => return finished(submitted, scratch, None, Outcome::failed(&job_id, &destination, cause)).await,
+        Err(cause) => return finished(submitted, scratch, None, Outcome::failed(&job_id, requested, cause)).await,
     };
     compute.captured(&job_id);
-    let reservation = tokio::select! {
-        reservation = compute.dispatched(&job_id) => reservation,
-        reason = &mut stopped => return finished(submitted, scratch, None, Outcome::cancelled(&job_id, &destination, reason)).await,
+    let mut moved = None;
+    let reply = loop {
+        let (reservation, remote) = tokio::select! {
+            dispatched = compute.dispatched(&job_id) => dispatched,
+            reason = &mut stopped => break finished(submitted, scratch, None, Outcome::cancelled(&job_id, requested, reason)).await,
+        };
+        let destination = remote.as_ref().map_or(LOCAL, |remote| &remote.id).to_owned();
+        if let Err(reason) = allowed(state, &chat.id, &repository, remote.as_ref()).await {
+            break finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &destination, reason)).await;
+        }
+        if !copy.join(&directory).is_dir() {
+            let outcome = Outcome::failed(&job_id, &destination, format!("{} is not a directory in the submitted files.", directory.display()));
+            break finished(submitted, scratch, Some(reservation), outcome).await;
+        }
+        let job = Prepared { submitted, scratch, reservation, copy: copy.clone(), directory: directory.clone(), requests: requests.clone(), minimum, results: compute.results.join(&chat.id) };
+        let Some(remote) = remote else { break local(compute, job, &request.command, setting.as_deref(), stopped.as_mut()).await };
+        let movable = compute.may_move(&job_id, &remote);
+        match elsewhere(state, &chat.id, &repository, remote.clone(), job, &request.command, movable, stopped.as_mut()).await {
+            Ok(reply) => break reply,
+            Err(Unstarted { submitted: returned, scratch: kept, reason }) => {
+                let note = format!("Moved from {}: {reason}", remote.name);
+                (submitted, scratch, moved) = (returned, kept, Some(note.clone()));
+                compute.requeue(&job_id, remote, note);
+            }
+        }
     };
-    if let Err(reason) = allowed(state, &chat.id, &repository, remote.as_ref()).await {
-        return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &destination, reason)).await;
-    }
-    if !copy.join(&directory).is_dir() {
-        let outcome = Outcome::failed(&job_id, &destination, format!("{} is not a directory in the submitted files.", directory.display()));
-        return finished(submitted, scratch, Some(reservation), outcome).await;
-    }
-    let job = Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results: compute.results.join(&chat.id) };
-    match remote {
-        None => local(compute, job, &request.command, setting.as_deref(), stopped).await,
-        Some(remote) => elsewhere(state, &chat.id, &repository, remote, job, &request.command, stopped).await,
-    }
+    with_move(reply, moved)
+}
+
+/// Adds why an automatic job moved to its result.
+fn with_move(mut reply: Value, moved: Option<String>) -> Value {
+    let Some(moved) = moved else { return reply };
+    if !reply["structuredContent"].is_object() { return reply; }
+    reply["structuredContent"]["moved"] = json!(moved);
+    reply["content"][0]["text"] = json!(reply["structuredContent"].to_string());
+    reply
+}
+
+/// A job a computer couldn't take, with proof its command never started there.
+struct Unstarted {
+    submitted: Submitted,
+    scratch: Scratch,
+    reason: String,
 }
 
 /// Runs a dispatched job on this Host.
@@ -968,7 +1155,8 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
 }
 
 /// Runs a dispatched job on a computer over SSH, holding its slot until the command is known to have ended and its folder there is gone.
-async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: Remote, job: Prepared, command: &str, mut stopped: Pin<&mut impl Future<Output = String>>) -> Value {
+/// When `movable`, a job the computer couldn't take comes back unstarted, with its slot and files there released.
+async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: Remote, job: Prepared, command: &str, movable: bool, mut stopped: Pin<&mut impl Future<Output = String>>) -> Result<Value, Unstarted> {
     let Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results } = job;
     let compute = &state.compute;
     let (job_id, alias, name) = (submitted.id.clone(), remote.alias.clone(), remote.name.clone());
@@ -980,20 +1168,20 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
     }).await.unwrap_or_else(|cause| Err(io::Error::other(cause)));
     let manifest = match packed {
         Ok(manifest) => manifest,
-        Err(cause) => return finished(submitted, scratch, Some(reservation), failed(Fault::Setup, format!("Could not pack the submitted files: {cause}"))).await,
+        Err(cause) => return Ok(finished(submitted, scratch, Some(reservation), failed(Fault::Setup, format!("Could not pack the submitted files: {cause}"))).await),
     };
     if let Err(reason) = allowed(state, chat_id, repository, Some(&remote)).await {
-        return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, reason)).await;
+        return Ok(finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, reason)).await);
     }
     let folder = match results::create(&results, &job_id, minimum) {
         Ok(folder) => folder,
-        Err(cause) => return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, format!("Could not prepare this job's results folder: {cause}"))).await,
+        Err(cause) => return Ok(finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, format!("Could not prepare this job's results folder: {cause}"))).await),
     };
     let mut log = match results::Log::create(&folder) {
         Ok(log) => log,
         Err(cause) => {
             let _ = fs::remove_dir_all(&folder);
-            return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, format!("Could not create this job's log: {cause}"))).await;
+            return Ok(finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, format!("Could not create this job's log: {cause}"))).await);
         }
     };
     let abandon = async |mut outcome: Outcome, reached: bool| {
@@ -1008,16 +1196,17 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
         uploaded = remote::upload(&alias, &name, &job_id, &archive, &manifest) => uploaded,
         reason = &mut stopped => {
             let outcome = abandon(Outcome::cancelled(&job_id, &remote.id, reason), true).await;
-            return finished(submitted, scratch, Some(reservation), outcome).await;
+            return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
         }
     };
     if let Err(problem) = uploaded {
         let outcome = abandon(failed(problem.fault, problem.message), problem.reached).await;
-        return finished(submitted, scratch, Some(reservation), outcome).await;
+        if movable { return Err(unstarted(submitted, scratch, reservation, &outcome)); }
+        return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
     }
     if let Err(reason) = allowed(state, chat_id, repository, Some(&remote)).await {
         let outcome = abandon(Outcome::failed(&job_id, &remote.id, reason), true).await;
-        return finished(submitted, scratch, Some(reservation), outcome).await;
+        return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
     }
     compute.update(&job_id, |entry| (entry.launched, entry.job.phase, entry.job.started_at) = (true, Phase::Running, Some(now())));
     let mut tail = Tail::default();
@@ -1033,24 +1222,25 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
     let mut problems = Vec::new();
     let mut collect = false;
     let mut unresolved = None;
+    let mut never = false;
     let held = format!("It may still be running there, so Stampede holds one of {name}'s slots and keeps checking; it won't rerun it. Don't run it again until the Tray shows it stopped.");
     match (run.ran, run.cancelled) {
         (_, Some((reason, found))) if found.confirmed() => (outcome.state, outcome.error) = (JobState::Cancelled, Some(format!("{reason} {}", found.explain(&name)))),
         (_, Some((reason, found))) => unresolved = Some(format!("{reason} {} {held}", found.explain(&name))),
         (Ran::Exited(code), None) => (outcome.exit_code, collect) = (Some(code), true),
         (Ran::Refused, None) => {
-            (outcome.state, outcome.fault) = (JobState::Error, Some(Fault::Setup));
+            (outcome.state, outcome.fault, never) = (JobState::Error, Some(Fault::Setup), true);
             outcome.error = Some(format!("{name} refused to start the job, so the command never ran. It's safe to try again."));
         }
         (Ran::Unreached(message), None) => {
-            (outcome.state, outcome.fault) = (JobState::Error, Some(Fault::Connection));
+            (outcome.state, outcome.fault, never) = (JobState::Error, Some(Fault::Connection), true);
             outcome.error = Some(format!("{message} The command never started, so it's safe to try again."));
         }
         (Ran::Lost(detail), None) => {
             let lost = format!("Stampede lost the connection to {name} ({})", detail.trim_end_matches('.'));
             match remote::stop(&alias, &job_id).await {
                 Stopped::Unstarted => {
-                    (outcome.state, outcome.fault) = (JobState::Error, Some(Fault::Connection));
+                    (outcome.state, outcome.fault, never) = (JobState::Error, Some(Fault::Connection), true);
                     outcome.error = Some(format!("{lost} before the command started. It never ran, so it's safe to try again."));
                 }
                 Stopped::Exited(code) => {
@@ -1064,6 +1254,13 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
                 found => unresolved = Some(format!("{lost} after the command started. {} {held}", found.explain(&name))),
             }
         }
+    }
+    if never && movable {
+        drop(log);
+        let cleaned = remote::finish(&alias, &name, &job_id, &[], None, results::Limits::default(), minimum).await;
+        let _ = fs::remove_dir_all(&folder);
+        outcome.error = Some(outcome.error.take().into_iter().chain(cleaned.problems).collect::<Vec<_>>().join(" "));
+        return Err(unstarted(submitted, scratch, reservation, &outcome));
     }
     match log.finish() {
         Ok(path) => outcome.log = Some(path),
@@ -1079,7 +1276,7 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
         }
         discard(scratch).await;
         submitted.finish(&outcome);
-        return outcome.reply();
+        return Ok(outcome.reply());
     }
     if collect && !requests.is_empty() { compute.update(&job_id, |entry| entry.job.phase = Phase::Collecting); }
     let finished_there = remote::finish(&alias, &name, &job_id, &requests, collect.then_some((folder.as_path(), scratch.0.as_path())), results::Limits::default(), minimum).await;
@@ -1087,7 +1284,16 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
     problems.extend(finished_there.problems);
     outcome.fault = outcome.fault.or(finished_there.fault);
     if !problems.is_empty() { outcome.error = Some(outcome.error.take().into_iter().chain(problems).collect::<Vec<_>>().join(" ")); }
-    finished(submitted, scratch, Some(reservation), outcome).await
+    Ok(finished(submitted, scratch, Some(reservation), outcome).await)
+}
+
+/// Releases a job's slot on a computer that proved it never started the command, keeping its captured files to try elsewhere.
+fn unstarted(submitted: Submitted, scratch: Scratch, reservation: Reservation, outcome: &Outcome) -> Unstarted {
+    drop(reservation);
+    let _ = fs::remove_file(scratch.0.join("upload.tar"));
+    let error = outcome.error.as_deref().unwrap_or_default();
+    let reason = error.split_inclusive(". ").next().unwrap_or(error).trim_end().to_owned();
+    Unstarted { submitted, scratch, reason }
 }
 
 /// Removes the job's files, then frees its slot, then reports its outcome.

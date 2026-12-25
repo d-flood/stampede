@@ -296,10 +296,10 @@ async fn an_ssh_destination_keeps_its_identity_and_an_explicit_check_explains_wh
     assert_eq!(send(&server, reqwest::Method::POST, &format!("{path}/check"), None).await.0, 404);
 }
 
-/// Adds a computer for the fake `alias`, checks it ready and returns its id.
-async fn computer(server: &Server, alias: &str) -> String {
+/// Adds a computer for the fake `alias` declaring `capabilities`, checks it ready and returns its id.
+async fn computer(server: &Server, alias: &str, capabilities: &[&str]) -> String {
     fs::create_dir_all(server.root.path().join("ssh").join(alias).join("home")).unwrap();
-    let (_, created) = send(server, reqwest::Method::POST, "/api/compute/destinations", Some(json!({ "name": alias, "alias": alias, "capabilities": [] }))).await;
+    let (_, created) = send(server, reqwest::Method::POST, "/api/compute/destinations", Some(json!({ "name": alias, "alias": alias, "capabilities": capabilities }))).await;
     let id = created["id"].as_str().unwrap().to_owned();
     let (_, checked) = send(server, reqwest::Method::POST, &format!("/api/compute/destinations/{id}/check"), None).await;
     assert_eq!(checked["check"]["state"], "ready", "{checked}");
@@ -336,7 +336,7 @@ async fn a_granted_computer_runs_a_pinned_ticket_copy_and_no_other_clone_or_targ
     let before = status(&ticket);
     let mut socket = connect(server.port).await;
     let (main, worktree, other) = (chat(&mut socket, &repo).await, chat(&mut socket, &ticket).await, chat(&mut socket, &clone).await);
-    let id = computer(&server, "builder").await;
+    let id = computer(&server, "builder", &[]).await;
     let script = json!({ "command": "./check.sh 'two words' \"it's\"", "cwd": "scripts", "outputs": ["out"], "destination": id });
     let grant = |enabled: bool| json!({ "repository": repo.join(".git"), "destination": id, "enabled": enabled });
 
@@ -397,7 +397,7 @@ async fn a_remote_job_tells_setup_failure_exit_lost_connection_and_restart_apart
     let repo = init(&root, "repo");
     let mut socket = connect(server.port).await;
     let (a, b) = (chat(&mut socket, &repo).await, chat(&mut socket, &repo).await);
-    let id = computer(&server, "box").await;
+    let id = computer(&server, "box", &[]).await;
     put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "destination": id, "enabled": true })).await;
     let pinned = |command: String| json!({ "command": command, "destination": id });
     let runs = root.join("runs.log");
@@ -451,4 +451,80 @@ async fn a_remote_job_tells_setup_failure_exit_lost_connection_and_restart_apart
     assert_eq!(lines(&runs), before);
     let journal: Value = serde_json::from_str(&fs::read_to_string(root.join("data/compute-jobs.json")).unwrap()).unwrap();
     assert_eq!(journal, json!([]));
+}
+
+/// A command that records `+name` in `log`, runs `body`, waits until `flag` is removed, then records `-name`.
+fn held(log: &Path, name: &str, flag: &Path, body: &str) -> String {
+    format!("echo +{name} >> {0}; {body}touch {1}; while [ -e {1} ]; do sleep 0.05; done; echo -{name} >> {0}", log.display(), flag.display())
+}
+
+const INPUTS: &str = r#"printf 'tracked=%s\n' "$(cat tracked.txt)"; [ -e doomed.txt ] || echo deleted; mkdir -p out; printf '\377\000%s' "$(cat tracked.txt)" > out/result.bin; echo overwritten > tracked.txt; "#;
+
+#[tokio::test]
+async fn independent_tickets_overlap_on_free_slots_and_a_blocked_or_unmatched_job_never_runs_elsewhere() {
+    let server = server().await;
+    let root = server.root.path().to_owned();
+    let (repo, one, _) = dirty_ticket(&root);
+    let two = root.join("two");
+    git(&repo, &["worktree", "add", "-q", "-b", "two", two.to_str().unwrap()]);
+    fs::write(two.join("tracked.txt"), "second\n").unwrap();
+    fs::remove_file(two.join("doomed.txt")).unwrap();
+    let before = status(&two);
+    let mut socket = connect(server.port).await;
+    let (a, b, c) = (chat(&mut socket, &one).await, chat(&mut socket, &two).await, chat(&mut socket, &one).await);
+    let (g, h) = (chat(&mut socket, &repo).await, chat(&mut socket, &repo).await);
+    let (builder, gpu) = (computer(&server, "builder", &[]).await, computer(&server, "gpu", &["cuda"]).await);
+    put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "enabled": true })).await;
+    for id in [&builder, &gpu] { put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "destination": id, "enabled": true })).await; }
+
+    let stray = root.join("stray");
+    let touch = format!("touch {}", stray.display());
+    refused(&call(&server, &a, json!({ "command": touch, "destination": builder, "requires": ["cuda"] })).await, "builder doesn't declare `cuda`");
+    refused(&call(&server, &a, json!({ "command": touch, "requires": ["tpu"] })).await, "declares `tpu`");
+    assert!(!stray.exists() && steps(&root).is_empty());
+
+    let log = root.join("occupancy.log");
+    let flags = ["a", "b", "g"].map(|name| root.join(format!("{name}-held")));
+    let holding_a = spawn_call(&server, &a, json!({ "command": held(&log, "A", &flags[0], "") }));
+    exists(&flags[0]).await;
+    let holding_b = spawn_call(&server, &b, json!({ "command": format!("{}; exit 4", held(&log, "B", &flags[1], INPUTS)), "outputs": ["out"] }));
+    exists(&flags[1]).await;
+    let holding_g = spawn_call(&server, &g, json!({ "command": held(&log, "G1", &flags[2], ""), "destination": gpu }));
+    exists(&flags[2]).await;
+    let blocked = spawn_call(&server, &h, json!({ "command": format!("echo +G2 >> {0}; echo -G2 >> {0}", log.display()), "requires": ["cuda"] }));
+    queued(&mut socket, &h, "1 job ahead").await;
+    let waiting = spawn_call(&server, &c, json!({ "command": format!("echo +C >> {0}; {INPUTS}echo -C >> {0}; exit 5", log.display()), "outputs": ["out"] }));
+    queued(&mut socket, &c, "1 job ahead").await;
+    fs::write(one.join("tracked.txt"), "later\n").unwrap();
+    assert_eq!(fs::read_to_string(&log).unwrap(), "+A\n+B\n+G1\n");
+
+    fs::remove_file(&flags[0]).unwrap();
+    let (ran_a, ran_c) = (holding_a.await.unwrap(), waiting.await.unwrap());
+    assert_eq!((&ran_a["structuredContent"]["destination"], &ran_a["structuredContent"]["exitCode"]), (&json!("local"), &json!(0)), "{ran_a}");
+    let result = &ran_c["structuredContent"];
+    assert_eq!((&result["destination"], &result["exitCode"], &result["outputTail"]), (&json!("local"), &json!(5), &json!("tracked=edited\ndeleted\n")), "{ran_c}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "+A\n+B\n+G1\n-A\n+C\n-C\n");
+
+    fs::remove_file(&flags[2]).unwrap();
+    assert_eq!(holding_g.await.unwrap()["structuredContent"]["destination"], json!(gpu));
+    let ran_g = blocked.await.unwrap();
+    assert_eq!((&ran_g["structuredContent"]["destination"], &ran_g["structuredContent"]["exitCode"]), (&json!(gpu), &json!(0)), "{ran_g}");
+    fs::remove_file(&flags[1]).unwrap();
+    let ran_b = holding_b.await.unwrap();
+    let result = &ran_b["structuredContent"];
+    assert_eq!((&result["destination"], &result["exitCode"], &result["outputTail"]), (&json!(builder), &json!(4), &json!("tracked=second\ndeleted\n")), "{ran_b}");
+
+    let occupancy = fs::read_to_string(&log).unwrap();
+    let peak = occupancy.lines().scan(0, |running, line| { *running += if line.starts_with('+') { 1 } else { -1 }; Some(*running) }).max();
+    assert_eq!((peak, occupancy.lines().filter(|line| *line == "+C").count()), (Some(3), 1), "{occupancy}");
+    let results = server.root.path().join("data/storage/scratch").canonicalize().unwrap();
+    for (ran, chat, bytes) in [(&ran_b, &b, b"\xff\x00second".as_slice()), (&ran_c, &c, b"\xff\x00edited".as_slice())] {
+        let returned = Path::new(returned(ran, 0)).join("result.bin");
+        assert!(returned.starts_with(results.join(chat)), "{ran}");
+        assert_eq!(fs::read(returned).unwrap(), bytes);
+    }
+    assert_eq!((fs::read_to_string(one.join("tracked.txt")).unwrap(), fs::read_to_string(two.join("tracked.txt")).unwrap()), ("later\n".to_owned(), "second\n".to_owned()));
+    assert_eq!(status(&two), before);
+    assert!(!stray.exists() && scratch(&server).is_empty());
+    for alias in ["builder", "gpu"] { assert_eq!(fs::read_dir(root.join("ssh").join(alias).join("home/.cache/stampede-compute")).unwrap().count(), 0); }
 }
