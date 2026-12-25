@@ -282,6 +282,10 @@ _Avoid_: script, code step, sandbox
 A program already on the Host that an Automation runs outside those limits, with the user's own access, because they chose it. Its approval names the exact program, arguments, files and other programs it needs.
 _Avoid_: script, command, shell step
 
+**Analysis**:
+A Report on what changed since the last one that reached the user, written in a new Chat that can only read what its Assistant may. An Automation starts it only when something did change, and what it covered counts as reported only once the Report is delivered.
+_Avoid_: digest, heartbeat, summary job
+
 **Occurrence**:
 One time an Automation acted, or missed its time, on schedule, on an event or because the user ran it. It may stand for earlier times or events that started nothing of their own. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
 _Avoid_: Run, execution, job

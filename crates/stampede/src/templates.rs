@@ -67,6 +67,9 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
     format!("{text}\n\n{RENDER_ERRORS}\n{errors}")
 }
 
+/// What the Agent of a Chat that an Automation started is told beyond the user's own instructions.
+pub const ERRAND: &str = include_str!("templates/errand.md").trim_ascii_end();
+
 const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
 
 /// What the user approved for an Assistant, given as JSON, to follow a prompt.

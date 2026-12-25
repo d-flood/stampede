@@ -26,7 +26,7 @@ const DAY = 24 * 60;
 
 /** How many minutes late a draft may start, and what else the user can choose. The Host settles on the same when nothing is chosen. */
 export function lateness(automation: Automation, { kind, every, unit, late }: Draft): { minutes: number; choices: number[] } {
-	const works = automation.steps[0].kind !== 'notify';
+	const works = !['notify', 'analysis'].includes(automation.steps[0].kind);
 	const once = kind === 'once';
 	const usual = (automation.trigger.kind === 'once') === once ? automation.grace / 60_000 : works ? 15 : once ? DAY : 240;
 	const most = Math.min(works ? 15 : DAY, kind === 'interval' ? every * unit || DAY : DAY);

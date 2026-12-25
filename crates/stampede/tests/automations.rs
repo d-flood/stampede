@@ -1090,6 +1090,184 @@ async fn what_a_rule_sets_off_cannot_keep_setting_it_off() {
     assert_eq!(act(&server, &echo, json!({ "action": "resume", "revision": 1 })).await, Err("You excluded home from Home.".into()));
 }
 
+/// A Session as its Agent would have kept it, last active `at`.
+fn worked(root: &Path, id: &str, title: &str, at: i64) {
+    let cwd = stampede::paths::canonicalize(root.join("home/garden")).unwrap();
+    let slug: String = cwd.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let file = root.join("home/.claude/projects").join(slug).join(format!("{id}.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let entry = |role: &str, content: Value| json!({ "type": role, "uuid": role, "parentUuid": (role == "assistant").then_some("user"), "sessionId": id, "cwd": cwd, "message": { "role": role, "id": role, "content": content } });
+    write_entries(&file, &[entry("user", json!(title)), entry("assistant", json!([{ "type": "text", "text": "Done." }]))]);
+    fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at as u64)).unwrap();
+}
+
+fn write_entries(file: &Path, entries: &[Value]) {
+    fs::write(file, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+}
+
+/// Has the next Agent on the `writer` Rig do `first`, then answer with `report`.
+fn writer(root: &Path, first: &[Value], report: &str) {
+    let said = |event: Value| json!({ "stdout": { "type": "stream_event", "event": event } });
+    let mut entries = vec![
+        json!({ "stdin": { "type": "control_request", "request_id": "init", "request": { "subtype": "initialize" } } }),
+        json!({ "stdout": { "type": "control_response", "response": { "subtype": "success", "request_id": "init", "response": { "models": [], "commands": [] } } } }),
+        json!({ "stdin": { "type": "user" } }),
+        json!({ "stdout": { "type": "system", "subtype": "init", "session_id": "writing" } }),
+    ];
+    entries.extend_from_slice(first);
+    entries.extend([
+        json!({ "session": { "type": "user", "uuid": "asked", "parentUuid": null, "sessionId": "writing", "cwd": "/tmp/stampede-chat", "message": { "role": "user", "content": "Write the briefing" } } }),
+        json!({ "session": { "type": "assistant", "uuid": "wrote", "parentUuid": "asked", "sessionId": "writing", "cwd": "/tmp/stampede-chat", "message": { "role": "assistant", "id": "wrote", "content": [{ "type": "text", "text": report }] } } }),
+        said(json!({ "type": "message_start", "message": { "id": "report" } })),
+        said(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
+        said(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": report } })),
+        said(json!({ "type": "content_block_stop", "index": 0 })),
+        json!({ "stdout": { "type": "result", "subtype": "success" } }),
+    ]);
+    write_entries(&root.join("writer.jsonl"), &entries);
+}
+
+/// Every prompt an Agent on the `writer` Rig was sent.
+fn prompts(root: &Path) -> Vec<String> {
+    let received = fs::read_to_string(root.join("received.jsonl")).unwrap_or_default();
+    received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").map(|message| {
+        let content = &message["message"]["content"];
+        content.as_str().or_else(|| content[0]["text"].as_str()).unwrap().to_owned()
+    }).collect()
+}
+
+/// Home, its Chat and Thread, beside a Project called garden and a Rig called writer whose Agent `writer` directs.
+async fn writing(prefix: &str, now: i64) -> (Server, Socket, String, Value) {
+    let server = Server::with_prepared_root(prefix, Vec::new(), |root| {
+        let rig = format!("\n[[rig]]\nname = \"writer\"\nagent = \"claude-code\"\ncommand = \"claude\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{0}/writer.jsonl', STAMPEDE_FAKE_RECEIVED = '{0}/received.jsonl', STAMPEDE_FAKE_GATES = '{0}' }}\n", root.display());
+        fs::write(root.join("config.toml"), format!("{CONFIG}{rig}")).unwrap();
+        fs::create_dir_all(root.join("home/garden")).unwrap();
+        set_clock(root, now);
+    }).await;
+    let (mut socket, home) = servers::thread(&server).await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~/garden" })).await;
+    next_control(&mut socket, "project.opened").await;
+    let (_, hello) = connect(&server, "tablet").await;
+    let thread = hello["assistants"][0]["threads"][0]["id"].clone();
+    (server, socket, home, thread)
+}
+
+fn briefing() -> Value {
+    json!({ "action": "propose", "analysis": { "name": "Weekday briefing", "instructions": "What changed, briefly.", "rig": "writer" },
+        "repeat": { "time": "09:00", "days": ["mon", "tue", "wed", "thu", "fri"] }, "time_zone": "America/New_York" })
+}
+
+#[tokio::test]
+async fn a_briefing_tells_each_change_once_and_a_lost_destination_never_costs_another_turn() {
+    const DAY: i64 = 24 * 60 * MINUTE;
+    let (server, _socket, home, thread) = writing("briefing", NINE - 3 * DAY + 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    // A Friday, after its briefing was due.
+    let id = arrange(&server, &home, briefing()).await;
+    act(&server, &id, json!({ "action": "run", "revision": 1 })).await.unwrap();
+    let quiet = history(&server, &id, |items| items.first().is_some_and(|item| item["outcome"] == "succeeded")).await;
+    assert_eq!((&quiet[0]["window"]["count"], &quiet[0]["deliveries"], &quiet[0]["unseen"]), (&json!(0), &json!([]), &json!(false)));
+    assert_eq!(prompts(&root).len(), 0, "an empty interval cost a turn");
+
+    worked(&root, "beds", "Plan the beds", NINE - 2 * DAY);
+    worked(&root, "seeds", "Sort the seeds", NINE - 60 * MINUTE);
+    writer(&root, &[json!({ "home": { "action": "briefing" } }), json!({ "gate": "writing" })], "- The **beds** are planned.");
+    set_clock(&root, NINE);
+    timeout(Duration::from_secs(20), async { while !root.join("writing").exists() { sleep(Duration::from_millis(20)).await; } }).await.expect("the analysis never began");
+    // While it is written, a conversation it covers goes on and its destination disappears.
+    worked(&root, "beds", "Plan the beds", NINE + MINUTE);
+    let saved = rusqlite::Connection::open(root.join("data/automations/automations.sqlite")).unwrap();
+    saved.execute("UPDATE revisions SET delivery = json_set(delivery, '$.to.id', 'gone')", []).unwrap();
+    fs::remove_file(root.join("writing")).unwrap();
+    let written = history(&server, &id, |items| items[0]["deliveries"][0]["outcome"] == "failed").await[0].clone();
+    assert_eq!((&written["outcome"], &written["steps"][0]["step"]["kind"], &written["window"]["count"], &written["deliveries"][0]["error"]), (&json!("succeeded"), &json!("analysis"), &json!(2), &json!("That Thread no longer exists.")));
+    let first = prompts(&root);
+    assert_eq!(first.len(), 1);
+    for part in ["What changed, briefly.", "[Plan the beds](/?source=", "[Sort the seeds](/?source="] { assert_eq!(first[0].matches(part).count(), 1, "{part}: {}", first[0]); }
+
+    set_clock(&root, NINE + DAY);
+    let blocked = history(&server, &id, |items| items.len() == 3 && items[0]["outcome"] == "blocked").await;
+    assert_eq!(blocked[0]["steps"][0]["error"], "That Thread no longer exists. Choose where to deliver.");
+    assert_eq!((get(&server, &id).await.get("coveredUntil"), prompts(&root).len()), (None, 1));
+
+    let deliver = json!({ "action": "deliver", "occurrence": written["id"], "to": { "kind": "thread", "id": thread } });
+    for _ in 0..2 { act(&server, &id, deliver.clone()).await.unwrap(); }
+    let reports = get(&server, &format!("reports/{home}")).await;
+    assert_eq!(reports.as_array().unwrap().iter().map(|report| (&report["title"], &report["text"])).collect::<Vec<_>>(), [(&json!("Weekday briefing"), &json!("- The **beds** are planned."))]);
+    assert_eq!((get(&server, &id).await["coveredUntil"].clone(), prompts(&root).len()), (json!(NINE), 1), "repairing the delivery wrote the report again");
+
+    act(&server, &id, json!({ "action": "edit", "revision": 1, "delivery": { "to": { "kind": "thread", "id": thread } } })).await.unwrap();
+    worked(&root, "hedge", "Trim the hedge", NINE + 60 * MINUTE);
+    writer(&root, &[], "- The hedge is trimmed.");
+    let own = fs::read_dir(root.join("home/.claude/projects")).unwrap().map(|project| project.unwrap().path().join("writing.jsonl")).find(|file| file.exists()).expect("the analysis left no Session");
+    fs::File::options().append(true).open(own).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_millis((NINE + 90 * MINUTE) as u64)).unwrap();
+    set_clock(&root, NINE + 2 * DAY);
+    let next = history(&server, &id, |items| items.len() == 4 && items[0]["deliveries"][0]["outcome"] == "succeeded").await;
+    assert_eq!(next[0]["window"]["count"], 2, "the briefing itself counted as new work");
+    let second = prompts(&root);
+    assert_eq!(second.len(), 2);
+    for (title, told) in [("Plan the beds", true), ("Trim the hedge", true), ("Sort the seeds", false)] { assert_eq!(second[1].contains(title), told, "{title}: {}", second[1]); }
+    set_clock(&root, NINE + 3 * DAY);
+    let quiet = history(&server, &id, |items| items.len() == 5 && items[0]["outcome"] == "succeeded").await;
+    assert_eq!((&quiet[0]["window"]["count"], prompts(&root).len()), (&json!(0), 2), "a delivered report counted as new work");
+}
+
+#[tokio::test]
+async fn an_analysis_gets_nothing_beyond_its_approval_and_a_message_reaches_only_its_chat() {
+    let (mut server, mut socket, home, _) = writing("analysis-bounds", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    worked(&root, "beds", "Plan the beds", NINE - 2 * 60 * MINUTE);
+    let id = arrange(&server, &home, briefing()).await;
+    let asks = json!({ "stdout": { "type": "control_request", "request_id": "ask", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "rm", "input": { "command": "rm -r build" } } } });
+    let attempts = [
+        (vec![json!({ "automate": { "action": "propose", "message": "Again", "in_minutes": 5 } })], "use project_automation"),
+        (vec![json!({ "tool": "assistant_integrations", "home": { "action": "propose", "kind": "server", "name": "Lamp" } })], "use assistant_integrations"),
+        (vec![json!({ "home": { "action": "draft", "project": "garden", "title": "Dig", "text": "Dig." } })], "use a Chat draft"),
+        (vec![asks, json!({ "stdin": { "type": "control_response" } })], "run a command"),
+    ];
+    for (count, (first, wanted)) in attempts.into_iter().enumerate() {
+        writer(&root, &first, "All done.");
+        act(&server, &id, json!({ "action": "run", "revision": 1 })).await.unwrap();
+        let stopped = history(&server, &id, |items| items.len() == count + 1 && items[0]["outcome"] != "running").await;
+        assert_eq!((&stopped[0]["outcome"], &stopped[0]["steps"][0]["error"], &stopped[0]["deliveries"]), (&json!("blocked"), &json!(format!("Its Agent wanted to {wanted}, which you didn’t approve, so Stampede stopped it.")), &json!([])));
+        let told = attention(&mut socket, |items| items[0]["why"]["text"].as_str().is_some_and(|why| why.contains(wanted))).await;
+        assert_eq!(told[0]["automationId"], id);
+    }
+    let (_, hello) = connect(&server, "phone").await;
+    assert_eq!((hello["automations"]["automations"].as_array().unwrap().len(), hello["assistants"][0]["proposals"].clone()), (1, json!(0)), "an analysis arranged something");
+
+    writer(&root, &[json!({ "gate": "writing" })], "Too late.");
+    act(&server, &id, json!({ "action": "run", "revision": 1 })).await.unwrap();
+    timeout(Duration::from_secs(20), async { while !root.join("writing").exists() { sleep(Duration::from_millis(20)).await; } }).await.expect("the analysis never began");
+    let spent = prompts(&root).len();
+    server.restart().await;
+    history(&server, &id, |items| items.len() == 5 && items[0]["outcome"] == "uncertain").await;
+    fs::remove_file(root.join("writing")).unwrap();
+    (socket, _) = connect(&server, "tablet").await;
+
+    let (_, chat) = open_chat(&mut socket).await;
+    let send = |to: &str| json!({ "action": "propose", "send": { "to": to, "text": "Water the ferns." }, "at": "2030-01-08T09:00", "time_zone": "America/New_York" });
+    let looping = json!({ "action": "propose", "send": { "to": "this", "text": "Go on." }, "when": { "event": "turn_finished", "chat": "this" } });
+    assert_eq!(call(&server, &chat, looping).await["isError"], true);
+    assert_eq!(call(&server, &chat, json!({ "action": "propose", "analysis": { "name": "Mine", "instructions": "Look." }, "in_minutes": 5 })).await["isError"], true);
+    let message = arrange(&server, &chat, send("this")).await;
+    act(&server, &message, json!({ "action": "run", "revision": 1 })).await.unwrap();
+    let sent = fired(&server, &message, "succeeded").await;
+    assert_eq!((&sent["steps"][0]["step"]["kind"], &sent["steps"][0]["step"]["text"], &sent["deliveries"]), (&json!("prompt"), &json!("Water the ferns."), &json!([])));
+    let received = fs::read_to_string(root.join("home/.claude/fake-received.jsonl")).unwrap();
+    assert_eq!(received.matches("Water the ferns.").count(), 1);
+    close_chat(&mut socket, &root, &chat).await;
+    act(&server, &message, json!({ "action": "run", "revision": 1 })).await.unwrap();
+    let closed = history(&server, &message, |items| items.len() == 2 && items[0]["outcome"] == "blocked").await;
+    assert_eq!(closed[0]["steps"][0]["error"], "That Chat is closed.");
+
+    fs::write(root.join("config.toml"), CONFIG).unwrap();
+    set_clock(&root, NINE);
+    let missing = history(&server, &id, |items| items.len() == 6 && items[0]["outcome"] == "blocked").await;
+    assert_eq!(missing[0]["steps"][0]["error"], "The Rig writer is no longer configured. Choose another Rig.");
+    assert_eq!(prompts(&root).len(), spent, "another Rig took over, or a crash started it again");
+}
+
 pub async fn start(prefix: &str, now: i64) -> Server {
     Server::with_prepared_root(prefix, Vec::new(), |root| {
         fs::write(root.join("config.toml"), CONFIG).unwrap();
@@ -1174,14 +1352,13 @@ pub async fn get(server: &Server, path: &str) -> Value {
 
 /// The Automation's occurrences, latest first, once they are as expected.
 async fn history(server: &Server, id: &str, expected: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let page = get(server, &format!("{id}/history")).await;
-            let items = page["items"].as_array().unwrap();
-            if expected(items) { break items.clone(); }
-            sleep(Duration::from_millis(20)).await;
-        }
-    }).await.expect("the occurrences never came out as expected")
+    let mut items = Vec::new();
+    for _ in 0..500 {
+        items = get(server, &format!("{id}/history")).await["items"].as_array().unwrap().clone();
+        if expected(&items) { return items; }
+        sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the occurrences never came out as expected: {}", json!(items));
 }
 
 async fn exclude(server: &Server, project: &Value, excluded: bool) {

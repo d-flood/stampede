@@ -118,7 +118,7 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
     if chat.side_runs.iter().any(|id| session == Some(id.as_str())) { return error(super::super::side_run::NO_TOOLS); }
     let name = params["name"].as_str().unwrap_or_default().to_owned();
     let arguments = params["arguments"].clone();
-    if let Some(reason) = html::refusal(&chat, &name, &arguments) {
+    if let Some(reason) = state.chats.overstepped(&chat.id, &name, &arguments).or_else(|| html::refusal(&chat, &name, &arguments)) {
         return error(reason);
     }
     if [integrations::TOOL, integrations::USE].contains(&name.as_str()) && chat.agent_session.as_deref() != session {

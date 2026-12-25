@@ -39,7 +39,11 @@ export type Call = {
 export type Logic = { kind: 'logic'; name: string; code: string; inputs: string[]; actions: string[] };
 /** A program of the Host's that runs outside that sandbox. */
 export type HostProgram = Pinned & { kind: 'program'; arguments: string[]; /** Those its arguments name. */ files: Pinned[]; /** Other programs it needs, by name. */ requires: Record<string, Pinned>; project?: { id: string; path: string } };
-export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProgram;
+/** A report a new Chat writes on what changed, reading only what its Assistant may, or only `project`. */
+export type Analysis = { kind: 'analysis'; name: string; instructions: string; /** Absent for the one its Assistant starts Threads on. */ rig?: string; project?: { id: string; path: string } };
+/** A message an Agent answers. */
+export type Prompt = { kind: 'prompt'; to: Target; text: string; /** Whether it may start that Agent when it isn't running. */ reopen?: boolean };
+export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProgram | Analysis | Prompt;
 /** `blocked` did nothing, as what the user approved no longer held. */
 export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'blocked' | 'redirected';
 /** A conversation a report goes to. */
@@ -61,6 +65,8 @@ export type Occurrence = {
 	unseen: boolean;
 	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered, the program printed, or the logic had to tell the user. */ evidence?: string; /** When a step of a warning was proven to have happened. */ confirmedAt?: number }[];
 	deliveries: Receipt[];
+	/** What an analysis covered, of so many conversations. */
+	window?: { from: number; until: number; count: number; gaps?: string[] };
 	/** What started it, or what Stampede lost track of if `gap`. */
 	event?: string;
 	gap?: boolean;
@@ -89,6 +95,8 @@ export type Automation = {
 	/** What its logic kept for next time. */
 	state?: unknown;
 	delivery: Delivery;
+	/** How far the reports of its analysis that arrived reach. */
+	coveredUntil?: number;
 	/** How many milliseconds late it may still start. */
 	grace: number;
 	/** When what it is due to do, or is doing, can no longer happen. */
@@ -108,7 +116,7 @@ export type Automation = {
 };
 export type Listed = { paused: boolean; automations: Automation[]; /** Rises with every report that reaches a conversation. */ reported?: number };
 /** An Automation's output as its conversation shows it, after so many items of a Session or at its end. */
-export type Report = { automation: string; occurrence: number; text: string; at: number; session?: SessionKey; after?: number };
+export type Report = { automation: string; occurrence: number; /** What an analysis is called, whose `text` is its Agent's Markdown. */ title?: string; text: string; at: number; session?: SessionKey; after?: number };
 type Page<T> = { items: T[]; next?: string };
 export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run' | 'warn'; revision: number } | ({ action: 'edit'; revision: number; message?: string; late_minutes?: number; /** Minutes to put it off by, instead of `at`. */ later?: number; delivery?: { to?: Place; push: boolean; quiet?: boolean } } & Schedule) | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
 
@@ -137,7 +145,8 @@ export function running(automation: Automation): boolean {
 export function messageOf({ steps }: Pick<Automation, 'steps'>): string {
 	const [step] = steps;
 	if (step.kind === 'notify') return step.message;
-	if (step.kind === 'logic') return step.name;
+	if (step.kind === 'logic' || step.kind === 'analysis') return step.name;
+	if (step.kind === 'prompt') return `Send “${step.to.title}” a message`;
 	if (step.kind === 'program') return `Run ${(step.files[0] ?? step).path.split(/[\\/]/).at(-1)}`;
 	const target = step.target && step.arguments[step.target];
 	if (step.role) return signsOut(steps) ? `Warn ${target}, then sign out 5 minutes later` : `Warn ${target}`;

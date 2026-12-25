@@ -130,6 +130,11 @@ impl Happened {
 }
 
 impl Watch {
+    /// Whether what Chats do sets it off.
+    pub fn chats(&self) -> bool {
+        self.on.chats()
+    }
+
     fn covers(&self, event: &Happened, known: &[Known]) -> bool {
         self.on == event.on
             && self.project.as_ref().is_none_or(|project| matches!(&event.owner, Owner::Project(id) if family(known, project, id)))

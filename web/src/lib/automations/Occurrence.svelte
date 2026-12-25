@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { placeName, when, type Call, type Occurrence } from '#lib/automations.svelte.ts';
+	import Text from '#lib/chat/Text.svelte';
 	import Source from '#lib/integrations/Source.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 
@@ -15,6 +16,8 @@
 	const call = $derived(step?.kind === 'call' ? step : undefined);
 	const logic = $derived(step?.kind === 'logic');
 	const program = $derived(step?.kind === 'program');
+	const analysis = $derived(step?.kind === 'analysis');
+	const prompt = $derived(step?.kind === 'prompt' ? step : undefined);
 	const works = $derived(!!call || logic || program);
 	const warning = $derived(!!call?.role);
 	/** The tools its logic was let use. */
@@ -27,10 +30,13 @@
 	const source = $derived(program ? 'It printed:' : logic ? 'Its tools answered:' : `${call?.name} answered:`);
 	const pushes = $derived(occurrence.deliveries.filter(({ to }) => !to));
 	const report = $derived(occurrence.deliveries.find(({ to, outcome }) => to && outcome !== 'redirected'));
-	const outcome = $derived((!works && report?.outcome) || occurrence.outcome);
+	const outcome = $derived((!works && !prompt && report?.outcome) || occurrence.outcome);
 	const headline = $derived.by(() => {
 		if (occurrence.gap) return 'May have missed one';
 		if (outcome !== 'succeeded' && used.some(({ outcome }) => outcome === 'succeeded') && outcome !== 'running' && outcome !== 'uncertain') return 'Stopped partway';
+		if (analysis && !report) return { ...called, succeeded: occurrence.window?.count ? 'Done' : 'Nothing new', uncertain: 'Interrupted' }[outcome];
+		if (analysis) return delivered[outcome];
+		if (prompt) return outcomes[outcome];
 		if (!warning || outcome === 'running') return (calls ? called : report ? delivered : outcomes)[outcome];
 		if (!signOut) return { ...called, succeeded: 'Warned', uncertain: 'May have been warned' }[outcome];
 		return signOut.outcome === 'succeeded' ? 'Signed out' : signOut.outcome === 'uncertain' ? 'May have been signed out' : 'Not signed out';
@@ -60,6 +66,13 @@
 		const place = placeName(report.to!);
 		return report.outcome === 'succeeded' ? `Its answer was left in ${place}.` : report.outcome === 'running' ? `Leaving its answer in ${place}.` : `Its answer didn’t reach ${place}.`;
 	});
+	const looked = $derived.by(() => {
+		if (!occurrence.window) return outcome === 'running' ? 'Looking for what changed.' : '';
+		const { from, until, count } = occurrence.window;
+		const span = `from ${when(from, zone)} to ${when(until, zone)}`;
+		if (!count) return `Nothing changed ${span}, so no Agent ran.`;
+		return `${count} ${count === 1 ? 'conversation' : 'conversations'} changed ${span}.${occurrence.outcome === 'running' ? ' A new Chat is writing the report.' : ''}`;
+	});
 	const detail = $derived.by(() => {
 		if (occurrence.gap) return '';
 		const browsers = `${pushes.length} ${pushes.length === 1 ? 'browser' : 'browsers'}`;
@@ -75,6 +88,7 @@
 			if (outcome === 'blocked') return `${program ? 'The program wasn’t started.' : `Nothing was sent to ${call!.name}.`} ${pushed}`;
 			return `${answered} ${pushed}`.trim();
 		}
+		if (prompt) return `${outcome === 'succeeded' ? 'Sent to' : 'Meant for'} ${placeName(prompt.to)}.`;
 		if (report) {
 			const place = placeName(report.to!);
 			const tried = report.attempt > 1 ? ` Tried ${report.attempt} times.` : '';
@@ -83,6 +97,7 @@
 			return outcome === 'running' ? `Leaving it in ${place}.` : `Meant for ${place}.${tried}${pushed}`;
 		}
 		if (outcome === 'missed') return `The Host was off, paused or busy until it was too late${calls ? '' : ' to send'}.`;
+		if (analysis && !pushes.length) return '';
 		if (!pushes.length) return 'Shown in Stampede. No browser has notifications on.';
 		if (outcome === 'running') return `Notifying ${browsers}.`;
 		return `Reached ${reached} of ${browsers}.`;
@@ -93,18 +108,24 @@
 	<div class="line">
 		<strong class={outcome}>{headline}</strong>
 		<Badge tone="outline">{causes[occurrence.cause]}</Badge>
-		{#if program}<Badge tone="outline">Host program</Badge>{/if}
+		{#if program}<Badge tone="outline">Host program</Badge>{:else if analysis && occurrence.window?.count}<Badge tone="outline">New Chat</Badge>{:else if prompt}<Badge tone="outline">Message to an Agent</Badge>{/if}
 		{#if occurrence.revision !== current}<Badge tone="outline">Revision {occurrence.revision}</Badge>{/if}
 	</div>
 	<time datetime={new Date(occurrence.startedAt).toISOString()}>{when(occurrence.startedAt, zone)}</time>
 	{#if occurrence.event}<span>{occurrence.event}</span>{/if}
 	{#if late}<span>{occurrence.event ? 'Happened' : 'Due'} {when(occurrence.dueAt!, zone)}</span>{/if}
+	{#if analysis && looked}<span>{looked}</span>{/if}
+	{#each occurrence.window?.gaps ?? [] as gap (gap)}<span>{gap}</span>{/each}
 	{#if detail}<span>{detail}</span>{/if}
+	{#if prompt && occurrence.revision !== current}<p>{prompt.text}</p>{/if}
 	{#if occurrence.skipped}<span>{others}</span>{/if}
 	{#each redirected as { to }}<span>First meant for {placeName(to!)}.</span>{/each}
 	{#each errors as error}<span class="error">{error}</span>{/each}
 	{#if told}<p>{told}</p>{/if}
-	{#if evidence}
+	{#if analysis}
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex (A scrolling region needs keyboard access.) -->
+		{#if evidence && report?.outcome !== 'succeeded'}<div class="written" role="region" aria-label="What its Agent wrote" tabindex="0"><Text item={{ kind: 'text', text: evidence, streaming: false, phase: 'final' }} unattended /></div>{/if}
+	{:else if evidence}
 		<span>{source}</span>
 		<Source label={call ? `Answer from ${call.name}` : program ? 'What it printed' : 'Answers of its tools'} code={evidence} path="answer.txt" />
 	{/if}
@@ -124,6 +145,12 @@
 		margin: 0;
 		color: var(--color-fg);
 		white-space: pre-wrap;
+	}
+
+	.written {
+		max-height: 50vh;
+		overflow: auto;
+		color: var(--color-fg);
 	}
 
 	.line {

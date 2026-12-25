@@ -32,6 +32,12 @@ pub struct Concern {
     path: String,
 }
 
+impl Concern {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// What a call does for the steps after it, and so what its server must show for it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -207,7 +213,7 @@ pub(super) fn unmoved(checkouts: &[Proof], host: &str) -> Result<(), Barred> {
 impl Assistants {
     /// The Project something concerns and the directories to hold it to: the target of the Thread that asks, or else the Project it was
     /// said to concern and those its arguments name, innermost first.
-    pub(super) async fn concern<'v>(&self, project: Option<String>, thread: Option<&str>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
+    pub async fn concern<'v>(&self, project: Option<String>, thread: Option<&str>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
         let explicit = project.map(|id| known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")).transpose()?;
         let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known)).collect();
         if let Some((_, thread)) = thread.and_then(|id| self.thread(id)) {
@@ -286,6 +292,12 @@ impl Assistants {
         if integration.disabled { return Err(held(format!("{name} is turned off."))); }
         if !tool.enabled { return Err(held(format!("{} is turned off for {called}.", call.tool))); }
         permitted(&db, assistant, call.project.as_ref(), call.arguments.values(), known)
+    }
+
+    /// Whether what an Automation concerns is as it was, and the user still lets its Assistant act on it.
+    pub fn stands(&self, assistant: &str, project: Option<&Concern>, checkouts: &[Proof], known: &[Known]) -> Result<(), Barred> {
+        unmoved(checkouts, self.host())?;
+        permitted(&self.db.lock().unwrap(), assistant, project, [], known)
     }
 
     fn called(&self, assistant: &str) -> String {

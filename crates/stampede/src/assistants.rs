@@ -332,7 +332,7 @@ impl Assistants {
         Ok((start, items, answered))
     }
 
-    fn rig(&self, name: &str) -> io::Result<Rig> {
+    pub fn rig(&self, name: &str) -> io::Result<Rig> {
         self.config.borrow().rigs.iter().find(|rig| rig.name == name).cloned()
             .ok_or_else(|| io::Error::other(format!("The Rig {name} is no longer configured. Choose another Rig.")))
     }
@@ -344,6 +344,13 @@ impl Assistants {
     /// Where a Thread's Agents work. A Temporary Thread has its own place, as some Agents keep notes on each directory they work in.
     fn directory(&self, assistant: &str, thread: &Thread) -> PathBuf {
         if thread.temporary { self.dir.join(assistant).join(TEMPORARIES).join(&thread.id) } else { self.workspace(assistant) }
+    }
+
+    /// Where Chats an Assistant's Automations start work, apart from what its Threads leave.
+    pub fn errand_directory(&self, assistant: &str) -> io::Result<PathBuf> {
+        let directory = self.dir.join(assistant).join(TEMPORARIES).join("automations");
+        private_dir(&directory)?;
+        Ok(directory)
     }
 
     async fn bind(&self, thread: &str, chat: &str, began: Option<Began>) -> io::Result<()> {

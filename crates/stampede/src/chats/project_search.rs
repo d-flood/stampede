@@ -37,7 +37,7 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
         return reply("Provide a query and an optional nonnegative integer limit.", true);
     };
     let id = project(&chat).unwrap_or_default();
-    let root = match Scope::of(state, &chat).await.and_then(|scope| scope.root(state, id)) {
+    let root = match Scope::of(&state.automations.conversations, &chat).await.and_then(|scope| scope.root(&state.automations.conversations, id)) {
         Ok(root) => root,
         Err(reason) => return reply(reason, true),
     };

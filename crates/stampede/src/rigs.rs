@@ -113,6 +113,7 @@ pub async fn save(State(state): State<AppState>, Json(mut save): Json<Save>) -> 
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         state.assistants.rename_rig(original.clone(), name.clone()).await
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        state.automations.rename_rig(original.clone(), name.clone()).await?;
         state.epics.rename_rig(&original, &name)
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }

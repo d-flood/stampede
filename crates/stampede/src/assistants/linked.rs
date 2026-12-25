@@ -451,7 +451,7 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
         Ok(ask) => ask,
         Err(error) => return tool_reply(format!("Invalid call: {error}"), true),
     };
-    let scope = match Scope::of(state, &chat).await {
+    let scope = match Scope::of(&state.automations.conversations, &chat).await {
         Ok(scope) => scope,
         Err(reason) => return tool_reply(reason, true),
     };
@@ -522,7 +522,7 @@ async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, Str
     if title.is_empty() || title.chars().count() > TITLE_CHARS || text.is_empty() || text.chars().count() > TEXT_CHARS {
         return Err("Provide a short title, and the opening message the Project's Agent should get.".to_owned());
     }
-    let project = scope.project(state, &task.project)?;
+    let project = scope.project(&state.automations.conversations, &task.project)?;
     let root = scope::root(project)?;
     let held = scope.asker().and_then(|(thread, _)| state.assistants.thread(thread)).and_then(|(_, thread)| thread.target);
     if held.is_some_and(|held| held.project != project.id) {

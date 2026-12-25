@@ -17,6 +17,7 @@ use crate::{
 
 const REPORTS: i64 = 100;
 const CLOSED: &str = "That Chat is closed.";
+const ASLEEP: &str = "Its Agent isn’t running, and you didn’t let this Automation start it.";
 
 pub const TABLES: &str = "
     CREATE TABLE incidents (
@@ -62,6 +63,12 @@ pub enum Kind {
 pub struct Place {
     kind: Kind,
     id: String,
+}
+
+impl Place {
+    pub fn new(kind: Kind, id: String) -> Self {
+        Self { kind, id }
+    }
 }
 
 /// A conversation the Host verified.
@@ -195,6 +202,32 @@ impl Conversations {
         }
     }
 
+    /// Checks that a message could still go to a conversation, before the user approves it.
+    pub async fn reaches(&self, belongs: &Belongs, to: &Target) -> Result<(), String> {
+        self.target(belongs, &to.place, to.session.as_ref()).await.map(|_| ())
+    }
+
+    /// The Chat that would answer a message to a conversation, opened again only if the user allowed that. Its Agent isn't started yet.
+    pub async fn addressed(&self, belongs: &Belongs, to: &Target, reopen: bool) -> Result<String, String> {
+        let chat = match self.find(belongs, &to.place, to.session.as_ref()).await? {
+            Found::Chat(chat) => *chat,
+            Found::Thread(thread) => {
+                self.assistants.steady(&thread)?;
+                match thread.chat_id.as_ref().and_then(|id| self.chats.session_chat(id)) {
+                    Some(chat) => chat,
+                    None if reopen => self.assistants.open(&thread.id).await.map_err(|error| error.to_string())?,
+                    None => return Err(ASLEEP.to_owned()),
+                }
+            }
+        };
+        if chat.closing { return Err(CLOSED.to_owned()); }
+        if chat.dormant && !reopen { return Err(ASLEEP.to_owned()); }
+        if let Some(error) = chat.location_error { return Err(error); }
+        if chat.ended.is_some() || chat.gone { return Err("That conversation can’t be continued.".to_owned()); }
+        self.assistants.rig(&chat.rig).map_err(|error| error.to_string())?;
+        Ok(chat.id)
+    }
+
     async fn spot(&self, belongs: &Belongs, target: &Target) -> Result<Spot, String> {
         let (chat, last) = match self.find(belongs, &target.place, target.session.as_ref()).await? {
             Found::Chat(chat) => (Some(*chat), None),
@@ -301,6 +334,24 @@ pub fn retry(db: &Transaction, automation: &str, occurrence: i64, redirect: Opti
     }).collect()
 }
 
+/// The first analysis whose report was written but never reached the user, and why. One that a later report already covers no longer counts.
+pub fn outstanding(db: &Connection, automation: &str) -> rusqlite::Result<Option<(i64, Option<String>)>> {
+    db.query_row("
+        SELECT o.id, d.error FROM occurrences o JOIN automations a ON a.id = o.automation JOIN deliveries d ON d.occurrence = o.id
+        WHERE a.id = ? AND o.covers IS NOT NULL AND d.target IS NOT NULL AND d.outcome IN ('failed', 'running') AND (a.covered IS NULL OR a.covered->>'until' < o.covers->>'until')
+        ORDER BY o.id LIMIT 1", [automation], |row| Ok((row.get(0)?, row.get(1)?))).optional()
+}
+
+/// Has an analysis's next report start after this occurrence's, now that the user got it. One delivered late never takes that back.
+pub fn cover(db: &Transaction, occurrence: i64) -> rusqlite::Result<()> {
+    db.execute("
+        UPDATE automations SET covered = o.covers FROM occurrences o JOIN revisions was ON was.automation = o.automation AND was.revision = o.revision
+            JOIN revisions r ON r.automation = o.automation
+        WHERE o.id = ? AND automations.id = o.automation AND r.revision = automations.revision AND o.covers IS NOT NULL
+            AND (automations.covered IS NULL OR automations.covered->>'until' < o.covers->>'until')
+            AND json_extract(was.steps, '$[0].project') IS json_extract(r.steps, '$[0].project')", [occurrence]).map(|_| ())
+}
+
 /// Keeps a reason out of the Attention list until a report gets through.
 pub fn dismiss(db: &Transaction, automation: &str, occurrence: i64, now: i64) -> rusqlite::Result<()> {
     db.execute("UPDATE incidents SET dismissed = ? WHERE dismissed IS NULL AND automation = ? AND id IN (SELECT incident FROM deliveries WHERE occurrence = ?)", params![now, automation, occurrence]).map(|_| ())
@@ -362,6 +413,7 @@ impl Pending {
                 let placed = db.execute("UPDATE deliveries SET outcome = 'succeeded', finished = ?, session = ?, after = ? WHERE id = ? AND outcome = 'running'",
                     params![now, session.as_ref().map(text), after.map(|after| after as i64), delivery])?;
                 db.execute("UPDATE incidents SET recovered = ? WHERE automation = ? AND destination = ? AND recovered IS NULL", params![now, automation, destination])?;
+                if placed > 0 { cover(db, self.occurrence)?; }
                 (placed > 0 && first).then_some(News::Arrived)
             }
             Err(error) => {
@@ -389,6 +441,9 @@ pub fn reported(db: &Connection) -> rusqlite::Result<i64> {
 pub struct Report {
     automation: String,
     occurrence: i64,
+    /// What an analysis is called. Its `text` is then an Agent's Markdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     text: String,
     at: i64,
     /// The Session it arrived in, absent before the conversation had one.
@@ -416,9 +471,14 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
         reports.query_map(params![destination, thread.is_some(), session, REPORTS], |row| {
             let steps: Vec<Step> = stored(row, "steps")?;
             let evidence: Option<String> = row.get("evidence")?;
+            let title = matches!(steps[0], Step::Analysis(_)).then(|| label(&steps));
+            let text = match &title {
+                Some(_) => evidence.unwrap_or_default(),
+                None => std::iter::once(label(&steps)).chain(evidence).collect::<Vec<_>>().join("\n\n"),
+            };
             Ok(Report {
                 automation: row.get("automation")?, occurrence: row.get("occurrence")?, at: row.get("finished")?, after: row.get("after")?,
-                text: std::iter::once(label(&steps)).chain(evidence).collect::<Vec<_>>().join("\n\n"),
+                title, text,
                 session: row.get::<_, Option<String>>("session")?.map(|_| stored(row, "session")).transpose()?,
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()
