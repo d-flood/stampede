@@ -116,6 +116,7 @@
 	import SidebarSimple from '~icons/ph/sidebar-simple';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import Swatches from '~icons/ph/swatches';
+	import TerminalWindow from '~icons/ph/terminal-window';
 	import Tray from '~icons/ph/tray';
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
@@ -214,6 +215,7 @@
 		return () => clearTimeout(timer);
 	});
 	let terminalError = $state<string>();
+	let terminalNotice = $state(false);
 	let attentionList = $state<Attention[]>([]);
 	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
 	let peeked = $state<ChatSummary>();
@@ -328,13 +330,9 @@
 	const marks = $derived(chatMarks(attentionList.filter((item) => !('chatId' in item && resumed.has(item.chatId)))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
-	function visibleTerminals(projectId: string) {
-		const owned = terminals[projectId] ?? [];
-		return supports(hostInfo(), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false);
-	}
 	function otherTabs(id: string) {
 		const browser = supports(hostInfo(), 'dev-browser') ? browsers[id] ?? [] : [];
-		return [...visibleTerminals(id), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
+		return [...(terminals[id] ?? []), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
 	}
 
 	function projectTabs(id: string) {
@@ -541,6 +539,7 @@
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				cloudRecovery.current = message.cloudRecovery ?? null;
+				terminalNotice = message.terminalNotice ?? false;
 				subscribed.clear();
 				if (message.projects) applyProjects(message.projects);
 				else device.send({ type: 'projects.list' });
@@ -551,6 +550,9 @@
 				break;
 			case 'cloud.recovery':
 				cloudRecovery.current = message.recovery;
+				break;
+			case 'terminal.notice':
+				terminalNotice = message.due;
 				break;
 			case 'usage.changed':
 				usage = message.readings;
@@ -1154,6 +1156,7 @@
 	function openPalette(scope: Scope) {
 		if (focused) listing(focused.id).refresh();
 		if (scope === 'all') for (const project of projects) readSessions(project.id);
+		tabTarget = drawer?.ownsFocus() ? DRAWER : focused?.id;
 		palette = scope;
 	}
 
@@ -1323,12 +1326,12 @@
 		palette = 'tabs';
 	}
 
-	function openTerminal() {
-		if (drawer?.ownsFocus()) {
-			drawer.newTerminal();
-		} else if (focused && supports(hostInfo(), 'terminals')) {
+	function openTerminal(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		if (target === DRAWER) {
+			drawer?.newTerminal();
+		} else if (target && supports(hostInfo(), 'terminals')) {
 			void loadTerminalView();
-			device.send({ type: 'terminal.create', projectId: focused.id });
+			device.send({ type: 'terminal.create', projectId: target });
 		}
 	}
 
@@ -1899,7 +1902,7 @@
 			{/each}
 			{#each Object.keys(terminals) as projectId (projectId)}
 				{@const project = projects.find((project) => project.id === projectId)}
-				{#each visibleTerminals(projectId) as terminal (terminal.id)}
+				{#each terminals[projectId] as terminal (terminal.id)}
 					{@const ended = terminal.state === 'ended'}
 					<div
 						class="view"
@@ -2234,6 +2237,12 @@
 		<Button onclick={() => openSettings('cloud-hosts')}>Review</Button>
 		<IconButton label="Dismiss" title="Settings › Cloud Hosts keeps these records" onclick={() => device.send({ type: 'cloud.recovery.acknowledge' })}><X /></IconButton>
 	</FloatingBar>
+{:else if terminalNotice && work && !(phone && (panel || drawerOpen))}
+	<FloatingBar edge="top" role="status" aria-label="Terminals in Stampede Work" belowDialogs>
+		<span>Terminals are now in New Tab, under Advanced.</span>
+		<Button onclick={() => (device.send({ type: 'terminal.notice.acknowledge' }), openSettings('general'))}>Settings</Button>
+		<IconButton label="Dismiss" onclick={() => device.send({ type: 'terminal.notice.acknowledge' })}><X /></IconButton>
+	</FloatingBar>
 {/if}
 
 <Leader
@@ -2284,7 +2293,7 @@
 					{projects}
 					labels={projectLabels}
 					{focused}
-					actions={palette === 'tabs' ? tabActions : [{ label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
+					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
 					{marks}

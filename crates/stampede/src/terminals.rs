@@ -103,7 +103,6 @@ pub struct Terminal {
     pub running: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
-    pub on_offer: bool,
     #[serde(skip)]
     chat_id: Option<String>,
 }
@@ -488,7 +487,6 @@ impl Terminals {
             Err(error) => return Err(error),
         };
         let (mut terminal, shell, title) = describe(record);
-        terminal.on_offer = staged.is_none() && !self.label_path(&terminal.id).exists();
         if let Some(staged) = staged {
             terminal.pending = staged.command;
             terminal.chat_id = Some(staged.chat_id);
@@ -611,7 +609,6 @@ fn describe(record: Record) -> (Terminal, String, Title) {
         state: if record.closing { State::Closing } else { State::Live },
         running: Vec::new(),
         pending: None,
-        on_offer: true,
         chat_id: None,
     };
     (terminal, shell, title)

@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { leader, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { supports } from '#lib/host-features.ts';
-	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { chord, followup, frameShortcuts, shortcut, type Command, type Pending } from '#lib/shell/shortcuts.ts';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
@@ -38,8 +36,7 @@
 			case 'files': return onfiles();
 			case 'search': return onsearch();
 			case 'terminal':
-				if (supports(hostInfo(), 'terminals')) onterminal();
-				return;
+				return onterminal();
 			default: {
 				if ('tab' in command) return ontab(command.tab);
 				const rig = typeof command.rig === 'number' ? rigs()[command.rig] : shortcuts.find((rig) => rig.shortcut === command.rig);

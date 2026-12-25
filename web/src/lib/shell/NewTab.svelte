@@ -38,7 +38,7 @@
 			{/each}
 		</NavList>
 	</section>
-	<section aria-labelledby="{id}-tools">
+	<section class="list" aria-labelledby="{id}-tools">
 		<ListLabel element="h3" id="{id}-tools">Open</ListLabel>
 		<NavList element="ul">
 			{#each items.tools as tool, index (tool.label)}
@@ -47,11 +47,21 @@
 			{@render item(items.history, 'history')}
 		</NavList>
 	</section>
+	{#if items.advanced.length}
+		<section class="list" aria-labelledby="{id}-advanced">
+			<ListLabel element="h3" id="{id}-advanced">Advanced</ListLabel>
+			<NavList element="ul">
+				{#each items.advanced as tool, index (tool.label)}
+					{@render item(tool, `advanced-${index}`)}
+				{/each}
+			</NavList>
+		</section>
+	{/if}
 </Dialog>
 
 <style>
-	.list {
-		margin: 0 0 var(--space-4);
+	.list + .list {
+		margin-top: var(--space-4);
 	}
 
 	.icon {

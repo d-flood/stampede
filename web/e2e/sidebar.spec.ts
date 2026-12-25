@@ -112,7 +112,7 @@ test('a saved Changes section reopens as Git', { tag: '@desktop' }, async ({ pag
 test.describe('Stampede Work', () => {
 	test.use({ edition: 'work' });
 
-	test('keeps Project sections and Usage while hiding Host-level developer tools', { tag: '@desktop' }, async ({ page }) => {
+	test('keeps Project sections and Usage while leaving developer tools out of the way', { tag: '@desktop' }, async ({ page }) => {
 		const fetched: string[] = [];
 		page.on('request', (request) => fetched.push(request.url()));
 
@@ -127,14 +127,13 @@ test.describe('Stampede Work', () => {
 		await page.getByRole('button', { name: 'New Tab' }).click();
 		const menu = page.getByRole('menu');
 		await expect(menu.getByRole('menuitem', { name: /Open file/ })).toBeVisible();
-		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
+		await expect(menu.getByRole('group', { name: 'Advanced' }).getByRole('menuitem')).toHaveAccessibleName('New Terminal');
 		await expect(menu.getByRole('menuitem', { name: /Browser/ })).toHaveCount(0);
 		await page.keyboard.press('Escape');
 
 		await page.keyboard.press('Control+Backquote');
 		await page.getByRole('region', { name: 'Drawer' }).getByRole('button', { name: 'New Drawer Tab' }).click();
 		await expect(menu.getByRole('menuitem', { name: 'Fake Claude', exact: true })).toBeVisible();
-		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
 		await page.keyboard.press('Escape');
 		await page.keyboard.press('Control+Backquote');
 
@@ -173,16 +172,6 @@ test.describe('Stampede Work', () => {
 		await page.getByRole('button', { name: 'Settings' }).click();
 		await edition.getByRole('radio', { name: 'Stampede Work', exact: true }).click();
 		await expect(edition.getByRole('radio', { name: 'Stampede Work', exact: true })).toHaveAttribute('aria-checked', 'true');
-		await page.keyboard.press('Escape');
-		await expect(dialog).toBeHidden();
-		await expect(terminal).toHaveCount(0);
-		await page.getByRole('button', { name: 'New Tab' }).click();
-		await expect(menu.getByRole('menuitem', { name: /Terminal/ })).toHaveCount(0);
-		await page.keyboard.press('Escape');
-
-		await page.getByRole('button', { name: 'Settings' }).click();
-		await edition.getByRole('radio', { name: 'Stampede', exact: true }).click();
-		await expect(edition.getByRole('radio', { name: 'Stampede', exact: true })).toHaveAttribute('aria-checked', 'true');
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();
 		await expect(terminal).toHaveAttribute('data-tab', id!);

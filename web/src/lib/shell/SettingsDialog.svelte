@@ -10,6 +10,7 @@
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
+	import { promoteTerminal, terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { checkToolkit, loadToolkit, phaseLabels, ready, setUp, setupBusy, setupError, stampedeReplacing, toolkit, underway } from '#lib/toolkit.svelte.ts';
@@ -904,11 +905,20 @@
 						<section class="row" aria-labelledby="edition-label">
 							<div class="text">
 								<span class="label" id="edition-label">Edition</span>{@render scope(true)}
-								<p id="edition-help">Stampede Work leaves out Terminals, language servers and the dev-server Browser.</p>
+								<p id="edition-help">Stampede Work leaves out language servers and the dev-server Browser, and lists New Terminal under Advanced.</p>
 								{#if editionRefusal}<p role="alert">{editionRefusal}</p>{/if}
 							</div>
 							<div class="control">
 								<Segmented aria-labelledby="edition-label" aria-describedby="edition-help" options={editions} bind:value={edition, chooseEdition} />
+							</div>
+						</section>
+						<section class="row" aria-labelledby="terminal-launcher-label">
+							<div class="text">
+								<span class="label" id="terminal-launcher-label">Terminal in New Tab</span>{@render scope(false)}
+								<p id="terminal-launcher-help">Offers Terminal beside your Rigs in either Edition. When off, New Terminal is under Advanced.</p>
+							</div>
+							<div class="control">
+								<Toggle aria-labelledby="terminal-launcher-label" aria-describedby="terminal-launcher-help" bind:checked={terminalPromoted, promoteTerminal} />
 							</div>
 						</section>
 						{#if settingsState.push !== 'unsupported'}

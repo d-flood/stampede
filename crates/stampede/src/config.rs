@@ -351,7 +351,6 @@ pub enum Edition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
-    Terminals,
     LanguageServers,
     DevBrowser,
 }
@@ -367,6 +366,14 @@ impl Edition {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             Edition::Stampede => &["terminals", "language-servers", "dev-browser"],
+            Edition::Work => &["terminals"],
+        }
+    }
+
+    /// The tools offered beside Rigs unless a Device chooses otherwise; the rest stay under Advanced.
+    pub fn launchers(self) -> &'static [&'static str] {
+        match self {
+            Edition::Stampede => &["terminals"],
             Edition::Work => &[],
         }
     }
@@ -375,7 +382,7 @@ impl Edition {
         match self {
             Edition::Stampede => true,
             Edition::Work => match tool {
-                Tool::Terminals | Tool::LanguageServers | Tool::DevBrowser => false,
+                Tool::LanguageServers | Tool::DevBrowser => false,
             },
         }
     }
