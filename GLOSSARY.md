@@ -271,8 +271,12 @@ A standing instruction for Stampede to act once or repeatedly at a given time or
 _Avoid_: Run, Workflow, cron job
 
 **Occurrence**:
-One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it does nothing and says why.
+One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
 _Avoid_: Run, execution, job
+
+**Warning**:
+An Automation's notice on the screen of one named person's sign-in, which may be followed by signing out that same sign-in. The sign-out waits five full minutes from when the Host has proof the Warning was displayed, and is dropped without that proof, after its expiry, or if the sign-in changed. Extending one drops the pending sign-out and starts over with a new Warning.
+_Avoid_: notification, timer, countdown
 
 **Report**:
 What an Automation leaves in the Thread or Chat its user chose, shown there to the user and never sent to its Agent. Its delivery is recorded apart from what the Automation did, so a failed one can be retried alone.

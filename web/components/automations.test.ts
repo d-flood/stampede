@@ -159,3 +159,32 @@ test('a call is approved by exactly what it will do, and what ended its approval
 	await expect.element(view.getByRole('region', { name: 'Answer from Lamp' })).toHaveTextContent('lamp glowing');
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
 });
+
+test('a warning and its sign-out share one card that is extended, explained and never offered as approved once unproven', async () => {
+	const host = answering();
+	const den = { kind: 'call', integration: 'den', name: 'Den', revision: 1, digest: 'a'.repeat(64), url: 'http://den.example/mcp' } as const;
+	const find = { ...den, role: 'find', tool: 'who', arguments: { person: 'mia' }, target: 'person' } as const;
+	const warn = { ...den, role: 'warn', tool: 'show', arguments: { text: 'Bedtime' } } as const;
+	const signOut = { ...den, role: 'sign_out', tool: 'log_off', arguments: {} } as const;
+	const shown = NINE + 120_000;
+	const waiting: Occurrence = { ...occurrence, nextAt: shown + 300_000, deliveries: [], steps: [{ step: find, attempt: 1, outcome: 'succeeded' }, { step: warn, attempt: 1, outcome: 'succeeded', confirmedAt: shown }, { step: signOut, attempt: 1, outcome: 'running' }] };
+	const bedtime: Automation = { ...reminder, project: undefined, assistant: 'home', status: 'scheduled', approvedAt: NINE - 60_000, steps: [find, warn, signOut], delivery: { kind: 'quiet' }, signOutAt: shown + 300_000, expiresAt: NINE + 1_200_000, occurrences: 1, latest: waiting };
+	updateAutomations({ paused: false, automations: [bedtime] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	await expect.element(view.getByRole('heading', { name: 'Warn mia, then sign out 5 minutes later' })).toBeVisible();
+	await expect.element(view.getByText(/The warning was on screen by .*9:02.*Signs out at .*9:07/)).toBeVisible();
+	await expect.element(view.getByText(/9:20.*signs nobody out/)).toBeVisible();
+	await view.getByRole('button', { name: 'Extend' }).click();
+	await view.getByRole('menuitem', { name: '30 minutes' }).click();
+	await expect.poll(() => sent(host).at(-1)?.[1]).toEqual({ action: 'edit', revision: 1, later: 30 });
+
+	const held = 'Den didn’t confirm that the warning was on screen.';
+	const stopped: Occurrence = { ...waiting, nextAt: undefined, outcome: 'blocked', steps: [waiting.steps[0], { step: warn, attempt: 1, outcome: 'uncertain', error: held }, { step: signOut, attempt: 1, outcome: 'blocked' }] };
+	updateAutomations({ paused: false, automations: [{ ...bedtime, status: 'proposed', approvedAt: undefined, held, latest: stopped }] });
+	await expect.element(view.getByText('Not signed out')).toBeVisible();
+	await expect.element(view.getByText('The warning may have been shown.')).toBeVisible();
+	expect(view.getByRole('button', { name: /^(Approve|Extend)$/ }).elements()).toEqual([]);
+	await view.getByRole('button', { name: 'Only warn, now' }).click();
+	expect(sent(host).at(-1)![1]).toEqual({ action: 'warn', revision: 1 });
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});

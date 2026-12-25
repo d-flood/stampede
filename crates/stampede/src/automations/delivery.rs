@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Automation, Belongs, Error, Occurrence, Outcome, Project, Step, broken, find, history, refuse, stored, text};
+use super::{Automation, Belongs, Error, Occurrence, Outcome, Project, Step, broken, find, history, label, refuse, stored, text};
 use crate::{
     AppState,
     assistants::{Assistants, Thread},
@@ -380,7 +380,7 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
     let mut reports = state.automations.read(move |db| {
         let mut reports = db.prepare_cached("
             SELECT o.automation, o.id AS occurrence, r.steps, d.finished, d.session, d.after,
-                (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
+                (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL ORDER BY step DESC LIMIT 1) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
             JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision
             WHERE d.target IS NOT NULL AND d.outcome = 'succeeded' AND (d.destination = ?1 AND (?2 OR d.session IS NULL) OR d.session = ?3 AND d.destination LIKE 'chat:%')
             ORDER BY d.finished DESC, d.id DESC LIMIT ?4")?;
@@ -389,7 +389,7 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
             let evidence: Option<String> = row.get("evidence")?;
             Ok(Report {
                 automation: row.get("automation")?, occurrence: row.get("occurrence")?, at: row.get("finished")?, after: row.get("after")?,
-                text: steps.iter().map(Step::label).chain(evidence).collect::<Vec<_>>().join("\n\n"),
+                text: std::iter::once(label(&steps)).chain(evidence).collect::<Vec<_>>().join("\n\n"),
                 session: row.get::<_, Option<String>>("session")?.map(|_| stored(row, "session")).transpose()?,
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()

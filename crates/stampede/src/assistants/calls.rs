@@ -25,8 +25,23 @@ pub struct Concern {
     path: String,
 }
 
+/// What a call does in a warning, and so what its server must show for it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Finds who is signed in.
+    Find,
+    /// Shows that sign-in a warning.
+    Warn,
+    SignOut,
+}
+
+/// The argument in which Stampede names the sign-in a server found.
+pub const LOGIN: &str = "login";
+
 /// What to call, as asked.
 pub struct Wanted {
+    pub role: Option<Role>,
     pub integration: String,
     pub tool: String,
     pub arguments: Map<String, Value>,
@@ -37,6 +52,8 @@ pub struct Wanted {
 /// An exact call, with all that identifies what would answer it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Call {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
     pub integration: String,
     /// What the server was called.
     pub name: String,
@@ -71,7 +88,7 @@ impl Call {
 
     /// The same call, to be bound to what would answer it now.
     pub fn wanted(&self) -> Wanted {
-        Wanted { integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().map(|project| project.id.clone()) }
+        Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().map(|project| project.id.clone()) }
     }
 }
 
@@ -92,7 +109,8 @@ fn held(reason: impl Into<String>) -> Barred {
 
 /// What came of a call that was made.
 pub enum Answer {
-    Done(String),
+    /// What it said, and the data it gave with that.
+    Done(String, Value),
     /// The server says it failed.
     Failed(String),
     /// It answered, but showed nothing for it.
@@ -105,7 +123,7 @@ pub struct Line {
     assistants: Arc<Assistants>,
     integration: Integration,
     active: Revision,
-    call: Call,
+    program: Option<Executable>,
     turn: Turn,
 }
 
@@ -149,7 +167,7 @@ fn named<'a>(arguments: &Map<String, Value>, known: &'a [Known]) -> Vec<&'a Know
 impl Assistants {
     /// Finds exactly what would answer a call now, so the user can approve that and nothing else.
     pub async fn pin(self: &Arc<Self>, assistant: &str, wanted: Wanted, known: &[Known]) -> Result<Call, String> {
-        let Wanted { integration: id, tool, arguments, target, project } = wanted;
+        let Wanted { role, integration: id, tool, arguments, target, project } = wanted;
         let shown = Value::Object(arguments.clone()).to_string();
         if shown.len() > ARGUMENTS_BYTES { return Err("Those `arguments` are over 4 KiB, too much for the user to review.".to_owned()); }
         let mut found = Vec::new();
@@ -164,8 +182,17 @@ impl Assistants {
         let content = self.intact(&integration, &active).ok_or(ALTERED)?;
         let definition = {
             let db = self.db.lock().unwrap();
-            offered(&db, &integration.id, active.revision).map_err(|error| error.to_string())?.into_iter().find(|offered| offered.tool.name == tool && offered.offered).map(|offered| offered.tool.digest)
+            offered(&db, &integration.id, active.revision).map_err(|error| error.to_string())?.into_iter().find(|offered| offered.tool.name == tool && offered.offered).map(|offered| offered.tool)
         }.ok_or_else(|| format!("{} offers no tool called {tool}.", active.name))?;
+        match role {
+            Some(Role::Find) if !definition.read_only => return Err(format!("{tool} doesn't declare itself read-only, so Stampede can't use it to check who is signed in.")),
+            Some(Role::Find) if !target.as_ref().is_some_and(|name| arguments[name].is_string()) => return Err("`target` must name the argument of `find` that holds the name of who to warn.".to_owned()),
+            Some(Role::Warn | Role::SignOut) if arguments.contains_key(LOGIN) => return Err(format!("Leave `{LOGIN}` out of the arguments. Stampede fills it in with the sign-in it finds.")),
+            Some(Role::Warn | Role::SignOut) if !definition.schema["required"].as_array().is_some_and(|names| names.iter().any(|name| name == LOGIN)) =>
+                return Err(format!("{tool} doesn't require a `{LOGIN}` argument, so it can't be held to one sign-in. Offer the user a warning alone, or to do it themselves.")),
+            _ => {}
+        }
+        let definition = definition.digest;
         let url = match serde_json::from_str(&content) {
             Ok(Address::Http { url }) if interpreter.is_none() => Some(url),
             _ => None,
@@ -179,7 +206,7 @@ impl Assistants {
             Some(id) => Some(known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")?),
             None => named(&arguments, known).first().copied(),
         }.map(|project| Concern { id: project.id.clone(), path: project.path.clone() });
-        let call = Call { integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project };
+        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project };
         self.standing(assistant, &call, known).map_err(|barred| barred.reason)?;
         Ok(call)
     }
@@ -214,7 +241,7 @@ impl Assistants {
         let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from Home.", call.name))?;
         let active = integration.active.clone().ok_or_else(|| format!("{} was removed from Home.", call.name))?;
         let turn = tokio::time::timeout(BUSY, self.servers.client.turn(&key(&integration.id, active.revision))).await.map_err(|_| format!("{} was busy with another call for too long.", call.name))?;
-        Ok(Line { assistants: Arc::clone(self), integration, active, call: call.clone(), turn })
+        Ok(Line { assistants: Arc::clone(self), integration, active, program: call.program.clone(), turn })
     }
 }
 
@@ -227,13 +254,13 @@ async fn executable(path: PathBuf) -> Result<Executable, String> {
 impl Line {
     /// Connects anew, so that what answers is proven to be what the user approved and not merely what was running.
     pub async fn open(&mut self) -> Result<(), Fault> {
-        let Self { assistants, integration, active, call, turn } = self;
+        let Self { assistants, integration, active, program: approved, turn } = self;
         let mut swapped = None;
         let endpoint = async {
             let (endpoint, credentials) = assistants.endpoint(integration, active).await?;
             if let Endpoint::Local { program, .. } = &endpoint {
                 let found = executable(program.clone()).await.map_err(|reason| fault(Stage::Installation, reason))?;
-                if call.program.as_ref() != Some(&found) {
+                if approved.as_ref() != Some(&found) {
                     let reason = format!("{} changed since this was approved.", found.path.display());
                     swapped = Some(reason.clone());
                     return Err(fault(Stage::Installation, reason));
@@ -247,16 +274,18 @@ impl Line {
         assistants.reached(integration, active, reached).await.map_err(|failed| failed.unwrap_or_else(|| fault(Stage::Connection, "Stampede couldn't save that server's condition.")))
     }
 
-    /// Makes the call, once and only once.
-    pub async fn call(mut self) -> Answer {
-        match self.turn.call(&self.call.tool, Value::Object(self.call.arguments.clone())).await {
+    /// Makes a call once and only once, for `login` if it concerns one.
+    pub async fn call(&mut self, call: &Call, login: Option<&str>) -> Answer {
+        let mut arguments = call.arguments.clone();
+        if let Some(login) = login { arguments.insert(LOGIN.to_owned(), login.into()); }
+        match self.turn.call(&call.tool, Value::Object(arguments)).await {
             Ok(Err(reason)) => Answer::Failed(cut(&reason)),
-            Ok(Ok(result)) => {
+            Ok(Ok(mut result)) => {
                 let empty = result["content"].as_array().is_none_or(Vec::is_empty) && result["structuredContent"].is_null();
                 let failed = result["isError"] == true;
                 if empty && !failed { return Answer::Silent; }
                 let evidence = evidence(&bounded(&result));
-                if failed { Answer::Failed(evidence) } else if evidence.is_empty() { Answer::Silent } else { Answer::Done(evidence) }
+                if failed { Answer::Failed(evidence) } else if evidence.is_empty() { Answer::Silent } else { Answer::Done(evidence, result["structuredContent"].take()) }
             }
             Err(failed) => {
                 if let Err(error) = self.assistants.record(&self.integration, self.active.revision, Some(&failed), None).await { eprintln!("cannot record an MCP server's failure: {error}"); }
