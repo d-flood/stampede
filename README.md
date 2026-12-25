@@ -133,6 +133,17 @@ tail -f ~/Library/Logs/stampede.log
 - **Tailscale**: With Tailscale running, enable MagicDNS and HTTPS Certificates for your tailnet, then run `stampede install` (or the `tailscale serve` command the installer printed). Stampede is then served at `https://<machine>.<tailnet>.ts.net:8443`. Over the tailnet, a Host answers only its owner's Tailscale login plus any logins listed under `tailnet_users` in `~/.config/stampede/config.toml` (for example, `tailnet_users = ["user@example.com"]`). Tagged Tailscale nodes carry no login and are refused.
 - **Reverse proxy or other VPN**: A Host answers only requests addressed to its own names. To reach Stampede through a reverse proxy or another VPN, list its address (`host` or `host:port`) under `addresses` in `~/.config/stampede/config.toml` (for example, `addresses = ["stampede.example.com"]`). Serve it over HTTPS so that app install, push notifications, and clipboard access work on a Device.
 
+## Compute on other computers
+
+**Settings → Compute → Computers** lists computers Agents may later run Compute jobs on. Each needs:
+
+- An alias in `~/.ssh/config` (or `user@host`) that `ssh <alias>` reaches from this Host without a password or host-key prompt. Stampede uses your OpenSSH configuration, keys and `known_hosts` as they are, never prompts, and never forwards your SSH agent, X11, ports or Agent logins.
+- Linux or macOS with `sh`, `uname`, `tar`, `mkdir`, `mktemp`, `chmod` and `rm`, and a writable `~/.cache/stampede-compute` (or under `$XDG_CACHE_HOME`). Stampede installs nothing there; no Stampede, Agent or login is needed.
+
+**Check** connects once to confirm the platform, the commands and a private scratch folder, then removes what it created. It reports an unknown alias, an untrusted host key, a refused sign-in, an incompatible shell or platform, missing commands, an unwritable folder or a timeout. Stampede never connects otherwise. Changing the alias clears the last check.
+
+Capabilities such as `cuda` or `gpu-24gb` are labels you declare for this Host or a computer so Agents can ask for suitable hardware; Stampede doesn't verify them. Commands run there with that account's privileges and its private folder isn't a sandbox, so use a dedicated account. Adding or checking a computer doesn't let any repository use it.
+
 ## Uninstalling
 
 ```sh
@@ -162,6 +173,7 @@ The requests Stampede makes without being asked happen only while a Device is co
 
 - **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Stampede Work also checks each installed Agent's version against its provider's release service (OpenAI, Anthropic or Google). Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
 - **Auto-fetch**: runs `git fetch --quiet origin` for each open Project with an `origin` remote when a Device connects and every 30 minutes after that (it never pulls). Turn it off in **Settings → General → Check origin** or with `auto_fetch = false` in `~/.config/stampede/config.toml`.
+- **Compute computers**: Stampede connects to a computer in **Settings → Compute** only when you press **Check**, never on a schedule.
 - **Agent Usage windows**: asks each Agent that has a configured Rig for its Usage windows through that Agent's CLI when a Device connects and every 5 minutes after that (no model call is made). Removing all Rigs for an Agent in **Settings → Rigs** (or setting `rig = []` in `~/.config/stampede/config.toml`) stops checking that Agent's Usage windows.
 
 ## Feedback
