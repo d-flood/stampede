@@ -5,7 +5,7 @@ use std::pin::Pin;
 use serde_json::{Value, json};
 
 use super::{Chat, html, project_search};
-use crate::{AppState, assistants::{home, integrations, servers}, automations, holder::Owner};
+use crate::{AppState, assistants::{home, integrations, memory, servers}, automations, holder::Owner};
 
 type Answer<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 
@@ -18,7 +18,7 @@ pub struct Scoped {
     call: for<'a> fn(&'a AppState, Chat, Value) -> Answer<'a>,
 }
 
-pub const SCOPED: [Scoped; 5] = [
+pub const SCOPED: [Scoped; 6] = [
     Scoped {
         name: project_search::TOOL,
         tool: project_search::tool,
@@ -40,6 +40,12 @@ pub const SCOPED: [Scoped; 5] = [
         tool: home::tool,
         refusal: |chat| (chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only Home can look across Projects."),
         call: |state, chat, arguments| Box::pin(home::call(state, chat, arguments)),
+    },
+    Scoped {
+        name: memory::TOOL,
+        tool: memory::tool,
+        refusal: memory::refusal_of,
+        call: |state, chat, arguments| Box::pin(memory::call(state, chat, arguments)),
     },
     Scoped {
         name: integrations::TOOL,

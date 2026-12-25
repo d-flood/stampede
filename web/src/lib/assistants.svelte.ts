@@ -32,6 +32,10 @@ export type Assistant = {
 	integrated?: number;
 	/** How many integration proposals wait for the user's decision. */
 	proposals?: number;
+	/** Rises when its identity or memories change. */
+	taught?: number;
+	/** How many changes to its identity wait for the user's decision. */
+	identityProposals?: number;
 };
 /** A Project Home may read, unless it or the Project `within` which it lies is excluded. */
 export type Readable = { id: string; path: string; open: boolean; excluded: boolean; within?: string };

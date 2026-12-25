@@ -11,7 +11,9 @@ pub mod briefing;
 pub mod credentials;
 pub mod drafts;
 pub mod home;
+pub mod identity;
 pub mod integrations;
+pub mod memory;
 pub mod runtimes;
 pub mod scope;
 pub mod servers;
@@ -42,6 +44,10 @@ pub struct Assistant {
     pub integrated: i64,
     /// How many integration proposals wait for the user's decision.
     pub proposals: i64,
+    /// Moves on with every change to what it is or knows.
+    pub taught: i64,
+    /// How many proposed changes to what it is wait for the user's decision.
+    pub identity_proposals: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -116,6 +122,7 @@ impl Assistants {
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
         assistants.resume_setups()?;
+        for assistant in assistants.list().iter() { assistants.mirror(&assistant.id).await; }
         let sweeper = Arc::clone(&assistants);
         tokio::spawn(async move { sweeper.sweep().await });
         Ok(assistants)
@@ -451,6 +458,13 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 6)?;
         transaction.commit()?;
     }
+    if version < 7 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(memory::TABLES)?;
+        transaction.execute_batch(identity::TABLES)?;
+        transaction.pragma_update(None, "user_version", 7)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -465,9 +479,9 @@ fn links(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Link>> {
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated FROM assistants WHERE enabled = 1 ORDER BY created")?;
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, proposals: 0, identity_proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
@@ -475,7 +489,7 @@ fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
             let id: String = row.get(0)?;
             Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
         })?.collect::<rusqlite::Result<_>>()?;
-        Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, ..assistant })
+        Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, ..assistant })
     }).collect()
 }
 
@@ -489,6 +503,11 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
 
 pub(crate) fn new_id() -> String {
     format!("{:016x}", Uuid::new_v4().as_u64_pair().1)
+}
+
+/// Whether a text from outside could be one of `new_id`'s.
+pub(crate) fn is_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(crate) fn now() -> i64 {

@@ -71,6 +71,9 @@ export type Item =
 	| { kind: 'automation'; id: string; message: string }
 	| { kind: 'draft'; id: string; title: string }
 	| { kind: 'integration'; id: string; name: string }
+	/** `revision` is of the save it offers to undo. */
+	| { kind: 'memory'; id: string; revision?: number }
+	| { kind: 'identity'; id: string }
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }

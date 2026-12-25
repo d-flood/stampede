@@ -14,6 +14,7 @@ const tools: Record<string, Labels> = {
 	search_project: ['Searching Project files', 'Searched Project files'],
 	project_automation: ['Preparing an Automation', 'Prepared an Automation'],
 	home_projects: ['Looking across your Projects', 'Looked across your Projects'],
+	home_memory: ['Working on Home’s memory', 'Worked on Home’s memory'],
 	assistant_integrations: ['Working on integrations for Home', 'Worked on integrations for Home'],
 	use_integration: ['Using one of Home’s MCP servers', 'Used one of Home’s MCP servers'],
 	render_html: ['Preparing a preview', 'Prepared a preview'],

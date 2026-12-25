@@ -67,6 +67,19 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
     format!("{text}\n\n{RENDER_ERRORS}\n{errors}")
 }
 
+const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
+
+/// A prompt followed by what the user approved for the Assistant it goes to, as JSON.
+pub fn taught(prompt: &str, lesson: &str) -> String {
+    format!("{prompt}\n\n{TAUGHT}\n{lesson}")
+}
+
+/// What was typed before a lesson, even if an Agent's copy of the prompt cuts the lesson short or runs its lines together.
+pub fn untaught(text: &str) -> Option<&str> {
+    const OPENING: usize = 60;
+    text.find(&TAUGHT[..OPENING]).map(|at| text[..at].trim_end())
+}
+
 pub const STAMPEDE: &str = include_str!("templates/stampede.md").trim_ascii_end();
 
 pub const CODEX: &str = include_str!("templates/codex.md").trim_ascii_end();
@@ -85,6 +98,7 @@ pub mod tools {
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
     pub const PROJECT_AUTOMATION: &str = include_str!("templates/tools/project_automation.md").trim_ascii_end();
     pub const HOME_PROJECTS: &str = include_str!("templates/tools/home_projects.md").trim_ascii_end();
+    pub const HOME_MEMORY: &str = include_str!("templates/tools/home_memory.md").trim_ascii_end();
     pub const ASSISTANT_INTEGRATIONS: &str = include_str!("templates/tools/assistant_integrations.md").trim_ascii_end();
     pub const USE_INTEGRATION: &str = include_str!("templates/tools/use_integration.md").trim_ascii_end();
     pub const READ_TERMINAL: &str = include_str!("templates/tools/read_terminal.md").trim_ascii_end();

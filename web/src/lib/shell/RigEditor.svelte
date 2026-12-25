@@ -28,6 +28,7 @@
 		['search_project', 'Search Project'],
 		['project_automation', 'Propose Automations'],
 		['home_projects', 'Read Projects from Home'],
+		['home_memory', 'Use Home’s memory'],
 		['assistant_integrations', 'Propose and read integrations'],
 		['use_integration', 'Use Home’s MCP servers'],
 		['render_html', 'Render HTML'],

@@ -180,11 +180,7 @@ impl Assistants {
                 db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT id, epoch, ?, ? FROM threads WHERE id = ?", params![project, path.to_string_lossy(), thread])?;
             }
             for source in supplied.sources {
-                let id = source.id();
-                match source {
-                    Source::Chat(chat) => db.execute("INSERT OR IGNORE INTO sources(id, chat) VALUES (?, ?)", params![id, chat])?,
-                    Source::Session(key) => db.execute("INSERT OR IGNORE INTO sources(id, agent, store, session_id) VALUES (?, ?, ?, ?)", params![id, key.agent.name(), key.store, key.session_id])?,
-                };
+                keep(db, &source)?;
             }
             Ok(true)
         }).await
@@ -234,9 +230,24 @@ impl Assistants {
     }
 }
 
+/// Keeps where a source leads under its id, which it returns.
+pub(super) fn keep(db: &Transaction, source: &Source) -> rusqlite::Result<String> {
+    let id = source.id();
+    match source {
+        Source::Chat(chat) => db.execute("INSERT OR IGNORE INTO sources(id, chat) VALUES (?, ?)", params![id, chat])?,
+        Source::Session(key) => db.execute("INSERT OR IGNORE INTO sources(id, agent, store, session_id) VALUES (?, ?, ?, ?)", params![id, key.agent.name(), key.store, key.session_id])?,
+    };
+    Ok(id)
+}
+
 /// Whether a row's `project` or `path` lies in the excluded Project `?1` rooted at `?2`, where `?3` separates path components.
 fn from(row: &str) -> String {
-    format!("({row}.project = ?1 OR {row}.path = ?2 OR substr({row}.path, 1, length(?2) + 1) = ?2 || ?3)")
+    within(row, "?1", "?2", "?3")
+}
+
+/// Whether a row's `project` or `path` lies in the Project with id `project` rooted at `root`, all but `row` being SQL expressions.
+pub(super) fn within(row: &str, project: &str, root: &str, separator: &str) -> String {
+    format!("({row}.project = {project} OR {row}.path = {root} OR substr({row}.path, 1, length({root}) + 1) = {root} || {separator})")
 }
 
 pub(super) fn unchanged(db: &Transaction, thread: &str, revision: i64) -> rusqlite::Result<bool> {

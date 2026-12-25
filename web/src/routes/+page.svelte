@@ -5,6 +5,7 @@
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { home, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { integrationsView } from '#lib/integrations.svelte.ts';
+	import { memoryView } from '#lib/memory.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
 	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
@@ -77,7 +78,7 @@
 		loadMoveToProject,
 		loadNewWorktree,
 		loadAutomations,
-		loadIntegrations,
+		loadIntegrations, loadMemory,
 		loadPalette,
 		loadPicker,
 		loadProjectIconPicker,
@@ -2386,6 +2387,10 @@
 
 <Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s integrations">
 	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
+</Dialog>
+
+<Dialog bind:open={memoryView.open} full={phone} wide title="What Home knows">
+	{#await loadMemory() then { default: Memory }}<Memory onsource={(id) => ((memoryView.open = false), openSource(id))} />{/await}
 </Dialog>
 
 <Dialog bind:open={picking} full={phone} title="Open Project">

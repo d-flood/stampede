@@ -250,6 +250,10 @@ _Avoid_: child Agent, Subagent, Thread
 The transfer of direction of a Linked Chat from its Assistant to the user, explicitly or with the user's first direct instruction. The Assistant can follow progress but cannot direct the Chat again until the user hands it back.
 _Avoid_: Handoff, Fork
 
+**Assistant identity**:
+An Assistant's personality, the user's preferences and its operating instructions, each written or approved by the user and kept apart from its memories. It shapes how the Assistant works and grants no permission.
+_Avoid_: system prompt, Rig settings
+
 **Core memory**:
 The small set of facts and preferences an Assistant brings to each non-temporary Thread.
 _Avoid_: context window, history

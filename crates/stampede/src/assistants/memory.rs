@@ -1,0 +1,671 @@
+//! What an Assistant has learned: facts the user can inspect and change, each with the conversation it came from.
+//! They are its knowledge, not an index of its Sessions, so nothing here can be rebuilt from history.
+
+use std::{collections::HashMap, fmt, io, sync::Arc};
+
+use axum::{Json, extract::{Path as Param, State}, http::{StatusCode, header}, response::IntoResponse};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Assistants, Thread, briefing, identity::{self, Document, Role}, integrations::{deceptive, home}, is_id, new_id, now, scope::{self, Scope, Source}};
+use crate::{AppState, chats::{self, Chat, Item, sessions::Known, tool_reply}, files::{self, Failure}, holder::Owner};
+
+pub const TOOL: &str = "home_memory";
+pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__home_memory";
+/// How many characters of facts an Assistant brings to every Thread. The rest wait in long-term memory.
+const CORE_CHARS: usize = 4000;
+/// What a fact counts for at least, as each also carries its id into the prompt.
+const LEAST_CHARS: usize = 40;
+const FACT_CHARS: usize = 500;
+const LISTED: usize = 100;
+const HEADER: &str = "# Core memory";
+
+const STALE: &str = "This memory changed since you saw it. Look at what it says now, then try again.";
+const GONE: &str = "This memory was already forgotten or undone.";
+const FULL: &str = "Pinned memories would no longer fit in core memory. Unpin or shorten one first.";
+const TWIN: &str = "Another memory already says that.";
+const MOVED: &str = "Memory changed since you reviewed this. Review it again.";
+
+pub(super) const TABLES: &str = "
+    ALTER TABLE assistants ADD COLUMN taught INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE facts (
+        id TEXT PRIMARY KEY, assistant TEXT NOT NULL REFERENCES assistants(id), project TEXT, path TEXT,
+        status TEXT NOT NULL DEFAULT 'active', revision INTEGER NOT NULL DEFAULT 1, pinned INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+    );
+    CREATE INDEX assistant_facts ON facts(assistant, status);
+    CREATE TABLE fact_contents (
+        fact TEXT NOT NULL REFERENCES facts(id), revision INTEGER NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL,
+        importance INTEGER NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL, superseded INTEGER,
+        PRIMARY KEY (fact, revision)
+    );
+    CREATE TABLE fact_evidence (
+        fact TEXT NOT NULL REFERENCES facts(id), revision INTEGER NOT NULL, source TEXT NOT NULL REFERENCES sources(id),
+        message TEXT NOT NULL, label TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY (fact, source, message)
+    );
+    CREATE TABLE forgotten_evidence (
+        assistant TEXT NOT NULL REFERENCES assistants(id), source TEXT NOT NULL REFERENCES sources(id), message TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY (assistant, source, message)
+    ) WITHOUT ROWID;";
+
+/// Why a change was refused, which undoes the whole transaction it was part of.
+#[derive(Debug)]
+struct Refused(String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str(&self.0) }
+}
+
+impl std::error::Error for Refused {}
+
+pub(super) fn refuse<T>(reason: impl Into<String>) -> rusqlite::Result<T> {
+    Err(rusqlite::Error::ToSqlConversionFailure(Box::new(Refused(reason.into()))))
+}
+
+fn refusal(error: &io::Error) -> Option<String> {
+    match error.get_ref()?.downcast_ref()? {
+        rusqlite::Error::ToSqlConversionFailure(inner) => inner.downcast_ref::<Refused>().map(|refused| refused.0.clone()),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Category {
+    Preference,
+    Person,
+    Project,
+    #[default]
+    Fact,
+}
+
+impl Category {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Preference => "preference",
+            Self::Person => "person",
+            Self::Project => "project",
+            Self::Fact => "fact",
+        }
+    }
+}
+
+/// Where the user said something, by the Host's own record of the Chat.
+pub(super) struct Evidence {
+    pub(super) source: Source,
+    /// Names the user's message by its text, which stays the same however its Session is replayed or indexed. Empty if there was none.
+    pub(super) message: String,
+    pub(super) label: String,
+}
+
+impl Evidence {
+    pub(super) fn of(state: &AppState, chat: &Chat, thread: &Thread) -> Self {
+        Self {
+            source: chat.session_key().map_or_else(|| Source::Chat(chat.id.clone()), Source::Session),
+            message: state.chats.asked(&chat.id).map(|text| files::hash(text.as_bytes())[..16].to_owned()).unwrap_or_default(),
+            label: thread.title.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Heard {
+    id: String,
+    label: String,
+    at: i64,
+}
+
+/// What a memory said until a correction.
+#[derive(Serialize)]
+struct Earlier {
+    content: String,
+    until: i64,
+}
+
+/// The Project a fact is about.
+#[derive(Serialize)]
+struct About {
+    id: String,
+    path: String,
+    /// The user excluded it, so the Assistant doesn't get the fact.
+    excluded: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Fact {
+    pub(super) id: String,
+    pub(super) revision: i64,
+    pub(super) content: String,
+    category: String,
+    importance: i64,
+    origin: String,
+    pinned: bool,
+    /// Whether it is among those every Thread gets.
+    pub(super) core: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<About>,
+    created_at: i64,
+    updated_at: i64,
+    sources: Vec<Heard>,
+    earlier: Vec<Earlier>,
+}
+
+impl Fact {
+    pub(super) fn withheld(&self) -> bool {
+        self.project.as_ref().is_some_and(|project| project.excluded)
+    }
+
+    fn size(&self) -> usize {
+        self.content.chars().count().max(LEAST_CHARS)
+    }
+
+    fn says(&self, content: &str) -> bool {
+        self.content.to_lowercase() == content.to_lowercase()
+    }
+}
+
+/// Every fact in use: pins first, then the most important, then the newest. Core memory is those that fit, in that order.
+pub(super) fn facts(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Fact>> {
+    let mut query = db.prepare_cached(&format!("
+        SELECT f.id, f.revision, f.pinned, f.project, f.path, f.created, c.content, c.category, c.importance, c.origin, c.created,
+            EXISTS (SELECT 1 FROM exclusions e WHERE e.assistant = f.assistant AND {})
+        FROM facts f JOIN fact_contents c ON c.fact = f.id AND c.superseded IS NULL
+        WHERE f.assistant = ?1 AND f.status = 'active' ORDER BY f.pinned DESC, c.importance DESC, c.created DESC, f.rowid DESC", scope::within("f", "e.project", "e.path", "?2")))?;
+    let mut sources = db.prepare_cached("SELECT source, label, created FROM fact_evidence WHERE fact = ? ORDER BY created DESC, rowid DESC")?;
+    let mut earlier = db.prepare_cached("SELECT content, superseded FROM fact_contents WHERE fact = ? AND superseded IS NOT NULL ORDER BY revision DESC")?;
+    let mut left = CORE_CHARS;
+    query.query_map(params![assistant, std::path::MAIN_SEPARATOR_STR], |row| {
+        let id: String = row.get(0)?;
+        let project = row.get::<_, Option<String>>(3)?.zip(row.get(4)?);
+        let excluded = row.get(11)?;
+        Ok(Fact {
+            sources: sources.query_map([&id], |row| Ok(Heard { id: row.get(0)?, label: row.get(1)?, at: row.get(2)? }))?.collect::<rusqlite::Result<_>>()?,
+            earlier: earlier.query_map([&id], |row| Ok(Earlier { content: row.get(0)?, until: row.get(1)? }))?.collect::<rusqlite::Result<_>>()?,
+            id, revision: row.get(1)?, pinned: row.get(2)?, core: false, project: project.map(|(id, path)| About { id, path, excluded }),
+            created_at: row.get(5)?, content: row.get(6)?, category: row.get(7)?, importance: row.get(8)?, origin: row.get(9)?, updated_at: row.get(10)?,
+        })
+    })?.map(|fact| fact.map(|mut fact| {
+        fact.core = !fact.withheld() && fact.size() <= left;
+        if fact.core { left -= fact.size(); }
+        fact
+    })).collect()
+}
+
+/// `MEMORY.md`: core memory, with ids that tell an edited line from a new one.
+pub(super) fn render(facts: &[Fact]) -> String {
+    let lines = facts.iter().filter(|fact| fact.core).map(|fact| format!("- {} <!-- {} -->\n", fact.content, fact.id));
+    format!("{HEADER}\n\n{}", lines.collect::<String>())
+}
+
+/// The facts of a `MEMORY.md`, each with its id if it names one.
+fn parse(text: &str) -> Vec<(Option<String>, String)> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty() && *line != HEADER).filter_map(|line| {
+        let (line, id) = match line.rsplit_once("<!--").and_then(|(line, id)| Some((line, id.strip_suffix("-->")?.trim()))) {
+            Some((line, id)) if is_id(id) => (line, Some(id.to_owned())),
+            _ => (line, None),
+        };
+        let content = squash(line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line));
+        (!content.is_empty()).then_some((id, content))
+    }).collect()
+}
+
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn checked(text: &str) -> Result<String, String> {
+    if text.chars().any(|ch| deceptive(ch) && !ch.is_whitespace()) { return Err("A memory can't contain hidden or direction-changing characters.".to_owned()); }
+    let text = squash(text);
+    match text.chars().count() {
+        0 => Err("A memory needs some text.".to_owned()),
+        // The comment markers would end the id that follows it in MEMORY.md.
+        _ if text.contains("<!--") || text.contains("-->") => Err("A memory can't contain a Markdown comment.".to_owned()),
+        1..=FACT_CHARS => Ok(text),
+        _ => Err(format!("A memory holds up to {FACT_CHARS} characters. Shorten “{}…”.", text.chars().take(40).collect::<String>())),
+    }
+}
+
+fn check(text: &str) -> rusqlite::Result<String> {
+    checked(text).or_else(refuse)
+}
+
+struct Note {
+    content: String,
+    category: Category,
+    importance: i64,
+    project: Option<Known>,
+}
+
+fn witness(db: &Transaction, fact: &str, revision: i64, evidence: Option<&Evidence>) -> rusqlite::Result<()> {
+    let Some(Evidence { source, message, label }) = evidence else { return Ok(()) };
+    let source = scope::keep(db, source)?;
+    db.execute("INSERT OR IGNORE INTO fact_evidence(fact, revision, source, message, label, created) VALUES (?, ?, ?, ?, ?, ?)", params![fact, revision, source, message, label, now()]).map(|_| ())
+}
+
+fn write(db: &Transaction, fact: &str, revision: i64, content: &str, category: &str, importance: i64) -> rusqlite::Result<()> {
+    db.execute("INSERT INTO fact_contents(fact, revision, content, category, importance, origin, created) VALUES (?, ?, ?, ?, ?, 'explicit', ?)", params![fact, revision, content, category, importance, now()]).map(|_| ())
+}
+
+/// Saves a fact, and gives its id and revision. One already known only gains the evidence, and gives no revision to undo.
+fn remember(db: &Transaction, assistant: &str, note: Note, evidence: Option<&Evidence>) -> rusqlite::Result<(String, Option<i64>)> {
+    if let Some(known) = facts(db, assistant)?.into_iter().find(|fact| fact.says(&note.content)) {
+        witness(db, &known.id, known.revision, evidence)?;
+        return Ok((known.id, None));
+    }
+    let id = new_id();
+    let (project, path) = note.project.map(|project| (project.owner().to_owned(), project.path)).unzip();
+    db.execute("INSERT INTO facts(id, assistant, project, path, created) VALUES (?, ?, ?, ?, ?)", params![id, assistant, project, path, now()])?;
+    write(db, &id, 1, &note.content, note.category.name(), note.importance)?;
+    witness(db, &id, 1, evidence)?;
+    Ok((id, Some(1)))
+}
+
+/// A fact in use, unless it changed since whoever asks saw `revision` of it.
+fn seen(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<Fact> {
+    let Some(fact) = facts(db, assistant)?.into_iter().find(|fact| fact.id == id) else { return refuse(GONE) };
+    if fact.revision != revision { return refuse(STALE); }
+    Ok(fact)
+}
+
+fn advance(db: &Transaction, fact: &Fact) -> rusqlite::Result<i64> {
+    db.execute("UPDATE facts SET revision = ? WHERE id = ?", params![fact.revision + 1, fact.id])?;
+    Ok(fact.revision + 1)
+}
+
+/// Keeps pins within core memory, which nothing else may push them out of.
+fn fits(db: &Transaction, assistant: &str) -> rusqlite::Result<()> {
+    if facts(db, assistant)?.iter().any(|fact| fact.pinned && !fact.core && !fact.withheld()) { return refuse(FULL); }
+    Ok(())
+}
+
+/// Puts new text in place of what a fact says, which stays on record as superseded.
+fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64, content: &str, evidence: Option<&Evidence>) -> rusqlite::Result<i64> {
+    let fact = seen(db, assistant, id, revision)?;
+    if fact.content == content { return Ok(revision); }
+    if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(content)) { return refuse(TWIN); }
+    let next = advance(db, &fact)?;
+    db.execute("UPDATE fact_contents SET superseded = ? WHERE fact = ? AND superseded IS NULL", params![now(), id])?;
+    write(db, id, next, content, &fact.category, fact.importance)?;
+    witness(db, id, next, evidence)?;
+    fits(db, assistant)?;
+    Ok(next)
+}
+
+fn pin(db: &Transaction, assistant: &str, id: &str, revision: i64, pinned: bool) -> rusqlite::Result<()> {
+    let fact = seen(db, assistant, id, revision)?;
+    if fact.pinned == pinned { return Ok(()); }
+    advance(db, &fact)?;
+    db.execute("UPDATE facts SET pinned = ? WHERE id = ?", params![pinned, id])?;
+    fits(db, assistant)
+}
+
+/// Takes back the save or correction that made `revision`, as if it was never asked for.
+fn undo(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
+    let fact = seen(db, assistant, id, revision)?;
+    let written = db.query_row("SELECT revision FROM fact_contents WHERE fact = ? AND superseded IS NULL", [id], |row| row.get::<_, i64>(0))?;
+    if written != revision { return refuse(STALE); }
+    let Some(before) = fact.earlier.first() else { return erase(db, id, "undone") };
+    if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(&before.content)) { return refuse(TWIN); }
+    let next = advance(db, &fact)?;
+    db.execute("DELETE FROM fact_evidence WHERE fact = ? AND revision = ?", params![id, revision])?;
+    db.execute("DELETE FROM fact_contents WHERE fact = ? AND revision = ?", params![id, revision])?;
+    db.execute("UPDATE fact_contents SET superseded = NULL, revision = ? WHERE fact = ? AND revision = (SELECT MAX(revision) FROM fact_contents WHERE fact = ?)", params![next, id, id])?;
+    fits(db, assistant)
+}
+
+/// Drops all a fact said, leaving a record of what became of it.
+fn erase(db: &Transaction, id: &str, status: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM fact_evidence WHERE fact = ?", [id])?;
+    db.execute("DELETE FROM fact_contents WHERE fact = ?", [id])?;
+    db.execute("UPDATE facts SET status = ?, revision = revision + 1, pinned = 0, project = NULL, path = NULL WHERE id = ?", params![status, id]).map(|_| ())
+}
+
+/// Drops a fact and keeps what it was learned from out of anything learned without being asked. The conversations stay in History.
+fn forget(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
+    seen(db, assistant, id, revision)?;
+    db.execute("INSERT OR IGNORE INTO forgotten_evidence(assistant, source, message, created) SELECT ?, source, message, ? FROM fact_evidence WHERE fact = ?", params![assistant, now(), id])?;
+    erase(db, id, "forgotten")
+}
+
+/// What an edit of `MEMORY.md` outside Stampede would change.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Change {
+    Add { text: String },
+    /// `now` is what a Device made of the same memory meanwhile.
+    Correct { id: String, from: String, text: String, #[serde(skip_serializing_if = "Option::is_none")] now: Option<String> },
+    Forget { id: String, from: String, #[serde(skip_serializing_if = "Option::is_none")] now: Option<String> },
+}
+
+#[derive(Serialize)]
+struct Outside {
+    digest: String,
+    /// Absent if the file can't be read as text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<Vec<Change>>,
+}
+
+/// Compares an edited `MEMORY.md` with the one Stampede last wrote, so what changed only in Stampede since isn't mistaken for an edit.
+fn changes(facts: &[Fact], written: &str, text: &str) -> Vec<Change> {
+    let known: HashMap<&str, &Fact> = facts.iter().map(|fact| (fact.id.as_str(), fact)).collect();
+    let mut base: Vec<(String, String)> = parse(written).into_iter().filter_map(|(id, content)| Some((id?, content))).collect();
+    let mut changes = Vec::new();
+    for (id, text) in parse(text) {
+        let was = id.and_then(|id| base.iter().position(|(other, _)| *other == id)).map(|index| base.remove(index));
+        match was {
+            Some((_, from)) if from == text => {}
+            Some((id, from)) if known.contains_key(id.as_str()) => {
+                let now = known[id.as_str()].content.clone();
+                if now != text { changes.push(Change::Correct { id, now: (now != from).then_some(now), from, text }); }
+            }
+            _ if facts.iter().any(|fact| fact.says(&text)) => {}
+            _ => changes.push(Change::Add { text }),
+        }
+    }
+    changes.extend(base.into_iter().filter_map(|(id, from)| {
+        let now = known.get(id.as_str())?.content.clone();
+        Some(Change::Forget { id, now: (now != from).then_some(now), from })
+    }));
+    changes
+}
+
+/// All the user can see and change of what an Assistant is and knows.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    /// The Assistant's `taught` this was read at.
+    taught: i64,
+    documents: Vec<Document>,
+    facts: Vec<Fact>,
+    /// How many characters core memory holds, and may hold.
+    used: usize,
+    limit: usize,
+    fact_limit: usize,
+    /// Where `MEMORY.md` is.
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outside: Option<Outside>,
+}
+
+impl Assistants {
+    /// Commits a change to what an Assistant is or knows, or refuses all of it with a reason for whoever asked.
+    pub(super) async fn teach<T: Send + 'static>(self: &Arc<Self>, assistant: &str, change: impl FnOnce(&Transaction, &str) -> rusqlite::Result<T> + Send + 'static) -> io::Result<Result<T, String>> {
+        let id = assistant.to_owned();
+        let taught = self.write(move |db| {
+            let taught = change(db, &id)?;
+            db.execute("UPDATE assistants SET taught = taught + 1 WHERE id = ?", [id])?;
+            Ok(taught)
+        }).await;
+        match taught {
+            Ok(taught) => {
+                self.mirror(assistant).await;
+                Ok(Ok(taught))
+            }
+            Err(error) => refusal(&error).map_or(Err(error), |reason| Ok(Err(reason))),
+        }
+    }
+
+    fn view(&self, assistant: &str) -> io::Result<View> {
+        let db = self.db.lock().unwrap();
+        let mut outside = self.sync(&db, assistant)?;
+        let read = || -> rusqlite::Result<View> {
+            let facts = facts(&db, assistant)?;
+            let edited = match outside.remove(identity::MEMORY) {
+                Some(found) => {
+                    let written = identity::written(&db, assistant, identity::MEMORY)?.unwrap_or_default();
+                    Some(Outside { digest: found.digest(), changes: found.text().map(|text| changes(&facts, &written, text)) })
+                }
+                None => None,
+            };
+            Ok(View {
+                taught: taught(&db, assistant)?,
+                documents: identity::documents(&db, &self.identity_dir(assistant), assistant, outside)?,
+                used: facts.iter().filter(|fact| fact.core).map(Fact::size).sum(),
+                limit: CORE_CHARS, fact_limit: FACT_CHARS, facts,
+                path: self.identity_dir(assistant).join(identity::MEMORY).display().to_string(),
+                outside: edited,
+            })
+        };
+        read().map_err(io::Error::other)
+    }
+}
+
+fn taught(db: &Connection, assistant: &str) -> rusqlite::Result<i64> {
+    db.query_row("SELECT taught FROM assistants WHERE id = ?", [assistant], |row| row.get(0))
+}
+
+pub fn tool() -> Value {
+    let text = |description: &str| json!({ "type": "string", "minLength": 1, "description": description });
+    json!({
+        "name": TOOL,
+        "description": crate::templates::tools::HOME_MEMORY,
+        "inputSchema": {
+            "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["remember", "undo", "list", "show", "propose"] },
+                "text": { "type": "string", "minLength": 1, "maxLength": FACT_CHARS, "description": "For `remember`: one fact that makes sense on its own, in a sentence. Never a secret." },
+                "category": { "type": "string", "enum": ["preference", "person", "project", "fact"] },
+                "importance": { "type": "integer", "minimum": 1, "maximum": 3, "description": "For `remember`: 3 if it matters in most conversations, 1 if it rarely does. Otherwise leave it out." },
+                "project": text("For `remember`: the id from `home_projects` of the one Project the fact is about."),
+                "memory": text("The id to act on. With `remember`, corrects that memory."),
+                "revision": { "type": "integer", "minimum": 1, "description": "The revision you saw of `memory`. Required to correct or undo it." },
+                "offset": { "type": "integer", "minimum": 0, "description": "For `list`: how many to skip." },
+                "file": { "type": "string", "enum": ["SOUL.md", "USER.md", "AGENTS.md"], "description": "For `propose`: SOUL.md is your personality, USER.md the user's preferences, AGENTS.md your operating instructions." },
+                "content": { "type": "string", "maxLength": identity::CHARS, "description": "For `propose`: the file's complete new text." },
+                "reason": { "type": "string", "minLength": 1, "maxLength": identity::REASON_CHARS, "description": "For `propose`: why, in a sentence." },
+            }, "required": ["action"], "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+    })
+}
+
+pub fn refusal_of(chat: &Chat) -> Option<&'static str> {
+    (chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only Home can use its memory.")
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum Ask {
+    Remember { text: String, #[serde(default)] category: Category, importance: Option<i64>, project: Option<String>, memory: Option<String>, revision: Option<i64> },
+    Undo { memory: String, revision: i64 },
+    List { #[serde(default)] offset: usize },
+    Show { memory: String },
+    Propose { file: String, content: String, reason: String },
+}
+
+pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
+    let ask = match serde_json::from_value(arguments) {
+        Ok(ask) => ask,
+        Err(error) => return tool_reply(format!("Invalid call: {error}"), true),
+    };
+    answer(state, chat, ask).await.unwrap_or_else(|reason| tool_reply(reason, true))
+}
+
+fn shown(value: Value) -> Value {
+    json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false })
+}
+
+async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String> {
+    let assistants = &state.assistants;
+    let (home, thread) = assistants.holding(&chat.id).ok_or("This Chat holds none of Home's Threads.")?;
+    let broken = |error: io::Error| error.to_string();
+    let evidence = Evidence::of(state, &chat, &thread);
+    let usable = || -> Result<Vec<Fact>, String> {
+        Ok(facts(&assistants.db.lock().unwrap(), &home.id).map_err(|error| error.to_string())?.into_iter().filter(|fact| !fact.withheld()).collect())
+    };
+    match ask {
+        Ask::Remember { text, category, importance, project, memory, revision } => {
+            let content = checked(&text)?;
+            let importance = importance.unwrap_or(2);
+            if !(1..=3).contains(&importance) { return Err("Provide an `importance` from 1 to 3.".to_owned()); }
+            let scope = Scope::of(state, &chat).await?;
+            let project = project.map(|id| scope.project(state, &id).cloned()).transpose()?;
+            let corrected = match (memory, revision) {
+                (Some(id), Some(revision)) if usable()?.iter().any(|fact| fact.id == id) => Some((id, revision)),
+                (Some(_), Some(_)) => return Err(GONE.to_owned()),
+                (Some(_), None) => return Err("Provide the `revision` you saw of that memory.".to_owned()),
+                (None, _) => None,
+            };
+            let asked = (thread.id, home.scope_revision);
+            let (id, revision) = assistants.teach(&home.id, move |db, assistant| {
+                if !scope::unchanged(db, &asked.0, asked.1)? { return refuse("The user changed which Projects Home may read meanwhile. Try again."); }
+                match corrected {
+                    Some((id, revision)) => correct(db, assistant, &id, revision, &content, Some(&evidence)).map(|next| (id, (next != revision).then_some(next))),
+                    None => remember(db, assistant, Note { content, category, importance, project }, Some(&evidence)),
+                }
+            }).await.map_err(broken)??;
+            Ok(shown(match revision {
+                Some(revision) => json!({ "memory": id, "revision": revision, "status": "Saved, and shown to the user, who can correct, undo or forget it." }),
+                None => json!({ "memory": id, "status": "You already knew that. Nothing changed." }),
+            }))
+        }
+        Ask::Undo { memory, revision } => {
+            assistants.teach(&home.id, move |db, assistant| undo(db, assistant, &memory, revision)).await.map_err(broken)??;
+            Ok(tool_reply("Undone.", false))
+        }
+        Ask::List { offset } => {
+            let facts = usable()?;
+            let listed: Vec<_> = facts.iter().skip(offset).take(LISTED).map(|fact| json!({
+                "memory": fact.id, "revision": fact.revision, "text": fact.content, "category": fact.category, "pinned": fact.pinned,
+                "kept": if fact.core { "core" } else { "long-term" }, "project": fact.project.as_ref().map(|project| &project.path), "since": briefing::local(fact.updated_at),
+            })).collect();
+            let more = facts.len().saturating_sub(offset + listed.len());
+            Ok(tool_reply(json!({ "memories": listed, "more": more }), false))
+        }
+        Ask::Show { memory } => {
+            if !usable()?.iter().any(|fact| fact.id == memory) { return Err(GONE.to_owned()); }
+            Ok(shown(json!({ "memory": memory, "status": "Shown to the user, who alone can pin or forget it." })))
+        }
+        Ask::Propose { file, content, reason } => {
+            let role = Role::of(&file).ok_or("Name SOUL.md, USER.md or AGENTS.md. Use `remember` for facts.")?;
+            let id = assistants.propose_identity(&home.id, role, content, reason, evidence).await.map_err(broken)??;
+            Ok(shown(json!({ "identity": id, "status": "Waiting for the user's review. Nothing changes until they approve it there; their reply in this Chat is not approval." })))
+        }
+    }
+}
+
+/// The card a result shows in its transcript. It holds no text, as the user may forget it.
+pub fn item(result: &Value) -> Option<Item> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Shown { Memory { memory: String, revision: Option<i64> }, Identity { identity: String } }
+    match chats::structured(result)? {
+        Shown::Memory { memory, revision } if is_id(&memory) => Some(Item::Memory { id: memory, revision }),
+        Shown::Identity { identity } if is_id(&identity) => Some(Item::Identity { id: identity }),
+        _ => None,
+    }
+}
+
+pub(super) fn settled<T>(outcome: io::Result<Result<T, String>>) -> Result<T, Failure> {
+    outcome.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))
+}
+
+async fn viewed(state: AppState, home: String) -> Result<View, Failure> {
+    tokio::task::spawn_blocking(move || state.assistants.view(&home)).await.map_err(io::Error::other).flatten().map_err(files::failure)
+}
+
+pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failure> {
+    let home = home(&state)?;
+    viewed(state, home).await.map(Json)
+}
+
+/// What became of one fact, with the fact itself while it is in use.
+#[derive(Serialize)]
+pub struct Standing {
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fact: Option<Fact>,
+}
+
+pub async fn find(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Standing>, Failure> {
+    let home = home(&state)?;
+    let broken = |error| files::failure(io::Error::other(error));
+    let db = state.assistants.db.lock().unwrap();
+    let status = db.query_row("SELECT status FROM facts WHERE assistant = ? AND id = ?", params![home, id], |row| row.get(0)).optional().map_err(broken)?;
+    let status = status.ok_or((StatusCode::NOT_FOUND, "This memory no longer exists.".to_owned()))?;
+    let fact = facts(&db, &home).map_err(broken)?.into_iter().find(|fact| fact.id == id);
+    Ok(Json(Standing { status, fact }))
+}
+
+/// What the user does to the revision of a fact a Device showed them.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Action {
+    Correct { revision: i64, content: String },
+    Pin { revision: i64, pinned: bool },
+    Undo { revision: i64 },
+    Forget { revision: i64 },
+}
+
+pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
+    let home = home(&state)?;
+    settled(state.assistants.teach(&home, move |db, assistant| match action {
+        Action::Correct { revision, content } => correct(db, assistant, &id, revision, &check(&content)?, None).map(|_| ()),
+        Action::Pin { revision, pinned } => pin(db, assistant, &id, revision, pinned),
+        Action::Undo { revision } => undo(db, assistant, &id, revision),
+        Action::Forget { revision } => forget(db, assistant, &id, revision),
+    }).await)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The user's decision on an edit of `MEMORY.md` outside Stampede, as they reviewed it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    digest: String,
+    taught: i64,
+    /// Takes the edit over, or else puts Stampede's own version back.
+    adopt: bool,
+}
+
+pub async fn reconcile(State(state): State<AppState>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
+    let home = home(&state)?;
+    let dir = state.assistants.identity_dir(&home);
+    settled(state.assistants.teach(&home, move |db, assistant| {
+        let known = facts(db, assistant)?;
+        let found = identity::outside(db, &dir, assistant, identity::MEMORY, &render(&known))?;
+        let Some(found) = found.filter(|found| found.digest() == decision.digest) else { return refuse(MOVED) };
+        if taught(db, assistant)? != decision.taught { return refuse(MOVED); }
+        if decision.adopt {
+            let Some(text) = found.text() else { return refuse("This file isn't text Stampede can read.") };
+            let revision = |id: &str| known.iter().find(|fact| fact.id == id).map_or(0, |fact| fact.revision);
+            let written = identity::written(db, assistant, identity::MEMORY)?.unwrap_or_default();
+            let mut changes = changes(&known, &written, text);
+            // Dropped facts make room for the pins that others lengthen.
+            changes.sort_by_key(|change| !matches!(change, Change::Forget { .. }));
+            for change in changes {
+                match change {
+                    Change::Forget { id, .. } => forget(db, assistant, &id, revision(&id))?,
+                    Change::Correct { id, text, .. } => { correct(db, assistant, &id, revision(&id), &check(&text)?, None)?; }
+                    Change::Add { text } => { remember(db, assistant, Note { content: check(&text)?, category: Category::default(), importance: 2, project: None }, None)?; }
+                }
+            }
+        }
+        identity::settle(db, &dir, assistant, identity::MEMORY, &found)
+    }).await)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn export(State(state): State<AppState>) -> Result<impl IntoResponse, Failure> {
+    let home = home(&state)?;
+    let view = viewed(state, home).await?;
+    let mut text = format!("# Home\n\nExported {}.\n", briefing::local(now()));
+    for document in &view.documents {
+        text.push_str(&format!("\n## {} ({})\n\n{}\n", document.role.title(), document.role.file(), if document.content.is_empty() { "Nothing yet." } else { &document.content }));
+    }
+    for (title, core) in [("Core memory", true), ("Long-term memory", false)] {
+        text.push_str(&format!("\n## {title}\n\n"));
+        let listed: Vec<_> = view.facts.iter().filter(|fact| fact.core == core).collect();
+        if listed.is_empty() { text.push_str("Nothing yet.\n"); }
+        for fact in listed {
+            let mut about = vec![fact.category.clone()];
+            if fact.pinned { about.push("pinned".to_owned()); }
+            if let Some(project) = &fact.project { about.push(format!("about {}", project.path)); }
+            about.push(format!("saved {}", briefing::local(fact.updated_at)));
+            about.extend(fact.sources.iter().map(|source| format!("from “{}” on {}", source.label, briefing::local(source.at))));
+            text.push_str(&format!("- {}\n  ({})\n", fact.content, about.join("; ")));
+        }
+    }
+    Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"home-memory.md\"")], text))
+}

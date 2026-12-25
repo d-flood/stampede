@@ -4,6 +4,7 @@
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { chooseThread, currentThread, home, threadOf } from '#lib/assistants.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
+	import { openMemory } from '#lib/memory.svelte.ts';
 	import { assistantKey, DRAWER } from '#lib/owner.ts';
 	import { tabKey } from '#lib/tabs.ts';
 	import { form } from '#lib/form.ts';
@@ -35,6 +36,7 @@
 	import Eye from '~icons/ph/eye';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
+	import Brain from '~icons/ph/brain';
 	import PuzzlePiece from '~icons/ph/puzzle-piece';
 	import X from '~icons/ph/x';
 
@@ -398,18 +400,23 @@
 		{/if}
 		<span class="fill"></span>
 		{#if place === 'home' && assistant}
-			{@const waiting = assistant.proposals ?? 0}
+			{@const integrations = assistant.proposals ?? 0}
+			{@const identity = assistant.identityProposals ?? 0}
 			{#if form() === 'phone'}
+				{@const waiting = integrations + identity}
 				<Counted count={waiting} title="{waiting} to review">
-					<Menu items={[{ label: 'Integrations', hint: waiting ? `${waiting} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
+					<Menu items={[{ label: 'What Home knows', hint: identity ? `${identity} to review` : undefined, onselect: () => openMemory() }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
 						{#snippet trigger(props)}
 							<IconButton {...props} label={waiting ? `More for Home, ${waiting} to review` : 'More for Home'}><DotsThree /></IconButton>
 						{/snippet}
 					</Menu>
 				</Counted>
 			{:else}
-				<Counted count={waiting} title="{waiting} to review">
-					<IconButton label={waiting ? `Integrations, ${waiting} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
+				<Counted count={identity} title="{identity} to review">
+					<IconButton label={identity ? `What Home knows, ${identity} to review` : 'What Home knows'} title="What Home knows" aria-haspopup="dialog" onclick={() => openMemory()}><Brain /></IconButton>
+				</Counted>
+				<Counted count={integrations} title="{integrations} to review">
+					<IconButton label={integrations ? `Integrations, ${integrations} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
 				</Counted>
 				<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
 			{/if}
