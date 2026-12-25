@@ -79,7 +79,7 @@ A record of a Project's files as they were before or after an Agent's turn, from
 _Avoid_: version, checkpoint, backup, commit
 
 **Terminal**:
-A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts. In Stampede Work, only Stampede or an Agent opens one, but the user can type commands in it.
+A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts.
 _Avoid_: session, pty, pane
 
 **Ended Terminal**:
@@ -103,11 +103,11 @@ _Avoid_: upgrade, rebuild, reload
 ### Editions
 
 **Edition**:
-One of the forms Stampede is offered in; Editions differ in which developer tools a Host offers and in how it is installed. What a Project shows follows whether it is a git repository, not the Edition.
+One of the ways Stampede is offered, with its own onboarding and defaults but the same capabilities. Features that need a git repository follow the Project, not the Edition.
 _Avoid_: variant, version, flavor, mode
 
 **Stampede Work**:
-The Edition for knowledge work other than software development; it leaves out the developer tools that belong to no one Project, such as Terminals on offer and language servers.
+The Edition for knowledge work, with developer tools out of the way by default but available without switching Editions.
 _Avoid_: work version, work variant, work mode
 
 ### Agents

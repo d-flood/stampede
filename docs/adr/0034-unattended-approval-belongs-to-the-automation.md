@@ -4,4 +4,5 @@ The user authorizes specific actions on named targets for one Automation, indepe
 
 - Work can continue after the Chat closes without extending [Desktop access](0014-desktop-access-is-granted-to-chats.md).
 - A remembered instruction is not permission.
-- Stampede Work keeps its [boundary-based approvals](0028-stampede-work-guards-boundaries-not-actions.md) and excludes arbitrary unattended scripts.
+- Neither the [Edition](0026-stampede-work-is-an-edition-of-one-binary.md) nor access to an interactive Terminal authorizes unattended execution.
+- Both Editions allow explicit approval of a fixed script. Running it once is not that approval.
