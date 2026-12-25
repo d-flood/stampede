@@ -19,8 +19,13 @@ pub enum Progress {
 /// Runs a user's `!` command; dropping or firing the returned sender stops its whole process group.
 pub fn spawn(index: usize, command: &str, setting: Option<&[String]>, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
     let mut command_builder = crate::terminals::shell_command(setting, command, true)?;
-    command_builder.current_dir(cwd).envs(env)
-        .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")])
+    command_builder.current_dir(cwd).envs(env);
+    start(command_builder, index, progress)
+}
+
+/// Runs a prepared shell command without input, as `spawn` does.
+pub fn start(mut command_builder: tokio::process::Command, index: usize, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
+    command_builder.envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = processes::spawn_grouped_async(&mut command_builder, processes::Group::Independent)?;

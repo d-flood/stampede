@@ -43,7 +43,7 @@ use crate::{
 
 pub const TOOL: &str = "browser";
 pub const PREFIX: &str = "browser_";
-pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__*";
+pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__browser_*";
 pub const STORE_ID: &str = "mfnicocicmmlkpjnaffgihfjhdgjkdjg";
 pub const HOST: &str = "Host";
 

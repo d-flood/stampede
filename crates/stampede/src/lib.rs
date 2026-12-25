@@ -7,6 +7,7 @@ mod chats;
 mod cli;
 mod clips;
 pub mod cloud_records;
+mod compute;
 mod config;
 mod device;
 mod dirs;
@@ -132,6 +133,7 @@ struct AppState {
     layouts: Arc<Layouts>,
     browsers: Arc<browser::Browsers>,
     stampede_browser: Arc<stampede_browser::StampedeBrowser>,
+    compute: Arc<compute::Compute>,
     artifact_server: Arc<artifacts::serve::ArtifactServer>,
     artifacts: Arc<artifacts::Artifacts>,
     epics: Arc<Epics>,
@@ -193,6 +195,7 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/stampede-browser/remote/{name}", delete(stampede_browser::remove_remote))
         .route("/api/stampede-browser/default", put(stampede_browser::choose_default))
         .route("/api/website-access", get(website_access::list).put(website_access::change))
+        .route("/api/compute", get(compute::list).put(compute::change))
         .route("/api/projects/{id}/export", post(converter::export))
         .route("/api/themes", get(theme_names))
         .route("/api/themes/{name}", get(preview_theme))
@@ -325,6 +328,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
     let addresses = addresses::Addresses::new(port, config.clone());
+    let compute = Arc::new(compute::Compute::load(&args.data_dir));
     let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
     let artifacts = Arc::new(artifacts::Artifacts::load(&args.data_dir)?);
     let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &host_id, config.clone(), Arc::clone(&addresses))?);
@@ -380,7 +384,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let work = Arc::<toolkit::work::Setup>::default();
     let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
     toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
     let listener = listener.tap_io(|stream| {

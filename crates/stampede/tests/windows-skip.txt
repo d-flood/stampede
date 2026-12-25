@@ -6,3 +6,4 @@ chat_requests::codex_rules_use_session_decisions_or_persist_each_selected_prefix
 chat_transcript::resumed_shells_are_checked_against_live_processes # Codex live shell survival (Ticket 17; Unix-only).
 install::install_survives_refused_linger_and_tailscale # Unix service-specific test; Windows has a Scheduled Task test.
 install::uninstall_preserves_data_unless_purged # Unix service-specific test; Windows has a Scheduled Task test.
+compute:: # Compute's fixture uses a Unix shell script, modes and links (compiled only on Unix).

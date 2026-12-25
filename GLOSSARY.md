@@ -46,6 +46,10 @@ _Avoid_: lease, lock, desktop access
 The user's authorization for the Chats of one Project to read, or to read and act on, a named website; a Drawer Chat is granted its own. A website with no grant is blocked.
 _Avoid_: site allowlist, site permission, browser permission
 
+**Compute**:
+The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
+_Avoid_: remote execution, job runner, sandbox
+
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
 _Avoid_: workspace, repo, folder

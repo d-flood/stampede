@@ -10,7 +10,7 @@ pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
 mod project_search;
-mod shell;
+pub(crate) mod shell;
 mod side_run;
 mod spill;
 mod websites;
