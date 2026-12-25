@@ -2019,8 +2019,8 @@ impl Transcript {
                     && item["status"] == "completed" && item["result"]["isError"] != true
                     && let Some(snippet) = match item["tool"].as_str() {
                         Some(html::TOOL) => html::item(&item["arguments"]),
-                        Some(crate::media::TOOL) => crate::media::item(&item["result"]),
-                        _ => None,
+                        Some(tool) => html::shown(tool, &item["result"]),
+                        None => None,
                     }
                 {
                     self.push(snippet);

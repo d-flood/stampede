@@ -49,12 +49,17 @@ pub enum Tab {
         #[serde(rename = "terminalId")]
         terminal_id: String,
     },
+    Automation {
+        #[serde(rename = "automationId")]
+        automation_id: String,
+    },
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     Chats,
     Epics,
+    Automations,
 }
 
 #[derive(Clone)]

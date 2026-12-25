@@ -334,6 +334,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
     let mut assistant_changes = app.assistants.subscribe();
+    let mut automation_changes = app.automations.subscribe();
     let mut attention_changes = attention.subscribe();
     let mut usage_changes = usage.subscribe();
     let mut disk = disk.subscribe();
@@ -565,6 +566,10 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 let assistants = assistant_changes.borrow_and_update().clone();
                 send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants }));
             }
+            Ok(()) = automation_changes.changed() => {
+                let listed = automation_changes.borrow_and_update().clone();
+                send(&device.outgoing, json!({ "type": "automations.changed", "listed": *listed }));
+            }
             Ok(()) = attention_changes.changed() => {
                 let items = attention_changes.borrow_and_update().clone();
                 device.attention_changed(&items);
@@ -652,6 +657,7 @@ impl Device {
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "assistants": *self.app.assistants.list(),
+                    "automations": *self.app.automations.list(),
                     "cloudRecovery": &*self.recovery.borrow(),
                     "terminalNotice": *self.terminal_notice.borrow(),
                 });

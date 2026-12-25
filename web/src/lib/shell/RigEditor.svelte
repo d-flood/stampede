@@ -26,6 +26,7 @@
 		['read_terminal', 'Read Terminals'],
 		['run_compute', 'Run Compute'],
 		['search_project', 'Search Project'],
+		['project_automation', 'Propose Automations'],
 		['render_html', 'Render HTML'],
 		['render_media', 'Render media'],
 		['pr_review', 'PR review comments'],

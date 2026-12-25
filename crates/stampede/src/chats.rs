@@ -9,6 +9,7 @@ mod html;
 pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
+mod scoped;
 mod project_search;
 pub(crate) mod shell;
 mod side_run;
@@ -16,6 +17,8 @@ mod spill;
 mod websites;
 pub(crate) mod sessions;
 
+pub use html::structured;
+pub use scoped::reply as tool_reply;
 pub use spill::Stored;
 
 use std::{
@@ -86,6 +89,8 @@ pub enum Item {
     Tools { calls: Vec<ToolCall> },
     Html { title: String, html: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] elided: bool },
     Media { title: String, asset: String },
+    /// A proposed Automation, shown live from the Host's record of it.
+    Automation { id: String, message: String },
     Edit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -245,7 +250,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -4376,6 +4381,7 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             },
             Item::Media { title, asset } => (false, vec![format!("- Showed {title}: {}", media.join(asset).display())]),
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
+            Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
             Item::Notice { text, .. } => (false, vec![format!("- {text}")]),
             Item::Thinking { .. } => continue,

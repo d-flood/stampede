@@ -125,8 +125,8 @@ fn tool(part: &Value, cwd: &Path, data_dir: &Path) -> Vec<Item> {
     let shown = match stampede(name) {
         Some(questions::TOOL) => return Vec::new(),
         Some(html::TOOL) if status == Some("completed") => html::item(&input),
-        Some(crate::media::TOOL) if status == Some("completed") => crate::media::item(&result()),
         Some(delegation::TOOL) if matches!(status, Some("completed" | "error")) => delegation::item(&result(), Some(data_dir)),
+        Some(tool) if status == Some("completed") => html::shown(tool, &result()),
         _ => None,
     };
     if let Some(item) = shown { return vec![item]; }

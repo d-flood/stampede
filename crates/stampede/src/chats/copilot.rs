@@ -1351,8 +1351,11 @@ impl Transcript {
             *status = if data["success"] == true { CommandStatus::Ok } else { CommandStatus::Failed };
             if let Some(content) = data["result"]["content"].as_str().or(data["error"]["message"].as_str()) { *output = content.to_owned(); }
             self.changed(index);
-        } else if data["success"] == true && start["mcpServerName"] == html::SERVER && start["mcpToolName"] == crate::media::TOOL {
-            if let Some(item) = crate::media::item(&data["result"]) { self.items[index] = item; self.changed(index); }
+        } else if data["success"] == true && start["mcpServerName"] == html::SERVER
+            && let Some(item) = html::shown(start["mcpToolName"].as_str().unwrap_or_default(), &data["result"])
+        {
+            self.items[index] = item;
+            self.changed(index);
         } else if data["success"] == true && matches!(start["toolName"].as_str(), Some("edit" | "create")) {
             let args = &start["arguments"];
             if let Some(path) = args["path"].as_str() {

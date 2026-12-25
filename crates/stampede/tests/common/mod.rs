@@ -649,6 +649,7 @@ pub fn init(root: &Path, name: &str) -> PathBuf {
     stampede::paths::canonicalize(repo).unwrap()
 }
 
+/// Receives the pushes for `browsers`, answering all but one named "stalled".
 pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedReceiver<(String, Value)> {
     let secret = SecretKey::from_slice(&[7; 32]).unwrap();
     let auth = Auth::clone_from_slice(&[9; 16]);
@@ -661,7 +662,9 @@ pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedRec
         let (secret, auth, sender) = (secret.clone(), auth, sender.clone());
         async move {
             let payload = decrypt(body.to_vec(), &secret, &auth).unwrap();
+            let stalled = browser == "stalled";
             sender.send((browser, serde_json::from_slice(&payload).unwrap())).unwrap();
+            if stalled { std::future::pending::<()>().await; }
             StatusCode::CREATED
         }
     };

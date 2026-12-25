@@ -1,5 +1,6 @@
 import type { Assistant } from '#lib/assistants.svelte.ts';
 import type { Attention } from '#lib/attention.ts';
+import type { Listed } from '#lib/automations.svelte.ts';
 import type { Owner } from '#lib/owner.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import type { HostInfo } from '#lib/paths.ts';
@@ -67,6 +68,7 @@ export type Item =
 	| { kind: 'tools'; calls: ToolCall[] }
 	| { kind: 'html'; title: string; html: string; elided?: true }
 	| { kind: 'media'; title: string; asset: string }
+	| { kind: 'automation'; id: string; message: string }
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }
@@ -279,7 +281,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -298,6 +300,7 @@ export type ServerMessage =
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; assistantId?: string; drawer?: true; chats: Chat[] }
 	| { type: 'assistants.changed'; assistants: Assistant[] }
+	| { type: 'automations.changed'; listed: Listed }
 	| { type: 'assistant.error'; assistantId?: string | null; error: string }
 	| { type: 'thread.created'; assistantId: string; threadId: string }
 	/** A transcript's latest page. `outline` has the items before `start` that show outside the transcript, by index. */

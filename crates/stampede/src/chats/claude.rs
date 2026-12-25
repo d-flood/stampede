@@ -246,7 +246,7 @@ async fn launch(
         "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
         "--allowedTools".to_owned(), [html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL,
             super::delegation::CLAUDE_READ, super::delegation::CLAUDE_WAIT, super::questions::CLAUDE_TOOL,
-            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, super::project_search::CLAUDE_TOOL, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
+            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, &super::scoped::claude_names().collect::<Vec<_>>().join(","), crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
         "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
         "--add-dir".to_owned(), super::folders(data_dir).display().to_string()];
     let readable = super::readable(data_dir, env).into_iter().flat_map(|directory| ["--add-dir".to_owned(), directory.display().to_string()]);
@@ -1454,7 +1454,8 @@ struct Transcript {
     activity: super::Activity,
     commands: HashMap<String, (usize, String, String, u64, bool)>,
     snippets: HashMap<String, Item>,
-    media: HashSet<String>,
+    /// Calls whose result the transcript shows, by the tool each called.
+    showing: HashMap<String, &'static str>,
     delegating: HashSet<String>,
     edits: HashMap<String, bool>,
     subagents: HashMap<String, (Subagent, Transcript)>,
@@ -1699,7 +1700,7 @@ impl Transcript {
             activity: super::Activity::default(),
             commands: HashMap::new(),
             snippets: HashMap::new(),
-            media: HashSet::new(),
+            showing: HashMap::new(),
             delegating: HashSet::new(),
             edits: HashMap::new(),
             subagents: HashMap::new(),
@@ -2256,7 +2257,7 @@ impl Transcript {
                             let Some(id) = block.tool_use_id.as_deref() else { continue };
                             if self.snippets.contains_key(id)
                                 || self.delegating.contains(id)
-                                || self.media.contains(id)
+                                || self.showing.contains_key(id)
                                 || self.edits.contains_key(id)
                                 || self.creating.contains(id)
                                 || self.skills.contains_key(id)
@@ -2945,7 +2946,7 @@ impl Transcript {
                 self.tools = None;
                 self.commands.clear();
                 self.snippets.clear();
-                self.media.clear();
+                self.showing.clear();
                 self.delegating.clear();
                 self.edits.clear();
                 self.subagents.clear();
@@ -3200,7 +3201,8 @@ impl Transcript {
         }
         match name {
             super::delegation::CLAUDE_TOOL => { self.delegating.insert(id.to_owned()); }
-            crate::media::CLAUDE_TOOL => { self.media.insert(id.to_owned()); }
+            crate::media::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::media::TOOL); }
+            crate::automations::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::automations::TOOL); }
             super::questions::CLAUDE_TOOL => {}
             html::CLAUDE_TOOL => {
                 if let Some(item) = html::item(input) {
@@ -3317,8 +3319,8 @@ impl Transcript {
                     self.delegated(item);
                 }
             }
-            if self.media.remove(id) && block["is_error"] != true
-                && let Some(item) = crate::media::item(block)
+            if let Some(tool) = self.showing.remove(id) && block["is_error"] != true
+                && let Some(item) = html::shown(tool, block)
             {
                 self.push(item);
             }
@@ -4630,7 +4632,7 @@ mod render_tests {
                     }).collect();
                     if denied { assert!(items.is_empty()); }
                     else { assert_eq!(items, [Item::Media { title: "Screenshot".to_owned(), asset: "f382e7e5-ff76-42cc-b150-cb8b59c8aefa.png".to_owned() }]); }
-                    assert!(transcript.media.is_empty());
+                    assert!(transcript.showing.is_empty());
                 }
             }
         }

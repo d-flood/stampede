@@ -48,6 +48,7 @@ web-push-native = "0.5.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 minisign-verify = "0.3.0"
 semver = "1.0.28"
+jiff = "1.1.1"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tao = "0.38"
