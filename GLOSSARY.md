@@ -222,6 +222,10 @@ _Avoid_: Template, Clip, script
 One executable file kept for an Assistant, which only the user can run, in a Terminal, as the exact revision they approved.
 _Avoid_: Automation, Skill, staged command
 
+**MCP server**:
+A local program or remote service that gives Home tools. Approving one lets Stampede connect and list its tools; Home may use only those the user turns on, and only for as long as their definitions stay the same.
+_Avoid_: plugin, connector, extension
+
 **Thread**:
 One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent

@@ -3,7 +3,9 @@
 	import Code from '#lib/chat/Code.svelte';
 	import { hostName } from '#lib/config.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { decide, inspect, run, type Action, type Interpreter, type Review } from '#lib/integrations.svelte.ts';
+	import { decide, inspect, problem, run, type Action, type Address, type Interpreter, type Review } from '#lib/integrations.svelte.ts';
+	import { ago } from '#lib/chat/sessions.ts';
+	import ServerCondition from '#lib/integrations/ServerCondition.svelte';
 	import { basename } from '#lib/paths.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -14,6 +16,7 @@
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import BookOpenText from '~icons/ph/book-open-text';
 	import FileCode from '~icons/ph/file-code';
+	import Plugs from '~icons/ph/plugs';
 
 	/** `pending` reviews the revision that waits for a decision; otherwise it shows the one in use. */
 	let { integrationId, name, pending = false, twin = false, onrun }: { integrationId: string; name: string; pending?: boolean; /** Whether Home already uses another integration by this name. */ twin?: boolean; onrun(terminalId: string): void } = $props();
@@ -38,7 +41,28 @@
 	const program = $derived(pending ? review?.pendingProgram : review?.activeProgram);
 	const update = $derived(pending && !!review?.active);
 	const diff = $derived(update ? review?.diff : undefined);
-	const path = $derived(revision?.kind === 'script' ? `script.${extensions[revision.interpreter]}` : 'SKILL.md');
+	const interpreter = $derived(revision && 'interpreter' in revision ? revision.interpreter : undefined);
+	const path = $derived(interpreter ? `${revision!.kind}.${extensions[interpreter]}` : revision?.kind === 'server' ? 'server.json' : 'SKILL.md');
+	const address = $derived(revision?.kind === 'server' && !interpreter && text ? (JSON.parse(text) as Address) : undefined);
+	const remote = $derived(address?.transport === 'http' ? new URL(address.url) : undefined);
+	const exposed = $derived(remote?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname));
+	const server = $derived(pending ? undefined : review?.server);
+	const off = $derived(pending ? [] : (review?.rigs ?? []).filter(({ supported }) => !supported).map(({ name }) => name));
+	const rigs = $derived.by(() => {
+		const usable = server ? (review?.rigs ?? []).filter(({ supported }) => supported) : [];
+		const used = usable.filter(({ usedAt }) => usedAt);
+		const untried = usable.filter(({ usedAt }) => !usedAt).map(({ name }) => name);
+		return [
+			...used.map(({ name, usedAt }) => `Worked on ${name} ${ago(usedAt!)}`),
+			...(untried.length ? [`Not tried on ${untried.length > 3 ? `${untried.length} ${used.length ? 'others' : 'Rigs'}` : untried.join(', ')}`] : []),
+			...(off.length ? [`Off in the settings of ${off.join(', ')}`] : [])
+		];
+	});
+	const status = $derived.by(() => {
+		if (pending) return update ? 'Update to review' : 'Needs review';
+		if (!server) return 'Approved';
+		return server.checking ? 'Checking' : problem(server) ? 'Needs repair' : server.report ? 'Connected' : 'Not checked';
+	});
 	const lines = $derived(text?.trimEnd().split('\n').length ?? 0);
 	const changes = $derived(home()?.integrated);
 	const claims = $derived.by(() => {
@@ -106,15 +130,19 @@
 <Card element="div" role="group" aria-labelledby="{id}-name">
 	<div class="integration">
 		<header>
-			<span class="icon">{#if revision?.kind === 'script'}<FileCode aria-hidden="true" />{:else}<BookOpenText aria-hidden="true" />{/if}</span>
+			<span class="icon">{#if revision?.kind === 'script'}<FileCode aria-hidden="true" />{:else if revision?.kind === 'server'}<Plugs aria-hidden="true" />{:else}<BookOpenText aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-name">{revision?.name ?? name}</h4>
-			<span class={['status', { pending }]}><Badge tone="soft">{pending ? (update ? 'Update to review' : 'Needs review') : 'Approved'}</Badge></span>
+			<span class={['status', { waiting: !['Approved', 'Connected'].includes(status) }]}><Badge tone="soft">{status}</Badge></span>
 		</header>
 		{#if revision}
 			<p class="description">{revision.description}</p>
 			{#if pending}
 				{#if revision.kind === 'script'}
 					<InlineWarning>This is executable code. Approving doesn’t run it: it runs only when you press Run here, with your account’s full access to this Host.</InlineWarning>
+				{:else if remote}
+					<InlineWarning>Approving connects to {remote.host}, now and whenever Home uses it. Whoever runs it sees what Home sends, and can change what its tools do.{exposed ? ' Its address isn’t encrypted, so others on the network could read or alter that.' : ''} Its tools stay off until you turn each one on.</InlineWarning>
+				{:else if revision.kind === 'server'}
+					<InlineWarning>Approving starts this program, now and whenever Home uses it, with your account’s full access to this Host. Stampede won’t start it once {interpreter ? 'its code' : 'a file named below'} changes, but can’t check what it loads or downloads. Its tools stay off until you turn each one on.</InlineWarning>
 				{:else}
 					<p>A skill is instructions, not a program. Once you approve it, Home reads it when a task calls for it.</p>
 				{/if}
@@ -127,11 +155,27 @@
 				<dd title={revision.origin.project}>“{revision.origin.title}” in {revision.origin.own ? 'Home' : revision.origin.project ? basename(revision.origin.project, hostInfo()) : 'the Drawer'}</dd>
 				<dt>Revision</dt>
 				<dd title="SHA-256 {revision.digest}">{revision.revision} · <code>{revision.digest.slice(0, 12)}</code></dd>
-				{#if revision.kind === 'script'}
+				{#if remote}
+					<dt>Connects to</dt>
+					<dd><code>{address?.transport === 'http' ? address.url : ''}</code></dd>
+				{:else if address?.transport === 'stdio'}
+					<dt>Runs</dt>
+					<dd><code>{[address.program, ...address.arguments].join(' ')}</code>{#if !program}<div>This Host doesn’t have {address.program}.</div>{/if}</dd>
+				{:else if interpreter}
 					<dt>Runs with</dt>
-					<dd>{interpreters[revision.interpreter]}{#if program}{' · '}<code>{program}</code>{:else}, which this Host doesn’t have{/if}</dd>
+					<dd>{interpreters[interpreter]}{#if program}{' · '}<code>{program}</code>{:else}, which this Host doesn’t have{/if}</dd>
+				{/if}
+				{#if revision.kind === 'server' && revision.credentials.length}
+					<dt>Needs secrets</dt>
+					<dd>{revision.credentials.join(', ')}</dd>
+				{/if}
+				{#if rigs.length}
+					<dt>Rigs</dt>
+					<dd>{#each rigs as line (line)}<div>{line}</div>{/each}</dd>
 				{/if}
 			</dl>
+			{#if off.length}<p>After you change a Rig’s settings, a Thread on it needs a new Session.</p>{/if}
+			{#if server}<ServerCondition {integrationId} revision={revision.revision} {name} {server} />{/if}
 			{#if pending || reading}
 				<section aria-labelledby="{id}-claims">
 					<h5 id="{id}-claims">What the {revision.origin.own ? 'Thread' : 'Chat'} says about it</h5>
@@ -145,7 +189,7 @@
 				</section>
 				{#if text !== undefined}
 					<div class="bar">
-						<h5>{path === 'SKILL.md' ? 'Instructions' : 'Code'} · {lines} {lines === 1 ? 'line' : 'lines'}</h5>
+						<h5>{path === 'SKILL.md' ? 'Instructions' : address ? 'Configuration' : 'Code'} · {lines} {lines === 1 ? 'line' : 'lines'}</h5>
 						{#if diff}<Segmented aria-label="Show" options={[{ value: 'diff', label: 'Changes' }, { value: 'text', label: 'Full text' }]} bind:value={part} />{/if}
 					</div>
 					{#if diff === ''}<p>The text is the same as the approved revision’s. Only its details changed.</p>{/if}
@@ -174,7 +218,7 @@
 					<Button variant="ghost" tone="danger" disabled={!!busy} onclick={() => settle('decline')}>Decline</Button>{/if}
 				</div>
 			{:else if removing}
-				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.</p>
+				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? 'Home will lose this server’s tools and your choices for them' : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.</p>
 				<div class="actions">
 					<Button variant="danger" disabled={!!busy} busy={busy === 'remove'} onclick={() => settle('remove')}>Remove {revision.kind}</Button>
 					<Button variant="ghost" disabled={!!busy} onclick={() => (removing = false)}>Keep</Button>
@@ -250,7 +294,7 @@
 		color: var(--status-done);
 	}
 
-	.pending {
+	.waiting {
 		color: var(--status-waiting);
 	}
 

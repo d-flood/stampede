@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{sync::{oneshot, watch}, time::timeout};
 
 use super::pool::{self, Daemon};
+use crate::assistants::integrations;
 use crate::chats::{delegation, html, questions, scoped, terminal_tools};
 
 const PATH: &str = "/mcp/opencode";
@@ -119,6 +120,9 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
     let arguments = params["arguments"].clone();
     if let Some(reason) = html::refusal(&chat, &name, &arguments) {
         return error(reason);
+    }
+    if [integrations::TOOL, integrations::USE].contains(&name.as_str()) && chat.agent_session.as_deref() != session {
+        return error(integrations::DELEGATED);
     }
     // Dropping the request drops `_hangup`, which stops a call still running.
     let (_hangup, hung_up) = oneshot::channel::<()>();
