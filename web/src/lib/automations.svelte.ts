@@ -1,3 +1,4 @@
+import { assistantOfThread, nameOf } from '#lib/assistants.svelte.ts';
 import type { SessionKey } from '#lib/device.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
@@ -79,7 +80,7 @@ export type Automation = {
 	id: string;
 	revision: number;
 	status: 'proposed' | 'scheduled' | 'paused' | 'finished' | 'cancelled';
-	/** Absent for one of Home's. */
+	/** Absent for one of an Assistant's. */
 	project?: { id: string; path: string };
 	assistant?: string;
 	origin: { chatId: string; title: string };
@@ -179,8 +180,11 @@ export async function reports(chatId: string): Promise<Report[]> {
 	return json(await fetch(`/api/automations/reports/${chatId}`));
 }
 
-export function placeName({ kind, title }: Target): string {
-	return kind === 'thread' ? `Home’s Thread “${title}”` : `the Chat “${title}”`;
+/** What the Assistant a Thread belongs to goes by. */
+export const keeperOf = (threadId: string) => nameOf(assistantOfThread(threadId)?.id);
+
+export function placeName({ kind, id, title }: Target): string {
+	return kind === 'thread' ? `${keeperOf(id)}’s Thread “${title}”` : `the Chat “${title}”`;
 }
 
 export async function pauseAll(paused: boolean): Promise<void> {

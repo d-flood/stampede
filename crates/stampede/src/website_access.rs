@@ -204,8 +204,9 @@ fn save(file: &Path, grants: &[Grant]) -> io::Result<()> {
 #[derive(Serialize)]
 pub struct Listed {
     owner: Owner,
-    /// Its Chat holds one of Home's Threads.
-    home: bool,
+    /// The Assistant whose Thread its Chat holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assistant: Option<String>,
     name: String,
     website: String,
     level: Level,
@@ -224,8 +225,14 @@ pub async fn list(State(state): State<AppState>) -> Json<Vec<Listed>> {
                 }
                 Owner::Chat(id) => state.chats.title(id).unwrap_or_else(|| "Drawer Chat".to_owned()),
             };
-            let home = matches!(&grant.owner, Owner::Chat(id) if state.chats.session_chat(id).is_some_and(|chat| matches!(chat.owner, holder::Owner::Assistant(_))));
-            Listed { owner: grant.owner, home, name, website: grant.website, level: grant.level }
+            let assistant = match &grant.owner {
+                Owner::Chat(id) => state.chats.session_chat(id).and_then(|chat| match chat.owner {
+                    holder::Owner::Assistant(id) => Some(id),
+                    _ => None,
+                }),
+                Owner::Project(_) => None,
+            };
+            Listed { owner: grant.owner, assistant, name, website: grant.website, level: grant.level }
         })
         .collect();
     listed.sort_by(|a, b| (matches!(a.owner, Owner::Chat(_)), &a.name, &a.website).cmp(&(matches!(b.owner, Owner::Chat(_)), &b.name, &b.website)));

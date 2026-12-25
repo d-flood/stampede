@@ -18,9 +18,9 @@ command = "claude"
 env = { STAMPEDE_FAKE_FIXTURE = "reminder" }
 "#;
 
-const MINUTE: i64 = 60_000;
+pub const MINUTE: i64 = 60_000;
 /// 9:00 on January 7, 2030 in New York.
-const NINE: i64 = 1_894_024_800_000;
+pub const NINE: i64 = 1_894_024_800_000;
 const CHANGED: &str = "This Automation changed since you last saw it. Review it again.";
 
 #[tokio::test]
@@ -255,16 +255,16 @@ async fn lit(server: &Server) -> (Socket, String, String, Arc<Mutex<Lamp>>) {
     (socket, home, lamp, remote)
 }
 
-async fn offer(server: &Server, chat: &str, arguments: Value) -> Value {
+pub async fn offer(server: &Server, chat: &str, arguments: Value) -> Value {
     servers::request(server, chat, "tools/call", json!({ "name": "assistant_integrations", "arguments": arguments })).await
 }
 
-fn glow(lamp: &str, at: &str, room: Value) -> Value {
+pub fn glow(lamp: &str, at: &str, room: Value) -> Value {
     json!({ "action": "propose", "integration": lamp, "tool": "glow", "arguments": { "room": room }, "target": "room", "at": format!("2030-01-07T{at}"), "time_zone": "America/New_York" })
 }
 
 /// Proposes a call from Home and approves it.
-async fn arrange(server: &Server, home: &str, proposal: Value) -> String {
+pub async fn arrange(server: &Server, home: &str, proposal: Value) -> String {
     let proposed = call(server, home, proposal).await;
     assert_eq!(proposed["isError"], false, "{proposed}");
     let id = proposed["structuredContent"]["automation"].as_str().unwrap().to_owned();
@@ -272,7 +272,7 @@ async fn arrange(server: &Server, home: &str, proposal: Value) -> String {
     id
 }
 
-fn calls(lamp: &Mutex<Lamp>) -> usize {
+pub fn calls(lamp: &Mutex<Lamp>) -> usize {
     lamp.lock().unwrap().methods.iter().filter(|method| *method == "tools/call").count()
 }
 
@@ -285,7 +285,7 @@ async fn stalled(lamp: &Mutex<Lamp>, method: &'static str, begin: impl FnOnce())
     timeout(Duration::from_secs(10), async { while count() == before { sleep(Duration::from_millis(10)).await; } }).await.expect("the lamp was never asked");
 }
 
-async fn until(server: &Server, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
+pub async fn until(server: &Server, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
     timeout(Duration::from_secs(10), async {
         loop {
             let shown = get(server, id).await;
@@ -1090,14 +1090,14 @@ async fn what_a_rule_sets_off_cannot_keep_setting_it_off() {
     assert_eq!(act(&server, &echo, json!({ "action": "resume", "revision": 1 })).await, Err("You excluded home from Home.".into()));
 }
 
-async fn start(prefix: &str, now: i64) -> Server {
+pub async fn start(prefix: &str, now: i64) -> Server {
     Server::with_prepared_root(prefix, Vec::new(), |root| {
         fs::write(root.join("config.toml"), CONFIG).unwrap();
         set_clock(root, now);
     }).await
 }
 
-fn set_clock(root: &Path, now: i64) {
+pub fn set_clock(root: &Path, now: i64) {
     fs::write(root.join("clock.next"), now.to_string()).unwrap();
     fs::rename(root.join("clock.next"), root.join("clock")).unwrap();
 }
@@ -1139,7 +1139,7 @@ fn find<'a>(listed: &'a Value, id: &str) -> &'a Value {
     listed["automations"].as_array().unwrap().iter().find(|automation| automation["id"] == id).unwrap_or(&Value::Null)
 }
 
-async fn call(server: &Server, chat: &str, arguments: Value) -> Value {
+pub async fn call(server: &Server, chat: &str, arguments: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data")).arg("--chat-id").arg(chat)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
@@ -1160,7 +1160,7 @@ async fn answered(request: reqwest::RequestBuilder, body: Value) -> Result<(), S
     if response.status().is_success() { Ok(()) } else { Err(response.text().await.unwrap()) }
 }
 
-async fn act(server: &Server, id: &str, action: Value) -> Result<(), String> {
+pub async fn act(server: &Server, id: &str, action: Value) -> Result<(), String> {
     answered(reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/automations/{id}", server.port)), action).await
 }
 
@@ -1168,7 +1168,7 @@ async fn put(server: &Server, paused: bool) {
     answered(reqwest::Client::new().put(format!("http://127.0.0.1:{}/api/automations/paused", server.port)), json!(paused)).await.unwrap();
 }
 
-async fn get(server: &Server, path: &str) -> Value {
+pub async fn get(server: &Server, path: &str) -> Value {
     serde_json::from_str(&reqwest::get(format!("http://127.0.0.1:{}/api/automations/{path}", server.port)).await.unwrap().text().await.unwrap()).unwrap()
 }
 
@@ -1204,7 +1204,7 @@ fn write_session(server: &Server, chat: &Value) -> Value {
 }
 
 /// The Automation's only occurrence, once it ends as `outcome`.
-async fn fired(server: &Server, id: &str, outcome: &str) -> Value {
+pub async fn fired(server: &Server, id: &str, outcome: &str) -> Value {
     timeout(Duration::from_secs(10), async {
         loop {
             let page: Value = serde_json::from_str(&reqwest::get(format!("http://127.0.0.1:{}/api/automations/{id}/history", server.port)).await.unwrap().text().await.unwrap()).unwrap();

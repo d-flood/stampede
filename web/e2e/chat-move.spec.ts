@@ -1,6 +1,7 @@
 import { normalize } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures.ts';
 import { newTab, openProject, pinned, showSidebar } from './shell.ts';
 
@@ -148,4 +149,65 @@ test('only the Device focused on Main follows its checkout through a Split', { t
 	await expect(typing).toBeFocused();
 	await expect(typing).toHaveValue('Do not disturb');
 	await other.close();
+});
+
+test('a Project assistant is one across worktrees and Devices, and its Thread keeps its checkout until the user chooses another', { tag: '@desktop' }, async ({ page, context }) => {
+	git(alpha(), 'worktree', 'add', '-q', '-b', 'feature', '../feature');
+	await openProject(page, 'feature');
+	await openProject(page, 'alpha');
+	const drawer = (device: Page) => device.getByRole('region', { name: 'Drawer' });
+	const target = (device: Page) => drawer(device).getByRole('group', { name: 'Target' });
+	const send = async (device: Page, text: string) => {
+		await drawer(device).getByRole('textbox', { name: 'Composer' }).fill(text);
+		await drawer(device).getByRole('button', { name: 'Send', exact: true }).click();
+	};
+	const rail = (device: Page, name: string) => device.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true });
+
+	await rail(page, 'alpha').click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Project assistant' }).click();
+	await drawer(page).getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	await expect(target(page)).toContainText('Works in alpha');
+	await send(page, 'Decide on tabs');
+	await expect(drawer(page).getByText(/^Hello and welcome!/)).toBeVisible();
+
+	const other = await context.newPage();
+	await other.goto('/');
+	await rail(other, 'feature').click();
+	await newTab(other, 'Fake Claude');
+	await newTab(other, 'Fake Codex');
+	await expect(other.getByRole('tab', { name: /^Fake Codex/ })).toHaveAttribute('aria-selected', 'true');
+	await other.keyboard.press('Control+;');
+	await other.keyboard.press('s');
+	await expect(other.getByRole('tablist', { name: 'Right Tabs' })).toBeVisible();
+	await other.keyboard.press('Control+Backquote');
+	await drawer(other).getByRole('radio', { name: 'Project' }).click();
+	await expect(drawer(other).getByText('Decide on tabs', { exact: true })).toBeVisible();
+	await expect(target(other)).toContainText('Works in alpha, while you’re in feature');
+	await expect(target(page)).not.toContainText('while');
+	await expect(other.getByRole('tab', { name: /^General/ })).toHaveCount(1);
+
+	await send(other, 'Carry on here');
+	const ask = other.getByRole('dialog', { name: 'Continue in alpha?' });
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	await expect(drawer(other).getByRole('textbox', { name: 'Composer' })).toHaveValue('Carry on here');
+	await expect(drawer(page).getByText('Carry on here', { exact: true })).toHaveCount(0);
+	await drawer(other).getByRole('button', { name: 'Send', exact: true }).click();
+	await ask.getByRole('button', { name: 'New Thread in feature' }).click();
+	await other.getByRole('textbox', { name: 'Name' }).fill('Feature work');
+	await other.getByRole('button', { name: 'Create' }).click();
+	await expect(target(other)).toContainText('Works in feature');
+	await expect(drawer(other).getByRole('region', { name: 'New Chat' })).toBeVisible();
+	await expect(target(page)).toContainText('Works in alpha');
+
+	git(alpha(), 'worktree', 'remove', '--force', '../feature');
+	git(alpha(), 'worktree', 'add', '-q', '-b', 'impostor', '../feature');
+	await send(other, 'Wait for me');
+	await expect(target(other).getByRole('alert')).toContainText('so this Thread is paused');
+	await expect(drawer(other).getByRole('list', { name: 'Queued' })).toContainText('Wait for me');
+	await target(other).getByRole('button', { name: 'Choose target…' }).click();
+	const choose = other.getByRole('dialog', { name: 'Choose target' });
+	await choose.getByRole('combobox', { name: 'Checkout' }).selectOption({ label: 'alpha' });
+	await choose.getByRole('button', { name: 'Use checkout' }).click();
+	await expect(target(other)).toContainText('Works in alpha');
+	await expect(drawer(other).getByText(/^Hello and welcome!/)).toBeVisible();
 });

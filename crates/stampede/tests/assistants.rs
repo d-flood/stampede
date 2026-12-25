@@ -3,7 +3,7 @@ use crate::common;
 use std::{collections::HashMap, fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use axum::{Router, http::Uri};
-use common::{Server, close_chat, control, leftovers, next, next_control};
+use common::{Server, close_chat, control, git, leftovers, next, next_control};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
@@ -553,7 +553,8 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert_eq!(request(&server, "POST", "memory/file", adopt).await.0, 409);
 
     ask(&server, "POST", &known, json!({ "action": "forget", "revision": kept["revision"] })).await;
-    assert_eq!(ask(&server, "GET", &known, Value::Null).await, json!({ "status": "forgotten" }));
+    let forgotten = ask(&server, "GET", &known, Value::Null).await;
+    assert_eq!(forgotten, json!({ "assistant": forgotten["assistant"], "status": "forgotten" }));
     let exported = export(&server).await;
     assert!(!exported.contains("heirloom") && exported.contains("Owns a kayak."), "{exported}");
     assert_eq!(ask(&server, "GET", &source, Value::Null).await["session"]["title"], ASKED, "forgetting changed History");
@@ -902,6 +903,77 @@ async fn standing(socket: &mut Socket, state: &str) -> Value {
     }).await.unwrap_or_else(|_| panic!("recall by meaning never became {state}"))
 }
 
+#[tokio::test]
+async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_out_of() {
+    let server = Server::with_prepared_root("project-assistant", Vec::new(), |root| {
+        fs::write(root.join("config.toml"), CLAUDE).unwrap();
+        fs::create_dir(root.join("notes")).unwrap();
+    }).await;
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
+    let repo = common::init(&root, "repo");
+    git(&repo, &["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(&repo, &["worktree", "add", "-q", "../tree", "-b", "tree"]);
+    git(&root, &["clone", "-q", "repo", "clone"]);
+    let (mut socket, _) = connect(server.port, "device").await;
+    let mut projects = Vec::new();
+    for path in ["repo", "tree", "clone", "notes"] {
+        control(&mut socket, json!({ "type": "project.open", "path": root.join(path) })).await;
+        projects.push(next_control(&mut socket, "project.opened").await["projectId"].clone());
+    }
+    let [repo, tree, clone, notes] = &projects[..] else { unreachable!() };
+    let located = async |project: &Value| serde_json::from_str::<Value>(&reqwest::get(format!("http://127.0.0.1:{}/api/projects/{}/assistant", server.port, project.as_str().unwrap())).await.unwrap().text().await.unwrap()).unwrap()["assistant"].clone();
+    assert_eq!(located(repo).await, Value::Null);
+
+    // The Thread each starts with holds its first Chat, by the Project that set it up.
+    let mut chats = Vec::new();
+    for (count, project) in [Value::Null, repo.clone(), clone.clone(), notes.clone()].into_iter().enumerate() {
+        control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude", "projectId": project })).await;
+        let assistants = listing(&mut socket, |assistants| assistants.len() == count + 1).await;
+        let thread = &assistants[count]["threads"][0];
+        assert_eq!(thread["target"]["project"], project);
+        chats.push(held(&mut socket, &thread["id"]).await);
+    }
+    let [home, main, copy, folder] = &chats[..] else { unreachable!() };
+    let shared = located(repo).await;
+    assert_eq!(located(tree).await, shared);
+    assert!(![located(clone).await, located(notes).await].contains(&shared));
+
+    let create = |project: &Value| json!({ "type": "thread.create", "assistantId": shared, "title": "Release", "projectId": project });
+    control(&mut socket, create(clone)).await;
+    assert_eq!(next_control(&mut socket, "assistant.error").await["error"], "That Project isn't a checkout of this assistant's.");
+    control(&mut socket, create(tree)).await;
+    let thread = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    let side = held(&mut socket, &thread).await;
+
+    let remember = |text: &str| json!({ "action": "remember", "text": text });
+    let search = |query: &str, place: &str| json!({ "action": "search", "query": query, "in": place });
+    saved(call(&server, main, "home_memory", remember("Releases ship every Tuesday.")).await);
+    saved(call(&server, home, "home_memory", remember("The dentist is on Tuesday.")).await);
+    for (chat, knows) in [(main, true), (&side, true), (copy, false), (folder, false)] {
+        let found = answered(call(&server, chat, "home_memory", search("Tuesday", "memories")).await);
+        assert_eq!((found.contains("Releases ship"), found.contains("dentist")), (knows, false), "{found}");
+        assert_eq!(refused(call(&server, chat, "home_memory", search("Tuesday", "projects")).await), "Only Home can look at what other assistants know.");
+    }
+    let listed = answered(look(&server, &side, json!({ "action": "projects" })).await);
+    assert_eq!([repo, tree, clone, notes].map(|project| listed.contains(project.as_str().unwrap())), [true, true, false, false], "{listed}");
+    let draft = |project: &Value| json!({ "action": "draft", "project": project, "title": "Tag it", "text": "Tag the release." });
+    assert!(refused(look(&server, &side, draft(repo)).await).contains("only be for its own target"));
+    answered(look(&server, &side, draft(tree)).await);
+    let watch = |when: Value| json!({ "action": "propose", "message": "Look", "when": when });
+    let waits = |project: &Value| watch(json!({ "event": "chat_waiting", "project": project }));
+    assert_eq!(refused(call(&server, &side, "project_automation", waits(clone)).await), "This Host knows no Project with that id.");
+    answered(call(&server, &side, "project_automation", waits(repo)).await);
+    control(&mut socket, json!({ "type": "chat.create", "projectId": clone, "rig": "claude" })).await;
+    let stranger = next_control(&mut socket, "chat.created").await["chat"]["id"].clone();
+    let finishes = watch(json!({ "event": "turn_finished", "chat": stranger }));
+    assert_eq!(refused(call(&server, &side, "project_automation", finishes.clone()).await), "There is no open Chat with that id here.");
+    answered(call(&server, home, "project_automation", finishes).await);
+
+    assert!(answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
+    ask(&server, "PUT", &format!("projects/{}", tree.as_str().unwrap()), json!({ "excluded": true })).await;
+    assert!(!answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
+}
+
 /// The messages a fake Claude Code process recorded.
 fn received(file: &str) -> Vec<String> {
     fs::read_to_string(file).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -989,6 +1061,23 @@ async fn changed(socket: &mut Socket, expected: impl Fn(&Value) -> bool) -> Valu
             if expected(&changed["assistants"][0]) { break changed["assistants"][0].clone(); }
         }
     }).await.expect("Home never changed")
+}
+
+/// The Host's Assistants once they change to what `expected` accepts.
+async fn listing(socket: &mut Socket, expected: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(socket, "assistants.changed").await["assistants"].as_array().unwrap().clone();
+            if expected(&changed) { break changed; }
+        }
+    }).await.expect("the Assistants never changed as expected")
+}
+
+/// Opens a Thread of any Assistant and gives the Chat that holds it.
+async fn held(socket: &mut Socket, thread: &Value) -> String {
+    control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let chat = |assistants: &[Value]| assistants.iter().flat_map(|assistant| assistant["threads"].as_array().unwrap()).find(|other| other["id"] == *thread).and_then(|thread| thread["chatId"].as_str().map(str::to_owned));
+    chat(&listing(socket, |assistants| chat(assistants).is_some()).await).unwrap()
 }
 
 async fn bound(socket: &mut Socket, thread: &Value) -> String {

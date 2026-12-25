@@ -382,9 +382,9 @@ export type ClientMessage =
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.create'; owner: 'drawer'; rig: string }
-	| { type: 'assistant.enable'; rig: string }
+	| { type: 'assistant.enable'; rig: string; /** The Project it is for, instead of Home. */ projectId?: string }
 	| { type: 'assistant.rig'; assistantId: string; rig: string; revision: number }
-	| { type: 'thread.create'; assistantId: string; title: string; temporary?: boolean }
+	| { type: 'thread.create'; assistantId: string; title: string; temporary?: boolean; /** The checkout it works in, unless it is Home's. */ projectId?: string }
 	| { type: 'thread.open'; threadId: string }
 	/** Replaces the Chat the Thread has, `chatId`, with one in a new Session that gets only `handoff`. */
 	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string }

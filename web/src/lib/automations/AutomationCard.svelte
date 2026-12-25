@@ -7,6 +7,7 @@
 	import Schedule from '#lib/automations/Schedule.svelte';
 	import Upcoming from '#lib/automations/Upcoming.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { nameOf } from '#lib/assistants.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
@@ -151,7 +152,7 @@
 					<label for="{id}-draft">Message</label>
 					<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
 				{:else}
-					<p>To change what it does, ask Home.</p>
+					<p>To change what it does, ask {nameOf(automation.assistant)}.</p>
 				{/if}
 				<Schedule {automation} bind:draft={draft.schedule} schedule={changed(draft.was, draft.schedule)} label={warning ? 'Warning time' : 'Time'} />
 				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
@@ -311,7 +312,7 @@
 				{/if}
 				{#if expanded && past?.next}<Button variant="ghost" onclick={() => load(past!.next)}>Show more</Button>{/if}
 				{#if automation.occurrences > 1}<Button variant="ghost" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Hide history' : 'History'}</Button>{/if}
-				{#if integrations.length === 1}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(integrations[0].integration))}>Integration</Button>{/if}
+				{#if integrations.length === 1}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(automation.assistant, integrations[0].integration))}>Integration</Button>{/if}
 				{#if inChat}<span class="all"><Button variant="ghost" onclick={() => openAutomations(automation.id)}>All Automations</Button></span>{/if}
 			</div>
 		{/if}

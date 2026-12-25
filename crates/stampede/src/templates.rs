@@ -70,13 +70,18 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
 const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
 
 /// What the user approved for an Assistant, given as JSON, to follow a prompt.
-pub fn taught(lesson: &str) -> String {
-    format!("{TAUGHT}\n{lesson}")
+pub fn taught(aimed: bool, lesson: &str) -> String {
+    format!("{TAUGHT}{}\n{lesson}", aim(aimed))
 }
 
 /// Like `taught`, for a Temporary Thread.
-pub fn temporary(lesson: &str) -> String {
-    format!("{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end())
+pub fn temporary(aimed: bool, lesson: &str) -> String {
+    format!("{}{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end(), aim(aimed))
+}
+
+/// What a Project's assistant is told that Home isn't.
+fn aim(aimed: bool) -> &'static str {
+    if aimed { concat!(" ", include_str!("templates/target.md")).trim_ascii_end() } else { "" }
 }
 
 /// What a prompt brings to an Assistant's mind, given as JSON, to follow it.

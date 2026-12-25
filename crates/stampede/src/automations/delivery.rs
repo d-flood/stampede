@@ -73,9 +73,17 @@ pub struct Target {
     /// What finds a Chat again once it is reopened under another id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<SessionKey>,
+    /// Whether it is a Thread with a checkout of its own.
+    #[serde(skip)]
+    aimed: bool,
 }
 
 impl Target {
+    /// The Thread it is, if that works in a checkout of its own.
+    pub fn held(&self) -> Option<&str> {
+        self.aimed.then_some(&self.place.id)
+    }
+
     fn key(&self) -> String {
         format!("{}:{}", text(&self.place.kind), self.place.id)
     }
@@ -98,11 +106,11 @@ impl Target {
     }
 
     pub fn chat(chat: &Chat) -> Self {
-        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key() }
+        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key(), aimed: false }
     }
 
     pub fn thread(thread: &Thread) -> Self {
-        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None }
+        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None, aimed: thread.target.is_some() }
     }
 }
 
@@ -146,7 +154,7 @@ impl Conversations {
         let known = self.known().await?;
         match kind {
             Kind::Chat => {
-                let Belongs::Project(project) = belongs else { return Err("Home's Automations deliver only to its own Threads.".to_owned()) };
+                let Belongs::Project(project) = belongs else { return Err("An Assistant's Automations deliver only to its own Threads.".to_owned()) };
                 let chat = self.chats.session_chat(id).or_else(|| session.and_then(|key| self.chats.driving(key)));
                 let chat = chat.filter(|chat| !chat.closing && chat.parent.is_none()).ok_or(CLOSED)?;
                 if !shares(&known, project, &chat) { return Err("That Chat belongs to another Project.".to_owned()); }
@@ -157,6 +165,7 @@ impl Conversations {
                 if thread.temporary { return Err("A Temporary Thread can't take reports.".to_owned()); }
                 match belongs {
                     Belongs::Project(project) if assistant.excludes(&own(&known, project)) => return Err("You excluded this Project from Home.".to_owned()),
+                    Belongs::Project(_) if !assistant.is_home() => return Err("That Thread belongs to another Assistant.".to_owned()),
                     Belongs::Assistant(id) if *id != assistant.id => return Err("That Thread belongs to another Assistant.".to_owned()),
                     _ => {}
                 }
@@ -205,8 +214,11 @@ impl Conversations {
         let known = self.known().await?;
         let project = if let Belongs::Project(project) = belongs { Some(project) } else { None };
         let chats = self.chats.list().into_iter().filter(|chat| !chat.closing && project.is_some_and(|project| shares(&known, project, chat))).map(|chat| Target::chat(&chat));
-        let home = self.assistants.home().filter(|home| !project.is_some_and(|project| home.excludes(&own(&known, project))));
-        let threads = home.iter().flat_map(|home| &home.threads).filter(|thread| !thread.temporary).map(Target::thread);
+        let assistant = match belongs {
+            Belongs::Project(project) => self.assistants.home().filter(|home| !home.excludes(&own(&known, project))),
+            Belongs::Assistant(id) => self.assistants.list().iter().find(|assistant| assistant.id == *id).cloned(),
+        };
+        let threads = assistant.iter().flat_map(|assistant| &assistant.threads).filter(|thread| !thread.temporary).map(Target::thread);
         Ok(chats.chain(threads).collect())
     }
 }

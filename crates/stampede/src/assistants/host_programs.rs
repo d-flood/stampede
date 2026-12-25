@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{io::{AsyncRead, AsyncReadExt}, process::Command, time::{sleep, timeout}};
 
-use super::{Assistants, calls::{Barred, Concern, Pinned, concern, cut, held, permitted, stale}, integrations, private_dir, runtimes::elevates, servers::{Address, digest}};
-use crate::{chats::sessions::Known, mcp_client, processes};
+use super::{Assistants, calls::{Barred, Concern, Pinned, cut, held, permitted, stale, unmoved}, integrations, private_dir, runtimes::elevates, servers::{Address, digest}};
+use crate::{chats::sessions::{Known, Proof}, mcp_client, processes};
 
 const RUNNING: Duration = Duration::from_secs(10 * 60);
 const GRACE: Duration = Duration::from_secs(2);
@@ -39,6 +39,11 @@ pub struct Program {
     requires: BTreeMap<String, Pinned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<Concern>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
+    /// Which directories it concerned when the user reviewed it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkouts: Vec<Proof>,
 }
 
 /// What came of a program that was started.
@@ -56,9 +61,10 @@ impl Program {
         format!("Run {}", named.path.file_name().unwrap_or(named.path.as_os_str()).to_string_lossy())
     }
 
-    pub fn wanted(&self) -> (Wanted, Option<String>) {
+    /// The same command, the Project it concerns and the Thread whose target it is held to, to be bound to what it would run now.
+    pub fn wanted(&self) -> (Wanted, Option<String>, Option<String>) {
         let wanted = Wanted { path: self.program.path.to_string_lossy().into_owned(), arguments: self.arguments.clone(), requires: self.requires.keys().cloned().collect() };
-        (wanted, self.project.as_ref().map(|project| project.id.clone()))
+        (wanted, self.project.as_ref().filter(|_| self.thread.is_none()).map(|project| project.id.clone()), self.thread.clone())
     }
 
     fn values(&self) -> Vec<Value> {
@@ -86,7 +92,7 @@ impl Program {
 
 impl Assistants {
     /// Finds exactly what a command would run now, so the user can approve that and nothing else.
-    pub async fn pin_program(&self, assistant: &str, wanted: Wanted, project: Option<String>, known: &[Known]) -> Result<Program, String> {
+    pub async fn pin_program(&self, assistant: &str, wanted: Wanted, project: Option<String>, thread: Option<String>, known: &[Known]) -> Result<Program, String> {
         let Wanted { path, arguments, requires } = wanted;
         if elevates(&path) || arguments.iter().any(|argument| elevates(argument)) { return Err("An Automation can't run anything as an administrator. That is for the user to do.".to_owned()); }
         if path.is_empty() || !Path::new(&path).is_absolute() && Path::new(&path).components().count() != 1 { return Err("Provide the program's `path` as a name on PATH or an absolute path.".to_owned()); }
@@ -102,14 +108,15 @@ impl Assistants {
             let files = files.into_iter().map(|(path, digest)| Pinned { path: PathBuf::from(path), digest }).filter(|file| file.path != program.path).collect();
             Ok((program, requires, files, arguments))
         }).await.map_err(|error| error.to_string())??;
-        let mut program = Program { program, arguments, files, requires, project: None };
-        program.project = concern(project, &program.values(), known)?;
+        let mut program = Program { program, arguments, files, requires, project: None, thread, checkouts: Vec::new() };
+        (program.project, program.checkouts) = self.concern(project, program.thread.as_deref(), &program.values(), known).await?;
         self.permits(assistant, &program, known).map_err(|barred| barred.reason)?;
         Ok(program)
     }
 
-    /// Whether the user still lets Home act on what a program concerns.
+    /// Whether what a program concerns is as it was, and the user still lets its Assistant act on it.
     pub fn permits(&self, assistant: &str, program: &Program, known: &[Known]) -> Result<(), Barred> {
+        unmoved(&program.checkouts, self.host())?;
         permitted(&self.db.lock().unwrap(), assistant, program.project.as_ref(), &program.values(), known)
     }
 

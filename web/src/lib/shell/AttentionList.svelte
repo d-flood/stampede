@@ -7,7 +7,8 @@
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { drawerPlace } from '#lib/owner.ts';
+	import { assistants, drawerPlace } from '#lib/assistants.svelte.ts';
+	import { assistantKey, DRAWER } from '#lib/owner.ts';
 	import { basename } from '#lib/paths.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
@@ -55,9 +56,11 @@
 		onfile?(projectId: string, path: string, cursor?: Cursor): boolean;
 		/** Reports the Chat a Peek shows, or none once it closes. */
 		onpeek?(chat?: ChatSummary): void;
+		/** Whether the user must first settle where the Thread a Chat holds acts. Runs `proceed` once they have. */
+		divert?(chatId: string, proceed: () => void): boolean;
 	};
 
-	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile, divert }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -91,7 +94,7 @@
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
-	const drawerZones = $derived((['Home', 'Drawer'] as const).map((place) => ({ place, rows: zones.others.filter((row) => drawerPlace(row.root) === place) })).filter(({ rows }) => rows.length));
+	const drawerZones = $derived([...assistants().map(({ id }) => assistantKey(id)), DRAWER].map((root) => ({ root, place: drawerPlace(root), rows: zones.others.filter((row) => row.root === root) })).filter(({ rows }) => rows.length));
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
 	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (!sheet || sheet.peek === peeking));
@@ -415,7 +418,7 @@
 			{/each}
 		</div>
 	{/if}
-	{#each drawerZones as { place, rows } (place)}
+	{#each drawerZones as { root, place, rows } (root)}
 		<div class="zone" role="group" aria-label={place}>
 			<ListLabel element="h3">{place}</ListLabel>
 			<NavList element="ul" aria-label="Chats in {place}">
@@ -467,6 +470,7 @@
 			lead={row.tile ? worktree : undefined}
 			onopen={() => attend(row)}
 			onclose={unpeek}
+			divert={(proceed) => !!divert?.(peekedChat.id, proceed)}
 			onfile={(path, cursor) => {
 				if (peekedChat && !peekedChat.locationError && onfile?.(ownerKey(peekedChat), path, cursor)) peeking = undefined;
 			}}

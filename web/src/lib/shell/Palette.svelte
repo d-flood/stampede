@@ -11,7 +11,8 @@
 	import { documentName } from '#lib/paths.ts';
 	import { edition, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { DRAWER, type Chat, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
-	import { drawerPlace, ownerKey } from '#lib/owner.ts';
+	import { drawerPlace } from '#lib/assistants.svelte.ts';
+	import { ownerKey } from '#lib/owner.ts';
 	import { listing } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { split } from '#lib/git.ts';

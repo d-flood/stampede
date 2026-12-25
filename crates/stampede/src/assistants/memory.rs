@@ -3,12 +3,12 @@
 
 use std::{collections::HashMap, fmt, io, sync::Arc};
 
-use axum::{Json, extract::{Path as Param, State}, http::{StatusCode, header}, response::IntoResponse};
+use axum::{Json, extract::{Path as Param, Query, State}, http::{StatusCode, header}, response::IntoResponse};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{deceptive, home}, is_id, learning, meaning::{self, Reason}, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
+use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{Whose, deceptive, keeper}, is_id, learning, meaning::{self, Reason}, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
 use crate::{AppState, chats::{self, Chat, Item, sessions::Known, tool_reply}, files::{self, Failure}, holder::Owner};
 
 pub const TOOL: &str = "home_memory";
@@ -555,7 +555,7 @@ pub fn tool() -> Value {
                 "basis": { "type": "string", "enum": ["stated", "inferred"], "description": "For `learn`: `stated` if the user said exactly that of themselves or their work, `inferred` if you worked it out." },
                 "quote": text("For `learn`: the user's exact words it rests on, from a message they typed in this conversation."),
                 "query": text("For `search`: words to look for."),
-                "in": { "type": "string", "enum": ["memories", "threads"], "description": "For `search`: `memories`, unless given, or the messages of Home's earlier Threads." },
+                "in": { "type": "string", "enum": ["memories", "threads", "projects"], "description": "For `search`: `memories`, unless given, or the messages of your earlier Threads, or from Home what the assistants of Projects know." },
                 "importance": { "type": "integer", "minimum": 1, "maximum": 3, "description": "For `remember` and `learn`: 3 if it matters in most conversations, 1 if it rarely does. Otherwise leave it out." },
                 "project": text("For `remember` and `learn`: the id from `home_projects` of the one Project the fact is about."),
                 "memory": text("The id to act on. With `remember` or `learn`, corrects that memory."),
@@ -599,6 +599,7 @@ enum Place {
     #[default]
     Memories,
     Threads,
+    Projects,
 }
 
 pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
@@ -615,7 +616,7 @@ fn shown(value: Value) -> Value {
 
 async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String> {
     let assistants = &state.assistants;
-    let (home, thread) = assistants.holding(&chat.id).ok_or("This Chat holds none of Home's Threads.")?;
+    let (home, thread) = assistants.holding(&chat.id).ok_or(scope::UNHELD)?;
     if thread.temporary { return Err(TEMPORARY.to_owned()); }
     let broken = |error: io::Error| error.to_string();
     let usable = || -> Result<Vec<Fact>, String> {
@@ -652,7 +653,7 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let asked = (thread.id, home.scope_revision);
             let said = content.clone();
             let (id, revision) = assistants.teach(&home.id, move |db, assistant| {
-                if !scope::unchanged(db, &asked.0, asked.1)? { return refuse("The user changed which Projects Home may read meanwhile. Try again."); }
+                if !scope::unchanged(db, &asked.0, asked.1)? { return refuse("The user changed which Projects you may read meanwhile. Try again."); }
                 fresh(db, assistant, &evidence)?;
                 let note = Note { content, category, importance, project, origin };
                 match corrected {
@@ -680,6 +681,24 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
         Ask::Search { query, place: Place::Threads, offset } => {
             let scope = Scope::of(state, &chat).await?;
             recall::threads(state, &scope, &home.id, chat.session_key(), &query, offset).await.map(|text| tool_reply(text, false))
+        }
+        Ask::Search { place: Place::Projects, .. } if !home.is_home() => Err("Only Home can look at what other assistants know.".to_owned()),
+        Ask::Search { query, place: Place::Projects, offset } => {
+            let scope = Scope::of(state, &chat).await?;
+            let mut known = Vec::new();
+            for (other, family, path) in assistants.list().iter().filter_map(|other| Some((other, other.family()?, other.project.as_ref()?))) {
+                let (mut kin, _) = state.sessions.kin(family).await.map_err(broken)?;
+                kin.push(Known { id: crate::projects::id(path), path: path.clone(), parent: None });
+                if kin.iter().any(|project| home.excludes(project)) { continue; }
+                let facts = facts(&assistants.db.lock().unwrap(), &other.id).map_err(|error| error.to_string())?;
+                known.extend(facts.into_iter().filter(|fact| !fact.withheld).map(|fact| (fact, crate::projects::id(path), path.clone())));
+            }
+            let found = recall::ranked(&known.iter().map(|(fact, ..)| fact).collect::<Vec<_>>(), &query, &HashMap::new()).map_err(|error| error.to_string())?;
+            let page: Vec<_> = found.iter().skip(offset).take(recall::PAGE).filter_map(|(fact, _)| known.iter().find(|(known, ..)| known.id == fact.id)).collect();
+            let supplied = scope::Supplied { material: page.iter().map(|(_, project, path)| (project.clone(), path.into())).collect(), ..Default::default() };
+            let listed: Vec<_> = page.iter().map(|(fact, _, path)| json!({ "project": path, "text": fact.content, "guess": fact.origin == Origin::Inferred, "since": briefing::local(fact.updated_at) })).collect();
+            if !assistants.supply(&scope, supplied).await.map_err(broken)? { return Err(super::home::CHANGED.to_owned()); }
+            Ok(tool_reply(json!({ "more": found.len().saturating_sub(offset + listed.len()), "memories": listed }), false))
         }
         Ask::Undo { memory, revision } => {
             assistants.teach(&home.id, move |db, assistant| undo(db, assistant, &memory, revision)).await.map_err(broken)??;
@@ -727,8 +746,8 @@ async fn viewed(state: AppState, home: String) -> Result<View, Failure> {
     tokio::task::spawn_blocking(move || state.assistants.view(&home)).await.map_err(io::Error::other).flatten().map_err(files::failure)
 }
 
-pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failure> {
-    let home = home(&state)?;
+pub async fn inspect(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<Json<View>, Failure> {
+    let home = whose.find(&state)?;
     state.assistants.look_at_meaning();
     viewed(state, home).await.map(Json)
 }
@@ -736,19 +755,20 @@ pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failur
 /// What became of one fact, with the fact itself while it is in use.
 #[derive(Serialize)]
 pub struct Standing {
+    assistant: String,
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     fact: Option<Fact>,
 }
 
 pub async fn find(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Standing>, Failure> {
-    let home = home(&state)?;
+    let home = keeper(&state, "facts", &id)?;
     let broken = |error| files::failure(io::Error::other(error));
     let db = state.assistants.db.lock().unwrap();
     let status = db.query_row("SELECT status FROM facts WHERE assistant = ? AND id = ?", params![home, id], |row| row.get(0)).optional().map_err(broken)?;
     let status = status.ok_or((StatusCode::NOT_FOUND, "This memory no longer exists.".to_owned()))?;
     let fact = facts(&db, &home).map_err(broken)?.into_iter().find(|fact| fact.id == id);
-    Ok(Json(Standing { status, fact }))
+    Ok(Json(Standing { assistant: home, status, fact }))
 }
 
 /// What the user does to the revision of a fact a Device showed them.
@@ -764,7 +784,7 @@ pub enum Action {
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
-    let home = home(&state)?;
+    let home = keeper(&state, "facts", &id)?;
     settled(state.assistants.teach(&home, move |db, assistant| match action {
         Action::Correct { revision, content } => correct(db, assistant, &id, revision, &check(&content)?, Origin::Explicit, None).map(|_| ()),
         Action::Confirm { revision } => confirm(db, assistant, &id, revision),
@@ -785,8 +805,8 @@ pub struct Decision {
     adopt: bool,
 }
 
-pub async fn reconcile(State(state): State<AppState>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
-    let home = home(&state)?;
+pub async fn reconcile(State(state): State<AppState>, Query(whose): Query<Whose>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
+    let home = whose.find(&state)?;
     let dir = state.assistants.identity_dir(&home);
     settled(state.assistants.teach(&home, move |db, assistant| {
         let known = facts(db, assistant)?;
@@ -813,10 +833,12 @@ pub async fn reconcile(State(state): State<AppState>, Json(decision): Json<Decis
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn export(State(state): State<AppState>) -> Result<impl IntoResponse, Failure> {
-    let home = home(&state)?;
+pub async fn export(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<impl IntoResponse, Failure> {
+    let home = whose.find(&state)?;
+    let project = state.assistants.list().iter().find(|assistant| assistant.id == home).and_then(|assistant| assistant.project.clone());
+    let name = project.as_deref().map_or("Home", briefing::name).to_owned();
     let view = viewed(state, home).await?;
-    let mut text = format!("# Home\n\nExported {}.\n", briefing::local(now()));
+    let mut text = format!("# {name}\n\nExported {}.\n", briefing::local(now()));
     for document in &view.documents {
         text.push_str(&format!("\n## {} ({})\n\n{}\n", document.role.title(), document.role.file(), if document.content.is_empty() { "Nothing yet." } else { &document.content }));
     }
@@ -827,7 +849,7 @@ pub async fn export(State(state): State<AppState>) -> Result<impl IntoResponse, 
         for fact in listed {
             let mut about = vec![fact.category.clone()];
             if fact.pinned { about.push("pinned".to_owned()); }
-            if fact.origin == Origin::Inferred { about.push("Home’s guess".to_owned()); }
+            if fact.origin == Origin::Inferred { about.push("a guess".to_owned()); }
             if let Some(project) = &fact.project { about.push(format!("about {}", project.path)); }
             about.push(format!("saved {}", briefing::local(fact.updated_at)));
             about.extend(fact.sources.iter().map(|source| format!("from “{}” on {}", source.label, briefing::local(source.at))));

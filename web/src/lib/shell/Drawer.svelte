@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
 	import { hostName, rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
-	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
-	import { chooseThread, currentThread, home, threadOf } from '#lib/assistants.svelte.ts';
+	import type { Chat, Device, Project, ServerMessage, Terminal } from '#lib/device.svelte.ts';
+	import { assistantFor, assistantOfThread, assistants, chooseThread, currentThread, home, nameOf, threadOf, type Located, type Thread } from '#lib/assistants.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import { openMemory } from '#lib/memory.svelte.ts';
 	import { assistantKey, DRAWER } from '#lib/owner.ts';
@@ -10,6 +10,7 @@
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { basename, shortenHome } from '#lib/paths.ts';
 	import { terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
@@ -35,6 +36,7 @@
 	import Copy from '~icons/ph/copy';
 	import DotsThree from '~icons/ph/dots-three';
 	import Eye from '~icons/ph/eye';
+	import GitBranch from '~icons/ph/git-branch';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
 	import Brain from '~icons/ph/brain';
@@ -45,8 +47,11 @@
 		device: Device;
 		open?: boolean;
 		chats: Chat[];
-		/** The Chats that hold Home's Threads. */
-		homeChats?: Chat[];
+		/** The Chats that hold Threads. */
+		threadChats?: Chat[];
+		/** The Focused Project. */
+		project?: Project;
+		labels: Map<string, string>;
 		status(chat: Chat): Status;
 		marks?: Map<string, Marks>;
 		/** Renders a Chat's view: `active` while it's the current Tab on screen, `focused` while that Tab is open. */
@@ -55,18 +60,23 @@
 		/** Opens the picker listing every Rig. */
 		onrigs(): void;
 		onsetup?(agent: Agent, step: SetupStep): void;
+		/** Asks for another checkout for a Thread that lost its own. */
+		ontarget(thread: Thread): void;
 	};
 
-	type Place = 'tabs' | 'home';
-	const PLACES: { value: Place; label: string }[] = [{ value: 'tabs', label: 'Drawer' }, { value: 'home', label: 'Home' }];
+	type Place = 'tabs' | 'home' | 'project';
 	const CHOSEN = 'stampede-drawer-tab';
 
-	let { device, open = $bindable(false), chats, homeChats = [], status, marks, chatView, onclosechat, onrigs, onsetup }: Props = $props();
+	let { device, open = $bindable(false), chats, threadChats = [], project, labels, status, marks, chatView, onclosechat, onrigs, onsetup, ontarget }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
 	let chosen = $state(sessionStorage.getItem(CHOSEN) ?? undefined);
 	let place = $state<Place>('tabs');
+	/** The Project assistant whose Thread was asked for, until the user turns back to the Focused Project's. */
+	let asked = $state<string>();
+	let located = $state.raw<Located & { project: string }>();
+	let locateError = $state('');
 	let threadError = $state('');
 	let naming = $state(false);
 	let threadName = $state('');
@@ -109,16 +119,42 @@
 	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
 	const menuItems = $derived(drawerMenu(items));
 
-	const assistant = $derived(home());
+	const projectId = $derived(project?.id);
+	const at = $derived(place === 'project' && !project && !asked ? 'tabs' : place);
+	const places = $derived<{ value: Place; label: string }[]>([{ value: 'tabs', label: 'Drawer' }, { value: 'home', label: 'Home' }, ...(project || asked ? [{ value: 'project' as const, label: 'Project' }] : [])]);
+	const own = $derived(located?.project === project?.id ? located : undefined);
+	const assistant = $derived(at === 'project' ? assistants().find(({ id }) => id === (asked ?? own?.assistant)) : home());
+	const unset = $derived(!assistant && (at === 'home' || (at === 'project' && !!own && !own.assistant)));
+	const who = $derived(assistant ? nameOf(assistant.id) : at === 'project' && own ? basename(own.path, hostInfo()) : 'Home');
+	const startable = $derived(!!assistant && (at === 'home' || own?.assistant === assistant.id));
+	const here = $derived(project && (labels.get(project.id) ?? basename(project.path, hostInfo())));
 	const thread = $derived(assistant && currentThread(assistant));
-	const threadChat = $derived(homeChats.find(({ id }) => id === thread?.chatId));
+	const threadChat = $derived(threadChats.find(({ id }) => id === thread?.chatId));
 	/** The default Rig's name once it's no longer configured, while the Thread still needs one to start. */
 	const missingRig = $derived(assistant && !rigs().some(({ name }) => name === assistant.defaultRig) && (threadChat ? threadChat.dormant && !threadChat.agentSession : !thread?.sessions.length) ? assistant.defaultRig : undefined);
-	const homeRigs = $derived({ rigs: rigItems(rigs(), chooseRig).map((item) => ({ ...item, shortcut: undefined })), tools: [], advanced: [] });
-	const inHome = $derived(open && place === 'home');
+	const assistantRigs = $derived({ rigs: rigItems(rigs(), chooseRig).map((item) => ({ ...item, shortcut: undefined })), tools: [], advanced: [] });
+	const showing = $derived(open && at !== 'tabs');
+	const known = $derived(assistants().map(({ id }) => id).join());
 
 	$effect(() => {
-		if (inHome && thread && !threadChat && !missingRig) openThread(thread.id);
+		if (showing && thread && !threadChat && !missingRig) openThread(thread.id);
+	});
+
+	$effect(() => {
+		void projectId;
+		asked = undefined;
+	});
+
+	$effect(() => {
+		void known;
+		const id = open && at === 'project' ? projectId : undefined;
+		if (!id) return;
+		let stale = false;
+		assistantFor(id).then(
+			(found) => !stale && ((located = { ...found, project: id }), (locateError = '')),
+			(error: Error) => !stale && ((located = undefined), (locateError = error.message))
+		);
+		return () => (stale = true);
 	});
 
 	function openThread(threadId: string) {
@@ -128,11 +164,11 @@
 
 	function chooseRig(rig: Rig) {
 		threadError = '';
-		device.send(assistant ? { type: 'assistant.rig', assistantId: assistant.id, rig: rig.name, revision: assistant.revision } : { type: 'assistant.enable', rig: rig.name });
+		device.send(assistant ? { type: 'assistant.rig', assistantId: assistant.id, rig: rig.name, revision: assistant.revision } : { type: 'assistant.enable', rig: rig.name, projectId: at === 'project' ? project?.id : undefined });
 	}
 
 	export function newThread() {
-		if (!assistant) return;
+		if (!startable) return;
 		threadName = '';
 		temporary = false;
 		threadError = '';
@@ -171,7 +207,7 @@
 	function createThread(event: SubmitEvent) {
 		event.preventDefault();
 		if (!assistant || !threadName.trim()) return;
-		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName, temporary: temporary || undefined });
+		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName, temporary: temporary || undefined, projectId: assistant.project && project?.id });
 	}
 
 	onMount(() => device.listen({ message }));
@@ -218,16 +254,29 @@
 
 	/** Opens the Drawer at `to`, turns to it from the other place, or closes the Drawer if it's already there. */
 	export async function toggle(to: Place = 'tabs') {
-		if (open && place === to) return close();
+		if (open && at === to) return close();
 		if (!open) returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
 		place = to;
 		open = true;
 		await tick();
-		if (to === 'home') {
+		if (to !== 'tabs') {
 			if (!threadChat || form() === 'phone') focusStart();
 		} else if (active && 'terminal' in active) views[active.id]?.focus();
 		else if (!active) focusStart();
 		else if (form() === 'phone') panel.focus();
+	}
+
+	/** Opens the Focused Project's assistant, and with `start` a new Thread of it. */
+	export async function showProject(start = false) {
+		await tick();
+		asked = undefined;
+		if (!open || at !== 'project') await toggle('project');
+		if (!start || !project) return;
+		const { id } = project;
+		const found = await assistantFor(id).catch(() => undefined);
+		if (!found || projectId !== id) return;
+		located = { ...found, project: id };
+		newThread();
 	}
 
 	function focusStart() {
@@ -245,15 +294,17 @@
 	/** Opens the Drawer on one of its Tabs, or on the Thread a Chat holds. */
 	export async function show(id: string) {
 		const held = threadOf(id);
-		if (held && assistant) chooseThread(assistant.id, held.id);
+		const keeper = held && assistantOfThread(held.id);
+		if (keeper) chooseThread(keeper.id, held.id);
 		else chosen = id;
-		const to = held ? 'home' : 'tabs';
-		if (!open || place !== to) await toggle(to);
+		asked = keeper?.project && keeper.id;
+		const to = !keeper ? 'tabs' : keeper.project ? 'project' : 'home';
+		if (!open || at !== to) await toggle(to);
 	}
 
 	/** The Chat the Drawer shows, while it's open. */
 	export function shownChat() {
-		if (place === 'home') return open && !missingRig ? threadChat?.id : undefined;
+		if (at !== 'tabs') return open && !missingRig ? threadChat?.id : undefined;
 		return open && active && 'chat' in active ? active.id : undefined;
 	}
 
@@ -261,8 +312,8 @@
 		return open && panel.contains(document.activeElement);
 	}
 
-	export function showsHome() {
-		return inHome;
+	export function showsThreads() {
+		return showing;
 	}
 
 	export function menu() {
@@ -281,7 +332,7 @@
 	}
 
 	export function closeActiveTab() {
-		if (place === 'home') {
+		if (at !== 'tabs') {
 			if (closable(threadChat)) onclosechat(threadChat);
 		} else if (active) closeTab(active.id);
 	}
@@ -317,34 +368,36 @@
 
 <section aria-label="Drawer" tabindex="-1" class:open class:offscreen={!onscreen} class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
 	<div class="strip">
-		<Segmented aria-label="Show" options={PLACES} bind:value={place} />
-		{#if place === 'home'}
+		<Segmented aria-label="Show" options={places} bind:value={() => at, (to) => ((place = to), (asked = undefined))} />
+		{#if at !== 'tabs'}
 			{#if assistant}
-				<div role="tablist" aria-label="Threads">
-					{#each assistant.threads as { id, title, chatId, sessions, temporary } (id)}
-						{@const chat = homeChats.find((chat) => chat.id === chatId)}
-						<Menu context items={[
-							{ label: 'New Session…', onselect: () => { chooseThread(assistant.id, id); newSession(); } },
-							...(closable(chat) ? [{ label: 'Close Chat', onselect: () => onclosechat(chat) }] : [])
-						]}>
-							{#snippet trigger(props)}
-								<Tab
-									{...props}
-									identity={tabKey(assistantKey(assistant.id), chatId ?? id)}
-									variant="agent"
-									agent={chat?.agent ?? sessions.at(-1)?.key.agent ?? rigs().find(({ name }) => name === assistant.defaultRig)?.agent}
-									dormant={!chat || chat.dormant}
-									status={!chat || chat.dormant ? undefined : status(chat)}
-									{...chat && marks?.get(chat.id)}
-									label={temporary ? `${title} · Temporary` : title}
-									active={id === thread?.id}
-									onclick={() => chooseThread(assistant.id, id)}
-								/>
-							{/snippet}
-						</Menu>
-					{/each}
+				<div class="threads">
+					<div role="tablist" aria-label="Threads">
+						{#each assistant.threads as { id, title, chatId, sessions, temporary } (id)}
+							{@const chat = threadChats.find((chat) => chat.id === chatId)}
+							<Menu context items={[
+								{ label: 'New Session…', onselect: () => { chooseThread(assistant.id, id); newSession(); } },
+								...(closable(chat) ? [{ label: 'Close Chat', onselect: () => onclosechat(chat) }] : [])
+							]}>
+								{#snippet trigger(props)}
+									<Tab
+										{...props}
+										identity={tabKey(assistantKey(assistant.id), chatId ?? id)}
+										variant="agent"
+										agent={chat?.agent ?? sessions.at(-1)?.key.agent ?? rigs().find(({ name }) => name === assistant.defaultRig)?.agent}
+										dormant={!chat || chat.dormant}
+										status={!chat || chat.dormant ? undefined : status(chat)}
+										{...chat && marks?.get(chat.id)}
+										label={temporary ? `${title} · Temporary` : title}
+										active={id === thread?.id}
+										onclick={() => chooseThread(assistant.id, id)}
+									/>
+								{/snippet}
+							</Menu>
+						{/each}
+					</div>
+					{#if startable}<IconButton label="New Thread" title="New Thread (Ctrl/Cmd+T)" onclick={newThread}><Plus /></IconButton>{/if}
 				</div>
-				<IconButton label="New Thread" title="New Thread (Ctrl/Cmd+T)" onclick={newThread}><Plus /></IconButton>
 			{/if}
 		{:else}
 			<div role="tablist" aria-label="Drawer Tabs">
@@ -402,29 +455,29 @@
 			{/if}
 		{/if}
 		<span class="fill"></span>
-		{#if place === 'home' && assistant}
+		{#if at !== 'tabs' && assistant}
 			{@const integrations = assistant.proposals ?? 0}
 			{@const identity = assistant.identityProposals ?? 0}
 			{#if form() === 'phone'}
 				{@const waiting = integrations + identity}
 				<Counted count={waiting} title="{waiting} to review">
-					<Menu items={[{ label: 'What Home knows', hint: identity ? `${identity} to review` : undefined, onselect: () => openMemory() }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
+					<Menu items={[{ label: `What ${who} knows`, hint: identity ? `${identity} to review` : undefined, onselect: () => openMemory(assistant.id) }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations(assistant.id) }, ...(assistant.project ? [] : [{ label: 'What Home can read', onselect: () => (choosing = true) }])]}>
 						{#snippet trigger(props)}
-							<IconButton {...props} label={waiting ? `More for Home, ${waiting} to review` : 'More for Home'}><DotsThree /></IconButton>
+							<IconButton {...props} label={waiting ? `More for ${who}, ${waiting} to review` : `More for ${who}`}><DotsThree /></IconButton>
 						{/snippet}
 					</Menu>
 				</Counted>
 			{:else}
 				<Counted count={identity} title="{identity} to review">
-					<IconButton label={identity ? `What Home knows, ${identity} to review` : 'What Home knows'} title="What Home knows" aria-haspopup="dialog" onclick={() => openMemory()}><Brain /></IconButton>
+					<IconButton label={identity ? `What ${who} knows, ${identity} to review` : `What ${who} knows`} title="What {who} knows" aria-haspopup="dialog" onclick={() => openMemory(assistant.id)}><Brain /></IconButton>
 				</Counted>
 				<Counted count={integrations} title="{integrations} to review">
-					<IconButton label={integrations ? `Integrations, ${integrations} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
+					<IconButton label={integrations ? `Integrations, ${integrations} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations(assistant.id)}><PuzzlePiece /></IconButton>
 				</Counted>
-				<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
+				{#if !assistant.project}<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>{/if}
 			{/if}
 		{/if}
-		{#if form() === 'desktop' && place === 'tabs' && active && 'terminal' in active && views[active.id]}
+		{#if form() === 'desktop' && at === 'tabs' && active && 'terminal' in active && views[active.id]}
 			{@const controls = views[active.id].controls()}
 			{#if controls.ended}
 				<IconButton label="Copy mode" onclick={controls.copy}><Copy /></IconButton>
@@ -438,22 +491,41 @@
 			<IconButton label="Close Drawer" onclick={close}><X /></IconButton>
 		{/if}
 	</div>
+	{#if onscreen && at === 'project' && thread?.target}
+		{@const { project: id, path, lost } = thread.target}
+		{@const name = labels.get(id) ?? basename(path, hostInfo())}
+		<div class="target" role="group" aria-label="Target">
+			{#if lost}
+				<InlineWarning role="alert">{lost === 'replaced' ? `Something else is now at ${shortenHome(path, hostInfo())}` : `Nothing is left at ${shortenHome(path, hostInfo())}`}, so this Thread is paused.</InlineWarning>
+				<Button size="sm" onclick={() => ontarget(thread)}>Choose target…</Button>
+			{:else}
+				<GitBranch aria-hidden="true" />
+				<span class="works">Works in <strong>{name}</strong>{#if here && id !== project?.id}, while you’re in {here}{/if}</span>
+				{#if form() === 'desktop'}<span class="path" title={path}>{shortenHome(path, hostInfo())}</span>{/if}
+			{/if}
+		</div>
+	{/if}
 	<div class="tabs">
-		{#if onscreen && place === 'home' && (!assistant || missingRig)}
+		{#if onscreen && at === 'project' && !asked && locateError}
+			<div class="start"><div class="pad"><InlineWarning role="alert">{locateError}</InlineWarning></div></div>
+		{:else if onscreen && (unset || missingRig)}
 			<div class="start" {@attach enter}>
 				<div class="pad">
-					<h2>Home</h2>
+					<h2>{at === 'project' ? `${who} assistant` : who}</h2>
 					{#if missingRig}
 						<p>The Rig “{missingRig}” is no longer configured. Choose the Rig new Threads start with.</p>
+					{:else if at === 'project'}
+						<p>One Assistant for this Project, shared by its local worktrees. It keeps its own memories and integrations, apart from Home’s, and each Thread works in one checkout. Choose its Rig; its Agent starts with your first message.</p>
+						<div class="trust"><InlineWarning>Everyone with access to this Host can read and control it: each allowed Tailscale login and each user account on this computer.</InlineWarning></div>
 					{:else}
 						<p>One Assistant for {hostName() ?? 'this Host'}, shared by its Projects and Devices. Choose its Rig; its Agent starts with your first message.</p>
 						<div class="trust"><InlineWarning>Everyone with access to this Host can read and control Home: each allowed Tailscale login and each user account on this computer.</InlineWarning></div>
 					{/if}
-					<LaunchpadCards items={homeRigs} shown={homeRigs.rigs.length} agents={toolkit()} {onrigs} {onsetup} />
+					<LaunchpadCards items={assistantRigs} shown={assistantRigs.rigs.length} agents={toolkit()} {onrigs} {onsetup} />
 					{#if threadError}<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>{/if}
 				</div>
 			</div>
-		{:else if onscreen && place === 'home' && thread && !threadChat && threadError}
+		{:else if onscreen && at !== 'tabs' && thread && !threadChat && threadError}
 			<div class="lost">
 				<div class="start transcript" {@attach followEnd}>
 					<div class="pad">
@@ -472,11 +544,11 @@
 				</div>
 			</div>
 		{/if}
-		{#each homeChats as chat (chat.id)}
-			{@const shown = place === 'home' && !missingRig && chat.id === threadChat?.id}
+		{#each threadChats as chat (chat.id)}
+			{@const shown = at !== 'tabs' && !missingRig && chat.id === threadChat?.id}
 			{@render chatView(chat, onscreen && shown, open && shown)}
 		{/each}
-		{#if onscreen && place === 'tabs' && !active}
+		{#if onscreen && at === 'tabs' && !active}
 			<div class="start" {@attach enter}>
 				<div class="pad">
 					<h2>Drawer</h2>
@@ -486,7 +558,7 @@
 			</div>
 		{/if}
 		{#each chats as chat (chat.id)}
-			{@const shown = place === 'tabs' && chat.id === active?.id}
+			{@const shown = at === 'tabs' && chat.id === active?.id}
 			{@render chatView(chat, onscreen && shown, open && shown)}
 		{/each}
 		{#if open || visited}
@@ -497,9 +569,9 @@
 						{device}
 						terminalId={terminal.id}
 						pending={terminal.pending}
-						active={place === 'tabs' && terminal.id === active?.id}
-						displayed={open && place === 'tabs'}
-						focused={open && place === 'tabs' && terminal.id === active?.id}
+						active={at === 'tabs' && terminal.id === active?.id}
+						displayed={open && at === 'tabs'}
+						focused={open && at === 'tabs' && terminal.id === active?.id}
 						toolbar={form() === 'phone'}
 						ended={terminal.state === 'ended'}
 					>
@@ -538,11 +610,11 @@
 	{/if}
 </section>
 
-<Dialog bind:open={naming} title="New Thread" description="Name the conversation, so you can find it again.">
+<Dialog bind:open={naming} title="New Thread" description={at === 'project' ? `Name the conversation, so you can find it again. It will work in ${here}.` : 'Name the conversation, so you can find it again.'}>
 	<form id="{formId}-thread" class="naming" onsubmit={createThread}>
 		<TextField aria-label="Name" bind:value={threadName} required maxlength={80} autocomplete="off" />
 		<div class="kind"><span id="{formId}-kind">Temporary</span><Toggle aria-labelledby="{formId}-kind" aria-describedby="{formId}-about" bind:checked={temporary} /></div>
-		<p id="{formId}-about">{temporary ? 'Home keeps its personality and instructions, but gets none of your preferences, memories or earlier work and keeps nothing for later. You can’t change this once it’s created.' : 'Home remembers across ordinary Threads. Turn this on to keep a conversation out of that.'}</p>
+		<p id="{formId}-about">{temporary ? `${who} keeps its personality and instructions, but gets none of your preferences, memories or earlier work and keeps nothing for later. You can’t change this once it’s created.` : `${who} remembers across ordinary Threads. Turn this on to keep a conversation out of that.`}</p>
 		{#if temporary}<InlineWarning>The Agent still keeps its own record of the conversation, and so does your History.</InlineWarning>{/if}
 		{#if threadError}<InlineWarning role="alert">{threadError}</InlineWarning>{/if}
 	</form>
@@ -669,6 +741,24 @@
 		flex: 1;
 	}
 
+	.threads {
+		display: contents;
+	}
+
+	.phone .strip:has(.threads) {
+		flex-wrap: wrap;
+	}
+
+	.phone .threads {
+		display: flex;
+		flex: 1 0 100%;
+		order: 1;
+		align-items: center;
+		gap: var(--space-1);
+		min-width: 0;
+		padding-bottom: var(--space-1);
+	}
+
 	.ended {
 		display: flex;
 		align-items: center;
@@ -678,6 +768,45 @@
 		border-bottom: var(--border-width) solid var(--border);
 		color: var(--muted-fg);
 	}
+
+	.target {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-1) var(--space-2);
+		padding: var(--space-1) var(--space-4);
+		border-bottom: var(--border-width) solid var(--border);
+		color: var(--muted-fg);
+		font-size: var(--font-size-sm);
+	}
+
+	.target :global(svg) {
+		flex: none;
+	}
+
+	.target > :global(.warning) {
+		flex: 1 1 16rem;
+	}
+
+	.works {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.works strong {
+		color: var(--color-fg);
+		font-weight: 600;
+	}
+
+	.path {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-align: end;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 
 	.tabs {
 		flex: 1;

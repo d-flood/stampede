@@ -31,6 +31,7 @@ test('a worktree tile under its parent shares the parent fill until it is focuse
 		onclose: vi.fn(),
 		ondelete: vi.fn(),
 		onworktree: vi.fn(),
+		onassistant: vi.fn(),
 		onmenu: vi.fn(),
 		onicon: vi.fn()
 	});
@@ -52,7 +53,7 @@ test('a worktree tile under its parent shares the parent fill until it is focuse
 });
 
 test('the expanded Project rail reopens at the width it was given', async () => {
-	const props = { projects: [parent], labels: labels([parent]), worktrees: new Map(), epics: {}, roots: new Set<string>(), working: new Set<string>(), background: new Set<string>(), needs: new Map(), trunks: {}, onfocus: vi.fn(), onreorder: vi.fn(), onclose: vi.fn(), ondelete: vi.fn(), onworktree: vi.fn(), onmenu: vi.fn(), onpick: vi.fn(), onicon: vi.fn() };
+	const props = { projects: [parent], labels: labels([parent]), worktrees: new Map(), epics: {}, roots: new Set<string>(), working: new Set<string>(), background: new Set<string>(), needs: new Map(), trunks: {}, onfocus: vi.fn(), onreorder: vi.fn(), onclose: vi.fn(), ondelete: vi.fn(), onworktree: vi.fn(), onassistant: vi.fn(), onmenu: vi.fn(), onpick: vi.fn(), onicon: vi.fn() };
 	const first = await render(Rail, { ...props, open: true });
 	const rail = first.getByRole('navigation', { name: 'Projects' });
 	const initial = rail.element().clientWidth;

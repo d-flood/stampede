@@ -37,7 +37,7 @@
 	import Terminal from '~icons/ph/terminal';
 	import X from '~icons/ph/x';
 
-	let { device, chat, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
+	let { device, chat, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, divert, onreach, onrun, oncontinue }: {
 		device: Device;
 		chat: Chat;
 		live: boolean;
@@ -46,6 +46,8 @@
 		history: string[];
 		shelling: boolean;
 		focused?: boolean;
+		/** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */
+		divert?(proceed: () => void): boolean;
 		request?: Request;
 		capabilities: Capabilities;
 		sidePending?: boolean;
@@ -146,6 +148,7 @@
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (chat.locationError || !live || reading || (!text.trim() && !images.length)) return false;
+		if (divert?.(() => send(text, queue, confirmed) && composer.clear())) return false;
 		refused = false;
 		const question = sideQuestion(text);
 		if (question !== undefined) return ask(question, confirmed);
@@ -198,6 +201,7 @@
 
 	function ask(question: string, confirmed = false, again = false) {
 		if (chat.locationError || !live || (reading && !again) || !question) return false;
+		if (divert?.(() => ask(question, confirmed, again) && !again && composer.clear())) return false;
 		if (!capabilities.sideQuestions) { error = continuing ? 'This Session can’t answer Side questions.' : 'Send a message before asking a Side question.'; return false; }
 		if (images.length && !again) { error = 'Remove images before asking a Side question.'; return false; }
 		if (sidePending) { error = ''; refused = true; return false; }

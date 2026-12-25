@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { destinations, type Place, type Target } from '#lib/automations.svelte.ts';
+	import { destinations, keeperOf, type Place, type Target } from '#lib/automations.svelte.ts';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Select from '#lib/ui/Select.svelte';
 
@@ -17,9 +17,10 @@
 		return () => (stale = true);
 	});
 
+	const threads = $derived(options?.filter(({ kind }) => kind === 'thread') ?? []);
 	const groups = $derived([
 		{ name: 'Chats in this Project', places: options?.filter(({ kind }) => kind === 'chat') ?? [] },
-		{ name: 'Home’s Threads', places: options?.filter(({ kind }) => kind === 'thread') ?? [] }
+		{ name: threads.length ? `${keeperOf(threads[0].id)}’s Threads` : '', places: threads }
 	].filter(({ places }) => places.length));
 	/** A Chat reopened from History has another id but the same Session. */
 	const same = $derived(current && options?.find((option) => key(option) === key(current) || (!!option.session && option.session.sessionId === current.session?.sessionId)));

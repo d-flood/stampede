@@ -15,7 +15,7 @@ test('an empty Drawer offers its Rigs, and a Terminal beside them or under Advan
 	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
 	const send = vi.fn();
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send, listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
+	const view = await render(Drawer, { device: { send, listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
 	await view.component.toggle();
 	const drawer = view.getByRole('region', { name: 'Drawer' });
 	await expect.element(drawer.getByText('Chats and Terminals that belong to no Project, for quick one-offs.')).toBeVisible();
@@ -60,7 +60,7 @@ test('a done Chat Tab carries its Attention list mark only while it needs attent
 		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
 	});
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [chat('a', 'Viewed'), chat('b', 'Finished'), chat('c', 'Broke')], status: () => 'done', marks: chatMarks([{ chatId: 'b', label: 'Claude', status: 'done' }, { chatId: 'c', label: 'Claude', status: 'done', failed: true }]), chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
+	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [chat('a', 'Viewed'), chat('b', 'Finished'), chat('c', 'Broke')], status: () => 'done', marks: chatMarks([{ chatId: 'b', label: 'Claude', status: 'done' }, { chatId: 'c', label: 'Claude', status: 'done', failed: true }]), chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
 	const tabs = view.getByRole('tablist', { name: 'Drawer Tabs', includeHidden: true });
 	await expect.element(tabs.getByRole('tab', { name: /^Viewed/, includeHidden: true }).getByTitle('done', { exact: true })).toBeInTheDocument();
 	await expect.element(tabs.getByRole('tab', { name: /^Finished/, includeHidden: true }).getByTitle('done, unseen', { exact: true })).toBeInTheDocument();
@@ -84,7 +84,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	const device = { connection: 'connected', send, listen: (listener: Parameters<Device['listen']>[0]) => (listeners.add(listener), () => listeners.delete(listener)) } as unknown as Device;
 	const onclosechat = vi.fn();
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device, chats: [], homeChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn() });
+	const view = await render(Drawer, { device, chats: [], threadChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
 	await view.component.toggle('home');
 	await view.component.toggle('home');
 	expect(send).not.toHaveBeenCalled();
@@ -93,7 +93,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	view.component.closeActiveTab();
 	expect(onclosechat).toHaveBeenCalledWith(chat);
 
-	await view.rerender({ homeChats: [] });
+	await view.rerender({ threadChats: [] });
 	expect(send).toHaveBeenLastCalledWith({ type: 'thread.open', threadId: 'general' });
 	hear({ type: 'assistant.error', assistantId: 'home', error: 'That Session can’t resume.' });
 	const drawer = view.getByRole('region', { name: 'Drawer' });
@@ -130,7 +130,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await expect.element(dialog.getByRole('textbox', { name: 'Handoff' })).toHaveValue('Only this.');
 
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
-	await view.rerender({ homeChats: [{ ...chat, status: 'done' }] });
+	await view.rerender({ threadChats: [{ ...chat, status: 'done' }] });
 	view.component.newSession();
 	await expect.element(dialog).toBeVisible();
 	hear({ type: 'chat.capabilities', chatId: 'one', capabilities: { ready: true, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], forks: false, rewinds: false, compacts: false, sideQuestions: true } });

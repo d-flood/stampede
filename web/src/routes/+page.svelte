@@ -3,7 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
-	import { home, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { assistants, nameOf, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { integrationsView } from '#lib/integrations.svelte.ts';
 	import { memoryView, updateMeaning } from '#lib/memory.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
@@ -64,6 +64,7 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
+	import TargetCheck from '#lib/shell/TargetCheck.svelte';
 	import LazyTab from '#lib/shell/LazyTab.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
@@ -99,7 +100,7 @@
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
-	import { assistantKey, drawerPlace, projectOf } from '#lib/owner.ts';
+	import { assistantKey, inDrawer, projectOf } from '#lib/owner.ts';
 	import { openedFirst, tabKey } from '#lib/tabs.ts';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
@@ -303,6 +304,7 @@
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer = $state<Drawer>();
+	let targetCheck = $state<TargetCheck>();
 	let renameOwner = $state('');
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
@@ -322,10 +324,10 @@
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
 	const drawerChats = $derived(chats[DRAWER] ?? []);
-	const homeChats = $derived(chats[assistantKey(home()?.id ?? '')] ?? []);
+	const threadChats = $derived(assistants().flatMap(({ id }) => chats[assistantKey(id)] ?? []));
 	const attentionChats = $derived([
 		...projects.flatMap(({ id }) => chats[id] ?? []),
-		...homeChats.map((chat) => ({ ...chat, title: threadOf(chat.id)?.title ?? chat.title })),
+		...threadChats.map((chat) => ({ ...chat, title: threadOf(chat.id)?.title ?? chat.title })),
 		...drawerChats
 	]);
 	const working = $derived(
@@ -515,7 +517,7 @@
 
 	function afterMove(from: string | undefined, chat: Chat) {
 		const owner = ownerKey(chat);
-		if (!from || from === owner || drawerPlace(from) || drawerPlace(owner)) return;
+		if (!from || from === owner || inDrawer(from) || inDrawer(owner)) return;
 		if (focused?.id === from && activeTab === chat.id && !drawerOpen) return () => attend(owner, chat.id);
 		if (showing(chat.id) || movedTo?.id === chat.id) {
 			return () => { movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner }; };
@@ -757,7 +759,7 @@
 				const owner = ownerKey(message.chat);
 				if (message.opened) landings.add(message.chat.id);
 				addChat(owner, message.chat);
-				if (drawerPlace(owner)) {
+				if (inDrawer(owner)) {
 					void drawer?.show(message.chat.id);
 					break;
 				}
@@ -983,7 +985,7 @@
 			openAutomations(id, Number(occurrence));
 			return;
 		}
-		if (drawerPlace(projectId)) {
+		if (inDrawer(projectId)) {
 			closePanel();
 			void drawer?.show(tabId);
 			return;
@@ -1000,6 +1002,13 @@
 		chosen = projectId;
 		closePanel();
 	}
+
+	function openAssistant(projectId: string) {
+		focus(projectId);
+		void drawer?.showProject();
+	}
+
+	const divert = (chatId: string, proceed: () => void) => !!targetCheck?.divert(chatId, proceed);
 
 	function leavingPanel(action: () => void) {
 		return async () => {
@@ -1356,7 +1365,7 @@
 	}
 
 	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
-		if (target === DRAWER && drawer?.showsHome()) return drawer.newThread();
+		if (target === DRAWER && drawer?.showsThreads()) return drawer.newThread();
 		tabTarget = target;
 		if (!tabTarget) return;
 		palette = 'tabs';
@@ -1422,7 +1431,7 @@
 			return;
 		}
 		closingChat = undefined;
-		if (!drawerPlace(owner)) leave(owner, chat.id);
+		if (!inDrawer(owner)) leave(owner, chat.id);
 		device.send({ type: 'chat.close', chatId: chat.id });
 	}
 
@@ -1685,6 +1694,7 @@
 			return true;
 		}}
 		onpeek={(chat) => (peeked = chat)}
+		{divert}
 	/>
 {/snippet}
 
@@ -2159,6 +2169,7 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
+				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2202,6 +2213,7 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
+				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2225,7 +2237,10 @@
 	bind:open={drawerOpen}
 	{device}
 	chats={drawerChats}
-	{homeChats}
+	{threadChats}
+	project={focused}
+	labels={projectLabels}
+	ontarget={(thread) => targetCheck?.choose(thread)}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}
@@ -2242,6 +2257,7 @@
 					chats={allChats}
 					movable={false}
 					onnewsession={threadOf(chat.id) ? () => drawer?.newSession() : undefined}
+					divert={(proceed) => divert(chat.id, proceed)}
 					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 					onchat={openChat}
 					onsource={openSource}
@@ -2257,6 +2273,8 @@
 		{/if}
 	{/snippet}
 </Drawer>
+
+<TargetCheck bind:this={targetCheck} focused={focused?.id} labels={projectLabels} onnewthread={() => drawer?.showProject(true)} />
 
 {#if suggestInstall}
 	{#await import('#lib/shell/InstallApp.svelte') then { default: InstallApp }}
@@ -2389,11 +2407,11 @@
 	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
 </Dialog>
 
-<Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s integrations">
+<Dialog bind:open={integrationsView.open} full={phone} wide title="{nameOf(integrationsView.assistant)}’s integrations">
 	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
 </Dialog>
 
-<Dialog bind:open={memoryView.open} full={phone} wide title="What Home knows">
+<Dialog bind:open={memoryView.open} full={phone} wide title="What {nameOf(memoryView.assistant)} knows">
 	{#await loadMemory() then { default: Memory }}<Memory onsource={(id) => ((memoryView.open = false), openSource(id))} />{/await}
 </Dialog>
 

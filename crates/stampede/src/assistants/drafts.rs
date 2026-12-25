@@ -1,13 +1,13 @@
-//! Chat drafts: work Home suggests for a Project, which begins only if the user opens and sends it.
+//! Chat drafts: work an Assistant suggests for a Project, which begins only if the user opens and sends it.
 
-use std::io;
+use std::{io, path::Path};
 
 use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, now, new_id, scope::{self, Scope}};
-use crate::{AppState, chats::{Item, structured, sessions::Known}, files::{self, Failure}};
+use super::{Assistants, now, new_id, scope::{self, Scope}, target};
+use crate::{AppState, chats::{Item, structured, sessions::{Known, Proof}}, files::{self, Failure}};
 
 pub const TITLE_CHARS: usize = 120;
 pub const TEXT_CHARS: usize = 20_000;
@@ -34,23 +34,26 @@ pub struct Draft {
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_id: Option<String>,
+    /// Which directory it was written for.
+    #[serde(skip)]
+    proof: Option<Proof>,
 }
 
 impl Assistants {
     /// Keeps a draft for the user to review, or refuses if the exclusions changed since its scope was read.
-    pub async fn propose(&self, scope: &Scope, project: &Known, title: String, text: String) -> io::Result<Option<String>> {
-        let Some((thread, revision)) = scope.home() else { return Ok(None) };
+    pub async fn propose(&self, scope: &Scope, project: &Known, proof: Proof, title: String, text: String) -> io::Result<Option<String>> {
+        let Some((thread, revision)) = scope.asker() else { return Ok(None) };
         let (id, thread, project) = (new_id(), thread.to_owned(), project.clone());
         self.write(move |db| {
             if !scope::unchanged(db, &thread, revision)? { return Ok(None); }
-            db.execute("INSERT INTO drafts(id, thread, project, path, title, text, status, created) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-                params![id, thread, project.parent.as_ref().unwrap_or(&project.id), project.path, title, text, now()])?;
+            db.execute("INSERT INTO drafts(id, thread, project, path, proof, title, text, status, created) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+                params![id, thread, project.parent.as_ref().unwrap_or(&project.id), project.path, target::text(&proof), title, text, now()])?;
             Ok(Some(id))
         }).await
     }
 
     fn draft(&self, id: &str) -> rusqlite::Result<Option<Draft>> {
-        self.db.lock().unwrap().query_row("SELECT id, project, path, title, text, status, chat FROM drafts WHERE id = ?", [id], |row| Ok(Draft {
+        self.db.lock().unwrap().query_row("SELECT id, project, path, title, text, status, chat, proof FROM drafts WHERE id = ?", [id], |row| Ok(Draft {
             id: row.get(0)?, project: row.get(1)?, path: row.get(2)?, title: row.get(3)?, text: row.get(4)?,
             status: match row.get::<_, String>(5)?.as_str() {
                 "open" => Status::Open,
@@ -59,6 +62,7 @@ impl Assistants {
                 _ => Status::Withdrawn,
             },
             chat_id: row.get(6)?,
+            proof: target::stored(row, 7)?,
         })).optional()
     }
 
@@ -100,6 +104,9 @@ pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(a
         Action::Open { rig, text } => {
             if text.trim().is_empty() || text.chars().count() > TEXT_CHARS { return Err(conflict("Write what the new Chat should start with.")); }
             let rig = state.assistants.rig(&rig).map_err(files::failure)?;
+            if let Some(lost) = draft.proof.as_ref().and_then(|proof| proof.lost(state.assistants.host())) {
+                return Err(conflict(&format!("{} Ask for a new draft.", lost.reason(Path::new(&draft.path)))));
+            }
             let root = scope::root(&Known { id: draft.project.clone(), path: draft.path.clone(), parent: None }).map_err(|reason| conflict(&reason))?;
             let (project, _) = state.projects.open(&draft.path).map_err(|reason| conflict(&reason))?;
             let chat = state.chats.create_drafted(project, &root, &rig, text.clone()).await.map_err(files::failure)?;
