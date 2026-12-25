@@ -1,4 +1,4 @@
-import { updateAutomations, type Automation, type Occurrence } from '#lib/automations.svelte.ts';
+import { automationsView, openAutomations, updateAutomations, type Automation, type Occurrence, type Target } from '#lib/automations.svelte.ts';
 import AutomationItem from '#lib/automations/AutomationItem.svelte';
 import Automations from '#lib/automations/Automations.svelte';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -13,7 +13,7 @@ const reminder: Automation = {
 	origin: { chatId: 'chat', title: 'Plants' },
 	trigger: { kind: 'once', at: NINE, zone: 'America/New_York' },
 	steps: [{ kind: 'notify', message: 'Water the ferns' }],
-	delivery: 'devices',
+	delivery: { kind: 'devices' },
 	expiresAt: NINE + 86_400_000,
 	updatedAt: NINE - 86_400_000,
 	occurrences: 0
@@ -27,16 +27,21 @@ const occurrence: Occurrence = {
 	outcome: 'running',
 	unseen: true,
 	steps: [{ step: reminder.steps[0], attempt: 1, outcome: 'running' }],
-	deliveries: [{ outcome: 'running' }]
+	deliveries: [{ attempt: 1, outcome: 'running' }]
 };
 
+const open: Target = { kind: 'chat', id: 'open', title: 'Garden plans' };
+
 function answering(...responses: Response[]) {
-	return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => responses.shift() ?? new Response(null, { status: 204 }));
+	return vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => (String(url).endsWith('/destinations') ? Response.json([open]) : (responses.shift() ?? new Response(null, { status: 204 }))));
 }
 
-const sent = (host: ReturnType<typeof answering>) => host.mock.calls.map(([url, init]) => [url, JSON.parse(String(init!.body))]);
+const sent = (host: ReturnType<typeof answering>) => host.mock.calls.filter(([, init]) => init?.body).map(([url, init]) => [url, JSON.parse(String(init!.body))]);
 
-afterEach(() => updateAutomations({ paused: false, automations: [] }));
+afterEach(() => {
+	updateAutomations({ paused: false, automations: [] });
+	Object.assign(automationsView, { open: false, id: undefined, occurrence: undefined });
+});
 
 test('a change from another Device ends an edit, and approval names the revision on screen', async () => {
 	const host = answering(new Response('This Automation changed since you last saw it. Review it again.', { status: 409 }));
@@ -81,13 +86,47 @@ test('pausing every Automation blocks new starts while work in flight stays on s
 	await expect.element(view.getByText(/1 already in progress will finish/)).toBeVisible();
 	await expect.element(view.getByText('Sending…')).toBeVisible();
 
-	const settled: Occurrence = { ...occurrence, cause: 'manual', dueAt: undefined, outcome: 'uncertain', deliveries: [{ outcome: 'uncertain', error: 'The push service did not answer.' }] };
-	updateAutomations({ paused: true, automations: [waiting, { ...sending, latest: settled }] });
+	const settled: Occurrence = { ...occurrence, cause: 'manual', dueAt: undefined, outcome: 'uncertain', deliveries: [{ attempt: 1, outcome: 'uncertain', error: 'The push service did not answer.' }] };
+	updateAutomations({ paused: true, automations: [waiting, { ...sending, latest: settled, unseen: true }] });
 	await expect.element(view.getByText('May not have arrived')).toBeVisible();
 	await expect.element(view.getByText('Run by you')).toBeVisible();
 	await expect.element(view.getByText('The push service did not answer.')).toBeVisible();
 	expect(host).toHaveBeenCalledTimes(1);
 	await view.rerender({ visible: true });
 	await expect.poll(() => sent(host).at(-1)).toEqual(['/api/automations/ferns', { action: 'seen' }]);
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('reports held up for one reason are repaired or dismissed together, and viewing them settles nothing', async () => {
+	const chat: Target = { kind: 'chat', id: 'closed', title: 'Plants' };
+	const failed: Occurrence = { ...occurrence, outcome: 'succeeded', unseen: false, steps: [{ ...occurrence.steps[0], outcome: 'succeeded' }], deliveries: [{ to: chat, attempt: 2, outcome: 'failed', error: 'That Chat is closed.' }] };
+	const incident = { occurrence: failed, reports: 3, error: 'That Chat is closed.', since: NINE, dismissed: false };
+	const held: Automation = { ...reminder, status: 'finished', approvedAt: NINE, delivery: { kind: 'report', to: chat, push: false }, occurrences: 3, latest: { ...failed, id: 3 }, undelivered: [incident] };
+	const host = answering();
+	updateAutomations({ paused: false, automations: [held] });
+	openAutomations('ferns', 1);
+	const view = await render(Automations);
+
+	const stuck = view.getByRole('region', { name: 'Not delivered' }).getByRole('group', { name: 'Undelivered' });
+	await expect.element(stuck).toMatchTextContent('Tried 2 times');
+	await expect.element(stuck).toMatchTextContent('This holds up 3 reports');
+	expect(host).not.toHaveBeenCalled();
+	await stuck.getByRole('button', { name: 'Retry delivery' }).click();
+	await stuck.getByRole('button', { name: 'Deliver elsewhere…' }).click();
+	const deliver = stuck.getByRole('button', { name: 'Deliver', exact: true });
+	await expect.element(deliver).toBeDisabled();
+	await stuck.getByLabelText('Deliver all 3 to').selectOptions('Garden plans');
+	await deliver.click();
+	await stuck.getByRole('button', { name: 'Dismiss' }).click();
+	expect(sent(host).map(([, action]) => action)).toEqual([
+		{ action: 'deliver', occurrence: 1 },
+		{ action: 'deliver', occurrence: 1, to: { kind: 'chat', id: 'open' } },
+		{ action: 'dismiss', occurrence: 1 }
+	]);
+
+	updateAutomations({ paused: false, automations: [{ ...held, undelivered: [{ ...incident, dismissed: true }] }] });
+	const finished = view.getByRole('region', { name: 'Finished' });
+	await expect.element(finished.getByRole('button', { name: 'Retry delivery' })).toBeVisible();
+	await expect.element(finished.getByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
 });

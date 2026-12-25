@@ -1,5 +1,7 @@
 //! Automations: standing instructions the Host carries out once the user approves them, whether or not the Chat that proposed them is still open.
 
+pub mod delivery;
+
 use std::{io, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 
 use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
@@ -17,6 +19,7 @@ use crate::{
     files::Failure,
     push::{Push, Undelivered},
 };
+use delivery::{Conversations, Delivery, News, Place, Receipt, Target, Wanted};
 
 pub const TOOL: &str = "project_automation";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__project_automation";
@@ -28,6 +31,7 @@ const PAGE: i64 = 20;
 /// Timers stand still while a computer sleeps, so a long wait rereads the clock this often.
 const RECHECK: Duration = Duration::from_secs(30);
 const CHANGED: &str = "This Automation changed since you last saw it. Review it again.";
+const GONE: &str = "This Automation no longer exists.";
 const PASSED: &str = "That time has passed. Choose a later one.";
 const INTERRUPTED: &str = "Stampede stopped while sending this, and didn't send it again.";
 
@@ -72,13 +76,6 @@ enum Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Delivery {
-    /// The Attention list on every Device, and a push to each browser with notifications on.
-    Devices,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 enum Status {
     /// Its current revision waits for the user's approval, so nothing can start.
     Proposed,
@@ -97,7 +94,7 @@ enum Cause {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Outcome {
+pub enum Outcome {
     Running,
     Succeeded,
     Failed,
@@ -105,6 +102,8 @@ enum Outcome {
     Uncertain,
     /// Its time passed, and its expiry with it, before it could start.
     Missed,
+    /// The user had a report that couldn't arrive go somewhere else.
+    Redirected,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -140,6 +139,12 @@ pub struct Automation {
     occurrences: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest: Option<Occurrence>,
+    /// Whether it has an occurrence no Device has shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unseen: bool,
+    /// Why its reports are held up, longest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undelivered: Vec<delivery::Undelivered>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -169,19 +174,14 @@ struct Attempt {
     error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct Receipt {
-    outcome: Outcome,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Listed {
     /// Whether the user paused every new start on this Host.
     paused: bool,
-    /// Every unfinished Automation, then the latest finished ones.
+    /// Every unfinished Automation, then those with something in flight or undelivered, then the latest finished ones.
     automations: Vec<Automation>,
+    /// Moves on with every report that arrives in a conversation.
+    reported: i64,
 }
 
 #[derive(Serialize)]
@@ -191,14 +191,14 @@ pub struct Page<T> {
     next: Option<String>,
 }
 
-/// An occurrence this process claimed, which nothing else may perform.
-struct Claimed {
-    occurrence: i64,
-    item: Attention,
-    browsers: Vec<String>,
+/// What this process claimed of an occurrence, which nothing else may perform.
+enum Claimed {
+    /// Pushes to browsers, which are the whole of a notification and only announce a report.
+    Push { occurrence: i64, item: Attention, browsers: Vec<String> },
+    Report(i64),
 }
 
-enum Error {
+pub enum Error {
     Refused(String),
     Broken(rusqlite::Error),
 }
@@ -226,13 +226,16 @@ fn refuse<T>(reason: impl Into<String>) -> Result<T, Error> {
 pub enum Action {
     Approve { revision: i64 },
     /// Replaces the revision with one the user wrote, which approves it.
-    Edit { revision: i64, message: String, at: Option<String> },
+    Edit { revision: i64, message: String, at: Option<String>, delivery: Option<Wanted> },
     Pause { revision: i64 },
     Resume { revision: i64 },
     Cancel { revision: i64 },
     Run { revision: i64 },
     /// Records that a Device showed the user its occurrences.
     Seen,
+    /// Tries again to deliver what an occurrence and those held up with it already produced, elsewhere if the user chose so.
+    Deliver { occurrence: i64, to: Option<Place> },
+    Dismiss { occurrence: i64 },
 }
 
 pub struct Automations {
@@ -241,18 +244,21 @@ pub struct Automations {
     clock: Clock,
     attention: Arc<Feed>,
     push: Arc<Push>,
+    conversations: Conversations,
 }
 
 impl Automations {
     /// Opens the saved Automations, settles what an earlier run of this Host left unfinished, and starts what is due.
-    pub fn load(data_dir: &Path, clock: Clock, attention: Arc<Feed>, push: Arc<Push>) -> io::Result<Arc<Self>> {
+    pub fn load(data_dir: &Path, clock: Clock, attention: Arc<Feed>, push: Arc<Push>, conversations: Conversations) -> io::Result<Arc<Self>> {
         let dir = data_dir.join("automations");
         private_dir(&dir)?;
         let mut db = connect(&dir.join("automations.sqlite")).map_err(io::Error::other)?;
         interrupt(&mut db, clock.now()).map_err(io::Error::other)?;
         let listed = list(&db).map_err(io::Error::other)?;
-        attention.publish(Source::Automations, unseen(&db).map_err(io::Error::other)?);
-        let automations = Arc::new(Self { db: Arc::new(Mutex::new(db)), listed: watch::Sender::new(Arc::new(listed)), clock, attention, push });
+        attention.publish(Source::Automations, needing(&db).map_err(io::Error::other)?);
+        let unfinished = delivery::unfinished(&db).map_err(io::Error::other)?;
+        let automations = Arc::new(Self { db: Arc::new(Mutex::new(db)), listed: watch::Sender::new(Arc::new(listed)), clock, attention, push, conversations });
+        for report in unfinished { automations.perform(Claimed::Report(report)); }
         automations.follow();
         Ok(automations)
     }
@@ -311,34 +317,58 @@ impl Automations {
         Ok(next)
     }
 
-    /// Sends a claimed notification and records what became of it.
-    fn perform(self: &Arc<Self>, Claimed { occurrence, item, browsers }: Claimed) {
+    fn perform(self: &Arc<Self>, claimed: Claimed) {
         let automations = Arc::clone(self);
         tokio::spawn(async move {
-            let sent = futures_util::future::join_all(browsers.iter().map(|browser| automations.push.deliver(&item, browser))).await;
-            let now = automations.clock.now();
-            let recorded = automations.write(move |db| {
-                let mut outcome = Outcome::Succeeded;
-                for (browser, sent) in browsers.iter().zip(sent) {
-                    let (delivered, error) = match sent {
-                        Ok(()) => (Outcome::Succeeded, None),
-                        Err(Undelivered::Refused(error)) => (Outcome::Failed, Some(error)),
-                        Err(Undelivered::Unknown(error)) => (Outcome::Uncertain, Some(error)),
-                    };
-                    if delivered == Outcome::Uncertain { outcome = delivered; }
-                    db.execute("UPDATE deliveries SET outcome = ?, error = ?, finished = ? WHERE occurrence = ? AND browser = ?", params![text(&delivered), error, now, occurrence, browser])?;
-                }
-                // The notification itself was recorded with the claim, so only its pushes can fail.
-                db.execute("UPDATE attempts SET outcome = 'succeeded', finished = ? WHERE occurrence = ?", params![now, occurrence])?;
-                db.execute("UPDATE occurrences SET outcome = ?, finished = ? WHERE id = ?", params![text(&outcome), now, occurrence])?;
-                Ok(())
-            }).await;
-            if let Err((_, error)) = recorded { eprintln!("cannot record an Automation's outcome: {error}"); }
+            let performed = match claimed {
+                Claimed::Push { occurrence, item, browsers } => automations.announce(occurrence, item, browsers).await,
+                Claimed::Report(report) => automations.report(report).await,
+            };
+            if let Err((_, error)) = performed { eprintln!("cannot record an Automation's outcome: {error}"); }
         });
     }
 
+    /// Pushes to browsers and records what became of it.
+    async fn announce(&self, occurrence: i64, item: Attention, browsers: Vec<String>) -> Result<(), Failure> {
+        let sent = futures_util::future::join_all(browsers.iter().map(|browser| self.push.deliver(&item, browser))).await;
+        let now = self.clock.now();
+        self.write(move |db| {
+            let mut outcome = Outcome::Succeeded;
+            for (browser, sent) in browsers.iter().zip(sent) {
+                let (delivered, error) = match sent {
+                    Ok(()) => (Outcome::Succeeded, None),
+                    Err(Undelivered::Refused(error)) => (Outcome::Failed, Some(error)),
+                    Err(Undelivered::Unknown(error)) => (Outcome::Uncertain, Some(error)),
+                };
+                if delivered == Outcome::Uncertain { outcome = delivered; }
+                db.execute("UPDATE deliveries SET outcome = ?, error = ?, finished = ? WHERE occurrence = ? AND destination = 'browser:' || ?", params![text(&delivered), error, now, occurrence, browser])?;
+            }
+            // The notification itself was recorded with the claim, so only its pushes can fail.
+            db.execute("UPDATE attempts SET outcome = 'succeeded', finished = ? WHERE occurrence = ? AND outcome = 'running'", params![now, occurrence])?;
+            db.execute("UPDATE occurrences SET outcome = ?, finished = ? WHERE id = ? AND outcome = 'running'", params![text(&outcome), now, occurrence])?;
+            Ok(())
+        }).await
+    }
+
+    /// Delivers a report whose attempt was claimed, then announces it if the rule asks for that.
+    async fn report(&self, report: i64) -> Result<(), Failure> {
+        let Some(pending) = self.read(move |db| delivery::pending(db, report)).await? else { return Ok(()) };
+        let settled = pending.settle(&self.conversations).await;
+        let (now, browsers) = (self.clock.now(), self.push.browsers());
+        let announced = self.write(move |db| {
+            let Some(news) = pending.record(db, report, settled, now)? else { return Ok(None) };
+            let item = Attention { label: news.text().to_owned(), failed: matches!(news, News::Failed), ..pending.automation.attention(pending.occurrence, now, None) };
+            claim_pushes(db, pending.occurrence, &browsers, now)?;
+            Ok(Some((pending.occurrence, item, browsers)))
+        }).await?;
+        match announced {
+            Some((occurrence, item, browsers)) => self.announce(occurrence, item, browsers).await,
+            None => Ok(()),
+        }
+    }
+
     /// Records an Agent's proposal, or its change to an earlier one, for the user to review.
-    async fn propose(&self, project: Project, origin: Origin, request: Proposal) -> Result<Automation, Failure> {
+    async fn propose(&self, project: Project, origin: Origin, chat: Target, request: Proposal) -> Result<Automation, Failure> {
         let now = self.clock.now();
         self.write(move |db| {
             let current = match &request.automation {
@@ -363,12 +393,17 @@ impl Automations {
                 (None, None, Some(automation)) => automation.trigger.clone(),
                 _ => return refuse("Provide either `at` or `in_minutes` from 1 to five years."),
             };
+            let delivery = match (request.deliver_to, &current) {
+                (Some(DeliverTo::ThisChat), _) => Delivery::Report { to: chat, push: false },
+                (None, Some(automation)) => automation.delivery.clone(),
+                (Some(DeliverTo::Devices), _) | (None, None) => Delivery::Devices,
+            };
             let id = current.as_ref().map_or_else(new_id, |automation| automation.id.clone());
             if current.is_none() {
                 db.execute("INSERT INTO automations(id, revision, status, project, project_path, chat, chat_title, created, updated) VALUES (?, 0, 'proposed', ?, ?, ?, ?, ?, ?)",
                     params![id, project.id, project.path, origin.chat_id, origin.title, now, now])?;
             }
-            revise(db, &id, &trigger, message, now)?;
+            revise(db, &id, &trigger, message, &delivery, now)?;
             db.execute("UPDATE automations SET status = 'proposed', next_due = NULL WHERE id = ?", [&id])?;
             find(db, &id)?.ok_or(Error::Broken(rusqlite::Error::QueryReturnedNoRows))
         }).await
@@ -376,13 +411,23 @@ impl Automations {
 
     async fn act(self: &Arc<Self>, id: String, action: Action) -> Result<(), Failure> {
         let (now, browsers) = (self.clock.now(), self.push.browsers());
+        let action = match action {
+            Action::Deliver { occurrence, to } => return self.redeliver(id, occurrence, to).await,
+            action => action,
+        };
+        let (action, aimed) = self.aim(&id, action).await?;
         let claimed = self.write(move |db| {
-            let Some(automation) = find(db, &id)? else { return refuse("This Automation no longer exists.") };
+            let Some(automation) = find(db, &id)? else { return refuse(GONE) };
             let revision = match action {
                 Action::Seen => {
                     db.execute("UPDATE occurrences SET unseen = 0 WHERE automation = ?", [&id])?;
                     return Ok(None);
                 }
+                Action::Dismiss { occurrence } => {
+                    delivery::dismiss(db, &id, occurrence, now)?;
+                    return Ok(None);
+                }
+                Action::Deliver { .. } => return Ok(None),
                 Action::Approve { revision } | Action::Edit { revision, .. } | Action::Pause { revision } | Action::Resume { revision } | Action::Cancel { revision } | Action::Run { revision } => revision,
             };
             if revision != automation.revision { return refuse(CHANGED); }
@@ -398,6 +443,7 @@ impl Automations {
                 (_, Status::Cancelled) => return refuse("This Automation was cancelled."),
                 (Action::Approve { .. }, Status::Proposed) => {
                     if *at <= now { return refuse(PASSED); }
+                    if let Some(aimed) = aimed { delivery::verified(aimed)?; }
                     approve(db, &id, revision, now)?;
                     become_(Status::Scheduled, Some(*at))?;
                 }
@@ -405,7 +451,8 @@ impl Automations {
                     let trigger = wall.map_or_else(|| Ok(automation.trigger.clone()), |wall| resolve(&wall, Some(zone)))?;
                     let Trigger::Once { at, .. } = trigger;
                     if at <= now { return refuse(PASSED); }
-                    let revision = revise(db, &id, &trigger, valid(&message)?, now)?;
+                    let delivery = aimed.map(delivery::verified).transpose()?.unwrap_or_else(|| automation.delivery.clone());
+                    let revision = revise(db, &id, &trigger, valid(&message)?, &delivery, now)?;
                     approve(db, &id, revision, now)?;
                     become_(if status == Status::Paused { status } else { Status::Scheduled }, Some(at))?;
                 }
@@ -418,11 +465,43 @@ impl Automations {
                     if automation.running() { return refuse("This Automation is already running."); }
                     return claim(db, &automation, &format!("{revision}:manual:{}", new_id()), Cause::Manual, None, Outcome::Running, &browsers, now);
                 }
-                (Action::Seen, _) => {}
+                (Action::Seen | Action::Deliver { .. } | Action::Dismiss { .. }, _) => {}
             }
             Ok(None)
         }).await?;
         if let Some(claimed) = claimed { self.perform(claimed); }
+        Ok(())
+    }
+
+    /// Where an approval or an edit would have the current revision deliver, or why it can't.
+    async fn aim(&self, id: &str, mut action: Action) -> Result<(Action, Option<Result<Delivery, String>>), Failure> {
+        let wanted = match &mut action {
+            Action::Edit { delivery, .. } => delivery.take(),
+            Action::Approve { .. } => None,
+            _ => return Ok((action, None)),
+        };
+        let id = id.to_owned();
+        let Some(automation) = self.read(move |db| find(db, &id)).await? else { return Ok((action, None)) };
+        let aimed = match wanted {
+            Some(wanted) => self.conversations.verify(&automation.project, wanted).await,
+            None => self.conversations.reverify(&automation.project, automation.delivery).await,
+        };
+        Ok((action, Some(aimed)))
+    }
+
+    /// Delivers what is held up with an occurrence again, without repeating what the occurrence did.
+    async fn redeliver(&self, id: String, occurrence: i64, to: Option<Place>) -> Result<(), Failure> {
+        let to = match to {
+            Some(place) => {
+                let automation = id.clone();
+                let automation = self.read(move |db| find(db, &automation)).await?.ok_or_else(|| (StatusCode::CONFLICT, GONE.to_owned()))?;
+                Some(delivery::verified(self.conversations.target(&automation.project, &place, None).await)?)
+            }
+            None => None,
+        };
+        let now = self.clock.now();
+        let claimed = self.write(move |db| delivery::retry(db, &id, occurrence, to.as_ref(), now)).await?;
+        for report in claimed { self.report(report).await?; }
         Ok(())
     }
 
@@ -439,7 +518,7 @@ impl Automations {
             let result = change(&transaction)?;
             transaction.commit()?;
             let next = list(&db)?;
-            attention.publish(Source::Automations, unseen(&db)?);
+            attention.publish(Source::Automations, needing(&db)?);
             listed.send_if_modified(|current| {
                 let differs = **current != next;
                 if differs { *current = Arc::new(next); }
@@ -468,16 +547,16 @@ impl Automation {
         self.steps.iter().map(|Step::Notify { message }| message.as_str()).next().unwrap_or_default()
     }
 
-    fn attention(&self, since: i64, why: Option<&str>) -> Attention {
+    fn attention(&self, occurrence: i64, since: i64, why: Option<String>) -> Attention {
         Attention {
             project_id: Some(self.project.id.clone()),
             assistant_id: None,
-            tab: Tab::Automation { automation_id: self.id.clone() },
+            tab: Tab::Automation { automation_id: self.id.clone(), occurrence },
             label: self.message().split_whitespace().collect::<Vec<_>>().join(" "),
             status: chats::Status::Done,
             since: Some(since as u64),
-            why: why.map(|text| Why { text: text.to_owned(), code: None }),
             failed: why.is_some(),
+            why: why.map(|text| Why { text, code: None }),
         }
     }
 }
@@ -541,11 +620,11 @@ fn paused(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// Adds the next revision, which nothing has approved.
-fn revise(db: &Transaction, id: &str, trigger: &Trigger, message: String, now: i64) -> rusqlite::Result<i64> {
+fn revise(db: &Transaction, id: &str, trigger: &Trigger, message: String, delivery: &Delivery, now: i64) -> rusqlite::Result<i64> {
     let Trigger::Once { at, .. } = trigger;
     let revision = db.query_row("UPDATE automations SET revision = revision + 1, approved_revision = NULL, updated = ? WHERE id = ? RETURNING revision", params![now, id], |row| row.get(0))?;
     db.execute("INSERT INTO revisions(automation, revision, trigger, steps, delivery, expires, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params![id, revision, text(trigger), text(&[Step::Notify { message }]), text(&Delivery::Devices), at + LATE, now])?;
+        params![id, revision, text(trigger), text(&[Step::Notify { message }]), text(delivery), at + LATE, now])?;
     Ok(revision)
 }
 
@@ -557,23 +636,36 @@ fn approve(db: &Transaction, id: &str, revision: i64, now: i64) -> rusqlite::Res
 /// Records one occurrence of the current revision before anything it does, or nothing if its key was already claimed.
 #[allow(clippy::too_many_arguments)]
 fn claim(db: &Transaction, automation: &Automation, key: &str, cause: Cause, due: Option<i64>, outcome: Outcome, browsers: &[String], now: i64) -> Result<Option<Claimed>, Error> {
-    let running = outcome == Outcome::Running;
-    let claimed = db.execute("INSERT INTO occurrences(automation, revision, key, cause, due, started, finished, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(automation, key) DO NOTHING",
-        params![automation.id, automation.revision, key, text(&cause), due, now, (!running).then_some(now), text(&outcome)])?;
-    if claimed == 0 || !running { return Ok(None); }
+    let starting = outcome == Outcome::Running;
+    let to = match &automation.delivery {
+        Delivery::Report { to, .. } if starting => Some(to),
+        _ => None,
+    };
+    // A report's message is all its step makes, so the step ends here and only its delivery is left to fail.
+    let outcome = if to.is_some() { Outcome::Succeeded } else { outcome };
+    let finished = (outcome != Outcome::Running).then_some(now);
+    let claimed = db.execute("INSERT INTO occurrences(automation, revision, key, cause, due, started, finished, outcome, unseen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(automation, key) DO NOTHING",
+        params![automation.id, automation.revision, key, text(&cause), due, now, finished, text(&outcome), to.is_none()])?;
+    if claimed == 0 || !starting { return Ok(None); }
     let occurrence = db.last_insert_rowid();
-    db.execute("INSERT INTO attempts(occurrence, step, attempt, started, outcome) VALUES (?, 0, 1, ?, 'running')", params![occurrence, now])?;
+    db.execute("INSERT INTO attempts(occurrence, step, attempt, started, finished, outcome) VALUES (?, 0, 1, ?, ?, ?)", params![occurrence, now, finished, text(&outcome)])?;
+    if let Some(to) = to { return Ok(Some(Claimed::Report(delivery::begin(db, occurrence, to, None, now)?))); }
+    claim_pushes(db, occurrence, browsers, now)?;
+    Ok(Some(Claimed::Push { occurrence, item: automation.attention(occurrence, now, None), browsers: browsers.to_vec() }))
+}
+
+fn claim_pushes(db: &Transaction, occurrence: i64, browsers: &[String], now: i64) -> rusqlite::Result<()> {
     for browser in browsers {
-        db.execute("INSERT INTO deliveries(occurrence, browser, started, outcome) VALUES (?, ?, ?, 'running')", params![occurrence, browser, now])?;
+        db.execute("INSERT INTO deliveries(occurrence, destination, started, outcome) VALUES (?, 'browser:' || ?, ?, 'running')", params![occurrence, browser, now])?;
     }
-    Ok(Some(Claimed { occurrence, item: automation.attention(now, None), browsers: browsers.to_vec() }))
+    Ok(())
 }
 
 /// Settles occurrences that a stopped Host left running as uncertain, since each may already have reached someone.
 fn interrupt(db: &mut Connection, now: i64) -> rusqlite::Result<()> {
     let transaction = db.transaction()?;
-    for table in ["attempts", "deliveries"] {
-        transaction.execute(&format!("UPDATE {table} SET outcome = 'uncertain', error = ?, finished = ? WHERE outcome = 'running'"), params![INTERRUPTED, now])?;
+    for running in ["attempts SET outcome = 'uncertain', error = ?, finished = ? WHERE outcome = 'running'", "deliveries SET outcome = 'uncertain', error = ?, finished = ? WHERE outcome = 'running' AND target IS NULL"] {
+        transaction.execute(&format!("UPDATE {running}"), params![INTERRUPTED, now])?;
     }
     transaction.execute("UPDATE occurrences SET outcome = 'uncertain', finished = ? WHERE outcome = 'running'", [now])?;
     transaction.commit()
@@ -624,6 +716,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 1;")?;
         transaction.commit()?;
     }
+    if version < 2 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(delivery::TABLES)?;
+        transaction.pragma_update(None, "user_version", 2)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -631,7 +729,8 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
 fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> rusqlite::Result<Vec<Automation>> {
     let mut query = db.prepare(&format!("
         SELECT a.*, r.trigger, r.steps, r.delivery, r.expires, r.approved,
-            (SELECT COUNT(*) FROM occurrences WHERE automation = a.id) AS occurrences
+            (SELECT COUNT(*) FROM occurrences WHERE automation = a.id) AS occurrences,
+            EXISTS (SELECT 1 FROM occurrences WHERE automation = a.id AND unseen = 1) AS unseen
         FROM automations a JOIN revisions r ON r.automation = a.id AND r.revision = a.revision WHERE {condition}"))?;
     let mut automations = query.query_map(values, |row| Ok(Automation {
         id: row.get("id")?,
@@ -648,9 +747,12 @@ fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> ru
         updated_at: row.get("updated")?,
         occurrences: row.get("occurrences")?,
         latest: None,
+        unseen: row.get("unseen")?,
+        undelivered: Vec::new(),
     }))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for automation in &mut automations {
         automation.latest = history(db, &automation.id, i64::MAX, 1)?.pop();
+        automation.undelivered = delivery::undelivered(db, &automation.id)?;
     }
     Ok(automations)
 }
@@ -661,11 +763,12 @@ fn find(db: &Connection, id: &str) -> rusqlite::Result<Option<Automation>> {
 
 fn list(db: &Connection) -> rusqlite::Result<Listed> {
     let mut automations = select(db, "a.status NOT IN ('finished', 'cancelled') ORDER BY a.next_due IS NULL, a.next_due, a.created", [])?;
-    automations.extend(select(db, "a.status IN ('finished', 'cancelled') AND EXISTS (SELECT 1 FROM occurrences WHERE automation = a.id AND outcome = 'running') ORDER BY a.updated DESC", [])?);
+    automations.extend(select(db, "a.status IN ('finished', 'cancelled') AND (EXISTS (SELECT 1 FROM occurrences WHERE automation = a.id AND outcome = 'running')
+        OR EXISTS (SELECT 1 FROM incidents WHERE automation = a.id AND closed IS NULL AND dismissed IS NULL)) ORDER BY a.updated DESC", [])?);
     for automation in finished(db, (i64::MAX, String::new()), PAGE)? {
-        if !automation.running() { automations.push(automation); }
+        if !automations.iter().any(|listed| listed.id == automation.id) { automations.push(automation); }
     }
-    Ok(Listed { paused: paused(db)?, automations })
+    Ok(Listed { paused: paused(db)?, automations, reported: delivery::reported(db)? })
 }
 
 /// Finished and cancelled Automations that last changed before `cursor`, latest first.
@@ -679,7 +782,6 @@ fn history(db: &Connection, automation: &str, before: i64, limit: i64) -> rusqli
         SELECT o.*, r.steps FROM occurrences o JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision
         WHERE o.automation = ? AND o.id < ? ORDER BY o.id DESC LIMIT ?")?;
     let mut attempts = db.prepare_cached("SELECT step, attempt, outcome, error FROM attempts WHERE occurrence = ? ORDER BY step, attempt")?;
-    let mut deliveries = db.prepare_cached("SELECT outcome, error FROM deliveries WHERE occurrence = ? ORDER BY browser")?;
     query.query_map(params![automation, before, limit], |row| {
         let id: i64 = row.get("id")?;
         let steps: Vec<Step> = stored(row, "steps")?;
@@ -696,23 +798,31 @@ fn history(db: &Connection, automation: &str, before: i64, limit: i64) -> rusqli
                 step: steps.get(row.get::<_, u32>("step")? as usize).cloned().ok_or(rusqlite::Error::QueryReturnedNoRows)?,
                 attempt: row.get("attempt")?, outcome: stored(row, "outcome")?, error: row.get("error")?,
             }))?.collect::<rusqlite::Result<_>>()?,
-            deliveries: deliveries.query_map([id], |row| Ok(Receipt { outcome: stored(row, "outcome")?, error: row.get("error")? }))?.collect::<rusqlite::Result<_>>()?,
+            deliveries: delivery::receipts(db, id)?,
         })
     })?.collect()
 }
 
-/// What needs the user's attention: each Automation with an occurrence no Device has shown.
-fn unseen(db: &Connection) -> rusqlite::Result<Vec<Attention>> {
-    let automations = select(db, "a.id IN (SELECT automation FROM occurrences WHERE unseen = 1) ORDER BY a.updated, a.id", [])?;
-    Ok(automations.iter().filter_map(|automation| {
-        let latest = automation.latest.as_ref()?;
-        let why = match latest.outcome {
-            Outcome::Missed => Some("Not sent: the Host was off or paused"),
-            Outcome::Uncertain => Some("May not have reached every browser"),
-            _ => None,
-        };
-        Some(automation.attention(latest.started_at, why))
-    }).collect())
+/// What needs the user's attention: each Automation with an occurrence no Device has shown, and each reason its reports are held up.
+fn needing(db: &Connection) -> rusqlite::Result<Vec<Attention>> {
+    let automations = select(db, "a.id IN (SELECT automation FROM occurrences WHERE unseen = 1 UNION SELECT automation FROM incidents WHERE closed IS NULL AND dismissed IS NULL) ORDER BY a.updated, a.id", [])?;
+    let mut items = Vec::new();
+    for automation in &automations {
+        let unseen: Option<i64> = db.query_row("SELECT MAX(id) FROM occurrences WHERE automation = ? AND unseen = 1", [&automation.id], |row| row.get(0))?;
+        if let Some(id) = unseen && let Some(occurrence) = history(db, &automation.id, id + 1, 1)?.pop() {
+            let why = match occurrence.outcome {
+                Outcome::Missed => Some("Not sent: the Host was off or paused"),
+                Outcome::Uncertain => Some("May not have reached every browser"),
+                _ => None,
+            };
+            items.push(automation.attention(id, occurrence.started_at, why.map(str::to_owned)));
+        }
+        for held in automation.undelivered.iter().filter(|held| !held.dismissed) {
+            let why = if held.reports == 1 { format!("Not delivered: {}", held.error) } else { format!("{} reports not delivered: {}", held.reports, held.error) };
+            items.push(Attention { status: chats::Status::Waiting, ..automation.attention(held.occurrence.id, held.since, Some(why)) });
+        }
+    }
+    Ok(items)
 }
 
 pub fn tool() -> Value {
@@ -722,7 +832,8 @@ pub fn tool() -> Value {
         "inputSchema": {
             "type": "object", "properties": {
                 "action": { "type": "string", "enum": ["propose", "list"] },
-                "message": { "type": "string", "minLength": 1, "maxLength": MESSAGE_CHARS, "description": "What the notification says, addressed to the user." },
+                "message": { "type": "string", "minLength": 1, "maxLength": MESSAGE_CHARS, "description": "What it says, addressed to the user." },
+                "deliver_to": { "type": "string", "enum": ["devices", "this_chat"], "description": "`devices` notifies the user. `this_chat` leaves the message in this Chat for them to find, without prompting you. Defaults to `devices`." },
                 "at": { "type": "string", "description": "Wall-clock time such as 2026-03-09T09:00, or RFC 3339 with an offset." },
                 "in_minutes": { "type": "integer", "minimum": 1, "description": "Minutes from now, instead of `at`." },
                 "time_zone": { "type": "string", "description": "IANA name. Defaults to the Host's." },
@@ -741,13 +852,28 @@ struct Proposal {
     in_minutes: Option<i64>,
     time_zone: Option<String>,
     automation: Option<String>,
+    deliver_to: Option<DeliverTo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DeliverTo {
+    Devices,
+    ThisChat,
 }
 
 /// An Automation as its Agent sees it.
 fn described(automation: &Automation) -> Value {
     let Trigger::Once { at, zone } = &automation.trigger;
     let local = |at: i64| Timestamp::from_millisecond(at).and_then(|at| at.in_tz(zone)).map_or_else(|_| at.to_string(), |at| at.to_string());
+    // A Project's Chat learns that Home is the destination, but nothing about Home.
+    let delivers_to = match &automation.delivery {
+        Delivery::Devices => "devices",
+        Delivery::Report { to, .. } if to.kind() == delivery::Kind::Chat => "chat",
+        Delivery::Report { .. } => "home",
+    };
     json!({
+        "delivers_to": delivers_to, "undelivered_reports": automation.undelivered.iter().map(|held| held.reports).sum::<i64>(),
         "automation": automation.id, "status": automation.status, "message": automation.message(), "at": local(*at),
         "last": automation.latest.as_ref().map(|latest| json!({ "cause": latest.cause, "outcome": latest.outcome, "at": local(latest.started_at) })),
     })
@@ -765,8 +891,9 @@ pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
         }).await,
         Some("propose") => match serde_json::from_value::<Proposal>(arguments) {
             Ok(proposal) => {
+                let here = Target::chat(&chat);
                 let origin = Origin { chat_id: chat.id, title: chat.title.unwrap_or(chat.rig) };
-                state.automations.propose(project, origin, proposal).await.map(|automation| described(&automation))
+                state.automations.propose(project, origin, here, proposal).await.map(|automation| described(&automation))
             }
             Err(error) => Err((StatusCode::BAD_REQUEST, format!("Invalid proposal: {error}"))),
         },

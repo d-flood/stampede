@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Report } from '#lib/automations.svelte.ts';
 	import type { Began, Link } from '#lib/assistants.svelte.ts';
 	import { earlierPage, latestPage } from '#lib/chat/pages.ts';
 	import { agentNames } from '#lib/chat/sessions.ts';
@@ -13,12 +14,14 @@
 	type Next = { agent: Agent; began?: Began };
 	type Loaded = { start: number; items: Item[]; answered: AnsweredQuestions[] };
 
-	let { device, threadId, sessions, next, active }: {
+	let { device, threadId, sessions, next, reports, active }: {
 		device: Device;
 		threadId: string;
 		sessions: Link[];
 		/** The Session that follows `sessions`, if one does. */
 		next?: Next;
+		/** What Automations left in each Session, by its `sessionKey`. */
+		reports?: ReadonlyMap<string, (Report & { after: number })[]>;
 		active: boolean;
 	} = $props();
 
@@ -82,7 +85,7 @@
 		{@const agent = agentNames[key.agent]}
 		<section aria-label="Earlier {agent} Session">
 			{#if session}
-				<Transcript items={session.items} answered={session.answered} agent={key.agent} {active} hidden={!active} />
+				<Transcript items={session.items} answered={session.answered} reports={reports?.get(id)} agent={key.agent} {active} hidden={!active} />
 			{:else if missing.has(id)}
 				<div class="missing"><p>These {agent} messages couldn’t be read.</p><Button size="sm" onclick={() => retry(id)}>Try again</Button></div>
 			{:else}

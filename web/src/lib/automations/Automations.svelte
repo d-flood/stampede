@@ -12,10 +12,13 @@
 	const listed = $derived(automations().automations);
 	const inFlight = $derived(listed.filter(running).length);
 	const finished = $derived(listed.filter(({ status }) => status === 'finished' || status === 'cancelled'));
+	const held = $derived(new Set(listed.filter(({ undelivered }) => undelivered?.some(({ dismissed }) => !dismissed)).map(({ id }) => id)));
+	const settled = $derived(listed.filter(({ id }) => !held.has(id)));
 	const groups = $derived([
-		{ title: 'Needs approval', rows: listed.filter(({ status }) => status === 'proposed') },
-		{ title: 'Upcoming', rows: listed.filter(({ status }) => status === 'scheduled' || status === 'paused') },
-		{ title: 'Finished', rows: finished }
+		{ title: 'Not delivered', rows: listed.filter(({ id }) => held.has(id)) },
+		{ title: 'Needs approval', rows: settled.filter(({ status }) => status === 'proposed') },
+		{ title: 'Upcoming', rows: settled.filter(({ status }) => status === 'scheduled' || status === 'paused') },
+		{ title: 'Finished', rows: finished.filter(({ id }) => !held.has(id)) }
 	].filter(({ rows }) => rows.length));
 
 	let error = $state<string>();
@@ -52,7 +55,7 @@
 {#snippet rows(automations: Automation[])}
 	<ul>
 		{#each automations as automation (automation.id)}
-			<li class:chosen={automation.id === chosen} {@attach reveal(automation.id)}><AutomationCard {automation} viewing={visible} /></li>
+			<li class:chosen={automation.id === chosen} {@attach reveal(automation.id)}><AutomationCard {automation} viewing={visible} occurrence={automation.id === chosen ? automationsView.occurrence : undefined} /></li>
 		{/each}
 	</ul>
 {/snippet}
@@ -67,7 +70,7 @@
 	</div>
 	{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 	{#if unlisted}
-		<ul><li class="chosen"><AutomationItem id={unlisted} viewing={visible} /></li></ul>
+		<ul><li class="chosen"><AutomationItem id={unlisted} viewing={visible} occurrence={automationsView.occurrence} /></li></ul>
 	{/if}
 	{#each groups as { title, rows: group } (title)}
 		<section aria-label={title}>
