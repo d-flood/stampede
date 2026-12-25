@@ -6,6 +6,8 @@ export type Trigger = { kind: 'once'; at: number; zone: string };
 /** One call of one tool, bound to all that identifies what would answer it. */
 export type Call = {
 	kind: 'call';
+	/** What it does in a warning, each of whose calls waits for proof of the last. */
+	role?: 'find' | 'warn' | 'sign_out';
 	integration: string;
 	/** What the server was called. */
 	name: string;
@@ -37,9 +39,11 @@ export type Occurrence = {
 	dueAt?: number;
 	startedAt: number;
 	finishedAt?: number;
+	/** When its next step is due, while it waits for that. */
+	nextAt?: number;
 	outcome: Outcome;
 	unseen: boolean;
-	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered. */ evidence?: string }[];
+	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered. */ evidence?: string; /** When a step of a warning was proven to have happened. */ confirmedAt?: number }[];
 	deliveries: Receipt[];
 };
 /** One reason reports can't reach their conversation. */
@@ -64,6 +68,8 @@ export type Automation = {
 	delivery: Delivery;
 	expiresAt: number;
 	nextDue?: number;
+	/** The earliest it signs anyone out. */
+	signOutAt?: number;
 	approvedAt?: number;
 	/** Why Stampede paused it or ended its approval. */
 	held?: string;
@@ -78,7 +84,7 @@ export type Listed = { paused: boolean; automations: Automation[]; /** Rises wit
 /** An Automation's output as its conversation shows it, after so many items of a Session or at its end. */
 export type Report = { automation: string; occurrence: number; text: string; at: number; session?: SessionKey; after?: number };
 type Page<T> = { items: T[]; next?: string };
-export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run'; revision: number } | { action: 'edit'; revision: number; message?: string; at?: string; delivery?: { to?: Place; push: boolean; quiet?: boolean } } | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
+export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run' | 'warn'; revision: number } | { action: 'edit'; revision: number; message?: string; at?: string; /** Minutes to put it off by, instead of `at`. */ later?: number; delivery?: { to?: Place; push: boolean; quiet?: boolean } } | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
 
 let listed = $state.raw<Listed>({ paused: false, automations: [] });
 
@@ -106,7 +112,16 @@ export function messageOf({ steps }: Pick<Automation, 'steps'>): string {
 	const [step] = steps;
 	if (step.kind === 'notify') return step.message;
 	const target = step.target && step.arguments[step.target];
+	if (step.role) return signsOut(steps) ? `Warn ${target}, then sign out 5 minutes later` : `Warn ${target}`;
 	return target === undefined ? `Run ${step.tool} with ${step.name}` : `Run ${step.tool} on ${target}`;
+}
+
+export function signsOut(steps: Step[]): boolean {
+	return steps.some((step) => step.kind === 'call' && step.role === 'sign_out');
+}
+
+export function callsOf({ steps }: Pick<Automation, 'steps'>): Call[] {
+	return steps.filter((step) => step.kind === 'call');
 }
 
 export function callOf({ steps }: Pick<Automation, 'steps'>): Call | undefined {

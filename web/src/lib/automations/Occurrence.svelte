@@ -1,33 +1,60 @@
 <script lang="ts">
-	import { placeName, when, type Occurrence } from '#lib/automations.svelte.ts';
+	import { placeName, when, type Call, type Occurrence } from '#lib/automations.svelte.ts';
 	import Source from '#lib/integrations/Source.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 
 	let { occurrence, zone, current, calls = false }: { occurrence: Occurrence; zone: string; /** The revision the Automation is on now. */ current: number; /** Whether the Automation calls an integration. */ calls?: boolean } = $props();
+
+	const last = (role: Call['role']) => occurrence.steps.findLast(({ step }) => step.kind === 'call' && step.role === role);
 
 	const outcomes = { running: 'Sending…', succeeded: 'Sent', failed: 'Failed', uncertain: 'May not have arrived', missed: 'Not sent', blocked: 'Not sent', redirected: 'Redirected' };
 	const delivered = { ...outcomes, running: 'Delivering…', succeeded: 'Delivered', failed: 'Not delivered' };
 	const called = { ...outcomes, running: 'Under way…', succeeded: 'Done', uncertain: 'May have happened', missed: 'Not done', blocked: 'Not done' };
 	const step = $derived(occurrence.steps[0]?.step);
 	const call = $derived(step?.kind === 'call' ? step : undefined);
-	const evidence = $derived(occurrence.steps[0]?.evidence);
+	const warning = $derived(!!call?.role);
+	const warn = $derived(last('warn'));
+	const signOut = $derived(last('sign_out'));
+	const answers = $derived(occurrence.steps.filter(({ evidence }) => evidence));
+	const evidence = $derived(warning ? answers.map(({ step, evidence }) => `${step.kind === 'call' && step.tool}: ${evidence}`).join('\n') : answers[0]?.evidence);
 	const pushes = $derived(occurrence.deliveries.filter(({ to }) => !to));
 	const report = $derived(occurrence.deliveries.find(({ to, outcome }) => to && outcome !== 'redirected'));
 	const outcome = $derived((!call && report?.outcome) || occurrence.outcome);
+	const headline = $derived.by(() => {
+		if (!warning || outcome === 'running') return (calls ? called : report ? delivered : outcomes)[outcome];
+		if (!signOut) return { ...called, succeeded: 'Warned', uncertain: 'May have been warned' }[outcome];
+		return signOut.outcome === 'succeeded' ? 'Signed out' : signOut.outcome === 'uncertain' ? 'May have been signed out' : 'Not signed out';
+	});
 	const reached = $derived(pushes.filter(({ outcome }) => outcome === 'succeeded').length);
 	const redirected = $derived(occurrence.deliveries.filter(({ outcome }) => outcome === 'redirected'));
 	const errors = $derived([...new Set([...occurrence.steps, ...occurrence.deliveries.filter(({ outcome }) => outcome !== 'redirected')].flatMap(({ error }) => error ?? []))]);
 	const late = $derived(occurrence.dueAt !== undefined && occurrence.startedAt - occurrence.dueAt >= 60_000);
+	/** What came of the warning, and what is left of it to do. */
+	const warned = $derived.by(() => {
+		if (!warn) return '';
+		if (warn.confirmedAt !== undefined) return `The warning was on screen by ${when(warn.confirmedAt, zone)}.`;
+		if (warn.outcome === 'running') return 'Giving the warning.';
+		return warn.outcome === 'uncertain' ? 'The warning may have been shown.' : 'No warning was shown.';
+	});
+	const leaves = $derived.by(() => {
+		if (occurrence.nextAt !== undefined) return `Signs out at ${when(occurrence.nextAt, zone)}, if it’s still the same sign-in.`;
+		if (signOut?.confirmedAt !== undefined) return `Signed out by ${when(signOut.confirmedAt, zone)}.`;
+		return outcome === 'missed' && !errors.length ? 'The Host was off or paused until it was too late.' : '';
+	});
+	const answered = $derived.by(() => {
+		if (!report) return '';
+		const place = placeName(report.to!);
+		return report.outcome === 'succeeded' ? `Its answer was left in ${place}.` : report.outcome === 'running' ? `Leaving its answer in ${place}.` : `Its answer didn’t reach ${place}.`;
+	});
 	const detail = $derived.by(() => {
 		const browsers = `${pushes.length} ${pushes.length === 1 ? 'browser' : 'browsers'}`;
 		if (call) {
 			const pushed = pushes.length ? `Notified ${reached} of ${browsers}.` : '';
+			if (warning) return [warned, leaves, answered, pushed].filter(Boolean).join(' ');
 			if (outcome === 'running') return `Using ${call.name}.`;
 			if (outcome === 'missed') return 'The Host was off or paused until it was too late.';
 			if (outcome === 'blocked') return `Nothing was sent to ${call.name}. ${pushed}`;
-			if (!report) return pushed;
-			const place = placeName(report.to!);
-			return `${report.outcome === 'succeeded' ? `Its answer was left in ${place}.` : report.outcome === 'running' ? `Leaving its answer in ${place}.` : `Its answer didn’t reach ${place}.`} ${pushed}`;
+			return `${answered} ${pushed}`.trim();
 		}
 		if (report) {
 			const place = placeName(report.to!);
@@ -45,7 +72,7 @@
 
 <div class="occurrence">
 	<div class="line">
-		<strong class={outcome}>{(calls ? called : report ? delivered : outcomes)[outcome]}</strong>
+		<strong class={outcome}>{headline}</strong>
 		<Badge tone="outline">{occurrence.cause === 'manual' ? 'Run by you' : 'On schedule'}</Badge>
 		{#if occurrence.revision !== current}<Badge tone="outline">Revision {occurrence.revision}</Badge>{/if}
 	</div>

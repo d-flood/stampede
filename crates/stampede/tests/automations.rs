@@ -1,7 +1,8 @@
 use crate::{common, integrations::{self as servers, GARDEN, Lamp}};
 
-use std::{fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::HashMap, fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
+use axum::{Router, http::StatusCode, response::{IntoResponse, Response}, routing::post};
 use common::{Server, close_chat, control, next, next_control, pushed, shell_command, subscribe};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
@@ -433,6 +434,273 @@ async fn nothing_but_what_the_user_approved_is_ever_called() {
     set_clock(&root, NINE + 120 * MINUTE);
     history(&server, &raced, |items| items.len() == 2 && items[0]["outcome"] == "succeeded" && items[1]["outcome"] == "blocked").await;
     assert_eq!(calls(&remote), 1);
+}
+
+/// Computers that say who is signed in, warn them and sign them out, by the name of the person each case follows.
+#[derive(Default)]
+struct Den {
+    root: PathBuf,
+    desks: HashMap<&'static str, Desk>,
+    /// What it was asked to do and for which sign-in, and when.
+    asked: Vec<(String, String, i64)>,
+    receipts: Vec<Value>,
+    /// The tool it takes in without acting yet.
+    slow: Option<&'static str>,
+    /// The tool it acts on without answering yet.
+    mute: Option<&'static str>,
+}
+
+struct Desk {
+    login: Value,
+    fault: &'static str,
+}
+
+impl Den {
+    fn now(&self) -> i64 {
+        fs::read_to_string(self.root.join("clock")).unwrap().parse().unwrap()
+    }
+
+    fn sign_in(&mut self, name: &'static str, id: &str, fault: &'static str) {
+        self.desks.insert(name, Desk { login: json!({ "id": id, "name": name }), fault });
+    }
+
+    /// The effects asked for `name`'s sign-ins, in order.
+    fn effects(&self, name: &str) -> Vec<(&str, &str)> {
+        self.asked.iter().filter(|(_, login, _)| login.starts_with(name)).map(|(tool, login, _)| (tool.as_str(), login.as_str())).collect()
+    }
+}
+
+async fn den(shared: Arc<Mutex<Den>>, body: String) -> Response {
+    let message: Value = serde_json::from_str(&body).unwrap();
+    if message["id"].is_null() { return StatusCode::ACCEPTED.into_response(); }
+    let hold = async |held: fn(&Den) -> bool| while held(&shared.lock().unwrap()) { sleep(Duration::from_millis(5)).await; };
+    let tool = |name: &str, read_only: bool, required: Value| json!({ "name": name, "description": name, "inputSchema": { "type": "object", "required": required }, "annotations": { "readOnlyHint": read_only } });
+    let arguments = &message["params"]["arguments"];
+    let says = |data: Value| json!({ "content": [{ "type": "text", "text": data.to_string() }], "structuredContent": data });
+    let result = match (message["method"].as_str().unwrap(), message["params"]["name"].as_str().unwrap_or_default()) {
+        ("initialize", _) => json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "den", "version": "1" } }),
+        ("tools/list", _) => json!({ "tools": [tool("who", true, json!(["person"])), tool("warn", false, json!(["login"])), tool("sign_out", false, json!(["login"])), tool("sign_out_anyone", false, json!([]))] }),
+        (_, "who") => {
+            let den = shared.lock().unwrap();
+            says(json!({ "login": den.desks[arguments["person"].as_str().unwrap()].login, "receipts": den.receipts }))
+        }
+        (_, tool) => {
+            let login = arguments["login"].as_str().unwrap().to_owned();
+            { let mut den = shared.lock().unwrap(); let now = den.now(); den.asked.push((tool.to_owned(), login.clone(), now)); }
+            if tool == "warn" { hold(|den| den.slow == Some("warn")).await; }
+            let (fault, at) = {
+                let mut den = shared.lock().unwrap();
+                let at = json!(jiff::Timestamp::from_millisecond(den.now()).unwrap().to_string());
+                let fault = den.desks.values().find(|desk| desk.login["id"] == login).map_or("", |desk| desk.fault);
+                if !fault.contains("unrecorded") { den.receipts.push(json!({ "login": { "id": login }, if tool == "warn" { "displayed_at" } else { "signed_out_at" }: at })); }
+                (fault, at)
+            };
+            if tool == "warn" { hold(|den| den.mute == Some("warn")).await; } else { hold(|den| den.mute == Some("sign_out")).await; }
+            match (tool, fault) {
+                ("warn", "queued") => says(json!({ "login": { "id": login }, "queued": true })),
+                ("warn", "undisplayed") => json!({ "content": [{ "type": "text", "text": "The screen is locked." }], "isError": true }),
+                ("warn", "elsewhere") => says(json!({ "login": { "id": "someone" }, "displayed_at": at })),
+                ("sign_out", "lost" | "lost, unrecorded") => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                ("warn", _) => says(json!({ "login": { "id": login }, "displayed_at": at })),
+                _ => says(json!({ "login": { "id": login }, "signed_out_at": at })),
+            }
+        }
+    };
+    ([("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string()).into_response()
+}
+
+/// Home with those computers' tools on.
+async fn staffed(server: &Server) -> (Socket, String, String, Arc<Mutex<Den>>) {
+    let shared = Arc::new(Mutex::new(Den { root: server.root.path().to_owned(), ..Den::default() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let computers = Arc::clone(&shared);
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/mcp", post(move |body: String| den(Arc::clone(&computers), body)))).await.unwrap() });
+    let (socket, home) = servers::thread(server).await;
+    let id = servers::proposed(offer(server, &home, json!({ "action": "propose", "kind": "server", "name": "Den", "description": "Runs the den.", "url": url })).await);
+    servers::approve(server, &id).await;
+    servers::settled(server, &id).await;
+    for tool in ["who", "warn", "sign_out", "sign_out_anyone"] { assert_eq!(servers::choose(server, &id, tool, None).await, 204); }
+    (socket, home, id, shared)
+}
+
+fn bedtime(den: &str, person: &str, at: &str) -> Value {
+    let warning = json!({ "find": { "tool": "who", "arguments": { "person": person } }, "warn": { "tool": "warn", "arguments": { "text": "Five minutes left." } }, "sign_out": { "tool": "sign_out" } });
+    json!({ "action": "propose", "integration": den, "target": "person", "warning": warning, "at": format!("2030-01-07T{at}"), "time_zone": "America/New_York" })
+}
+
+/// The Automation once the warning is confirmed and it waits to sign out.
+async fn waiting(server: &Server, id: &str) -> Value {
+    until(server, id, |shown| shown["latest"]["nextAt"].is_number()).await
+}
+
+/// Gives a Host that would act too soon the time to do it.
+async fn linger() {
+    sleep(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn a_warned_login_keeps_five_full_minutes_through_a_restart_and_an_extension() {
+    let mut server = start("warning", NINE - 30 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, home, id, den) = staffed(&server).await;
+    den.lock().unwrap().sign_in("mia", "mia-1", "");
+    den.lock().unwrap().sign_in("leo", "leo-1", "");
+
+    let mut loose = bedtime(&id, "mia", "09:00");
+    loose["warning"]["sign_out"]["tool"] = json!("sign_out_anyone");
+    assert!(call(&server, &home, loose).await["content"][0]["text"].as_str().unwrap().contains("can't be held to one sign-in"));
+    let mut asked = bedtime(&id, "mia", "09:00");
+    asked.as_object_mut().unwrap().remove("at");
+    asked["in_minutes"] = json!(30);
+    let mia = arrange(&server, &home, asked).await;
+    let leo = arrange(&server, &home, bedtime(&id, "leo", "09:00")).await;
+    let shown = get(&server, &mia).await;
+    assert_eq!((&shown["trigger"]["at"], &shown["signOutAt"], &shown["expiresAt"]), (&json!(NINE), &json!(NINE + 5 * MINUTE), &json!(NINE + 20 * MINUTE)));
+    control(&mut socket, json!({ "type": "chat.close", "chatId": home })).await;
+
+    // The warning takes two minutes to appear, and only then does the wait start.
+    den.lock().unwrap().slow = Some("warn");
+    set_clock(&root, NINE);
+    timeout(Duration::from_secs(10), async { while den.lock().unwrap().asked.is_empty() { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+    set_clock(&root, NINE + 2 * MINUTE);
+    den.lock().unwrap().slow = None;
+    let due = NINE + 7 * MINUTE;
+    for id in [&mia, &leo] {
+        let shown = waiting(&server, id).await;
+        assert_eq!((&shown["latest"]["nextAt"], &shown["signOutAt"]), (&json!(due), &json!(due)));
+    }
+
+    server.stop().await;
+    server.restart().await;
+    set_clock(&root, due - 1000);
+    linger().await;
+    assert_eq!(waiting(&server, &mia).await["latest"]["nextAt"], due);
+    assert!(den.lock().unwrap().asked.iter().all(|(tool, ..)| tool == "warn"));
+
+    // Putting one off drops its sign-out and starts over with a whole warning.
+    act(&server, &leo, json!({ "action": "edit", "revision": 1, "later": 15 })).await.unwrap();
+    let dropped = fired(&server, &leo, "blocked").await;
+    assert_eq!((&dropped["steps"][1]["outcome"], &dropped["steps"][1]["confirmedAt"], &dropped["steps"][2]["error"]), (&json!("succeeded"), &json!(NINE + 2 * MINUTE), &json!("This Automation changed before it was sent.")), "{dropped}");
+    let shown = get(&server, &leo).await;
+    assert_eq!((&shown["revision"], &shown["trigger"]["at"], &shown["signOutAt"]), (&json!(2), &json!(NINE + 17 * MINUTE), &json!(NINE + 22 * MINUTE)));
+
+    set_clock(&root, due);
+    let done = fired(&server, &mia, "succeeded").await;
+    assert_eq!(done["steps"].as_array().unwrap().last().unwrap()["confirmedAt"], due);
+    assert_eq!(den.lock().unwrap().effects("mia"), [("warn", "mia-1"), ("sign_out", "mia-1")]);
+    set_clock(&root, NINE + 17 * MINUTE);
+    waiting(&server, &leo).await;
+    assert_eq!(den.lock().unwrap().effects("leo"), [("warn", "leo-1"), ("warn", "leo-1")]);
+    set_clock(&root, NINE + 22 * MINUTE);
+    history(&server, &leo, |items| items[0]["outcome"] == "succeeded").await;
+    assert_eq!(den.lock().unwrap().effects("leo"), [("warn", "leo-1"), ("warn", "leo-1"), ("sign_out", "leo-1")]);
+}
+
+#[tokio::test]
+async fn a_warning_that_goes_wrong_never_signs_anyone_out_and_says_why() {
+    let mut server = start("warning", NINE - 30 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, home, id, den) = staffed(&server).await;
+    let warn = |name: &'static str| vec![("warn".to_owned(), format!("{name}-1"))];
+    let both = |name: &'static str| [warn(name), vec![("sign_out".to_owned(), format!("{name}-1"))]].concat();
+    let effects = |name: &str| den.lock().unwrap().effects(name).into_iter().map(|(tool, login)| (tool.to_owned(), login.to_owned())).collect::<Vec<_>>();
+    let unconfirmed = "Not signed out: Den didn't confirm that the warning was on screen.";
+    // Who it is for, what is wrong with their computer, what then happens there, how it ends and what the Attention list says.
+    let cases = [
+        ("absent", "", vec![], "blocked", "finished", "Not signed out: absent wasn't signed in."),
+        ("unnamed", "", vec![], "blocked", "proposed", "Not signed out: Den didn't show which sign-in is unnamed's."),
+        ("queued", "queued", warn("queued"), "blocked", "proposed", unconfirmed),
+        ("elsewhere", "elsewhere", warn("elsewhere"), "blocked", "proposed", unconfirmed),
+        ("undisplayed", "undisplayed", warn("undisplayed"), "blocked", "proposed", "Not signed out: Den said it failed: The screen is locked."),
+        ("swapped", "", warn("swapped"), "blocked", "finished", "Not signed out: swapped signed in again after the warning, and this sign-in wasn't warned."),
+        ("left", "", warn("left"), "blocked", "finished", "Not signed out: left was no longer signed in."),
+        ("cancelled", "", warn("cancelled"), "blocked", "cancelled", "Not signed out: You cancelled this before it was sent."),
+        ("revoked", "", warn("revoked"), "blocked", "proposed", "Not signed out: Its approval ended before it was sent."),
+        ("proven", "lost", both("proven"), "succeeded", "finished", ""),
+        ("unproven", "lost, unrecorded", both("unproven"), "uncertain", "finished", "May have been signed out: It answered with HTTP status 500 Internal Server Error. It may have happened, so it wasn't tried again."),
+    ];
+    let mut ids = HashMap::new();
+    for (name, fault, ..) in &cases {
+        den.lock().unwrap().sign_in(name, &format!("{name}-1"), fault);
+        ids.insert(*name, arrange(&server, &home, bedtime(&id, name, "09:00")).await);
+    }
+    den.lock().unwrap().desks.get_mut("absent").unwrap().login = Value::Null;
+    den.lock().unwrap().desks.get_mut("unnamed").unwrap().login = json!({ "name": "unnamed" });
+    set_clock(&root, NINE);
+    for (name, _, _, _, status, _) in &cases {
+        if den.lock().unwrap().desks[name].fault.starts_with("lost") || ["swapped", "left", "cancelled", "revoked"].contains(name) { waiting(&server, &ids[name]).await; } else { until(&server, &ids[name], |shown| shown["status"] == *status).await; }
+    }
+    den.lock().unwrap().sign_in("swapped", "swapped-2", "");
+    den.lock().unwrap().desks.get_mut("left").unwrap().login = Value::Null;
+    act(&server, &ids["cancelled"], json!({ "action": "cancel", "revision": 1 })).await.unwrap();
+    act(&server, &ids["revoked"], json!({ "action": "revoke", "revision": 1 })).await.unwrap();
+    set_clock(&root, NINE + 5 * MINUTE);
+    for (name, _, expected, outcome, status, _) in &cases {
+        fired(&server, &ids[name], outcome).await;
+        assert_eq!((&effects(name), &get(&server, &ids[name]).await["status"]), (expected, &json!(status)), "{name}");
+    }
+    let said = attention(&mut socket, |items| items.as_array().unwrap().len() == cases.len() - 1).await;
+    for (name, .., why) in &cases {
+        let item = said.as_array().unwrap().iter().find(|item| item["automationId"] == ids[name]);
+        assert_eq!(item.map_or("", |item| item["why"]["text"].as_str().unwrap()), *why, "{name}: {said}");
+    }
+
+    // What couldn't be confirmed can still warn, and then nothing more.
+    act(&server, &ids["queued"], json!({ "action": "warn", "revision": 1 })).await.unwrap();
+    history(&server, &ids["queued"], |items| items.len() == 2 && items[0]["outcome"] == "uncertain").await;
+    assert_eq!((effects("queued"), get(&server, &ids["queued"]).await["status"].clone()), ([warn("queued"), warn("queued")].concat(), json!("finished")));
+
+    // Stopping the Host at each point leaves nothing done twice, late or without a whole warning.
+    for (hour, (name, fault, step, outcome, expected)) in [
+        ("shown", "", "warn", "succeeded", both("shown")),
+        ("doubted", "unrecorded", "warn", "blocked", warn("doubted")),
+        ("receipted", "", "sign_out", "succeeded", both("receipted")),
+        ("unheard", "unrecorded", "sign_out", "uncertain", both("unheard")),
+        ("stale", "", "", "missed", warn("stale")),
+    ].into_iter().enumerate() {
+        let at = NINE + (hour as i64 + 1) * 60 * MINUTE;
+        den.lock().unwrap().sign_in(name, &format!("{name}-1"), fault);
+        let id = arrange(&server, &home, bedtime(&id, name, &format!("{}:00", hour + 10))).await;
+        if step != "warn" {
+            set_clock(&root, at);
+            waiting(&server, &id).await;
+        }
+        let (when, asked) = if step == "warn" { (at, 1) } else { (at + 5 * MINUTE, 2) };
+        let mut resumed = when + MINUTE;
+        if step.is_empty() {
+            server.stop().await;
+            resumed = at + 21 * MINUTE;
+        } else {
+            den.lock().unwrap().mute = Some(step);
+            set_clock(&root, when);
+            timeout(Duration::from_secs(10), async { while effects(name).len() < asked { sleep(Duration::from_millis(10)).await; } }).await.expect(name);
+            sleep(Duration::from_millis(50)).await;
+            server.stop().await;
+        }
+        den.lock().unwrap().mute = None;
+        set_clock(&root, resumed);
+        server.restart().await;
+        if name == "shown" {
+            // The warning is only known to have appeared now, so the five minutes start now.
+            assert_eq!(waiting(&server, &id).await["latest"]["nextAt"], resumed + 5 * MINUTE);
+            set_clock(&root, resumed + 5 * MINUTE);
+        }
+        fired(&server, &id, outcome).await;
+        assert_eq!(effects(name), expected, "{name}");
+    }
+
+    // A warning that takes too long to appear leaves no room for the whole wait.
+    let at = NINE + 6 * 60 * MINUTE;
+    den.lock().unwrap().sign_in("tardy", "tardy-1", "");
+    den.lock().unwrap().slow = Some("warn");
+    let tardy = arrange(&server, &home, bedtime(&id, "tardy", "15:00")).await;
+    set_clock(&root, at);
+    timeout(Duration::from_secs(10), async { while effects("tardy").is_empty() { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+    set_clock(&root, at + 16 * MINUTE);
+    den.lock().unwrap().slow = None;
+    let missed = fired(&server, &tardy, "missed").await;
+    assert_eq!((&missed["steps"][2]["error"], effects("tardy")), (&json!("The warning appeared too late to leave five full minutes before this expired."), warn("tardy")));
 }
 
 async fn start(prefix: &str, now: i64) -> Server {

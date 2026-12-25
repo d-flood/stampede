@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { act, automations, automationsView, callOf, history, messageOf, openAutomations, placeName, running, statuses, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import { act, automations, automationsView, callOf, callsOf, history, messageOf, openAutomations, placeName, running, signsOut, statuses, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
 	import Destination from '#lib/automations/Destination.svelte';
 	import Held from '#lib/automations/Held.svelte';
 	import Occurrence from '#lib/automations/Occurrence.svelte';
@@ -11,6 +11,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
+	import Menu from '#lib/ui/Menu.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -25,6 +26,10 @@
 	const { at, zone } = $derived(automation.trigger);
 	const message = $derived(messageOf(automation));
 	const call = $derived(callOf(automation));
+	const calls = $derived(callsOf(automation));
+	/** Whether its calls warn someone, and then whether they sign them out. */
+	const warning = $derived(!!call?.role);
+	const signing = $derived(signsOut(automation.steps));
 	const project = $derived(automation.project ?? call?.project);
 	/** A call still being made can be cancelled until it is sent, but no longer paused. */
 	const underWay = $derived(!!call && automation.status === 'scheduled' && automation.nextDue === undefined);
@@ -36,6 +41,8 @@
 	const stuck = $derived(new Set(undelivered.map(({ occurrence }) => occurrence.id)));
 	/** The Occurrence that stands for the reports held up already says what became of the latest. */
 	const covered = $derived(!!undelivered.length && !!automation.latest?.deliveries.some(({ to, outcome }) => to && outcome === 'failed'));
+
+	const roles = { find: 'Finds with', warn: 'Warns with', sign_out: 'Signs out with' };
 
 	let pending = $state<Action['action']>();
 	let error = $state<string>();
@@ -56,7 +63,9 @@
 		}
 	}
 
-	const control = (action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run') => () => perform({ action, revision: automation.revision });
+	const control = (action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run' | 'warn') => () => perform({ action, revision: automation.revision });
+
+	const extensions = [15, 30, 60].map((later) => ({ label: later === 60 ? '1 hour' : `${later} minutes`, onselect: () => void perform({ action: 'edit', revision: automation.revision, later }) }));
 
 	function edit() {
 		const from = wall(at, zone);
@@ -101,7 +110,7 @@
 		<header>
 			<span class="icon">{#if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-message">{message}</h4>
-			<span class={['status', automation.status]}><Badge tone="soft">{underWay ? 'Under way' : statuses[automation.status]}</Badge></span>
+			<span class={['status', automation.status]}><Badge tone="soft">{automation.latest?.nextAt ? 'Warned' : underWay ? 'Under way' : statuses[automation.status]}</Badge></span>
 		</header>
 		{#if draft}
 			<form onsubmit={save}>
@@ -111,7 +120,7 @@
 				{:else}
 					<p>To change what it does, ask Home.</p>
 				{/if}
-				<label for="{id}-at">Time in {zone}</label>
+				<label for="{id}-at">{warning ? 'Warning time' : 'Time'} in {zone}</label>
 				<TextField id="{id}-at" type="datetime-local" style="color-scheme: {isDark() ? 'dark' : 'light'}" bind:value={draft.at} required />
 				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
 				{#if draft.to}
@@ -129,25 +138,37 @@
 			</form>
 		{:else}
 			<dl>
-				<dt>When</dt>
+				<dt>{warning ? 'Warns' : 'When'}</dt>
 				<dd><time datetime={new Date(at).toISOString()}>{when(at, zone)}</time> <span class="zone">{zone}</span></dd>
+				{#if signing}
+					<dt>Signs out</dt>
+					<dd>{#if automation.signOutAt}<time datetime={new Date(automation.signOutAt).toISOString()}>{when(automation.signOutAt, zone)}</time> at the earliest{:else}At the earliest{/if}, 5 full minutes after the warning is on screen</dd>
+				{/if}
 				<dt>Does</dt>
 				<dd>
-					{#if call}Uses one tool of {call.name} from this Host, with no Agent.
+					{#if call}Uses {calls.length === 1 ? 'one tool' : `${calls.length} tools`} of {call.name} from this Host, with no Agent.
 						{#if report}Leaves its answer in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
 						{:else}Keeps its answer here, and tells you only if something goes wrong.{/if}
 					{:else if report}Leaves this in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}. No Agent is prompted.{:else}Notifies you on your Devices{/if}
 				</dd>
 				{#if call}
-					<dt>Tool</dt>
-					<dd><code>{call.tool}</code></dd>
+					{#if !warning}
+						<dt>Tool</dt>
+						<dd><code>{call.tool}</code></dd>
+					{/if}
 					{#if call.target}
 						<dt>Acts on</dt>
-						<dd>{call.arguments[call.target]}</dd>
+						<dd>{call.arguments[call.target]}{#if warning}, and only the sign-in it warned{/if}</dd>
 					{/if}
-					<dt>With exactly</dt>
-					<dd>{#each Object.entries(call.arguments) as [name, value] (name)}<div><code>{name}: {JSON.stringify(value)}</code></div>{:else}No arguments{/each}</dd>
+					{#each calls as { role, tool, arguments: given } (role)}
+						<dt>{role ? roles[role] : 'With exactly'}</dt>
+						<dd>
+							{#if role}<div><code>{tool}</code></div>{/if}
+							{#each Object.entries(given) as [name, value] (name)}<div><code>{name}: {JSON.stringify(value)}</code></div>{:else}{#if !role}No arguments{/if}{/each}
+							{#if role && role !== 'find'}<div><code>login:</code> the sign-in it found</div>{/if}
+						</dd>
+					{/each}
 					<dt>{call.url ? 'Connects to' : 'Runs'}</dt>
 					<dd title={call.program && `SHA-256 ${call.program.digest}`}><code>{call.url ?? call.program?.path}</code></dd>
 					<dt>Integration</dt>
@@ -158,14 +179,14 @@
 					<dd title={project.path}>{basename(project.path, hostInfo())}</dd>
 				{/if}
 				{#if !settled}
-					<dt>If late</dt>
-					<dd>Still {call ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}</dd>
+					<dt>{signing ? 'Expires' : 'If late'}</dt>
+					<dd>{#if signing}{when(automation.expiresAt, zone)}, after which it signs nobody out{:else}Still {call ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}{/if}</dd>
 				{/if}
 				<dt>Approval</dt>
 				<dd>
 					{#if automation.approvedAt !== undefined}Revision {automation.revision}, {when(automation.approvedAt, zone)}
 					{:else if settled}Never approved
-					{:else if call}Nothing runs until you approve exactly this call
+					{:else if call}Nothing runs until you approve exactly {warning ? 'these calls' : 'this call'}
 					{:else}Nothing is sent until you approve{automation.revision > 1 ? ' this change' : ''}{/if}
 				</dd>
 			</dl>
@@ -181,13 +202,14 @@
 				</ol>
 			{/if}
 			{#if automation.held && !settled}
-				<InlineWarning>{automation.held} {stopped ? 'Your approval ended, so nothing runs until you review it again.' : 'Paused until you resume it.'}</InlineWarning>
+				<InlineWarning>{automation.held} {stopped ? 'Your approval ended, so nothing runs until you review it again.' + (signing ? ' You can give the warning alone, or sign them out yourself.' : '') : 'Paused until you resume it.'}</InlineWarning>
 			{/if}
 			{#if held && !settled}<InlineWarning>All Automations are paused on this Host.</InlineWarning>{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			<div class="actions">
 				{#if stopped}
 					<Button variant="primary" disabled={!!pending} busy={pending === 'rebind'} onclick={control('rebind')}>Review current version</Button>
+					{#if signing}<Button disabled={!!pending || held || running(automation)} busy={pending === 'warn'} onclick={control('warn')}>Only warn, now</Button>{/if}
 				{:else if automation.status === 'proposed'}
 					<Button variant="primary" disabled={!!pending} busy={pending === 'approve'} onclick={control('approve')}>Approve</Button>
 				{:else if automation.status === 'paused'}
@@ -196,6 +218,11 @@
 					<Button disabled={!!pending} onclick={control('pause')}>Pause</Button>
 				{/if}
 				{#if !settled}
+					{#if signing && automation.status !== 'proposed'}
+						<Menu items={extensions}>
+							{#snippet trigger(props)}<Button {...props} disabled={!!pending} busy={pending === 'edit'}>Extend</Button>{/snippet}
+						</Menu>
+					{/if}
 					{#if !stopped}<Button disabled={!!pending} onclick={edit}>Edit</Button>{/if}
 					{#if automation.status !== 'proposed'}<Button disabled={!!pending || held || running(automation)} onclick={control('run')}>Run now</Button>{/if}
 					{#if call && automation.status !== 'proposed'}<Button variant="ghost" disabled={!!pending} onclick={control('revoke')}>Revoke approval</Button>{/if}
