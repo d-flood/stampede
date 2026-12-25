@@ -1,19 +1,20 @@
 <script lang="ts">
-	import { act, automations, automationsView, callOf, callsOf, history, messageOf, openAutomations, placeName, running, signsOut, statuses, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import { act, automations, automationsView, callOf, callsOf, history, messageOf, openAutomations, placeName, running, signsOut, statuses, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
 	import Destination from '#lib/automations/Destination.svelte';
 	import Held from '#lib/automations/Held.svelte';
 	import Occurrence from '#lib/automations/Occurrence.svelte';
+	import { changed, drafted, repeats, span, type Draft } from '#lib/automations/schedule.ts';
+	import Schedule from '#lib/automations/Schedule.svelte';
+	import Upcoming from '#lib/automations/Upcoming.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import { basename } from '#lib/paths.ts';
-	import { isDark } from '#lib/scheme.svelte.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
-	import TextField from '#lib/ui/TextField.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { untrack } from 'svelte';
 	import Bell from '~icons/ph/bell';
@@ -23,16 +24,17 @@
 	let { automation, inChat = false, viewing = false, occurrence }: { automation: Automation; inChat?: boolean; viewing?: boolean; /** The Occurrence the user came for. */ occurrence?: number } = $props();
 
 	const id = $props.id();
-	const { at, zone } = $derived(automation.trigger);
+	const { trigger } = $derived(automation);
+	const { zone } = $derived(trigger);
 	const message = $derived(messageOf(automation));
 	const call = $derived(callOf(automation));
 	const calls = $derived(callsOf(automation));
 	/** Whether its calls warn someone, and then whether they sign them out. */
 	const warning = $derived(!!call?.role);
 	const signing = $derived(signsOut(automation.steps));
-	const project = $derived(automation.project ?? call?.project);
+	const project = $derived(automation.project ?? call?.project ?? (trigger.kind === 'event' ? trigger.project : undefined));
 	/** A call still being made can be cancelled until it is sent, but no longer paused. */
-	const underWay = $derived(!!call && automation.status === 'scheduled' && automation.nextDue === undefined);
+	const underWay = $derived(!!call && trigger.kind === 'once' && automation.status === 'scheduled' && automation.nextDue === undefined);
 	const stopped = $derived(automation.status === 'proposed' && !!automation.held);
 	const settled = $derived(automation.status === 'finished' || automation.status === 'cancelled');
 	const held = $derived(automations().paused);
@@ -42,11 +44,19 @@
 	/** The Occurrence that stands for the reports held up already says what became of the latest. */
 	const covered = $derived(!!undelivered.length && !!automation.latest?.deliveries.some(({ to, outcome }) => to && outcome === 'failed'));
 
+	const late = $derived.by(() => {
+		const does = call ? 'runs' : 'sends';
+		if (trigger.kind === 'once') return `Still ${does} until ${when(automation.expiresAt!, zone)}`;
+		const skips = automation.grace <= 60_000;
+		if (trigger.kind === 'event') return `${skips ? 'Skipped' : `Still ${does} up to ${span(automation.grace / 60_000)} after it happened, once for the latest`}. What happens while it’s paused starts nothing`;
+		return skips ? 'Skipped until its next time' : `Still ${does} up to ${span(automation.grace / 60_000)} late, once for the latest it missed`;
+	});
+
 	const roles = { find: 'Finds with', warn: 'Warns with', sign_out: 'Signs out with' };
 
 	let pending = $state<Action['action']>();
 	let error = $state<string>();
-	let draft = $state<{ revision: number; message?: string; at: string; from: string; to?: Place; quiet?: boolean; push: boolean; aimed: boolean }>();
+	let draft = $state<{ revision: number; message?: string; was: Draft; schedule: Draft; to?: Place; quiet?: boolean; push: boolean; aimed: boolean }>();
 	const outdated = $derived(!!draft && pending !== 'edit' && draft.revision !== automation.revision);
 
 	async function perform(action: Action) {
@@ -68,15 +78,14 @@
 	const extensions = [15, 30, 60].map((later) => ({ label: later === 60 ? '1 hour' : `${later} minutes`, onselect: () => void perform({ action: 'edit', revision: automation.revision, later }) }));
 
 	function edit() {
-		const from = wall(at, zone);
 		error = undefined;
-		draft = { revision: automation.revision, message: call ? undefined : message, at: from, from, to: report?.to, quiet: call && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
+		draft = { revision: automation.revision, message: call ? undefined : message, was: drafted(automation), schedule: drafted(automation), to: report?.to, quiet: call && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
 	}
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		if (!draft || outdated) return;
-		void perform({ action: 'edit', revision: draft.revision, message: draft.message, at: draft.at === draft.from ? undefined : draft.at, delivery: draft.aimed ? { to: draft.to, push: !!draft.to && draft.push, quiet: draft.quiet || undefined } : undefined });
+		void perform({ action: 'edit', revision: draft.revision, message: draft.message, ...changed(draft.was, draft.schedule), late_minutes: draft.schedule.late, delivery: draft.aimed ? { to: draft.to, push: !!draft.to && draft.push, quiet: draft.quiet || undefined } : undefined });
 	}
 
 	$effect(() => {
@@ -110,7 +119,7 @@
 		<header>
 			<span class="icon">{#if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-message">{message}</h4>
-			<span class={['status', automation.status]}><Badge tone="soft">{automation.latest?.nextAt ? 'Warned' : underWay ? 'Under way' : statuses[automation.status]}</Badge></span>
+			<span class={['status', automation.status]}><Badge tone="soft">{automation.latest?.nextAt ? 'Warned' : underWay ? 'Under way' : trigger.kind === 'event' && automation.status === 'scheduled' ? 'Watching' : statuses[automation.status]}</Badge></span>
 		</header>
 		{#if draft}
 			<form onsubmit={save}>
@@ -120,8 +129,7 @@
 				{:else}
 					<p>To change what it does, ask Home.</p>
 				{/if}
-				<label for="{id}-at">{warning ? 'Warning time' : 'Time'} in {zone}</label>
-				<TextField id="{id}-at" type="datetime-local" style="color-scheme: {isDark() ? 'dark' : 'light'}" bind:value={draft.at} required />
+				<Schedule {automation} bind:draft={draft.schedule} schedule={changed(draft.was, draft.schedule)} label={warning ? 'Warning time' : 'Time'} />
 				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
 				{#if draft.to}
 					<div class="push">
@@ -139,10 +147,22 @@
 		{:else}
 			<dl>
 				<dt>{warning ? 'Warns' : 'When'}</dt>
-				<dd><time datetime={new Date(at).toISOString()}>{when(at, zone)}</time> <span class="zone">{zone}</span></dd>
+				<dd>
+					{#if trigger.kind === 'once'}<time datetime={new Date(trigger.at).toISOString()}>{when(trigger.at, zone)}</time> <span class="zone">{zone}</span>
+					{:else}{repeats(trigger)}{#if trigger.kind !== 'event'}{' '}<span class="zone">{zone}</span>{/if}{/if}
+				</dd>
+				{#if trigger.kind === 'weekly' || trigger.kind === 'interval'}
+					{#if automation.status === 'proposed' && !stopped}
+						<dt>Next</dt>
+						<dd><Upcoming {automation} /></dd>
+					{:else if automation.status === 'scheduled' && !held && automation.nextDue !== undefined}
+						<dt>Next</dt>
+						<dd><time datetime={new Date(automation.nextDue).toISOString()}>{when(automation.nextDue, zone)}</time></dd>
+					{/if}
+				{/if}
 				{#if signing}
 					<dt>Signs out</dt>
-					<dd>{#if automation.signOutAt}<time datetime={new Date(automation.signOutAt).toISOString()}>{when(automation.signOutAt, zone)}</time> at the earliest{:else}At the earliest{/if}, 5 full minutes after the warning is on screen</dd>
+					<dd>{#if automation.signOutAt}<time datetime={new Date(automation.signOutAt).toISOString()}>{when(automation.signOutAt, zone)}</time> at the earliest, {/if}5 full minutes after the warning is on screen</dd>
 				{/if}
 				<dt>Does</dt>
 				<dd>
@@ -180,7 +200,7 @@
 				{/if}
 				{#if !settled}
 					<dt>{signing ? 'Expires' : 'If late'}</dt>
-					<dd>{#if signing}{when(automation.expiresAt, zone)}, after which it signs nobody out{:else}Still {call ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}{/if}</dd>
+					<dd>{#if signing}{automation.expiresAt !== undefined ? when(automation.expiresAt, zone) : `${span(automation.grace / 60_000 + 5)} after it was due`}, after which it signs nobody out{:else}{late}{/if}</dd>
 				{/if}
 				<dt>Approval</dt>
 				<dd>
@@ -202,14 +222,14 @@
 				</ol>
 			{/if}
 			{#if automation.held && !settled}
-				<InlineWarning>{automation.held} {stopped ? 'Your approval ended, so nothing runs until you review it again.' + (signing ? ' You can give the warning alone, or sign them out yourself.' : '') : 'Paused until you resume it.'}</InlineWarning>
+				<InlineWarning>{automation.held} {stopped ? 'Your approval ended, so nothing runs until you review it again.' + (signing && trigger.kind === 'once' ? ' You can give the warning alone, or sign them out yourself.' : '') : 'Paused until you resume it.'}</InlineWarning>
 			{/if}
 			{#if held && !settled}<InlineWarning>All Automations are paused on this Host.</InlineWarning>{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			<div class="actions">
 				{#if stopped}
 					<Button variant="primary" disabled={!!pending} busy={pending === 'rebind'} onclick={control('rebind')}>Review current version</Button>
-					{#if signing}<Button disabled={!!pending || held || running(automation)} busy={pending === 'warn'} onclick={control('warn')}>Only warn, now</Button>{/if}
+					{#if signing && trigger.kind === 'once'}<Button disabled={!!pending || held || running(automation)} busy={pending === 'warn'} onclick={control('warn')}>Only warn, now</Button>{/if}
 				{:else if automation.status === 'proposed'}
 					<Button variant="primary" disabled={!!pending} busy={pending === 'approve'} onclick={control('approve')}>Approve</Button>
 				{:else if automation.status === 'paused'}
@@ -218,7 +238,7 @@
 					<Button disabled={!!pending} onclick={control('pause')}>Pause</Button>
 				{/if}
 				{#if !settled}
-					{#if signing && automation.status !== 'proposed'}
+					{#if signing && trigger.kind === 'once' && automation.status !== 'proposed'}
 						<Menu items={extensions}>
 							{#snippet trigger(props)}<Button {...props} disabled={!!pending} busy={pending === 'edit'}>Extend</Button>{/snippet}
 						</Menu>

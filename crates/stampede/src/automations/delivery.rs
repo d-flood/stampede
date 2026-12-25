@@ -80,6 +80,19 @@ impl Target {
         format!("{}:{}", text(&self.place.kind), self.place.id)
     }
 
+    /// Whether both name one conversation, which a reopened Chat continues under another id.
+    pub fn same(&self, other: &Self) -> bool {
+        self.place == other.place || self.session.is_some() && self.session == other.session
+    }
+
+    pub fn id(&self) -> &str {
+        &self.place.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     pub fn kind(&self) -> Kind {
         self.place.kind
     }
@@ -205,7 +218,11 @@ fn own(known: &[Known], project: &Project) -> Known {
 
 /// Whether a Chat is in the Automation's repository, whose worktrees its Main may move between.
 fn shares(known: &[Known], project: &Project, chat: &Chat) -> bool {
-    let Owner::Project(id) = &chat.owner else { return false };
+    matches!(&chat.owner, Owner::Project(id) if family(known, project, id))
+}
+
+/// Whether the Project with this id is an Automation's own or shares its repository.
+pub fn family(known: &[Known], project: &Project, id: &str) -> bool {
     *id == project.id || known.iter().find(|known| known.id == *id).is_some_and(|other| other.owner() == own(known, project).owner())
 }
 

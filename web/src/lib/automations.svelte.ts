@@ -2,7 +2,16 @@ import type { SessionKey } from '#lib/device.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
 /** Times are milliseconds since the epoch. */
-export type Trigger = { kind: 'once'; at: number; zone: string };
+export type Day = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+/** `every` counts minutes from `from`, `time` is HH:MM in `zone`, and an event is watched for wherever its owner may look unless it names where. */
+export type Trigger = { zone: string } & (
+	| { kind: 'once'; at: number }
+	| { kind: 'interval'; from: number; every: number }
+	| { kind: 'weekly'; time: string; days: Day[] }
+	| { kind: 'event'; on: 'chat_waiting' | 'turn_finished' | 'run_finished' | 'ticket_merged'; project?: { id: string; path: string }; chat?: Target; epic?: { slug: string; title: string }; ticket?: number }
+);
+/** A schedule to ask for, without what stays the same. `at` is wall-clock time in the Automation's zone. */
+export type Schedule = { at?: string; repeat?: { every_minutes: number } | { time: string; days: Day[] } };
 /** One call of one tool, bound to all that identifies what would answer it. */
 export type Call = {
 	kind: 'call';
@@ -35,7 +44,7 @@ export type Receipt = { /** Absent for a push to a browser. */ to?: Target; atte
 export type Occurrence = {
 	id: number;
 	revision: number;
-	cause: 'scheduled' | 'manual';
+	cause: 'scheduled' | 'manual' | 'event';
 	dueAt?: number;
 	startedAt: number;
 	finishedAt?: number;
@@ -45,6 +54,11 @@ export type Occurrence = {
 	unseen: boolean;
 	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered. */ evidence?: string; /** When a step of a warning was proven to have happened. */ confirmedAt?: number }[];
 	deliveries: Receipt[];
+	/** What started it, or what Stampede lost track of if `gap`. */
+	event?: string;
+	gap?: boolean;
+	/** How many other times or events started nothing of their own. */
+	skipped?: number;
 };
 /** One reason reports can't reach their conversation. */
 export type Undelivered = {
@@ -66,7 +80,10 @@ export type Automation = {
 	trigger: Trigger;
 	steps: Step[];
 	delivery: Delivery;
-	expiresAt: number;
+	/** How many milliseconds late it may still start. */
+	grace: number;
+	/** When what it is due to do, or is doing, can no longer happen. */
+	expiresAt?: number;
 	nextDue?: number;
 	/** The earliest it signs anyone out. */
 	signOutAt?: number;
@@ -84,7 +101,7 @@ export type Listed = { paused: boolean; automations: Automation[]; /** Rises wit
 /** An Automation's output as its conversation shows it, after so many items of a Session or at its end. */
 export type Report = { automation: string; occurrence: number; text: string; at: number; session?: SessionKey; after?: number };
 type Page<T> = { items: T[]; next?: string };
-export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run' | 'warn'; revision: number } | { action: 'edit'; revision: number; message?: string; at?: string; /** Minutes to put it off by, instead of `at`. */ later?: number; delivery?: { to?: Place; push: boolean; quiet?: boolean } } | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
+export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run' | 'warn'; revision: number } | ({ action: 'edit'; revision: number; message?: string; late_minutes?: number; /** Minutes to put it off by, instead of `at`. */ later?: number; delivery?: { to?: Place; push: boolean; quiet?: boolean } } & Schedule) | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
 
 let listed = $state.raw<Listed>({ paused: false, automations: [] });
 
@@ -137,6 +154,11 @@ async function send(path: string, method: string, body: unknown) {
 
 export async function act(id: string, action: Action): Promise<void> {
 	await send(id, 'POST', action);
+}
+
+/** The next times a schedule comes due, for a JSON `Schedule`. */
+export async function preview(id: string, body: string): Promise<number[]> {
+	return json(await fetch(`/api/automations/${id}/preview`, { method: 'POST', headers: { 'content-type': 'application/json' }, body }));
 }
 
 export async function destinations(id: string): Promise<Target[]> {

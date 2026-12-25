@@ -1179,6 +1179,9 @@ pub struct Chat {
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub compute: Vec<crate::compute::Job>,
     pub viewed_since_done: bool,
+    /// What it last told the user of, waiting or done, and since when, so a listener that missed that can still learn of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<(Status, u64)>,
     #[serde(default)]
     pub context: Option<Context>,
     #[serde(default)]
@@ -1388,13 +1391,15 @@ pub enum Lifecycle {
     Ended(Box<Chat>),
     /// A Dormant Chat's Agent has no history of its Session.
     Missing(String, sessions::SessionKey),
+    /// The Chat waits on the user, or finished a turn with nothing of it still running, as `called` says.
+    Called(Box<Chat>),
 }
 
 impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
             Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) => chat,
-            Lifecycle::Ended(chat) => &chat.id,
+            Lifecycle::Ended(chat) | Lifecycle::Called(chat) => &chat.id,
         }
     }
 }
@@ -2639,6 +2644,7 @@ impl Chats {
             created,
             status_since: (created / 1_000_000) as u64,
             viewed_since_done: true,
+            called: None,
             handoff_from: None,
             draft: Some(draft),
             side_runs: Vec::new(),
@@ -2735,6 +2741,7 @@ impl Chats {
             running: Vec::new(),
             compute: Vec::new(),
             viewed_since_done: true,
+            called: None,
             context: None,
             tokens: None,
             settings: Settings { chosen: source.settings.chosen.clone(), pending: Vec::new() },
@@ -3287,13 +3294,13 @@ impl Chats {
         if status == Status::Done {
             chat.viewed_since_done = self.shown(&id);
         }
-        let item = (chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background)).then(|| (chat.attention(), chat.title.clone()));
+        let calls = status != Status::Working && chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background);
+        if calls { chat.called = Some((status, since)); }
+        let called = calls.then(|| Box::new(chat.clone()));
         self.save(entry, chat);
         let _ = self.changed.send(Change::Status(id.clone(), status, since));
         let _ = self.lifecycle.send(Lifecycle::Status(id.clone(), status));
-        if status != Status::Working && let Some((item, title)) = item {
-            self.attention.call(item, self.showing(&id), title);
-        }
+        if let Some(chat) = called { self.announce(chat); }
         self.refresh();
     }
 
@@ -4200,13 +4207,19 @@ impl Chats {
         if entry.transcript.lock().unwrap().turns != turns {
             return;
         }
-        let chat = entry.chat.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
         if chat.status != Status::Done || chat.background || chat.parent.is_some() || chat.closing || chat.dormant {
             return;
         }
-        let (item, id, title) = (chat.attention(), chat.id.clone(), chat.title.clone());
-        drop(chat);
-        self.attention.call(item, self.showing(&id), title);
+        chat.called = Some((Status::Done, chat.status_since));
+        let called = Box::new(chat.clone());
+        self.save(entry, chat);
+        self.announce(called);
+    }
+
+    fn announce(&self, chat: Box<Chat>) {
+        self.attention.call(chat.attention(), self.showing(&chat.id), chat.title.clone());
+        let _ = self.lifecycle.send(Lifecycle::Called(chat));
     }
 
     fn refresh(&self) {
@@ -4304,6 +4317,7 @@ impl Chat {
             running: Vec::new(),
             compute: Vec::new(),
             viewed_since_done: true,
+            called: None,
             context: None,
             tokens: None,
             settings: Settings { chosen: rig.settings(), pending: Vec::new() },

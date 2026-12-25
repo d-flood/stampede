@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -1253,6 +1253,28 @@ impl Epics {
 
     pub fn get(&self, slug: &str) -> Result<Epic, String> {
         self.epics.lock().unwrap().get(slug).cloned().ok_or_else(|| format!("there is no Epic {slug}"))
+    }
+
+    /// Where each Epic's log ends now.
+    pub fn ends(&self) -> BTreeMap<String, u64> {
+        let _appending = self.appending.lock().unwrap();
+        self.slugs().into_iter().filter_map(|slug| Some((slug.clone(), fs::metadata(self.path(&slug)).ok()?.len()))).collect()
+    }
+
+    /// What an Epic's log gained from byte `from` on, each with where it starts, and where the log ends. Nothing if it no longer reaches `from`.
+    pub fn since(&self, slug: &str, from: u64) -> io::Result<Option<(Vec<(u64, Entry)>, u64)>> {
+        let _appending = self.appending.lock().unwrap();
+        let mut file = File::open(self.path(slug))?;
+        if file.metadata()?.len() < from { return Ok(None); }
+        file.seek(SeekFrom::Start(from))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let (mut at, mut entries) = (from, Vec::new());
+        for line in text.split_inclusive('\n') {
+            if let Ok(entry) = serde_json::from_str(line) { entries.push((at, entry)); }
+            at += line.len() as u64;
+        }
+        Ok(Some((entries, at)))
     }
 
     pub fn slugs(&self) -> Vec<String> {

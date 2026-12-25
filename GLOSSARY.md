@@ -271,7 +271,7 @@ A standing instruction for Stampede to act once or repeatedly at a given time or
 _Avoid_: Run, Workflow, cron job
 
 **Occurrence**:
-One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
+One time an Automation acted, or missed its time, on schedule, on an event or because the user ran it. It may stand for earlier times or events that started nothing of their own. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
 _Avoid_: Run, execution, job
 
 **Warning**:

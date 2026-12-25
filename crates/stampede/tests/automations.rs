@@ -1,4 +1,4 @@
-use crate::{common, integrations::{self as servers, GARDEN, Lamp}};
+use crate::{common, integrations::{self as servers, GARDEN, Lamp}, loop_run::Loop};
 
 use std::{collections::HashMap, fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
@@ -701,6 +701,250 @@ async fn a_warning_that_goes_wrong_never_signs_anyone_out_and_says_why() {
     den.lock().unwrap().slow = None;
     let missed = fired(&server, &tardy, "missed").await;
     assert_eq!((&missed["steps"][2]["error"], effects("tardy")), (&json!("The warning appeared too late to leave five full minutes before this expired."), warn("tardy")));
+}
+
+/// The instant a wall-clock time names in New York, the first of the two if the clocks repeat it.
+fn ny(wall: &str) -> i64 {
+    wall.parse::<jiff::civil::DateTime>().unwrap().in_tz("America/New_York").unwrap().timestamp().as_millisecond()
+}
+
+async fn preview(server: &Server, id: &str, draft: Value) -> Result<Value, String> {
+    let request = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/automations/{id}/preview", server.port)).header("content-type", "application/json");
+    let response = request.body(draft.to_string()).send().await.unwrap();
+    let ok = response.status().is_success();
+    let text = response.text().await.unwrap();
+    if ok { Ok(serde_json::from_str(&text).unwrap()) } else { Err(text) }
+}
+
+/// What each occurrence was due for, what became of it and how many others it stands for, latest first.
+async fn told(server: &Server, id: &str) -> Vec<(i64, String, i64)> {
+    let page = get(server, &format!("{id}/history")).await;
+    page["items"].as_array().unwrap().iter().map(|item| (item["dueAt"].as_i64().unwrap(), item["outcome"].as_str().unwrap().to_owned(), item["skipped"].as_i64().unwrap_or(0))).collect()
+}
+
+#[tokio::test]
+async fn recurring_rules_keep_their_wall_clock_and_phase_through_clock_changes_and_downtime() {
+    let mut server = start("recurring", ny("2030-03-08T08:00")).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, _) = connect(&server, "laptop").await;
+    let (_, chat) = open_chat(&mut socket).await;
+    let sent = |at: i64, skipped: i64| (at, "succeeded".to_owned(), skipped);
+    let missed = |at: i64, skipped: i64| (at, "missed".to_owned(), skipped);
+    let nine = |day: &str| ny(&format!("2030-{day}T09:00"));
+    let ask = async |repeat: Value, late: Value| {
+        let proposed = call(&server, &chat, json!({ "action": "propose", "message": "Stand-up", "repeat": repeat, "late_minutes": late, "time_zone": "America/New_York" })).await;
+        assert_eq!(proposed["isError"], false, "{proposed}");
+        proposed["structuredContent"].clone()
+    };
+
+    // A reminder that works becomes a rule for weekdays, whose next times are known before it is one.
+    let weekdays = propose(&server, &chat, "Stand-up", "2030-03-08T09:00").await;
+    act(&server, &weekdays, json!({ "action": "approve", "revision": 1 })).await.unwrap();
+    let repeat = json!({ "time": "09:00", "days": ["mon", "tue", "wed", "thu", "fri"] });
+    assert_eq!(preview(&server, &weekdays, json!({ "repeat": repeat })).await, Ok(json!([nine("03-08"), nine("03-11"), nine("03-12")])));
+    assert_eq!(preview(&server, &weekdays, json!({ "repeat": { "every_minutes": 1 } })).await, Err("Repeat every 5 minutes to five years.".into()));
+    act(&server, &weekdays, json!({ "action": "edit", "revision": 1, "repeat": repeat })).await.unwrap();
+    let strict = ask(repeat, json!(0)).await["automation"].as_str().unwrap().to_owned();
+    let skipped = ask(json!({ "time": "02:30", "days": ["sun"] }), Value::Null).await;
+    assert_eq!(skipped["next"][0], "2030-03-17T02:30:00-04:00[America/New_York]");
+    let skipped = skipped["automation"].as_str().unwrap().to_owned();
+    let steady = ask(json!({ "every_minutes": 90 }), Value::Null).await["automation"].as_str().unwrap().to_owned();
+    for id in [&strict, &skipped, &steady] { act(&server, id, json!({ "action": "approve", "revision": 1 })).await.unwrap(); }
+    let first = ny("2030-03-08T09:30");
+    let shown = get(&server, &weekdays).await;
+    assert_eq!((&shown["nextDue"], &shown["trigger"]["zone"], &shown["grace"], &get(&server, &steady).await["nextDue"]), (&json!(nine("03-08")), &json!("America/New_York"), &json!(240 * MINUTE), &json!(first)));
+
+    set_clock(&root, nine("03-08"));
+    for id in [&weekdays, &strict] { fired(&server, id, "succeeded").await; }
+    // Off through a night whose 2:30 never came.
+    let phase = |index: i64| first + index * 90 * MINUTE;
+    server.stop().await;
+    set_clock(&root, phase(33) + 10 * MINUTE);
+    server.restart().await;
+    fired(&server, &steady, "succeeded").await;
+    assert_eq!((told(&server, &steady).await, get(&server, &steady).await["nextDue"].clone()), (vec![sent(phase(33), 33)], json!(phase(34))));
+    assert_eq!((told(&server, &skipped).await, get(&server, &weekdays).await["nextDue"].clone()), (vec![], json!(nine("03-11"))));
+    act(&server, &steady, json!({ "action": "cancel", "revision": 1 })).await.unwrap();
+
+    server.stop().await;
+    set_clock(&root, nine("03-11") + 120 * MINUTE);
+    server.restart().await;
+    history(&server, &weekdays, |items| items.len() == 2 && items[0]["outcome"] == "succeeded").await;
+    history(&server, &strict, |items| items.len() == 2).await;
+    assert_eq!((told(&server, &weekdays).await[0].clone(), told(&server, &strict).await[0].clone()), (sent(nine("03-11"), 0), missed(nine("03-11"), 0)));
+    server.stop().await;
+    set_clock(&root, nine("03-14") + 360 * MINUTE);
+    server.restart().await;
+    history(&server, &weekdays, |items| items.len() == 3).await;
+    server.stop().await;
+    server.restart().await;
+    linger().await;
+    assert_eq!(told(&server, &weekdays).await, [missed(nine("03-14"), 2), sent(nine("03-11"), 0), sent(nine("03-08"), 0)]);
+
+    // What passed while it was paused isn't missed, unless it can still be caught up on.
+    let pause = |action: &str| json!({ "action": action, "revision": 2 });
+    act(&server, &weekdays, pause("pause")).await.unwrap();
+    set_clock(&root, nine("03-15") + 300 * MINUTE);
+    linger().await;
+    act(&server, &weekdays, pause("resume")).await.unwrap();
+    put(&server, true).await;
+    set_clock(&root, nine("03-18") + 60 * MINUTE);
+    linger().await;
+    assert_eq!((told(&server, &weekdays).await.len(), get(&server, &weekdays).await["nextDue"].clone()), (3, json!(nine("03-18"))));
+    put(&server, false).await;
+    history(&server, &weekdays, |items| items.len() == 4 && items[0]["outcome"] == "succeeded").await;
+    act(&server, &weekdays, json!({ "action": "run", "revision": 2 })).await.unwrap();
+    let by_hand = history(&server, &weekdays, |items| items.len() == 5 && items[0]["outcome"] == "succeeded").await;
+    assert_eq!((&by_hand[0]["cause"], &by_hand[1]["cause"], &get(&server, &weekdays).await["nextDue"]), (&json!("manual"), &json!("scheduled"), &json!(nine("03-19"))));
+
+    // An hour the clocks repeat counts once, though the Host restarts between the two.
+    act(&server, &weekdays, pause("cancel")).await.unwrap();
+    act(&server, &skipped, json!({ "action": "cancel", "revision": 1 })).await.unwrap();
+    set_clock(&root, ny("2030-11-02T12:00"));
+    let repeated = call(&server, &chat, json!({ "action": "propose", "message": "Wind the clock", "repeat": { "time": "01:30", "days": ["sun"] }, "time_zone": "America/New_York" })).await["structuredContent"]["automation"].as_str().unwrap().to_owned();
+    act(&server, &repeated, json!({ "action": "approve", "revision": 1 })).await.unwrap();
+    let twice = ny("2030-11-03T01:30");
+    set_clock(&root, twice);
+    fired(&server, &repeated, "succeeded").await;
+    server.stop().await;
+    set_clock(&root, twice + 60 * MINUTE);
+    server.restart().await;
+    linger().await;
+    assert_eq!((told(&server, &repeated).await, get(&server, &repeated).await["nextDue"].clone()), (vec![sent(twice, 0)], json!(ny("2030-11-10T01:30"))));
+}
+
+#[tokio::test]
+async fn a_recurring_call_never_overlaps_itself_or_repeats_one_the_host_lost() {
+    let mut server = start("calls", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (_, home, lamp, remote) = lit(&server).await;
+    let mut often = glow(&lamp, "09:00", json!("porch"));
+    often["repeat"] = json!({ "every_minutes": 10 });
+    often["late_minutes"] = json!(60);
+    let id = arrange(&server, &home, often).await;
+    assert_eq!(get(&server, &id).await["grace"], 10 * MINUTE);
+
+    stalled(&remote, "tools/call", || set_clock(&root, NINE)).await;
+    set_clock(&root, NINE + 35 * MINUTE);
+    linger().await;
+    assert_eq!((calls(&remote), told(&server, &id).await.len()), (1, 1));
+    remote.lock().unwrap().stalls = None;
+    history(&server, &id, |items| items.len() == 2 && items.iter().all(|item| item["outcome"] == "succeeded")).await;
+    assert_eq!((told(&server, &id).await[0].clone(), calls(&remote)), ((NINE + 30 * MINUTE, "succeeded".to_owned(), 2), 2));
+
+    stalled(&remote, "tools/call", || set_clock(&root, NINE + 40 * MINUTE)).await;
+    server.stop().await;
+    remote.lock().unwrap().stalls = None;
+    server.restart().await;
+    history(&server, &id, |items| items.len() == 3 && items[0]["outcome"] == "uncertain").await;
+    let shown = get(&server, &id).await;
+    assert_eq!((calls(&remote), &shown["status"], &shown["nextDue"]), (3, &json!("scheduled"), &json!(NINE + 50 * MINUTE)));
+}
+
+/// Waits until a rule has been set off `count` times, and says by what, latest first.
+async fn set_off(server: &Server, id: &str, count: usize) -> Vec<String> {
+    let items = history(server, id, |items| items.len() == count && items.iter().all(|item| item["outcome"] != "running")).await;
+    items.iter().map(|item| item["event"].as_str().unwrap().to_owned()).collect()
+}
+
+async fn chat_in(socket: &mut Socket, project: &Value, rig: &str) -> String {
+    control(socket, json!({ "type": "chat.create", "projectId": project, "rig": rig })).await;
+    next_control(socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn events_set_off_only_the_rules_that_wait_for_them_and_each_once() {
+    let mut lp = Loop::new("automation-events", &[(1, ""), (2, "")]).await;
+    let mut pushes = subscribe(&lp.server, &["away"]).await;
+    let project = json!(lp.project_id);
+    let chat = chat_in(&mut lp.socket, &project, "Claude Approval").await;
+    let ask = async |when: Value, approve: bool| {
+        let proposed = call(&lp.server, &chat, json!({ "action": "propose", "message": "Look", "when": when })).await;
+        assert_eq!(proposed["isError"], false, "{proposed}");
+        let id = proposed["structuredContent"]["automation"].as_str().unwrap().to_owned();
+        if approve { act(&lp.server, &id, json!({ "action": "approve", "revision": 1 })).await.unwrap(); }
+        id
+    };
+    let waits = ask(json!({ "event": "chat_waiting" }), true).await;
+    let finishes = ask(json!({ "event": "turn_finished", "chat": "this" }), true).await;
+    let runs = ask(json!({ "event": "run_finished" }), true).await;
+    let merges = ask(json!({ "event": "ticket_merged", "epic": "work", "ticket": 1 }), true).await;
+    let unapproved = ask(json!({ "event": "chat_waiting" }), false).await;
+    let paused = ask(json!({ "event": "chat_waiting" }), true).await;
+    act(&lp.server, &paused, json!({ "action": "pause", "revision": 1 })).await.unwrap();
+    let elsewhere = call(&lp.server, &chat, json!({ "action": "propose", "message": "Look", "when": { "event": "run_finished", "epic": "missing" } })).await;
+    assert_eq!(elsewhere["content"][0]["text"], "There is no Epic with that slug here.");
+
+    control(&mut lp.socket, json!({ "type": "chat.attach", "chatId": chat })).await;
+    control(&mut lp.socket, json!({ "type": "chat.send", "chatId": chat, "text": "Make the file" })).await;
+    let request = timeout(Duration::from_secs(20), next_control(&mut lp.socket, "chat.request")).await.unwrap()["request"]["id"].clone();
+    assert_eq!(set_off(&lp.server, &waits, 1).await, ["“Make the file” is waiting for you"]);
+    let notice = timeout(Duration::from_secs(10), async { loop { let (_, notice) = pushed(&mut pushes).await; if notice["automationId"] == json!(waits) { break notice; } } }).await.unwrap();
+    assert_eq!(notice["label"], "Look: “Make the file” is waiting for you");
+    assert_eq!(get(&lp.server, &finishes).await["occurrences"], 0);
+    control(&mut lp.socket, json!({ "type": "chat.answer", "chatId": chat, "requestId": request, "answer": { "allow": true } })).await;
+    assert_eq!(set_off(&lp.server, &finishes, 1).await, ["“Make the file” finished a turn"]);
+
+    lp.run("Verdict", 1).await;
+    lp.finished(1).await;
+    assert_eq!(set_off(&lp.server, &merges, 1).await, ["work/1 merged: A Ticket"]);
+    assert_eq!(set_off(&lp.server, &runs, 1).await, ["The Run of “Work” finished"]);
+
+    // The Host forgets it ever heard of the Run or the turn, and hears of everything else again.
+    lp.server.stop().await;
+    let saved = rusqlite::Connection::open(lp.root.join("data/automations/automations.sqlite")).unwrap();
+    for lost in [&runs, &finishes] {
+        saved.execute("DELETE FROM events WHERE automation = ?", [lost]).unwrap();
+        for table in ["deliveries", "attempts"] { saved.execute(&format!("DELETE FROM {table} WHERE occurrence IN (SELECT id FROM occurrences WHERE automation = ?)"), [lost]).unwrap(); }
+        assert_eq!(saved.execute("DELETE FROM occurrences WHERE automation = ?", [lost]).unwrap(), 1);
+    }
+    saved.execute("UPDATE automations SET marks = '{}' WHERE marks IS NOT NULL", []).unwrap();
+    drop(saved);
+    lp.restart().await;
+    for (id, count) in [(&runs, 1), (&finishes, 1), (&waits, 1), (&merges, 1)] { set_off(&lp.server, id, count).await; }
+    act(&lp.server, &paused, json!({ "action": "resume", "revision": 1 })).await.unwrap();
+    linger().await;
+    for (id, count) in [(&runs, 1), (&finishes, 1), (&waits, 1), (&merges, 1), (&paused, 0), (&unapproved, 0)] { assert_eq!(get(&lp.server, id).await["occurrences"], count); }
+
+    // A log that no longer reaches as far as it was read is owned up to, not guessed at.
+    lp.server.stop().await;
+    let saved = rusqlite::Connection::open(lp.root.join("data/automations/automations.sqlite")).unwrap();
+    saved.execute("UPDATE automations SET marks = '{\"work\":99999999}' WHERE id = ?", [&runs]).unwrap();
+    drop(saved);
+    lp.restart().await;
+    let gap = history(&lp.server, &runs, |items| items.len() == 2).await[0].clone();
+    assert_eq!((&gap["outcome"], &gap["gap"], &gap["event"]), (&json!("missed"), &json!(true), &json!("Stampede lost track of some Epics for a moment, so this may have missed one.")));
+}
+
+#[tokio::test]
+async fn what_a_rule_sets_off_cannot_keep_setting_it_off() {
+    let server = Server::with_config("automation-loop", &CONFIG.replace("reminder", "simple-turn")).await;
+    let (mut socket, home, lamp, remote) = lit(&server).await;
+    let (project, _) = open_chat(&mut socket).await;
+    let mut echo = glow(&lamp, "09:00", json!("porch"));
+    let echo = { let asked = echo.as_object_mut().unwrap(); asked.remove("at"); asked.insert("when".into(), json!({ "event": "turn_finished", "project": project })); arrange(&server, &home, echo).await };
+    let turn = async |socket: &mut Socket| {
+        let chat = chat_in(socket, &project, "claude").await;
+        control(socket, json!({ "type": "chat.send", "chatId": chat, "text": "Greet the reader" })).await;
+        timeout(Duration::from_secs(20), async { while { let message = next(socket).await; message["type"] != "chat.status" || message["chatId"] != json!(chat) || message["status"] != "done" } {} }).await.unwrap();
+    };
+
+    remote.lock().unwrap().stalls = Some("tools/call");
+    turn(&mut socket).await;
+    timeout(Duration::from_secs(10), async { while calls(&remote) == 0 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+    turn(&mut socket).await;
+    until(&server, &echo, |shown| shown["latest"]["skipped"] == 1).await;
+    remote.lock().unwrap().stalls = None;
+    set_off(&server, &echo, 1).await;
+    for count in 2..=10 {
+        turn(&mut socket).await;
+        set_off(&server, &echo, count).await;
+    }
+    turn(&mut socket).await;
+    let stopped = until(&server, &echo, |shown| shown["status"] == "paused").await;
+    assert_eq!((&stopped["held"], &stopped["occurrences"], calls(&remote)), (&json!("This started 10 times within an hour, so what it does may be setting it off."), &json!(10), 10));
+    exclude(&server, &project, true).await;
+    assert_eq!(act(&server, &echo, json!({ "action": "resume", "revision": 1 })).await, Err("You excluded home from Home.".into()));
 }
 
 async fn start(prefix: &str, now: i64) -> Server {
