@@ -21,6 +21,8 @@ use crate::{
     holder::Owner,
 };
 
+mod results;
+
 pub const TOOL: &str = "run_compute";
 const MAX_COMMAND: usize = 64 * 1024;
 const TAIL: usize = 16 * 1024;
@@ -37,6 +39,7 @@ pub fn tool() -> Value {
                 "command": { "type": "string", "minLength": 1, "maxLength": MAX_COMMAND, "description": "Non-interactive command for the destination's shell, exactly as you would type it." },
                 "cwd": { "type": "string", "description": "Directory relative to the worktree root. Defaults to this Chat's working directory." },
                 "destination": { "type": "string", "enum": ["auto", "local"], "default": "auto" },
+                "outputs": { "type": "array", "maxItems": results::MAX_REQUESTS, "items": { "type": "string", "minLength": 1 }, "description": "Files or directories to return, such as screenshots, traces or reports, relative to the worktree root, not cwd. Collected whether or not the command succeeds." },
             }, "required": ["command"], "additionalProperties": false,
         },
         "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
@@ -50,7 +53,7 @@ struct Request {
     cwd: Option<String>,
     destination: Option<String>,
     requires: Option<Value>,
-    outputs: Option<Value>,
+    outputs: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,6 +69,7 @@ struct Slot {
 pub struct Compute {
     file: PathBuf,
     scratch: PathBuf,
+    chats: PathBuf,
     grants: Mutex<Vec<Grant>>,
     slot: Mutex<Option<Slot>>,
 }
@@ -110,14 +114,16 @@ struct Outcome {
     exit_code: Option<i32>,
     output_tail: String,
     truncated: bool,
-    outputs: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log: Option<String>,
+    outputs: Vec<results::Returned>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 impl Outcome {
     fn new(job_id: &str, state: JobState) -> Self {
-        Self { job_id: job_id.to_owned(), destination: DESTINATION, state, exit_code: None, output_tail: String::new(), truncated: false, outputs: Vec::new(), error: None }
+        Self { job_id: job_id.to_owned(), destination: DESTINATION, state, exit_code: None, output_tail: String::new(), truncated: false, log: None, outputs: Vec::new(), error: None }
     }
 
     fn failed(job_id: &str, error: impl ToString) -> Self {
@@ -168,7 +174,7 @@ impl Compute {
         if let Err(error) = fs::remove_dir_all(&scratch) && error.kind() != io::ErrorKind::NotFound {
             eprintln!("cannot remove leftover Compute scratch: {error}");
         }
-        Self { file, scratch, grants: Mutex::new(grants), slot: Mutex::new(None) }
+        Self { file, scratch, chats: data_dir.join("storage").join("scratch"), grants: Mutex::new(grants), slot: Mutex::new(None) }
     }
 
     fn granted(&self, repository: &Path) -> bool {
@@ -225,10 +231,13 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     let request = match serde_json::from_value::<Request>(arguments) {
         Ok(request) if !request.command.trim().is_empty() && request.command.len() <= MAX_COMMAND
             && !request.command.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t')) => request,
-        _ => return error("Provide a nonempty command up to 64 KiB without control characters, and optionally cwd and destination."),
+        _ => return error("Provide a nonempty command up to 64 KiB without control characters, and optionally cwd, destination and outputs."),
     };
     if request.requires.is_some() { return error("Compute can't match capabilities yet. Leave out requires."); }
-    if request.outputs.is_some() { return error("Compute can't collect output files yet. Leave out outputs."); }
+    let requests = match results::requests(request.outputs.as_deref().unwrap_or_default()) {
+        Ok(requests) => requests,
+        Err(reason) => return error(reason),
+    };
     if !matches!(request.destination.as_deref(), None | Some("auto" | "local")) {
         return error("This Host is the only Compute destination. Use auto or local.");
     }
@@ -276,10 +285,24 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     command.current_dir(&cwd);
     for name in crate::storage::ENVIRONMENT.into_iter().chain(["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"]) { command.env_remove(name); }
     command.envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temporary.as_str())));
+    let folder = match results::create(&compute.chats.join(&chat.id), &job_id, minimum) {
+        Ok(folder) => folder,
+        Err(cause) => return Outcome::failed(&job_id, format!("Could not prepare this job's results folder: {cause}")).reply(),
+    };
+    let mut log = match results::Log::create(&folder) {
+        Ok(log) => log,
+        Err(cause) => {
+            let _ = fs::remove_dir_all(&folder);
+            return Outcome::failed(&job_id, format!("Could not create this job's log: {cause}")).reply();
+        }
+    };
     let (progress, mut received) = mpsc::unbounded_channel();
     let stop = match shell::start(command, 0, progress) {
         Ok(stop) => stop,
-        Err(cause) => return Outcome::failed(&job_id, format!("Could not start the shell: {cause}")).reply(),
+        Err(cause) => {
+            let _ = fs::remove_dir_all(&folder);
+            return Outcome::failed(&job_id, format!("Could not start the shell: {cause}")).reply();
+        }
     };
     let caller = chat.id.clone();
     let was_done = chat.status == Status::Done;
@@ -307,7 +330,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     let code = loop {
         tokio::select! {
             progress = received.recv() => match progress {
-                Some(shell::Progress::Output { text, .. }) => tail.push(&text),
+                Some(shell::Progress::Output { text, .. }) => { tail.push(&text); log.push(&text); }
                 Some(shell::Progress::Exit { code, .. }) => break code,
                 None => break None,
             },
@@ -319,11 +342,26 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     drop(stop);
     let (output_tail, truncated) = tail.finish();
     let mut outcome = Outcome { output_tail, truncated, ..Outcome::new(&job_id, JobState::Completed) };
+    let mut problems = Vec::new();
     match (cancelled, code) {
         (Some(reason), _) => (outcome.state, outcome.error) = (JobState::Cancelled, Some(reason.to_owned())),
         (None, Some(code)) => outcome.exit_code = Some(code),
-        (None, None) => outcome.error = Some("The command ended without an exit code, likely by a signal.".to_owned()),
+        (None, None) => problems.push("The command ended without an exit code, likely by a signal.".to_owned()),
     }
+    match log.finish() {
+        Ok(path) => outcome.log = Some(path),
+        Err(reason) => problems.push(reason),
+    }
+    if cancelled.is_none() && !requests.is_empty() {
+        let returned = tokio::task::spawn_blocking(move || results::collect(&copy, &folder, &requests, results::Limits::default(), minimum)).await;
+        match returned {
+            Ok(returned) => outcome.outputs = returned,
+            Err(cause) => problems.push(format!("Collecting outputs failed: {cause}")),
+        }
+        let failed = outcome.outputs.iter().filter(|returned| returned.failed()).count();
+        if failed > 0 { problems.push(format!("Could not return {failed} of the requested outputs; see each output's error.")); }
+    }
+    if !problems.is_empty() { outcome.error = Some(outcome.error.take().into_iter().chain(problems).collect::<Vec<_>>().join(" ")); }
     drop(tokio::task::spawn_blocking(move || drop(scratch)).await);
     outcome.reply()
 }
