@@ -47,7 +47,7 @@ test('An Artifact serves its own files on its own origin, kept from the Host API
 		const tab = await openArtifact(page, 'quiz', 'Quiz');
 		const frame = tab.frameLocator('iframe');
 		await expect(frame.getByRole('heading')).toHaveText('Quiz ready');
-		await expect.poll(() => frame.getByRole('img', { name: 'Logo' }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40);
+		await expect(frame.getByRole('img', { name: 'Logo' })).toHaveJSProperty('naturalWidth', 40);
 		expect(new URL((await tab.locator('iframe').getAttribute('src'))!).origin).not.toBe(new URL(page.url()).origin);
 		const reach = (url: string) => frame.locator('body').evaluate((_body, url) => fetch(url).then((response) => response.text(), () => 'failed'), url);
 		expect(await reach(`${baseURL}/api/version`)).toBe('failed');

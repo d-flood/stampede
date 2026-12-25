@@ -489,14 +489,18 @@ pub async fn close_chat(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
 
 #[cfg(windows)]
 fn chat_leftovers(root: &Path, chat_id: &str) -> Vec<String> {
-    let pids = stampede::processes::pids();
+    use std::os::windows::fs::MetadataExt;
     let mut running = Vec::new();
     // Session catalogues and Usage probes have no Chat scratch directory.
     if let Ok(entries) = fs::read_dir(root.join("agent-pids").join(chat_id)) {
         for entry in entries {
-            let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+            let path = entry.unwrap().path();
+            let text = fs::read_to_string(&path).unwrap();
+            let recorded = fs::metadata(&path).unwrap().last_write_time();
             for pid in text.lines().filter_map(|line| line.parse::<u32>().ok()) {
-                if pids.contains(&pid) { running.push(format!("agent PID {pid}")); }
+                // Windows reuses PIDs, so a process that started after the record isn't the agent.
+                let started = stampede::processes::started(pid).map(|started| started.parse::<u64>().unwrap());
+                if started.is_some_and(|started| started <= recorded) { running.push(format!("agent PID {pid}")); }
             }
         }
     }

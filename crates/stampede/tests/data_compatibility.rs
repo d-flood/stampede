@@ -120,8 +120,10 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
         assert_eq!(fs::read_to_string(root.join("data/host-id")).unwrap(), HOST);
         assert_eq!(refs(), local_refs);
         assert_eq!(fs::read_to_string(root.join("data/cloud-hosts.json")).unwrap(), record);
+        server.stop().await;
     }
 
+    server.restart().await;
     let port = server.port;
     let api = |path: &str| format!("http://127.0.0.1:{port}/api{path}");
     let http = reqwest::Client::new();
@@ -177,10 +179,11 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
     }));
 }
 
+/// Searches for the reply, which only an indexed transcript matches; the title comes from the prompt.
 async fn search(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, project: &Value, expected: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     timeout(Duration::from_secs(15), async {
         loop {
-            control(socket, json!({ "type": "sessions.search", "searchId": "walrus", "projectId": project, "query": "walrus" })).await;
+            control(socket, json!({ "type": "sessions.search", "searchId": "reply", "projectId": project, "query": "sleeps" })).await;
             let found = next_control(socket, "sessions.found").await;
             if expected(found["results"].as_array().unwrap()) { break found["results"].as_array().unwrap().clone(); }
             tokio::time::sleep(Duration::from_millis(50)).await;
