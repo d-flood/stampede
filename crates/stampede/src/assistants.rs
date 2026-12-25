@@ -5,12 +5,14 @@ use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
-use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner};
+use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner, terminals::Terminals};
 
 pub mod briefing;
+pub mod credentials;
 pub mod drafts;
 pub mod home;
 pub mod integrations;
+pub mod runtimes;
 pub mod scope;
 pub mod servers;
 
@@ -99,19 +101,23 @@ pub struct Assistants {
     config: watch::Receiver<Arc<Config>>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
+    terminals: Arc<Terminals>,
     servers: servers::Servers,
 }
 
 impl Assistants {
-    pub async fn load(data_dir: &Path, config: watch::Receiver<Arc<Config>>, chats: Arc<Chats>, sessions: Arc<Sessions>) -> io::Result<Arc<Self>> {
+    pub async fn load(data_dir: &Path, config: watch::Receiver<Arc<Config>>, chats: Arc<Chats>, sessions: Arc<Sessions>, terminals: Arc<Terminals>) -> io::Result<Arc<Self>> {
         let dir = data_dir.join(DIR);
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db).map_err(io::Error::other)?;
-        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, servers: Default::default() });
+        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, terminals, servers: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
+        assistants.resume_setups()?;
+        let sweeper = Arc::clone(&assistants);
+        tokio::spawn(async move { sweeper.sweep().await });
         Ok(assistants)
     }
 
@@ -436,6 +442,13 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let transaction = db.transaction()?;
         transaction.execute_batch(servers::TABLES)?;
         transaction.pragma_update(None, "user_version", 5)?;
+        transaction.commit()?;
+    }
+    if version < 6 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(runtimes::TABLES)?;
+        transaction.execute_batch(credentials::TABLES)?;
+        transaction.pragma_update(None, "user_version", 6)?;
         transaction.commit()?;
     }
     Ok(db)

@@ -1,8 +1,9 @@
 import { updateAssistants } from '#lib/assistants.svelte.ts';
-import { integrationsView, type Review, type Revision } from '#lib/integrations.svelte.ts';
+import { integrationsView, type Review, type Revision, type Runtime } from '#lib/integrations.svelte.ts';
 import IntegrationItem from '#lib/integrations/IntegrationItem.svelte';
 import Integrations from '#lib/integrations/Integrations.svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 const first: Revision = {
@@ -94,20 +95,59 @@ test('a server is approved by its address, and each tool by the definition on sc
 	expect(view.getByRole('switch').elements()).toEqual([]);
 
 	const step = { state: 'passed' } as const;
+	const settled = { checking: false, runtimes: [], credentials: [], storage: { place: 'login keyring' } };
 	const report = { installation: step, connection: step, authentication: step, discovery: step };
 	const approved: Review = { id: 'lamp', status: 'installed', revision: 1, active: lamp, activeText: text, updatedAt: 0, rigs: [{ name: 'Claude', supported: true }, { name: 'Limited', supported: false }] };
-	change({ ...approved, server: { checking: false, report, tools: [glow] } });
+	change({ ...approved, server: { ...settled, report, tools: [glow] } });
 	await expect.element(view.getByText('Off in the settings of Limited')).toBeVisible();
 	await view.getByRole('switch', { name: 'glow' }).click();
 	expect(sent).toEqual([['/api/home/integrations/lamp/tools', { revision: 1, tool: 'glow', digest: 'a', enabled: true }]]);
 
 	const blocked = { ...report, authentication: { state: 'blocked', detail: 'It asks for a sign-in or credential.' }, discovery: { state: 'pending' } } as const;
-	change({ ...approved, server: { checking: false, report: blocked, tools: [{ ...glow, changed: true }] } });
+	change({ ...approved, server: { ...settled, report: blocked, tools: [{ ...glow, changed: true }] } });
 	await expect.element(view.getByText('Needs repair')).toBeVisible();
 	await expect.element(view.getByText('It asks for a sign-in or credential.')).toBeVisible();
 	await expect.element(view.getByText(/The server changed this tool/)).toBeVisible();
 	await view.getByRole('button', { name: 'Check again' }).click();
 	expect(sent.at(-1)).toEqual(['/api/home/integrations/lamp/check', { revision: 1 }]);
+});
+
+test('a phone reviews a missing program and hands over a secret, which stays nowhere on it', async () => {
+	const { innerWidth: width, innerHeight: height } = window;
+	onTestFinished(() => page.viewport(width, height));
+	await page.viewport(360, height);
+	const gauge: Revision = { ...first, kind: 'server', interpreter: undefined, credentials: ['Authorization'], name: 'Gauge', description: 'Reads the gauge.' };
+	const missing: Runtime = { program: 'uv', needs: '>=0.9', standing: 'missing', attempts: 1, setup: { kind: 'script', interpreter: 'sh', content: 'echo "<i>get uv</i>"\n', folder: '/data/runtime', digest: 'a' } };
+	const report = { installation: { state: 'blocked', detail: 'Its setup was started, but this Host doesn\'t have uv.' }, connection: { state: 'pending' }, authentication: { state: 'pending' }, discovery: { state: 'pending' } } as const;
+	const waiting = { checking: false, report, tools: [], runtimes: [missing], credentials: [{ name: 'Authorization' }], storage: { place: 'login keyring', problem: 'This Host has no login keyring. Set one up.' } };
+	const review: Review = { id: 'gauge', status: 'installed', revision: 1, active: gauge, activeText: JSON.stringify({ transport: 'http', url: 'http://gauge.example/mcp' }), updatedAt: 0, server: waiting };
+	const { sent, change, answers } = host(review);
+	const onrun = vi.fn();
+	const view = await render(Integrations, { onrun });
+	await expect.element(view.getByText('Needs setup')).toBeVisible();
+	await expect.element(view.getByRole('region', { name: 'Installer for uv' })).toHaveTextContent('echo "<i>get uv</i>"');
+	await expect.element(view.getByText('This Host has no login keyring. Set one up.')).toBeVisible();
+	expect(view.getByLabelText('Authorization').elements()).toEqual([]);
+
+	answers(Response.json({ terminalId: 'setup' }));
+	await view.getByRole('button', { name: 'Install uv again' }).click();
+	expect(sent).toEqual([['/api/home/integrations/gauge/setup', { revision: 1, program: 'uv', digest: 'a', attempts: 1 }]]);
+	change({ ...review, server: { ...waiting, runtimes: [{ ...missing, attempts: 2, terminalId: 'setup' }], storage: { place: 'login keyring' } } });
+	await expect.element(view.getByRole('button', { name: /^Install/ })).not.toBeInTheDocument();
+	await view.getByRole('button', { name: 'Open Terminal' }).click();
+	expect(onrun).toHaveBeenCalledExactlyOnceWith('setup');
+
+	const field = view.getByLabelText('Authorization');
+	await expect.element(field).toHaveAttribute('type', 'password');
+	await expect.element(view.getByText(/Sent only to gauge\.example, as a bearer token.*isn’t encrypted/)).toBeVisible();
+	await field.fill('sentinel');
+	answers(new Response('This Host’s login keyring is locked.', { status: 503 }));
+	await view.getByRole('button', { name: 'Save' }).click();
+	await expect.element(view.getByRole('alert')).toMatchTextContent(/keyring is locked/);
+	expect(sent.at(-1)).toEqual(['/api/home/integrations/gauge/credentials', { revision: 1, name: 'Authorization', value: 'sentinel' }]);
+	await expect.element(field).toHaveValue('');
+	expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML])).not.toContain('sentinel');
+	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360);
 });
 
 test('a Chat only points to Home, where the decision is made', async () => {

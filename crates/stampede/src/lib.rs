@@ -41,6 +41,7 @@ mod release;
 mod runs;
 mod rigs;
 mod search;
+mod secrets;
 mod snapshots;
 mod stampede_browser;
 mod storage;
@@ -78,7 +79,7 @@ use config::{Agent, Config, Edition, Editor, Font, FontRole, Keybar, Rig, Tool};
 use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
-pub use assistants::integrations::{RunScriptArgs, run_script};
+pub use assistants::{integrations::{RunScriptArgs, run_script}, runtimes::{GetUvArgs, get_uv}};
 pub use holder::{HoldArgs, hold};
 pub use install::tray::run as tray;
 #[cfg(not(target_os = "linux"))]
@@ -241,6 +242,8 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/integrations/{id}/run", post(assistants::integrations::run))
         .route("/api/home/integrations/{id}/check", post(assistants::servers::check))
         .route("/api/home/integrations/{id}/tools", post(assistants::servers::choose))
+        .route("/api/home/integrations/{id}/setup", post(assistants::runtimes::begin))
+        .route("/api/home/integrations/{id}/credentials", post(assistants::credentials::enter))
         .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))
@@ -382,7 +385,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let destinations = Arc::new(destinations::Destinations::load(&args.data_dir));
     let compute = compute::Compute::load(&args.data_dir, &host_id, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
-    let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions)).await?;
+    let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions), Arc::clone(&terminals)).await?;
     let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push))?;
     let runs = Runs::new(
         &args.data_dir,

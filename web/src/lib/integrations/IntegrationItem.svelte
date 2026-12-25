@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { home } from '#lib/assistants.svelte.ts';
-	import { inspect, openIntegrations, problem, type Review } from '#lib/integrations.svelte.ts';
+	import { inspect, lacking, openIntegrations, problem, type Review } from '#lib/integrations.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import PuzzlePiece from '~icons/ph/puzzle-piece';
@@ -44,7 +44,7 @@
 			<p>{summary}</p>
 		</div>
 		{#if review?.pending}<Button variant="primary" onclick={() => openIntegrations(integrationId)}>Review at Home</Button>
-		{:else if review?.active}<Button onclick={() => openIntegrations(integrationId)}>{review.active.kind === 'script' ? 'Run at Home' : problem(review.server) ? 'Repair at Home' : 'Show at Home'}</Button>{/if}
+		{:else if review?.active}<Button onclick={() => openIntegrations(integrationId)}>{review.active.kind === 'script' ? 'Run at Home' : lacking(review.server) ? 'Set up at Home' : problem(review.server) ? 'Repair at Home' : 'Show at Home'}</Button>{/if}
 	</div>
 </Card>
 

@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use clap::{Parser, Subcommand};
-use stampede::{ChatToolsArgs, CliCommand, HoldArgs, HoldChatArgs, InstallArgs, RunScriptArgs, ServiceArgs, ServeArgs, SetupStepArgs, UninstallArgs, UpdateArgs};
+use stampede::{ChatToolsArgs, CliCommand, GetUvArgs, HoldArgs, HoldChatArgs, InstallArgs, RunScriptArgs, ServiceArgs, ServeArgs, SetupStepArgs, UninstallArgs, UpdateArgs};
 
 #[derive(Parser)]
 #[command(version)]
@@ -27,6 +27,8 @@ enum Command {
     SetupStep(SetupStepArgs),
     #[command(hide = true)]
     RunScript(RunScriptArgs),
+    #[command(hide = true)]
+    GetUv(GetUvArgs),
     #[command(hide = true)]
     ExtractPdf { path: std::path::PathBuf },
     Install(InstallArgs),
@@ -95,6 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::ChatTools(args) => Ok(stampede::chat_tools(args)?),
         Command::SetupStep(args) => Ok(stampede::setup_step(args)?),
         Command::RunScript(args) => Ok(stampede::run_script(args)?),
+        Command::GetUv(args) => Ok(stampede::get_uv(args)?),
         Command::ExtractPdf { path } => std::process::exit(stampede::print_pdf_text(&path)),
         Command::Tray { login, open } => stampede::tray(login, open),
         #[cfg(not(target_os = "linux"))]

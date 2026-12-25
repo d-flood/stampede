@@ -7,8 +7,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Assistants, new_id, now, private_dir, servers::{self, Address}};
-use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner};
+use super::{Assistants, new_id, now, private_dir, runtimes::{Requirement, Runtime}, servers::{self, Address}};
+use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client};
 
 pub const TOOL: &str = "assistant_integrations";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__assistant_integrations";
@@ -52,17 +52,26 @@ impl Interpreter {
         }
     }
 
-    /// The program that runs it, if this Host has one.
-    pub(super) fn program(self) -> Option<PathBuf> {
-        let names: &[&str] = match self {
+    /// What the program that runs it may be called, best first.
+    pub(super) fn names(self) -> &'static [&'static str] {
+        match self {
             Self::Sh => &["sh"],
             Self::Bash => &["bash"],
             Self::Python if cfg!(windows) => &["python", "py"],
             Self::Python => &["python3", "python"],
             Self::Node => &["node"],
             Self::PowerShell => &["pwsh", "powershell"],
-        };
-        names.iter().find_map(|name| program(name))
+        }
+    }
+
+    /// The program that runs it, if this Host has one.
+    pub(super) fn program(self) -> Option<PathBuf> {
+        self.names().iter().find_map(|name| program(name))
+    }
+
+    /// What `RunScriptArgs` calls it.
+    pub(super) fn argument(self) -> String {
+        clap::ValueEnum::to_possible_value(&self).expect("a named interpreter").get_name().to_owned()
     }
 
     /// Its own copy of a checked file, so changing the stored one now can't change what runs.
@@ -89,6 +98,15 @@ pub(super) fn program(name: &str) -> Option<PathBuf> {
     Some(crate::programs::resolve(name, None)).filter(|program| program.is_file())
 }
 
+/// Where a program is within one folder.
+pub(super) fn program_in(name: &str, folder: &Path) -> Option<PathBuf> {
+    let folder = folder.to_str()?;
+    #[cfg(unix)]
+    return crate::install::find_program(name, Some(folder));
+    #[cfg(windows)]
+    Some(crate::programs::resolve(name, Some(folder))).filter(|program| program.is_absolute() && program.is_file())
+}
+
 /// What a revision is, which decides how it may be used. A new kind is a new variant with its own review.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -104,6 +122,9 @@ pub(super) enum Material {
         interpreter: Option<Interpreter>,
         /// The names of the secrets it can't work without.
         credentials: Vec<String>,
+        /// The programs a local one can't start without, besides the one that runs it unless named.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        requires: Vec<Requirement>,
     },
 }
 
@@ -213,6 +234,9 @@ pub struct Review {
     active_program: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_program: Option<PathBuf>,
+    /// The programs the waiting server says it needs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_runtimes: Vec<Runtime>,
     /// How far the MCP server in use gets, and what it offers.
     #[serde(skip_serializing_if = "Option::is_none")]
     server: Option<servers::Condition>,
@@ -235,6 +259,8 @@ struct Proposal {
     url: Option<String>,
     #[serde(default)]
     credentials: Vec<String>,
+    #[serde(default)]
+    requires: Vec<Requirement>,
     source: Option<String>,
     version: Option<String>,
     #[serde(default)]
@@ -272,10 +298,20 @@ pub fn tool() -> Value {
                 "program": text("For a server already on this Host: its program, as a name on PATH or an absolute path.", DETAIL_CHARS),
                 "arguments": { "type": "array", "maxItems": ARGUMENTS, "items": { "type": "string", "maxLength": ARGUMENT_BYTES }, "description": "The program's arguments, with absolute paths and exact package versions. Never include a secret." },
                 "url": text("For a remote server: its Streamable HTTP endpoint. Never include a secret.", URL_BYTES),
-                "credentials": { "type": "array", "maxItems": DETAILS, "items": { "type": "string", "pattern": CREDENTIAL }, "description": "The names, never the values, of the secrets a server can't work without." },
+                "credentials": { "type": "array", "maxItems": DETAILS, "items": { "type": "string", "pattern": CREDENTIAL }, "description": "The names, never the values, of the secrets a server can't work without: the environment variables a local one reads, or the headers a remote one expects, such as Authorization (sent as a bearer token) or X-API-Key. The user enters them at Home." },
+                "requires": { "type": "array", "maxItems": DETAILS, "items": {
+                    "type": "object", "properties": {
+                        "program": text("Its name on PATH, such as uv, node or python3.", 64),
+                        "version": text("The versions that will do, such as >=3.10. Leave it out if any will.", 64),
+                        "install": { "description": "How to install it if it's missing. Leave it out for uv, which Stampede can set up itself.", "oneOf": [
+                            { "type": "object", "properties": { "interpreter": { "type": "string", "enum": ["sh", "bash", "python", "node", "powershell"] }, "content": { "type": "string", "minLength": 1, "maxLength": CONTENT_BYTES, "description": "A script that installs an exact version for this user alone, without administrator rights. It runs in the folder where Stampede looks for the program besides PATH, so leave the program or a link to it there." } }, "required": ["interpreter", "content"], "additionalProperties": false },
+                            { "type": "object", "properties": { "command": { "type": "string", "minLength": 1, "maxLength": CONTENT_BYTES, "description": "A shell command for the user to run themselves in a Terminal: anything that needs administrator rights, a sign-in or a choice." } }, "required": ["command"], "additionalProperties": false },
+                        ] },
+                    }, "required": ["program"], "additionalProperties": false,
+                }, "description": "The programs a local server can't start without, including the one that starts it if its version matters. Stampede uses what the Host has, and asks the user before installing anything." },
                 "source": text("Where the content came from, such as a URL, unless you wrote it here.", DETAIL_CHARS),
                 "version": text("The exact version or commit at that source.", DETAIL_CHARS),
-                "dependencies": list("Programs and packages it needs. Nothing is installed for you."),
+                "dependencies": list("Anything else it needs, such as packages it downloads. Programs belong in `requires`."),
                 "access": list("Every file, service, device and privilege it uses."),
                 "risks": list("What could go wrong, and what can't be undone."),
                 "integration": text("In Home: the id to act on. With `propose`, submits a new version of it.", 64),
@@ -340,17 +376,26 @@ impl Proposal {
     /// Checks a proposal without running or contacting anything in it.
     fn check(self) -> Result<Draft, String> {
         let server = self.kind == "server";
-        if !server && (self.url.is_some() || self.program.is_some() || !self.arguments.is_empty() || !self.credentials.is_empty()) {
-            return Err("Only a server takes a `url`, `program`, `arguments` or `credentials`.".to_owned());
+        if !server && (self.url.is_some() || self.program.is_some() || !self.arguments.is_empty() || !self.credentials.is_empty() || !self.requires.is_empty()) {
+            return Err("Only a server takes a `url`, `program`, `arguments`, `credentials` or `requires`.".to_owned());
         }
         let credential = |name: &String| name.len() <= 64 && name.starts_with(|ch: char| ch.is_ascii_alphabetic()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
         if self.credentials.len() > DETAILS || !self.credentials.iter().all(credential) { return Err("Name each of the `credentials`, such as API_TOKEN. Never include its value.".to_owned()); }
+        if let Some(name) = self.credentials.iter().find(|name| mcp_client::reserved(name)) { return Err(format!("{name} already means something else to a server. Name the secret it really reads.")); }
+        let repeated = |index: usize, name: &String| self.credentials[..index].iter().any(|other| other.eq_ignore_ascii_case(name));
+        if self.credentials.iter().enumerate().any(|(index, name)| repeated(index, name)) { return Err("Name each of the `credentials` once.".to_owned()); }
+        if self.url.is_some() && !self.requires.is_empty() { return Err("A remote server needs no programs on this Host.".to_owned()); }
+        if self.requires.len() > DETAILS { return Err(format!("List at most {DETAILS} programs it `requires`.")); }
+        for (index, requirement) in self.requires.iter().enumerate() {
+            requirement.check(|text| !text.trim().is_empty() && text.len() <= CONTENT_BYTES && !text.chars().any(deceptive))?;
+            if self.requires[..index].iter().any(|other| other.same(requirement)) { return Err("List each program it `requires` once.".to_owned()); }
+        }
         let material = match (self.kind.as_str(), self.interpreter) {
             ("skill", None) => Material::Skill,
             ("skill", Some(_)) => return Err("A skill is instructions, so it has no `interpreter`. Propose a script to run something.".to_owned()),
             ("script", Some(interpreter)) => Material::Script { interpreter },
             ("script", None) => return Err("Provide the script's `interpreter`.".to_owned()),
-            ("server", interpreter) => Material::Server { interpreter, credentials: self.credentials },
+            ("server", interpreter) => Material::Server { interpreter, credentials: self.credentials, requires: self.requires },
             _ => return Err("Provide a `kind`: skill, script or server.".to_owned()),
         };
         let mut content = match (self.content, self.program, self.url) {
@@ -737,14 +782,18 @@ pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) ->
         Material::Server { interpreter: None, .. } => serde_json::from_str::<Address>(text.as_ref()?).ok()?.program(),
     };
     let (active_program, pending_program) = (program(&integration.active, &active_text), program(&integration.pending, &pending_text));
+    let pending_runtimes = integration.pending.as_ref().map_or_else(Vec::new, |pending| state.assistants.proposed_runtimes(&integration, pending));
     let server = integration.active.as_ref().and_then(|active| state.assistants.condition(&integration, active));
     let rigs = integration.active.as_ref().map_or_else(Vec::new, |active| state.assistants.rigs(&integration, active));
-    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program, server, rigs }))
+    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program, pending_runtimes, server, rigs }))
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
     let home = home(&state)?;
+    let setups = state.assistants.setup_terminals(&id).map_err(files::failure)?;
     state.assistants.decide(home.clone(), id.clone(), action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    // What the user no longer has isn't set up any further.
+    if state.assistants.setup_terminals(&id).map_err(files::failure)?.is_empty() { for terminal in setups { state.terminals.close(&terminal); } }
     state.assistants.decided(&home, &id).map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -752,7 +801,7 @@ pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(a
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launched {
-    terminal_id: String,
+    pub(super) terminal_id: String,
 }
 
 /// Runs an approved script in a Drawer Terminal, where the user can answer and stop it.
@@ -768,10 +817,9 @@ pub async fn run(State(state): State<AppState>, Param(id): Param<String>, Json(l
     if interpreter.program().is_none() { return Err(conflict("This Host has no program to run it with.")); }
     let workspace = state.assistants.workspace(&integration.assistant);
     private_dir(&workspace).map_err(files::failure)?;
-    let interpreter = clap::ValueEnum::to_possible_value(&interpreter).expect("a named interpreter");
     let command = [
         crate::processes::executable().map_err(files::failure)?.into_os_string(), "run-script".into(), "--digest".into(), active.digest.clone().into(),
-        "--interpreter".into(), interpreter.get_name().into(), state.assistants.material(&integration, active).into_os_string(), "--".into(),
+        "--interpreter".into(), interpreter.argument().into(), state.assistants.material(&integration, active).into_os_string(), "--".into(),
     ].into_iter().chain(launch.arguments.into_iter().map(Into::into)).collect();
     let scrollback = state.config.borrow().scrollback;
     let terminal = state.terminals.run(Owner::Drawer, &workspace, active.name.clone(), command, &Default::default(), scrollback).await.map_err(files::failure)?;
@@ -784,6 +832,9 @@ pub struct RunScriptArgs {
     digest: String,
     #[arg(long, value_enum)]
     interpreter: Interpreter,
+    /// Closes the Terminal on success, and never gains administrator rights.
+    #[arg(long)]
+    setup: bool,
     file: PathBuf,
     #[arg(last = true)]
     arguments: Vec<String>,
@@ -798,8 +849,11 @@ pub fn run_script(args: RunScriptArgs) -> io::Result<()> {
             let copy = args.interpreter.copy(&content)?;
             #[cfg(unix)]
             outlive_interrupts()?;
+            #[cfg(target_os = "linux")]
+            if args.setup { nix::sys::prctl::set_no_new_privs()?; }
             let mut command = Command::new(program);
             match command.args(args.interpreter.flags()).arg(&copy).args(&args.arguments).status() {
+                Ok(status) if status.success() && args.setup => return Ok(()),
                 Ok(status) if status.success() => "Finished.".to_owned(),
                 Ok(status) => format!("Stopped: {status}."),
                 Err(error) => format!("Could not start: {error}."),

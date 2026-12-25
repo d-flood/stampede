@@ -103,13 +103,15 @@ pub struct Terminal {
     pub running: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// The Chat that staged it, whose Agent may read it.
     #[serde(skip)]
     chat_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Staged {
-    chat_id: String,
+    /// Absent when Stampede staged it for the user, so that no Agent may read it.
+    chat_id: Option<String>,
     command: Option<String>,
 }
 
@@ -269,11 +271,11 @@ impl Terminals {
         self: &Arc<Self>,
         owner: Owner,
         cwd: &Path,
-        chat_id: &str,
+        chat_id: Option<&str>,
         command: String,
         scrollback: usize,
     ) -> io::Result<Terminal> {
-        let staged = Staged { chat_id: chat_id.to_owned(), command: Some(command) };
+        let staged = Staged { chat_id: chat_id.map(str::to_owned), command: Some(command) };
         self.create_at(owner, cwd, scrollback, "", Launch::Shell(Some(staged))).await
     }
 
@@ -447,7 +449,7 @@ impl Terminals {
         let entry = self.get(id).ok_or(io::ErrorKind::NotFound)?;
         let mut terminal = entry.terminal.lock().unwrap();
         if terminal.pending.is_none() { return Ok(()); }
-        self.save_staged(id, &Staged { chat_id: terminal.chat_id.clone().unwrap(), command: None })?;
+        self.save_staged(id, &Staged { chat_id: terminal.chat_id.clone(), command: None })?;
         terminal.pending = None;
         entry.control.send(Message::Input(text.into_bytes())).map_err(io::Error::other)?;
         let _ = self.changed.send(terminal.owner.clone());
@@ -489,7 +491,7 @@ impl Terminals {
         let (mut terminal, shell, title) = describe(record);
         if let Some(staged) = staged {
             terminal.pending = staged.command;
-            terminal.chat_id = Some(staged.chat_id);
+            terminal.chat_id = staged.chat_id;
         }
         Ok((terminal, shell, title))
     }

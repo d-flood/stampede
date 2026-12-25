@@ -1,6 +1,6 @@
 //! An Assistant's MCP servers: how each is reached, how far it gets, and which of its tools the user turned on.
 
-use std::{collections::{BTreeMap, HashSet}, io::{self, Read}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, io::{self, Read}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 
 use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use reqwest::Url;
@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Assistants, integrations::{self, ALTERED, CHANGED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir};
-use crate::{AppState, chats::{Chat, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client::{Client, Endpoint, Fault, Stage, Tool, Turn, fault}};
+use super::{Assistants, credentials::{Credential, Storage}, integrations::{self, ALTERED, CHANGED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir, runtimes::Runtime};
+use crate::{AppState, chats::{Chat, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client::{Client, Credentials, Endpoint, Fault, Stage, Tool, Turn, fault}};
 
 const ARGUMENTS_BYTES: usize = 64 * 1024;
 const RESULT_BYTES: usize = 64 * 1024;
@@ -144,6 +144,9 @@ pub struct Condition {
     #[serde(skip_serializing_if = "Option::is_none")]
     checked_at: Option<i64>,
     tools: Vec<Offered>,
+    runtimes: Vec<Runtime>,
+    credentials: Vec<Credential>,
+    storage: Storage,
 }
 
 impl Condition {
@@ -212,7 +215,7 @@ pub(super) const TABLES: &str = "
 
 /// Drops what was learned of a server and allowed on it, which another revision never inherits.
 pub(super) fn forget(db: &Transaction, id: &str) -> rusqlite::Result<()> {
-    for table in ["integration_reports", "integration_tools", "integration_uses"] { db.execute(&format!("DELETE FROM {table} WHERE integration = ?"), [id])?; }
+    for table in ["integration_reports", "integration_tools", "integration_uses", "integration_runtimes"] { db.execute(&format!("DELETE FROM {table} WHERE integration = ?"), [id])?; }
     Ok(())
 }
 
@@ -230,11 +233,11 @@ pub(super) fn enabled(db: &Connection, id: &str, revision: i64) -> rusqlite::Res
 }
 
 /// Moves an Assistant's Devices on.
-fn touch(db: &Transaction, integration: &str) -> rusqlite::Result<()> {
+pub(super) fn touch(db: &Transaction, integration: &str) -> rusqlite::Result<()> {
     db.execute("UPDATE assistants SET integrated = integrated + 1 WHERE id = (SELECT assistant FROM integrations WHERE id = ?)", [integration]).map(|_| ())
 }
 
-fn in_use(db: &Connection, id: &str, revision: i64) -> rusqlite::Result<bool> {
+pub(super) fn in_use(db: &Connection, id: &str, revision: i64) -> rusqlite::Result<bool> {
     db.query_row("SELECT 1 FROM integrations WHERE id = ? AND active = ?", params![id, revision], |_| Ok(())).optional().map(|row| row.is_some())
 }
 
@@ -257,7 +260,13 @@ fn reconcile(db: &Transaction, id: &str, revision: i64, tools: &[Tool]) -> rusql
 #[derive(Default)]
 pub(super) struct Servers {
     client: Client,
-    checking: Mutex<HashSet<String>>,
+    /// Those being checked, and whether to check again for what changed meanwhile.
+    checking: Mutex<HashMap<String, bool>>,
+    /// Lets one setup start at a time.
+    pub(super) starting: tokio::sync::Mutex<()>,
+    /// Lets one secret change at a time.
+    pub(super) entering: tokio::sync::Mutex<()>,
+    pub(super) storage_problem: Mutex<Option<String>>,
 }
 
 fn key(id: &str, revision: i64) -> String {
@@ -271,11 +280,11 @@ impl Assistants {
         let db = self.db.lock().unwrap();
         let read = || -> rusqlite::Result<_> {
             let report = db.query_row("SELECT report, checked FROM integration_reports WHERE integration = ? AND revision = ?", params![integration.id, active.revision], |row| Ok((stored(row, "report")?, row.get("checked")?))).optional()?;
-            Ok((report, offered(&db, &integration.id, active.revision)?))
+            Ok((report, offered(&db, &integration.id, active.revision)?, self.runtimes(&db, integration, active)?, self.credentials(&db, integration, active)?))
         };
-        let (report, tools) = read().inspect_err(|error| eprintln!("cannot read an MCP server's condition: {error}")).unwrap_or_default();
+        let (report, tools, runtimes, credentials) = read().inspect_err(|error| eprintln!("cannot read an MCP server's condition: {error}")).unwrap_or_default();
         let (report, checked_at) = report.unzip();
-        Some(Condition { checking: self.servers.checking.lock().unwrap().contains(&key(&integration.id, active.revision)), report, checked_at, tools })
+        Some(Condition { checking: self.servers.checking.lock().unwrap().contains_key(&key(&integration.id, active.revision)), report, checked_at, tools, runtimes, credentials, storage: self.storage() })
     }
 
     pub(super) fn rigs(&self, integration: &Integration, active: &Revision) -> Vec<RigUse> {
@@ -302,21 +311,30 @@ impl Assistants {
             Some(_) => {}
             None => { let _ = std::fs::remove_dir_all(self.integration_dir(assistant, id)); }
         }
+        let assistants = Arc::clone(self);
+        tokio::spawn(async move { assistants.sweep().await });
         Ok(())
     }
 
-    /// Connects anew and lists the tools, unless that is already happening. No tool is called and no Agent's Session changes.
-    fn check(self: &Arc<Self>, integration: Integration, active: Revision) {
+    /// Connects anew and lists the tools, once more if that is already happening. No tool is called and no Agent's Session changes.
+    pub(super) fn check(self: &Arc<Self>, integration: Integration, active: Revision) {
         let key = key(&integration.id, active.revision);
-        if !self.servers.checking.lock().unwrap().insert(key.clone()) { return; }
+        if self.servers.checking.lock().unwrap().insert(key.clone(), true).is_some() { return; }
         let assistants = Arc::clone(self);
         tokio::spawn(async move {
             let id = integration.id.clone();
             let _ = assistants.write(move |db| touch(db, &id)).await;
-            let mut turn = assistants.servers.client.turn(&key).await;
-            let reached = assistants.reach(&mut turn, &integration, &active, true).await;
-            assistants.servers.checking.lock().unwrap().remove(&key);
-            if let Err(Err(error)) = reached.map_err(|fault| fault.ok_or("the result couldn't be saved")) { eprintln!("cannot check an MCP server: {error}"); }
+            loop {
+                assistants.servers.checking.lock().unwrap().insert(key.clone(), false);
+                let mut turn = assistants.servers.client.turn(&key).await;
+                let reached = assistants.reach(&mut turn, &integration, &active, true).await;
+                if let Err(Err(error)) = reached.map_err(|fault| fault.ok_or("the result couldn't be saved")) { eprintln!("cannot check an MCP server: {error}"); }
+                let mut checking = assistants.servers.checking.lock().unwrap();
+                if checking.get(&key) != Some(&true) {
+                    checking.remove(&key);
+                    break;
+                }
+            }
             let _ = assistants.write(move |db| touch(db, &integration.id)).await;
         });
     }
@@ -344,39 +362,36 @@ impl Assistants {
         }).await
     }
 
-    /// How to reach a server, once everything the user reviewed of it is still as it was.
-    async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision) -> Result<Endpoint, Fault> {
-        let (assistants, integration, active) = (Arc::clone(self), integration.clone(), active.clone());
-        let prepared = tokio::task::spawn_blocking(move || {
+    /// How to reach a server, once everything the user reviewed of it is still as it was and it has all it needs.
+    async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision) -> Result<(Endpoint, Credentials), Fault> {
+        let missing = |reason: String| fault(Stage::Installation, reason);
+        let content = self.intact(integration, active).ok_or_else(|| missing(ALTERED.to_owned()))?;
+        let (program, folders) = self.ready(integration, active, &content).await?;
+        let (assistants, prepared, revision) = (Arc::clone(self), integration.clone(), active.clone());
+        let endpoint = tokio::task::spawn_blocking(move || {
             let missing = |reason: String| fault(Stage::Installation, reason);
-            let Material::Server { interpreter, credentials } = &active.material else { return Err(missing("It isn't an MCP server.".to_owned())) };
-            let content = assistants.intact(&integration, &active).ok_or_else(|| missing(ALTERED.to_owned()))?;
-            let cwd = assistants.integration_dir(&integration.assistant, &integration.id).join("files");
+            let Material::Server { interpreter, .. } = &revision.material else { return Err(missing("It isn't an MCP server.".to_owned())) };
+            let cwd = assistants.integration_dir(&prepared.assistant, &prepared.id).join("files");
             let failed = |error: io::Error| fault(Stage::Installation, error);
             private_dir(&cwd).map_err(failed)?;
-            let endpoint = if let Some(interpreter) = interpreter {
-                let program = interpreter.program().ok_or_else(|| missing(format!("This Host doesn't have what runs a .{} file. Install it, then check again.", interpreter.extension())))?;
+            let program = program.ok_or_else(|| missing("This Host doesn't have the program that starts it.".to_owned()));
+            if let Some(interpreter) = interpreter {
                 let copy = interpreter.copy(content.as_bytes()).map_err(failed)?;
                 let arguments = interpreter.flags().iter().map(|flag| (*flag).to_owned()).chain([copy.to_string_lossy().into_owned()]).collect();
-                Endpoint::Local { program, arguments, cwd, copy: Some(copy) }
-            } else {
-                match serde_json::from_str::<Address>(&content).map_err(|error| missing(error.to_string()))? {
-                    Address::Http { url } => Endpoint::Remote(Url::parse(&url).map_err(|error| missing(error.to_string()))?),
-                    Address::Stdio { program, arguments, files } => {
-                        if let Some((path, _)) = files.iter().find(|(path, reviewed)| digest(Path::new(path)).ok().as_ref() != Some(reviewed)) {
-                            return Err(missing(format!("{path} changed or disappeared since you reviewed it. Restore it and check again, or ask Home for a new version.")));
-                        }
-                        let program = integrations::program(&program).ok_or_else(|| missing(format!("This Host doesn't have {program}. Install it, then check again.")))?;
-                        Endpoint::Local { program, arguments, cwd, copy: None }
-                    }
-                }
-            };
-            if !credentials.is_empty() {
-                return Err(fault(Stage::Credentials, format!("It needs {}, which Stampede can't keep for it yet.", credentials.join(", "))));
+                return Ok(Endpoint::Local { program: program?, arguments, cwd, folders, copy: Some(copy) });
             }
-            Ok(endpoint)
-        }).await;
-        prepared.unwrap_or_else(|error| Err(fault(Stage::Installation, error)))
+            match serde_json::from_str::<Address>(&content).map_err(|error| missing(error.to_string()))? {
+                Address::Http { url } => Ok(Endpoint::Remote(Url::parse(&url).map_err(|error| missing(error.to_string()))?)),
+                Address::Stdio { arguments, files, .. } => {
+                    if let Some((path, _)) = files.iter().find(|(path, reviewed)| digest(Path::new(path)).ok().as_ref() != Some(reviewed)) {
+                        return Err(missing(format!("{path} changed or disappeared since you reviewed it. Restore it and check again, or ask Home for a new version.")));
+                    }
+                    Ok(Endpoint::Local { program: program?, arguments, cwd, folders, copy: None })
+                }
+            }
+        }).await.map_err(|error| fault(Stage::Installation, error))??;
+        let credentials = self.recall(integration, active).await.map_err(|reason| fault(Stage::Credentials, reason))?;
+        Ok((endpoint, credentials))
     }
 
     /// Why an Assistant may not use a tool, if it may not.
@@ -495,7 +510,7 @@ fn bounded(result: &Value) -> Value {
 }
 
 /// The server a Device showed, by the revision it showed.
-fn shown(state: &AppState, id: &str, revision: i64) -> Result<(Integration, Revision), Failure> {
+pub(super) fn shown(state: &AppState, id: &str, revision: i64) -> Result<(Integration, Revision), Failure> {
     let integration = integrations::located(state, id)?;
     let active = integration.active.clone().filter(|active| active.revision == revision && matches!(active.material, Material::Server { .. }));
     active.map(|active| (integration, active)).ok_or((StatusCode::CONFLICT, CHANGED.to_owned()))
