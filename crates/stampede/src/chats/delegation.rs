@@ -358,8 +358,8 @@ pub async fn dispatch(
     if let Some(reason) = chat_id.as_deref().and_then(|id| chats.get(id)).and_then(|entry| super::html::location_error(&entry.chat.lock().unwrap(), name)) {
         return error(reason);
     }
+    if let Some(tool) = super::scoped::find(name) { return tool.answer(state, chat_id.as_deref(), arguments).await; }
     match name {
-        super::project_search::TOOL => super::project_search::call(state, chat_id.as_deref(), arguments).await,
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
         COMPUTE_TOOL => json!({ "tool": crate::compute::tool_for(state, chat_id.as_deref()).await }),
         name if name.starts_with(crate::stampede_browser::PREFIX) => {

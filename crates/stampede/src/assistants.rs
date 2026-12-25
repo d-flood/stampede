@@ -276,7 +276,7 @@ fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
     }).collect()
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -284,10 +284,10 @@ fn private_dir(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     format!("{:016x}", Uuid::new_v4().as_u64_pair().1)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
 }

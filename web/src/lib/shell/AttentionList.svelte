@@ -1,11 +1,14 @@
 <script lang="ts">
+	import { automations } from '#lib/automations.svelte.ts';
 	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import { ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { drawerPlace } from '#lib/owner.ts';
+	import { basename } from '#lib/paths.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { arrange, railRows, steady, type RailLayout, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
@@ -24,6 +27,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
+	import Bell from '~icons/ph/bell';
 
 	type Props = {
 		rail?: RailLayout & {
@@ -76,7 +80,12 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
-	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? id;
+	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? closed(id) ?? id;
+	/** An Automation outlasts its Project's place in the rail. */
+	const closed = (id: string) => {
+		const path = automations().automations.find(({ project }) => project.id === id)?.project.path;
+		return path && basename(path, hostInfo());
+	};
 	const phone = $derived(!!sheet);
 	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !phone });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
@@ -295,6 +304,7 @@
 	{@const why = nested ? undefined : row.item?.why}
 	{@const peekable = !!chat}
 	{@const isEpic = row.item && 'epic' in row.item}
+	{@const isAutomation = row.item && 'automationId' in row.item}
 	{@const title = chat ? (chat.title ?? chat.rig) : row.item && 'terminalId' in row.item ? (labels.get(row.projectId) ?? row.item.label) : row.item!.label}
 	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
 	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
@@ -309,13 +319,14 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
+	{#snippet automation()}<Bell />{/snippet}
 	<ChatItem
 		{trigger}
 		disabled={action?.display.closing}
 		plain
 		value={row.tab}
-		agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
-		lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
+		agent={isAutomation ? undefined : chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
+		lead={isEpic ? epic : isAutomation ? automation : row.tile && !nested ? worktree : undefined}
 		{title}
 		project={nested ? undefined : named(row.root)}
 		detail={why?.text ?? (mark === 'working' ? activityLabel(chat?.activity || 'Working…') : undefined)}

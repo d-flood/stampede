@@ -83,6 +83,7 @@ pub mod tools {
     pub const ASK_QUESTIONS: &str = include_str!("templates/tools/ask_questions.md").trim_ascii_end();
     pub const STAGE_COMMAND: &str = include_str!("templates/tools/stage_command.md").trim_ascii_end();
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
+    pub const PROJECT_AUTOMATION: &str = include_str!("templates/tools/project_automation.md").trim_ascii_end();
     pub const READ_TERMINAL: &str = include_str!("templates/tools/read_terminal.md").trim_ascii_end();
     pub const RUN_COMPUTE: &str = include_str!("templates/tools/run_compute.md").trim_ascii_end();
     pub const LIST_RIGS: &str = include_str!("templates/tools/list_rigs.md").trim_ascii_end();

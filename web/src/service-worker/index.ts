@@ -5,7 +5,7 @@ self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('push', (event) => {
 	const item: Attention = event.data?.json();
-	event.waitUntil(self.registration.showNotification(`${item.label} — ${item.status}`, { data: item }));
+	event.waitUntil(self.registration.showNotification('automationId' in item ? item.label : `${item.label} — ${item.status}`, { data: item }));
 });
 
 self.addEventListener('notificationclick', (event) => {

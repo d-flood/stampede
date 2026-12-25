@@ -1,0 +1,93 @@
+import { updateAutomations, type Automation, type Occurrence } from '#lib/automations.svelte.ts';
+import AutomationItem from '#lib/automations/AutomationItem.svelte';
+import Automations from '#lib/automations/Automations.svelte';
+import { afterEach, expect, test, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+
+const NINE = Date.UTC(2030, 0, 7, 14);
+const reminder: Automation = {
+	id: 'ferns',
+	revision: 1,
+	status: 'proposed',
+	project: { id: 'garden', path: '/home/me/garden' },
+	origin: { chatId: 'chat', title: 'Plants' },
+	trigger: { kind: 'once', at: NINE, zone: 'America/New_York' },
+	steps: [{ kind: 'notify', message: 'Water the ferns' }],
+	delivery: 'devices',
+	expiresAt: NINE + 86_400_000,
+	updatedAt: NINE - 86_400_000,
+	occurrences: 0
+};
+const occurrence: Occurrence = {
+	id: 1,
+	revision: 1,
+	cause: 'scheduled',
+	dueAt: NINE,
+	startedAt: NINE,
+	outcome: 'running',
+	unseen: true,
+	steps: [{ step: reminder.steps[0], attempt: 1, outcome: 'running' }],
+	deliveries: [{ outcome: 'running' }]
+};
+
+function answering(...responses: Response[]) {
+	return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => responses.shift() ?? new Response(null, { status: 204 }));
+}
+
+const sent = (host: ReturnType<typeof answering>) => host.mock.calls.map(([url, init]) => [url, JSON.parse(String(init!.body))]);
+
+afterEach(() => updateAutomations({ paused: false, automations: [] }));
+
+test('a change from another Device ends an edit, and approval names the revision on screen', async () => {
+	const host = answering(new Response('This Automation changed since you last saw it. Review it again.', { status: 409 }));
+	updateAutomations({ paused: false, automations: [reminder] });
+	const view = await render(AutomationItem, { id: 'ferns', inChat: true });
+	await expect.element(view.getByText('Nothing is sent until you approve')).toBeVisible();
+
+	await view.getByRole('button', { name: 'Edit' }).click();
+	await expect.element(view.getByLabelText('Time in America/New_York')).toHaveValue('2030-01-07T09:00');
+	await view.getByLabelText('Message').fill('Water the ferns twice');
+	const moved: Automation = { ...reminder, revision: 2, trigger: { ...reminder.trigger, at: NINE + 3_600_000 }, steps: [{ kind: 'notify', message: 'Mist the ferns' }] };
+	updateAutomations({ paused: false, automations: [moved] });
+	await expect.element(view.getByRole('alert')).toMatchTextContent('changed while you were editing');
+	await expect.element(view.getByRole('button', { name: 'Save and approve' })).toBeDisabled();
+	await view.getByRole('button', { name: 'Discard' }).click();
+	await expect.element(view.getByRole('heading', { name: 'Mist the ferns' })).toBeVisible();
+
+	await view.getByRole('button', { name: 'Approve' }).click();
+	await expect.element(view.getByRole('alert')).toMatchTextContent('Review it again');
+	expect(sent(host)).toEqual([['/api/automations/ferns', { action: 'approve', revision: 2 }]]);
+	updateAutomations({ paused: false, automations: [{ ...moved, revision: 3, status: 'scheduled', approvedAt: NINE - 60_000 }] });
+	await view.getByRole('button', { name: 'Edit' }).click();
+	await view.getByLabelText('Message').fill('Mist them');
+	await view.getByRole('button', { name: 'Save and approve' }).click();
+	await expect.element(view.getByRole('button', { name: 'Pause' })).toBeVisible();
+	expect(sent(host).at(-1)).toEqual(['/api/automations/ferns', { action: 'edit', revision: 3, message: 'Mist them' }]);
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('pausing every Automation blocks new starts while work in flight stays on show', async () => {
+	const host = answering();
+	const sending: Automation = { ...reminder, status: 'finished', approvedAt: NINE, occurrences: 1, latest: occurrence };
+	const waiting: Automation = { ...reminder, id: 'moss', status: 'scheduled', steps: [{ kind: 'notify', message: 'Mist the moss' }], nextDue: NINE, approvedAt: NINE };
+	updateAutomations({ paused: false, automations: [waiting, sending] });
+	const view = await render(Automations, { visible: false });
+	const run = view.getByRole('button', { name: 'Run now' });
+	await expect.element(run).toBeEnabled();
+	await view.getByRole('switch', { name: 'Pause all Automations' }).click();
+	expect(sent(host)).toEqual([['/api/automations/paused', true]]);
+	updateAutomations({ paused: true, automations: [waiting, sending] });
+	await expect.element(run).toBeDisabled();
+	await expect.element(view.getByText(/1 already in progress will finish/)).toBeVisible();
+	await expect.element(view.getByText('Sending…')).toBeVisible();
+
+	const settled: Occurrence = { ...occurrence, cause: 'manual', dueAt: undefined, outcome: 'uncertain', deliveries: [{ outcome: 'uncertain', error: 'The push service did not answer.' }] };
+	updateAutomations({ paused: true, automations: [waiting, { ...sending, latest: settled }] });
+	await expect.element(view.getByText('May not have arrived')).toBeVisible();
+	await expect.element(view.getByText('Run by you')).toBeVisible();
+	await expect.element(view.getByText('The push service did not answer.')).toBeVisible();
+	expect(host).toHaveBeenCalledTimes(1);
+	await view.rerender({ visible: true });
+	await expect.poll(() => sent(host).at(-1)).toEqual(['/api/automations/ferns', { action: 'seen' }]);
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});

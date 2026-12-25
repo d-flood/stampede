@@ -4,6 +4,7 @@
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { home, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
 	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
@@ -74,6 +75,7 @@
 		loadHtml,
 		loadMoveToProject,
 		loadNewWorktree,
+		loadAutomations,
 		loadPalette,
 		loadPicker,
 		loadProjectIconPicker,
@@ -110,6 +112,7 @@
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
 	import { onMount, tick, untrack, type ComponentProps, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import Alarm from '~icons/ph/alarm';
 	import Folders from '~icons/ph/folders';
 	import House from '~icons/ph/house';
 	import FilePlus from '~icons/ph/file-plus';
@@ -536,6 +539,7 @@
 				}
 				chats = chatsOwned;
 				updateAssistants(message.assistants ?? []);
+				if (message.automations) updateAutomations(message.automations);
 				for (const project of projects) {
 					invalidate(project.id);
 					staleGit.add(project.id);
@@ -554,6 +558,9 @@
 			}
 			case 'assistants.changed':
 				updateAssistants(message.assistants);
+				break;
+			case 'automations.changed':
+				updateAutomations(message.listed);
 				break;
 			case 'attention.changed':
 				attentionList = message.items;
@@ -959,6 +966,11 @@
 	}
 
 	function attend(projectId: string, tabId: string) {
+		if (tabId.startsWith('automation:')) {
+			closePanel();
+			openAutomations(tabId.slice('automation:'.length));
+			return;
+		}
 		if (drawerPlace(projectId)) {
 			closePanel();
 			void drawer?.show(tabId);
@@ -1605,8 +1617,13 @@
 
 <svelte:window onpagehide={() => sendClosing(deviceLayout)} />
 
+{#snippet automationsButton()}
+	<IconButton label="Automations" title="Automations" aria-haspopup="dialog" aria-expanded={automationsView.open} onclick={() => openAutomations()}><Alarm /></IconButton>
+{/snippet}
+
 {#snippet attention()}
 	<SchemeToggle />
+	{@render automationsButton()}
 	<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 	{@render drawerButtons()}
 {/snippet}
@@ -2098,6 +2115,7 @@
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
 				<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				{@render automationsButton()}
 				{@render drawerButtons()}
 			</div>
 			<Usage readings={usage} {codexResets} />
@@ -2317,7 +2335,7 @@
 					{projects}
 					labels={projectLabels}
 					{focused}
-					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
+					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Automations', icon: Alarm, run: () => ((afterPalette = openAutomations), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
 					{marks}
@@ -2340,6 +2358,10 @@
 	{#snippet actions()}
 		<Button variant="primary" onclick={() => (unfocused = false)}>OK</Button>
 	{/snippet}
+</Dialog>
+
+<Dialog bind:open={automationsView.open} full={phone} wide title="Automations">
+	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
 </Dialog>
 
 <Dialog bind:open={picking} full={phone} title="Open Project">

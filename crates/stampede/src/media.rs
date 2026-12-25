@@ -143,13 +143,7 @@ pub fn call(data_dir: &Path, arguments: &Value) -> Value {
 }
 
 pub fn item(result: &Value) -> Option<Item> {
-    if result["isError"] == true || result["is_error"] == true { return None; }
-    let asset: Asset = serde_json::from_value(result["structuredContent"].clone()).ok().or_else(|| {
-        let content = &result["content"];
-        if let Some(text) = content.as_str() { return serde_json::from_str(text).ok(); }
-        content.as_array()?.iter().filter(|block| block["type"] == "text")
-            .find_map(|block| serde_json::from_str(block["text"].as_str()?).ok())
-    })?;
+    let asset: Asset = crate::chats::structured(result)?;
     if !title_valid(&asset.title) || mime(&asset.asset).is_none() { return None; }
     Some(Item::Media { title: asset.title, asset: asset.asset })
 }

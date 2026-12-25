@@ -1307,7 +1307,7 @@ fn swarm_call(call: &Value) -> Option<ToolCall> {
 fn stampede(call: &Value) -> Option<&'static str> {
     if matches!(call["kind"].as_str(), Some("read" | "edit" | "delete" | "move" | "search" | "execute")) { return None; }
     let title = call["title"].as_str()?;
-    [questions::TOOL, html::TOOL, crate::media::TOOL, delegation::TOOL, terminal_tools::STAGE, terminal_tools::READ].into_iter().find(|tool| title.contains(tool))
+    [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, delegation::TOOL, terminal_tools::STAGE, terminal_tools::READ].into_iter().find(|tool| title.contains(tool))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1625,7 +1625,6 @@ impl Transcript {
                 if let Some(map) = input.as_object_mut() { map.remove("toolSummary"); }
                 html::item(&input)
             }
-            Some(crate::media::TOOL) if status == Some("completed") => crate::media::item(&result(call)),
             Some(delegation::TOOL) if matches!(status, Some("completed" | "failed")) => {
                 delegation::item(&result(call), Some(&self.data_dir)).or_else(|| {
                     let session = history_session.filter(|_| status == Some("failed"))?;
@@ -1633,6 +1632,7 @@ impl Transcript {
                         .recover(&call["rawInput"], &self.items)
                 })
             },
+            Some(tool) if status == Some("completed") => html::shown(tool, &result(call)),
             _ => None,
         };
         if let Some(item) = rendered { return item; }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AutomationItem from '#lib/automations/AutomationItem.svelte';
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
 	import { copyFromClick, setCopyDelegate } from '#lib/chat/copy-delegate.ts';
@@ -49,7 +50,7 @@
 	}
 
 	function interim(item: Entry) {
-		return !['user', 'shell', 'text', 'html', 'media', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
+		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
@@ -386,6 +387,8 @@
 		<Html {item} onerror={onrendererror && at !== undefined ? (message) => onrendererror?.(at, message) : undefined} />
 	{:else if item.kind === 'media'}
 		<Media {item} />
+	{:else if item.kind === 'automation'}
+		<AutomationItem id={item.id} message={item.message} {active} inChat />
 	{:else if item.kind === 'canvas'}
 		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}

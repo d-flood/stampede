@@ -2,6 +2,7 @@ mod addresses;
 mod artifacts;
 mod assistants;
 mod attention;
+mod automations;
 mod browser;
 mod canvas;
 mod chats;
@@ -120,6 +121,7 @@ struct AppState {
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
     assistants: Arc<assistants::Assistants>,
+    automations: Arc<automations::Automations>,
     sessions: Arc<chats::sessions::Sessions>,
     attention: Arc<Feed>,
     recovery: Arc<cloud_records::CloudRecovery>,
@@ -224,6 +226,10 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/project-icons/{asset}", get(project_icons::read))
         .route("/api/project-icons/website", post(project_icons::website))
         .route("/api/push/key", get(push::key))
+        .route("/api/automations", get(automations::earlier))
+        .route("/api/automations/paused", put(automations::pause_all))
+        .route("/api/automations/{id}", get(automations::inspect).post(automations::act))
+        .route("/api/automations/{id}/history", get(automations::occurrences))
         .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))
@@ -366,6 +372,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let compute = compute::Compute::load(&args.data_dir, &host_id, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
     let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions)).await?;
+    let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push))?;
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),
@@ -397,7 +404,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let work = Arc::<toolkit::work::Setup>::default();
     let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, assistants, sessions, attention, recovery, terminal_notice, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, assistants, automations, sessions, attention, recovery, terminal_notice, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
     toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
     let listener = listener.tap_io(|stream| {

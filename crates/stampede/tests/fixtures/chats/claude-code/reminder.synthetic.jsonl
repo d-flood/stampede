@@ -1,0 +1,13 @@
+{"stdin": {"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}}
+{"stdout": {"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {"models": [], "commands": []}}}}
+{"stdin": {"type": "user", "message": {"role": "user", "content": "Remind me to water the ferns."}, "parent_tool_use_id": null}}
+{"stdout": {"type": "system", "subtype": "init", "session_id": "reminder-session"}}
+{"stdout": {"type": "assistant", "message": {"id": "reminder-message", "content": [{"type": "tool_use", "id": "reminder", "name": "mcp__stampede_chat__project_automation", "input": {"action": "propose", "message": "Water the ferns on the balcony", "at": "2030-01-07T09:00", "time_zone": "America/New_York"}}]}}}
+{"automate": {"action": "propose", "message": "Water the ferns on the balcony", "at": "2030-01-07T09:00", "time_zone": "America/New_York"}}
+{"stdout": {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "message-0", "content": []}}}}
+{"stdout": {"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}}}
+{"stdout": {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Approve the reminder above and I'll notify you then."}}}}
+{"stdout": {"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}}}
+{"stdout": {"type": "stream_event", "event": {"type": "message_stop"}}}
+{"stdout": {"type": "assistant", "message": {"id": "message-0", "content": [{"type": "text", "text": "Approve the reminder above and I'll notify you then."}]}}}
+{"stdout": {"type": "result", "subtype": "success"}}

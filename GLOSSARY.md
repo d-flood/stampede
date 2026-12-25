@@ -238,8 +238,12 @@ _Avoid_: deleted Session, erased history
 A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
 
+**Occurrence**:
+One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain.
+_Avoid_: Run, execution, job
+
 **Automation approval**:
-The user's revocable authorization for an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
+The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
 _Avoid_: Desktop access, Rig permission
 
 ### Pages
@@ -455,7 +459,7 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker, or an Occurrence no Device has shown.
 _Avoid_: unread, alert
 
 **Attention list**:

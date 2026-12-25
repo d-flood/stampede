@@ -346,7 +346,7 @@ async fn delegation_discovers_rigs_and_rejects_invalid_tasks_without_starting_ch
     let limited = next_control(&mut socket, "chat.created").await["chat"].clone();
     let catalog = catalog(&server, &limited).await;
     let names: Vec<_> = catalog["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "search_project", "render_media", "pr_review"]);
+    assert_eq!(names, ["ask_questions", "stage_command", "read_terminal", "search_project", "project_automation", "render_media", "pr_review"]);
     let refused = call(&server, &limited, "render_html", json!({ "title": "Flow", "html": "<svg></svg>" })).await;
     assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("This tool is turned off for this Rig.")));
     control(&mut socket, json!({ "type": "chat.close", "chatId": limited["id"] })).await;
@@ -552,7 +552,7 @@ async fn opencode_delegates_to_opencode_whose_child_cannot_delegate_again() {
     }
     let child = lines("received.jsonl").into_iter().find(|call| call["method"] == "POST" && call["path"] == "/api/session" && call["pid"] == refused[0]["pid"]).unwrap();
     let denied: Vec<_> = child["body"]["permissions"].as_array().unwrap().iter().filter(|rule| rule["effect"] == "deny").map(|rule| rule["action"].as_str().unwrap()).collect();
-    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_run_compute", "stampede_chat_epic"]);
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_run_compute", "stampede_chat_project_automation", "stampede_chat_epic"]);
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 
