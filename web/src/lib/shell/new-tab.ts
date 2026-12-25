@@ -26,7 +26,7 @@ type Actions = {
 	history(): void;
 };
 
-function rigItems(rigs: Rig[], launch: (rig: Rig) => void) {
+export function rigItems(rigs: Rig[], launch: (rig: Rig) => void) {
 	return rigs.map((rig, index): RigItem => ({
 		rig,
 		label: rig.name,

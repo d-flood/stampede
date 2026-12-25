@@ -915,7 +915,7 @@ async fn caller(state: &AppState, chat_id: Option<&str>) -> Result<(Chat, PathBu
     if chat.closing { return Err("The calling chat is closing.".to_owned()); }
     if chat.parent.is_some() { return Err(DELEGATED.to_owned()); }
     if let Some(error) = chat.location_error.clone() { return Err(error); }
-    let Owner::Project(project) = &chat.owner else { return Err("This Chat is in the Drawer, which has no repository to run commands in.".to_owned()) };
+    let Owner::Project(project) = &chat.owner else { return Err("This Chat has no repository to run commands in.".to_owned()) };
     let Some(project) = state.projects.list().iter().find(|open| open.id == *project).cloned() else {
         return Err("This Chat's Project is closed.".to_owned());
     };

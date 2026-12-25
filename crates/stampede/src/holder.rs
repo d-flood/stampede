@@ -62,6 +62,7 @@ pub struct HoldArgs {
 #[serde(rename_all = "lowercase")]
 pub enum Owner {
     Project(String),
+    Assistant(String),
     #[default]
     Drawer,
 }

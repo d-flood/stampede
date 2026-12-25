@@ -2,6 +2,7 @@ mod common;
 
 mod addresses;
 mod artifacts;
+mod assistants;
 mod browser;
 mod chat_antigravity;
 mod chat_attention;

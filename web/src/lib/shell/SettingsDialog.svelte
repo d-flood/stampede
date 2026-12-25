@@ -202,7 +202,7 @@
 		}
 	}
 
-	type Grant = { owner: { project: string } | { chat: string }; name: string; website: string; level: WebsiteLevel };
+	type Grant = { owner: { project: string } | { chat: string }; home: boolean; name: string; website: string; level: WebsiteLevel };
 	let grants = $state<Grant[]>();
 	let grantRefusal = $state<string | null>(null);
 	const levels: { value: WebsiteLevel; label: string }[] = [
@@ -210,10 +210,10 @@
 		{ value: 'act', label: 'Acting' }
 	];
 	const grantGroups = $derived.by(() => {
-		const groups = new Map<string, { key: string; name: string; drawer: boolean; grants: Grant[] }>();
+		const groups = new Map<string, { key: string; name: string; place?: string; grants: Grant[] }>();
 		for (const grant of grants ?? []) {
 			const key = JSON.stringify(grant.owner);
-			const group = groups.get(key) ?? { key, name: grant.name, drawer: 'chat' in grant.owner, grants: [] };
+			const group = groups.get(key) ?? { key, name: grant.name, place: grant.home ? 'Home' : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
 			group.grants.push(grant);
 			groups.set(key, group);
 		}
@@ -1366,7 +1366,7 @@
 						<section class="group grants" aria-label={group.name}>
 							<div class="row owner">
 								<span class="label">{group.name}</span>
-								{#if group.drawer}<Badge tone="soft">Drawer Chat</Badge>{/if}
+								{#if group.place}<Badge tone="soft">{group.place}</Badge>{/if}
 							</div>
 							{#each group.grants as grant (grant.website)}
 								<section class="row location" aria-label={grant.website}>

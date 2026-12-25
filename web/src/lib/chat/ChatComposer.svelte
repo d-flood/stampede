@@ -14,6 +14,7 @@
 	import { ago } from '#lib/chat/sessions.ts';
 	import SlashMenu from '#lib/chat/SlashMenu.svelte';
 	import type { Builtin, Capabilities, Chat, Choice, Device, Image, Request, Setting, Settings } from '#lib/device.svelte.ts';
+	import { projectOf } from '#lib/owner.ts';
 	import { form } from '#lib/form.ts';
 	import Composer from '#lib/shell/Composer.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -139,7 +140,8 @@
 	const working = $derived(chat.status !== 'done' && !request);
 	const stoppable = $derived(working || shelling);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
-	const drawer = $derived(chat.owner === 'drawer');
+	const project = $derived(projectOf(chat));
+	const drawer = $derived(!project);
 	const command = (text: string) => recognize(text, capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
@@ -157,7 +159,7 @@
 		if (text.trimStart().startsWith('!')) {
 			const command = text.trim().slice(1).trim();
 			if (!command) return false;
-			if (chat.dormant) { error = 'Send a message to resume this Session before running a command.'; return false; }
+			if (chat.dormant) { error = `Send a message to ${chat.agentSession ? 'resume this Session' : 'start the Agent'} before running a command.`; return false; }
 			if (images.length) { error = 'Remove images before running a command.'; return false; }
 			device.send({ type: 'chat.shell', chatId: chat.id, command });
 			error = '';
@@ -291,7 +293,7 @@
 {/snippet}
 
 <Activity status={chat.status} activity={chat.activity} {shell} compute={chat.compute?.findLast(computing)} composer />
-<Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
+<Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant && chat.agentSession ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}
 		{#if chat.status === 'waiting'}
@@ -307,8 +309,8 @@
 	{#snippet menu(text, replace, caret)}
 		{#if !chat.locationError}
 			<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} {drawer} {replace} {onrun} />
-			{#if !slash?.isOpen() && chat.owner !== 'drawer'}
-				<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
+			{#if !slash?.isOpen() && project}
+				<FileMenu bind:this={files} {text} {caret} projectId={project} {replace} />
 			{/if}
 		{/if}
 	{/snippet}

@@ -1,8 +1,9 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
-	import { rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
+	import { hostName, rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
-	import { DRAWER } from '#lib/owner.ts';
+	import { chooseThread, currentThread, home, threadOf } from '#lib/assistants.svelte.ts';
+	import { assistantKey, DRAWER } from '#lib/owner.ts';
 	import { tabKey } from '#lib/tabs.ts';
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
@@ -11,14 +12,18 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
 	import { loadChatView, loadCloseTerminal, loadTerminalView } from '#lib/shell/lazy.ts';
-	import { drawerItems, drawerMenu } from '#lib/shell/new-tab.ts';
+	import { drawerItems, drawerMenu, rigItems } from '#lib/shell/new-tab.ts';
 	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
+	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Menu from '#lib/ui/Menu.svelte';
+	import Segmented from '#lib/ui/Segmented.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import type { Status } from '#lib/ui/TabMarks.svelte';
+	import TextField from '#lib/ui/TextField.svelte';
 	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
@@ -31,6 +36,8 @@
 		device: Device;
 		open?: boolean;
 		chats: Chat[];
+		/** The Chats that hold Home's Threads. */
+		homeChats?: Chat[];
 		status(chat: Chat): Status;
 		marks?: Map<string, Marks>;
 		/** Renders a Chat's view: `active` while it's the current Tab on screen, `focused` while that Tab is open. */
@@ -41,11 +48,20 @@
 		onsetup?(agent: Agent, step: SetupStep): void;
 	};
 
-	let { device, open = $bindable(false), chats, status, marks, chatView, onclosechat, onrigs, onsetup }: Props = $props();
+	type Place = 'tabs' | 'home';
+	const PLACES: { value: Place; label: string }[] = [{ value: 'tabs', label: 'Drawer' }, { value: 'home', label: 'Home' }];
+	const CHOSEN = 'stampede-drawer-tab';
+
+	let { device, open = $bindable(false), chats, homeChats = [], status, marks, chatView, onclosechat, onrigs, onsetup }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
-	let chosen = $state<string>();
+	let chosen = $state(sessionStorage.getItem(CHOSEN) ?? undefined);
+	let place = $state<Place>('tabs');
+	let threadError = $state('');
+	let naming = $state(false);
+	let threadName = $state('');
+	const formId = $props.id();
 	let closing = $state<Terminal>();
 	const views = $state<Record<string, TerminalView>>({});
 	let returnTo: HTMLElement | undefined;
@@ -57,6 +73,9 @@
 	const onscreen = $derived(open || slidOpen);
 	$effect(() => {
 		if (open) visited = true;
+	});
+	$effect(() => {
+		if (chosen) sessionStorage.setItem(CHOSEN, chosen);
 	});
 
 	function resize(value: number) {
@@ -78,6 +97,41 @@
 	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
 	const menuItems = $derived(drawerMenu(items));
 
+	const assistant = $derived(home());
+	const thread = $derived(assistant && currentThread(assistant));
+	const threadChat = $derived(homeChats.find(({ id }) => id === thread?.chatId));
+	/** The default Rig's name once it's no longer configured, while the Thread still needs one to start. */
+	const missingRig = $derived(assistant && !rigs().some(({ name }) => name === assistant.defaultRig) && (!threadChat || (threadChat.dormant && !threadChat.agentSession)) ? assistant.defaultRig : undefined);
+	const homeRigs = $derived({ rigs: rigItems(rigs(), chooseRig).map((item) => ({ ...item, shortcut: undefined })), tools: [], advanced: [] });
+	const inHome = $derived(open && place === 'home');
+
+	$effect(() => {
+		if (inHome && thread && !threadChat && !missingRig) openThread(thread.id);
+	});
+
+	function openThread(threadId: string) {
+		threadError = '';
+		device.send({ type: 'thread.open', threadId });
+	}
+
+	function chooseRig(rig: Rig) {
+		threadError = '';
+		device.send(assistant ? { type: 'assistant.rig', assistantId: assistant.id, rig: rig.name, revision: assistant.revision } : { type: 'assistant.enable', rig: rig.name });
+	}
+
+	export function newThread() {
+		if (!assistant) return;
+		threadName = '';
+		threadError = '';
+		naming = true;
+	}
+
+	function createThread(event: SubmitEvent) {
+		event.preventDefault();
+		if (!assistant || !threadName.trim()) return;
+		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName });
+	}
+
 	onMount(() => device.listen({ message }));
 
 	function message(message: ServerMessage) {
@@ -97,7 +151,15 @@
 				if (message.terminal.owner === 'drawer') {
 					if (!terminals.some((terminal) => terminal.id === message.terminal.id)) terminals.push(message.terminal);
 					chosen = message.terminal.id;
+					place = 'tabs';
 				}
+				break;
+			case 'thread.created':
+				chooseThread(message.assistantId, message.threadId);
+				naming = false;
+				break;
+			case 'assistant.error':
+				threadError = message.error;
 				break;
 			case 'terminal.title':
 				for (const terminal of terminals) {
@@ -107,16 +169,21 @@
 		}
 	}
 
-	export async function toggle() {
-		if (open) {
-			if (panel.contains(document.activeElement)) returnTo?.focus();
-			open = false;
-			return;
-		}
-		returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+	export function close() {
+		if (panel.contains(document.activeElement)) returnTo?.focus();
+		open = false;
+	}
+
+	/** Opens the Drawer at `to`, turns to it from the other place, or closes the Drawer if it's already there. */
+	export async function toggle(to: Place = 'tabs') {
+		if (open && place === to) return close();
+		if (!open) returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+		place = to;
 		open = true;
 		await tick();
-		if (active && 'terminal' in active) views[active.id]?.focus();
+		if (to === 'home') {
+			if (!threadChat || form() === 'phone') focusStart();
+		} else if (active && 'terminal' in active) views[active.id]?.focus();
 		else if (!active) focusStart();
 		else if (form() === 'phone') panel.focus();
 	}
@@ -133,19 +200,27 @@
 		});
 	}
 
-	/** Opens the Drawer on one of its Tabs. */
+	/** Opens the Drawer on one of its Tabs, or on the Thread a Chat holds. */
 	export async function show(id: string) {
-		chosen = id;
-		if (!open) await toggle();
+		const held = threadOf(id);
+		if (held && assistant) chooseThread(assistant.id, held.id);
+		else chosen = id;
+		const to = held ? 'home' : 'tabs';
+		if (!open || place !== to) await toggle(to);
 	}
 
 	/** The Chat the Drawer shows, while it's open. */
 	export function shownChat() {
+		if (place === 'home') return open && !missingRig ? threadChat?.id : undefined;
 		return open && active && 'chat' in active ? active.id : undefined;
 	}
 
 	export function ownsFocus() {
 		return open && panel.contains(document.activeElement);
+	}
+
+	export function showsHome() {
+		return inHome;
 	}
 
 	export function menu() {
@@ -164,7 +239,7 @@
 	}
 
 	export function closeActiveTab() {
-		if (active) closeTab(active.id);
+		if (active && place === 'tabs') closeTab(active.id);
 	}
 
 	function slid(event: TransitionEvent) {
@@ -195,24 +270,63 @@
 
 <section aria-label="Drawer" tabindex="-1" class:open class:offscreen={!onscreen} class:phone={form() === 'phone'} class:dragging={!!drag} inert={!open} bind:this={panel} style:height={form() === 'desktop' && height ? `${height}px` : undefined} ontransitionend={slid}>
 	<div class="strip">
-		<div role="tablist" aria-label="Drawer Tabs">
-			{#each tabs as tab (tab.id)}
-				{@const identity = tabKey(DRAWER, tab.id)}
-				{#if 'chat' in tab}
-					{@const chat = tab.chat}
-					{#if selectable(tab)}
+		<Segmented aria-label="Show" options={PLACES} bind:value={place} />
+		{#if place === 'home'}
+			{#if assistant}
+				<div role="tablist" aria-label="Threads">
+					{#each assistant.threads as { id, title, chatId } (id)}
+						{@const chat = homeChats.find((chat) => chat.id === chatId)}
+						<Tab
+							identity={tabKey(assistantKey(assistant.id), chatId ?? id)}
+							variant="agent"
+							agent={chat?.agent ?? rigs().find(({ name }) => name === assistant.defaultRig)?.agent}
+							dormant={!chat || chat.dormant}
+							status={!chat || chat.dormant ? undefined : status(chat)}
+							{...chat && marks?.get(chat.id)}
+							label={title}
+							active={id === thread?.id}
+							onclick={() => chooseThread(assistant.id, id)}
+						/>
+					{/each}
+				</div>
+				<IconButton label="New Thread" title="New Thread (Ctrl/Cmd+T)" onclick={newThread}><Plus /></IconButton>
+			{/if}
+		{:else}
+			<div role="tablist" aria-label="Drawer Tabs">
+				{#each tabs as tab (tab.id)}
+					{@const identity = tabKey(DRAWER, tab.id)}
+					{#if 'chat' in tab}
+						{@const chat = tab.chat}
+						{#if selectable(tab)}
+							<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
+								{#snippet trigger(props)}
+									<Tab {identity}
+										{...props}
+										variant="agent"
+										agent={chat.agent}
+										dormant={chat.dormant}
+										status={chat.dormant ? undefined : status(chat)}
+										fresh={!chat.title}
+										{...marks?.get(chat.id)}
+										label={chat.title ?? chat.rig}
+										tooltip={chat.title && `${chat.title}\n${chat.rig}`}
+										active={tab.id === active?.id}
+										onclose={() => closeTab(tab.id)}
+										onclick={() => (chosen = tab.id)}
+									/>
+								{/snippet}
+							</Menu>
+						{:else}
+							<Tab {identity} variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} closing />
+						{/if}
+					{:else if selectable(tab)}
 						<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
 							{#snippet trigger(props)}
 								<Tab {identity}
 									{...props}
-									variant="agent"
-									agent={chat.agent}
-									dormant={chat.dormant}
-									status={chat.dormant ? undefined : status(chat)}
-									fresh={!chat.title}
-									{...marks?.get(chat.id)}
-									label={chat.title ?? chat.rig}
-									tooltip={chat.title && `${chat.title}\n${chat.rig}`}
+									variant="terminal"
+									label={tab.terminal.label}
+									ended={tab.terminal.state === 'ended'}
 									active={tab.id === active?.id}
 									onclose={() => closeTab(tab.id)}
 									onclick={() => (chosen = tab.id)}
@@ -220,36 +334,20 @@
 							{/snippet}
 						</Menu>
 					{:else}
-						<Tab {identity} variant="agent" agent={chat.agent} label={chat.title ?? chat.rig} closing />
+						<Tab {identity} variant="terminal" label={tab.terminal.label} closing />
 					{/if}
-				{:else if selectable(tab)}
-					<Menu context items={[{ label: 'Close', onselect: () => closeTab(tab.id) }]}>
-						{#snippet trigger(props)}
-							<Tab {identity}
-								{...props}
-								variant="terminal"
-								label={tab.terminal.label}
-								ended={tab.terminal.state === 'ended'}
-								active={tab.id === active?.id}
-								onclose={() => closeTab(tab.id)}
-								onclick={() => (chosen = tab.id)}
-							/>
-						{/snippet}
-					</Menu>
-				{:else}
-					<Tab {identity} variant="terminal" label={tab.terminal.label} closing />
-				{/if}
-			{/each}
-		</div>
-		{#if menuItems.length}
-			<Menu items={menuItems}>
-				{#snippet trigger(props)}
-					<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
-				{/snippet}
-			</Menu>
+				{/each}
+			</div>
+			{#if menuItems.length}
+				<Menu items={menuItems}>
+					{#snippet trigger(props)}
+						<IconButton {...props} label="New Drawer Tab" title="New tab (Ctrl/Cmd+T)"><Plus /></IconButton>
+					{/snippet}
+				</Menu>
+			{/if}
 		{/if}
 		<span class="fill"></span>
-		{#if form() === 'desktop' && active && 'terminal' in active && views[active.id]}
+		{#if form() === 'desktop' && place === 'tabs' && active && 'terminal' in active && views[active.id]}
 			{@const controls = views[active.id].controls()}
 			{#if controls.ended}
 				<IconButton label="Copy mode" onclick={controls.copy}><Copy /></IconButton>
@@ -260,11 +358,38 @@
 			{/if}
 		{/if}
 		{#if form() === 'phone'}
-			<IconButton label="Close Drawer" onclick={toggle}><X /></IconButton>
+			<IconButton label="Close Drawer" onclick={close}><X /></IconButton>
 		{/if}
 	</div>
 	<div class="tabs">
-		{#if onscreen && !active}
+		{#if onscreen && place === 'home' && (!assistant || missingRig)}
+			<div class="start" {@attach enter}>
+				<div class="pad">
+					<h2>Home</h2>
+					{#if missingRig}
+						<p>The Rig “{missingRig}” is no longer configured. Choose the Rig new Threads start with.</p>
+					{:else}
+						<p>One Assistant for {hostName() ?? 'this Host'}, shared by its Projects and Devices. Choose its Rig; its Agent starts with your first message.</p>
+						<div class="trust"><InlineWarning>Everyone with access to this Host can read and control Home: each allowed Tailscale login and each user account on this computer.</InlineWarning></div>
+					{/if}
+					<LaunchpadCards items={homeRigs} shown={homeRigs.rigs.length} agents={toolkit()} {onrigs} {onsetup} />
+					{#if threadError}<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>{/if}
+				</div>
+			</div>
+		{:else if onscreen && place === 'home' && thread && !threadChat && threadError}
+			<div class="start">
+				<div class="pad">
+					<h2>{thread.title}</h2>
+					<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>
+					<Button onclick={() => openThread(thread.id)}>Try again</Button>
+				</div>
+			</div>
+		{/if}
+		{#each homeChats as chat (chat.id)}
+			{@const shown = place === 'home' && !missingRig && chat.id === threadChat?.id}
+			{@render chatView(chat, onscreen && shown, open && shown)}
+		{/each}
+		{#if onscreen && place === 'tabs' && !active}
 			<div class="start" {@attach enter}>
 				<div class="pad">
 					<h2>Drawer</h2>
@@ -274,7 +399,8 @@
 			</div>
 		{/if}
 		{#each chats as chat (chat.id)}
-			{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
+			{@const shown = place === 'tabs' && chat.id === active?.id}
+			{@render chatView(chat, onscreen && shown, open && shown)}
 		{/each}
 		{#if open || visited}
 			{#each terminals as terminal (terminal.id)}
@@ -284,9 +410,9 @@
 						{device}
 						terminalId={terminal.id}
 						pending={terminal.pending}
-						active={terminal.id === active?.id}
-						displayed={open}
-						focused={open && terminal.id === active?.id}
+						active={place === 'tabs' && terminal.id === active?.id}
+						displayed={open && place === 'tabs'}
+						focused={open && place === 'tabs' && terminal.id === active?.id}
 						toolbar={form() === 'phone'}
 						ended={terminal.state === 'ended'}
 					>
@@ -324,6 +450,17 @@
 		></div>
 	{/if}
 </section>
+
+<Dialog bind:open={naming} title="New Thread" description="Name the conversation, so you can find it again.">
+	<form id="{formId}-thread" onsubmit={createThread}>
+		<TextField aria-label="Name" bind:value={threadName} required maxlength={80} autocomplete="off" />
+		{#if threadError}<InlineWarning role="alert">{threadError}</InlineWarning>{/if}
+	</form>
+	{#snippet actions()}
+		<Button onclick={() => (naming = false)}>Cancel</Button>
+		<Button type="submit" form="{formId}-thread" variant="primary" disabled={!threadName.trim()}>Create</Button>
+	{/snippet}
+</Dialog>
 
 {#if closing}
 	{#await loadCloseTerminal() then { default: CloseTerminal }}
@@ -411,6 +548,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-1);
+		min-height: calc(var(--target-min) + 2 * var(--space-2));
 		padding: 0 var(--space-2);
 		border-bottom: var(--border-width) solid var(--border);
 		background: var(--color-bg);
@@ -423,7 +561,6 @@
 		align-items: center;
 		gap: var(--space-1);
 		min-width: 0;
-		min-height: calc(var(--target-min) + 2 * var(--space-2));
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
@@ -469,6 +606,10 @@
 	.pad > p {
 		margin: var(--space-1) 0 var(--space-4);
 		color: var(--muted-fg);
+	}
+
+	.trust {
+		margin: 0 0 var(--space-4);
 	}
 
 	section:not(.phone) .pad > :is(h2, p) {

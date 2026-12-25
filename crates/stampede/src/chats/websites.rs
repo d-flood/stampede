@@ -65,6 +65,6 @@ fn owner(chat: &Chat) -> Option<website_access::Owner> {
     if chat.location_error.is_some() { return None; }
     Some(match &chat.owner {
         Owner::Project(project) => website_access::Owner::Project(project.clone()),
-        Owner::Drawer => website_access::Owner::Chat(chat.parent.clone().unwrap_or_else(|| chat.id.clone())),
+        Owner::Assistant(_) | Owner::Drawer => website_access::Owner::Chat(chat.parent.clone().unwrap_or_else(|| chat.id.clone())),
     })
 }

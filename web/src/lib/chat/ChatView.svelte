@@ -44,6 +44,7 @@
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, effortChoice, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
 	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings, type Subagent } from '#lib/device.svelte.ts';
+	import { drawerPlace, projectOf } from '#lib/owner.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -70,6 +71,9 @@
 		missing: "Its Agent no longer has this Session's history"
 	};
 	const owner = $derived(ownerKey(chat));
+	const ownProject = $derived(projectOf(chat));
+	/** A Thread keeps one Chat, so nothing branches from it. */
+	const branching = $derived(drawerPlace(owner) !== 'Home');
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
 		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
@@ -249,7 +253,7 @@
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
 	const onhandoff = $derived(!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
-	const branches = $derived(chat.locationError ? [] : [
+	const branches = $derived(chat.locationError || !branching ? [] : [
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
@@ -264,7 +268,7 @@
 	let made = $state.raw(new Map<number, Made[]>());
 	let snapshotted = $state(0);
 	const prompt = $derived(summary.prompt);
-	const verifiedProject = $derived(chat.locationError ? undefined : owner);
+	const verifiedProject = $derived(chat.locationError ? undefined : ownProject);
 	$effect(() => {
 		void verifiedProject;
 		restorable = new Map();
@@ -273,7 +277,7 @@
 		preview = undefined;
 	});
 	$effect(() => {
-		if (!active || prompt < 0 || !verifiedProject || verifiedProject === 'drawer') return;
+		if (!active || prompt < 0 || !verifiedProject) return;
 		void snapshotted;
 		const projectId = verifiedProject;
 		const chatId = chat.id;
@@ -377,7 +381,7 @@
 				if (message.chatId === chat.id && opened.length === 1 && selected && joins(message.item, selected)) device.send({ type: 'chat.expand', chatId: chat.id, index: message.index });
 				break;
 			case 'snapshots.changed':
-				if (chat.owner !== 'drawer' && message.projectId === chat.owner.project) snapshotted++;
+				if (ownProject && message.projectId === ownProject) snapshotted++;
 				break;
 			case 'chat.unqueued':
 				if (message.chatId === chat.id) composer?.restore(message.text, message.images);
@@ -435,13 +439,13 @@
 	}
 
 	const keeping = new Set<string>();
-	const onkeep = $derived(onartifact && chat.owner !== 'drawer' ? keep : undefined);
+	const onkeep = $derived(onartifact && ownProject ? keep : undefined);
 
 	async function keep(canvas: string) {
-		if (chat.owner === 'drawer' || keeping.has(canvas)) return;
+		if (!ownProject || keeping.has(canvas)) return;
 		keeping.add(canvas);
 		try {
-			onartifact?.(await keepCanvas(chat.owner.project, canvas));
+			onartifact?.(await keepCanvas(ownProject, canvas));
 		} catch (cause) {
 			failedTitle = 'Could not keep in Project';
 			forkError = cause instanceof Error ? cause.message : String(cause);
@@ -632,8 +636,8 @@
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
-				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={!!ownProject} />{/if}
+				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
@@ -723,7 +727,7 @@
 	</div>
 </div>
 {#if preview && active}<FilePreview projectId={owner} {...preview} />{/if}
-<Handoff bind:this={handoff} {device} {chat} {capabilities} available={!chat.locationError && attached && prompt >= 0} />
+<Handoff bind:this={handoff} {device} {chat} {capabilities} available={branching && !chat.locationError && attached && prompt >= 0} />
 {#if movable}<MoveToWorktree bind:this={mover} {device} {chat} />{/if}
 {#if chat.recovery && active}
 	<Dialog bind:open={choosing} title="Choose checkout" closeButton={false}>

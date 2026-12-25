@@ -30,7 +30,7 @@ const bindings = [
 ] as const;
 
 type SharedCommand = typeof shared[number]['command'];
-export type Command = typeof bindings[number]['command'] | 'drawer' | 'leader' | 'next' | 'split' | 'rig' | { rig: number | string } | { tab: number };
+export type Command = typeof bindings[number]['command'] | 'drawer' | 'home' | 'leader' | 'next' | 'split' | 'rig' | { rig: number | string } | { tab: number };
 export type Pending = 'leader' | 'rig';
 
 export function shortcut(event: KeyboardEvent, leader: ReturnType<typeof chord>): Command | undefined {
@@ -39,7 +39,7 @@ export function shortcut(event: KeyboardEvent, leader: ReturnType<typeof chord>)
 		event.metaKey === keys.metaKey && event.altKey === keys.altKey && event.shiftKey === keys.shiftKey;
 
 	if (event.ctrlKey && !event.metaKey && !event.altKey) {
-		if (!event.shiftKey && event.code === 'Backquote') return 'drawer';
+		if (event.code === 'Backquote') return event.shiftKey ? 'home' : 'drawer';
 		if (event.shiftKey && /^Digit[1-9]$/.test(event.code)) return { rig: Number(event.code.slice(-1)) - 1 };
 		// Leave Ctrl+K to the shell's kill-line.
 		if (key === 'k' && event.target instanceof Element && event.target.closest('[aria-label="Terminal input"]')) {
