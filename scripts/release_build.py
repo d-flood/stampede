@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -87,17 +88,34 @@ def version_failures(program):
     return [] if reported == expected else [f"reports version {reported}, but the crate manifest says {expected}"]
 
 
+def logic_failures(program):
+    """Evaluates an Automation's logic with no interpreter or any other program in reach."""
+    filtering = "warm = [room for room in rooms if room['heat'] > limit]\nif warm != state:\n    notify(warm[0]['name'])"
+    environment = {name: os.environ[name] for name in ("SYSTEMROOT",) if operating_system() == "windows"}
+    failures = []
+    for code, expected in ((filtering, {"wants": {"name": "notify", "given": "attic"}}), ("while True: pass", {"failed": "It ran for longer than it may."})):
+        job = {"code": code, "inputs": {"rooms": [{"name": "hall", "heat": 18}, {"name": "attic", "heat": 31}], "limit": 25}, "state": [], "actions": [], "now": 0, "offset": 0}
+        try:
+            # The empty line answers what the logic asks for.
+            said = run(program, "run-logic", input=json.dumps(job) + "\n\n", env=environment, capture_output=True, text=True, timeout=60).stdout
+            if json.loads(said.splitlines()[1]) != expected:
+                failures.append(f"evaluates logic wrongly: {said}")
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as error:
+            failures.append(f"cannot evaluate logic: {error}")
+    return failures
+
+
 def check(program):
     os_name = operating_system()
     platform_failures = {"linux": glibc_failures, "macos": macos_failures}.get(os_name)
     platform_failures = platform_failures(program) if platform_failures else []
-    failures = [*platform_failures, *gate_failures(program), *version_failures(program)]
+    failures = [*platform_failures, *gate_failures(program), *version_failures(program), *logic_failures(program)]
     for failure in failures:
         print(f"{program}: {failure}", file=sys.stderr)
     if failures:
         raise RuntimeError(f"{program} is not fit to publish")
     requirement = {"linux": f"glibc <= {GLIBC[0]}.{GLIBC[1]}, ", "macos": f"macOS <= {MACOS[0]}.{MACOS[1]}, "}.get(os_name, "")
-    print(f"{program}: {requirement}no test key, version matches")
+    print(f"{program}: {requirement}no test key, version matches, evaluates logic alone")
 
 
 def build(out, work=False):

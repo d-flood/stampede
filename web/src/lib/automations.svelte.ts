@@ -3,11 +3,13 @@ import { json, RequestError } from '#lib/files.svelte.ts';
 
 /** Times are milliseconds since the epoch. */
 export type Trigger = { kind: 'once'; at: number; zone: string };
+/** A program or file by all that identifies it. */
+export type Pinned = { path: string; digest: string };
 /** One call of one tool, bound to all that identifies what would answer it. */
 export type Call = {
 	kind: 'call';
-	/** What it does in a warning, each of whose calls waits for proof of the last. */
-	role?: 'find' | 'warn' | 'sign_out';
+	/** What it does for the steps after it: `read` for logic to decide on, the others in a warning, each of whose calls waits for proof of the last. */
+	role?: 'read' | 'find' | 'warn' | 'sign_out';
 	integration: string;
 	/** What the server was called. */
 	name: string;
@@ -15,7 +17,7 @@ export type Call = {
 	digest: string;
 	tool: string;
 	/** What runs a local server. */
-	program?: { path: string; digest: string };
+	program?: Pinned;
 	/** Where a remote one is. */
 	url?: string;
 	arguments: Record<string, unknown>;
@@ -23,7 +25,11 @@ export type Call = {
 	target?: string;
 	project?: { id: string; path: string };
 };
-export type Step = { kind: 'notify'; message: string } | Call;
+/** Python that decides in Stampede's sandbox. The calls of its inputs follow it, then those of its actions. */
+export type Logic = { kind: 'logic'; name: string; code: string; inputs: string[]; actions: string[] };
+/** A program of the Host's that runs outside that sandbox. */
+export type HostProgram = Pinned & { kind: 'program'; arguments: string[]; /** Those its arguments name. */ files: Pinned[]; /** Other programs it needs, by name. */ requires: Record<string, Pinned>; project?: { id: string; path: string } };
+export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProgram;
 /** `blocked` did nothing, as what the user approved no longer held. */
 export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'blocked' | 'redirected';
 /** A conversation a report goes to. */
@@ -43,7 +49,7 @@ export type Occurrence = {
 	nextAt?: number;
 	outcome: Outcome;
 	unseen: boolean;
-	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered. */ evidence?: string; /** When a step of a warning was proven to have happened. */ confirmedAt?: number }[];
+	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered, the program printed, or the logic had to tell the user. */ evidence?: string; /** When a step of a warning was proven to have happened. */ confirmedAt?: number }[];
 	deliveries: Receipt[];
 };
 /** One reason reports can't reach their conversation. */
@@ -65,6 +71,8 @@ export type Automation = {
 	origin: { chatId: string; title: string };
 	trigger: Trigger;
 	steps: Step[];
+	/** What its logic kept for next time. */
+	state?: unknown;
 	delivery: Delivery;
 	expiresAt: number;
 	nextDue?: number;
@@ -111,6 +119,8 @@ export function running(automation: Automation): boolean {
 export function messageOf({ steps }: Pick<Automation, 'steps'>): string {
 	const [step] = steps;
 	if (step.kind === 'notify') return step.message;
+	if (step.kind === 'logic') return step.name;
+	if (step.kind === 'program') return `Run ${(step.files[0] ?? step).path.split(/[\\/]/).at(-1)}`;
 	const target = step.target && step.arguments[step.target];
 	if (step.role) return signsOut(steps) ? `Warn ${target}, then sign out 5 minutes later` : `Warn ${target}`;
 	return target === undefined ? `Run ${step.tool} with ${step.name}` : `Run ${step.tool} on ${target}`;

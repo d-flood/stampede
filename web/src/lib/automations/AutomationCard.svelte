@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { act, automations, automationsView, callOf, callsOf, history, messageOf, openAutomations, placeName, running, signsOut, statuses, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import { act, automations, automationsView, callOf, callsOf, history, messageOf, openAutomations, placeName, running, signsOut, statuses, wall, when, type Action, type Automation, type Call, type Pinned, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
 	import Destination from '#lib/automations/Destination.svelte';
 	import Held from '#lib/automations/Held.svelte';
 	import Occurrence from '#lib/automations/Occurrence.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
+	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
 	import { isDark } from '#lib/scheme.svelte.ts';
 	import Badge from '#lib/ui/Badge.svelte';
@@ -17,7 +18,9 @@
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { untrack } from 'svelte';
 	import Bell from '~icons/ph/bell';
+	import Function from '~icons/ph/function';
 	import Plugs from '~icons/ph/plugs';
+	import TerminalWindow from '~icons/ph/terminal-window';
 
 	/** `inChat` links to the Automations view, which `viewing` says is what the user is looking at. */
 	let { automation, inChat = false, viewing = false, occurrence }: { automation: Automation; inChat?: boolean; viewing?: boolean; /** The Occurrence the user came for. */ occurrence?: number } = $props();
@@ -27,12 +30,17 @@
 	const message = $derived(messageOf(automation));
 	const call = $derived(callOf(automation));
 	const calls = $derived(callsOf(automation));
+	const logic = $derived(automation.steps[0].kind === 'logic' ? automation.steps[0] : undefined);
+	const program = $derived(automation.steps[0].kind === 'program' ? automation.steps[0] : undefined);
+	/** Whether it does more than send a message. */
+	const works = $derived(automation.steps[0].kind !== 'notify');
+	const integrations = $derived(calls.filter(({ integration }, index) => calls.findIndex((other) => other.integration === integration) === index));
 	/** Whether its calls warn someone, and then whether they sign them out. */
 	const warning = $derived(!!call?.role);
 	const signing = $derived(signsOut(automation.steps));
-	const project = $derived(automation.project ?? call?.project);
+	const project = $derived(automation.project ?? program?.project ?? calls[0]?.project);
 	/** A call still being made can be cancelled until it is sent, but no longer paused. */
-	const underWay = $derived(!!call && automation.status === 'scheduled' && automation.nextDue === undefined);
+	const underWay = $derived(works && automation.status === 'scheduled' && automation.nextDue === undefined);
 	const stopped = $derived(automation.status === 'proposed' && !!automation.held);
 	const settled = $derived(automation.status === 'finished' || automation.status === 'cancelled');
 	const held = $derived(automations().paused);
@@ -42,7 +50,7 @@
 	/** The Occurrence that stands for the reports held up already says what became of the latest. */
 	const covered = $derived(!!undelivered.length && !!automation.latest?.deliveries.some(({ to, outcome }) => to && outcome === 'failed'));
 
-	const roles = { find: 'Finds with', warn: 'Warns with', sign_out: 'Signs out with' };
+	const roles = { read: 'Reads', find: 'Finds with', warn: 'Warns with', sign_out: 'Signs out with' };
 
 	let pending = $state<Action['action']>();
 	let error = $state<string>();
@@ -70,7 +78,7 @@
 	function edit() {
 		const from = wall(at, zone);
 		error = undefined;
-		draft = { revision: automation.revision, message: call ? undefined : message, at: from, from, to: report?.to, quiet: call && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
+		draft = { revision: automation.revision, message: works ? undefined : message, at: from, from, to: report?.to, quiet: works && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
 	}
 
 	function save(event: SubmitEvent) {
@@ -105,10 +113,26 @@
 	});
 </script>
 
+{#snippet values(given: Record<string, unknown>)}
+	{#each Object.entries(given) as [name, value] (name)}<div><code>{name}: {JSON.stringify(value)}</code></div>{/each}
+{/snippet}
+
+{#snippet tools(names: string[], calls: Call[])}
+	{#each names as name, index (name)}
+		{@const { tool, name: server, arguments: given } = calls[index]}
+		<div><code>{name}</code> is <code>{tool}</code> of {server}</div>
+		<div class="given">{@render values(given)}</div>
+	{/each}
+{/snippet}
+
+{#snippet pinned({ path, digest }: Pinned)}
+	<div title="SHA-256 {digest}"><code>{path}</code> · <code>{digest.slice(0, 12)}</code></div>
+{/snippet}
+
 <Card element="div" role="group" aria-labelledby="{id}-message">
 	<div class="automation">
 		<header>
-			<span class="icon">{#if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
+			<span class="icon">{#if logic}<Function aria-hidden="true" />{:else if program}<TerminalWindow aria-hidden="true" />{:else if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-message">{message}</h4>
 			<span class={['status', automation.status]}><Badge tone="soft">{automation.latest?.nextAt ? 'Warned' : underWay ? 'Under way' : statuses[automation.status]}</Badge></span>
 		</header>
@@ -146,7 +170,15 @@
 				{/if}
 				<dt>Does</dt>
 				<dd>
-					{#if call}Uses {calls.length === 1 ? 'one tool' : `${calls.length} tools`} of {call.name} from this Host, with no Agent.
+					{#if logic}Runs the Python below in Stampede’s sandbox, with no Agent. It reaches only the tools listed here{logic.actions.length ? ', and uses each at most once' : ''}.
+						{#if report}Leaves what it tells you in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else if automation.delivery.kind === 'devices'}What it tells you arrives on your Devices.
+						{:else}Keeps what it tells you here, unless something goes wrong.{/if}
+					{:else if program}Runs a program on this Host, with no Agent.
+						{#if report}Leaves what it prints in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
+						{:else}Keeps what it prints here, and tells you only if something goes wrong.{/if}
+					{:else if call}Uses {calls.length === 1 ? 'one tool' : `${calls.length} tools`} of {call.name} from this Host, with no Agent.
 						{#if report}Leaves its answer in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
 						{:else}Keeps its answer here, and tells you only if something goes wrong.{/if}
@@ -165,40 +197,69 @@
 						<dt>{role ? roles[role] : 'With exactly'}</dt>
 						<dd>
 							{#if role}<div><code>{tool}</code></div>{/if}
-							{#each Object.entries(given) as [name, value] (name)}<div><code>{name}: {JSON.stringify(value)}</code></div>{:else}{#if !role}No arguments{/if}{/each}
+							{@render values(given)}
+							{#if !role && !Object.keys(given).length}No arguments{/if}
 							{#if role && role !== 'find'}<div><code>login:</code> the sign-in it found</div>{/if}
 						</dd>
 					{/each}
-					<dt>{call.url ? 'Connects to' : 'Runs'}</dt>
-					<dd title={call.program && `SHA-256 ${call.program.digest}`}><code>{call.url ?? call.program?.path}</code></dd>
-					<dt>Integration</dt>
-					<dd title="SHA-256 {call.digest}">{call.name}, revision {call.revision} · <code>{call.digest.slice(0, 12)}</code></dd>
 				{/if}
+				{#if logic}
+					{#if logic.inputs.length}
+						<dt>Reads</dt>
+						<dd>{@render tools(logic.inputs, calls)}</dd>
+					{/if}
+					<dt>May use</dt>
+					<dd>{@render tools(logic.actions, calls.slice(logic.inputs.length))}{#if !logic.actions.length}No tools{/if}</dd>
+					<dt>Remembers</dt>
+					<dd>{#if automation.state == null}Nothing yet{:else}<code>{JSON.stringify(automation.state)}</code>{/if}</dd>
+				{/if}
+				{#if program}
+					<dt>Program</dt>
+					<dd>{@render pinned(program)}</dd>
+					<dt>With exactly</dt>
+					<dd>{#each program.arguments as argument, index (index)}<div><code>{argument}</code></div>{:else}No arguments{/each}</dd>
+					{#if program.files.length}
+						<dt>Files</dt>
+						<dd>{#each program.files as file (file.path)}{@render pinned(file)}{/each}</dd>
+					{/if}
+					{#if Object.keys(program.requires).length}
+						<dt>Needs</dt>
+						<dd>{#each Object.entries(program.requires) as [name, needed] (name)}{@render pinned(needed)}{/each}</dd>
+					{/if}
+				{/if}
+				{#each integrations as { integration, name, revision, digest, url, program } (integration)}
+					<dt>{url ? 'Connects to' : 'Runs'}</dt>
+					<dd title={program && `SHA-256 ${program.digest}`}><code>{url ?? program?.path}</code></dd>
+					<dt>Integration</dt>
+					<dd title="SHA-256 {digest}">{name}, revision {revision} · <code>{digest.slice(0, 12)}</code></dd>
+				{/each}
 				{#if project}
 					<dt>Project</dt>
 					<dd title={project.path}>{basename(project.path, hostInfo())}</dd>
 				{/if}
 				{#if !settled}
 					<dt>{signing ? 'Expires' : 'If late'}</dt>
-					<dd>{#if signing}{when(automation.expiresAt, zone)}, after which it signs nobody out{:else}Still {call ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}{/if}</dd>
+					<dd>{#if signing}{when(automation.expiresAt, zone)}, after which it signs nobody out{:else}Still {works ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}{/if}</dd>
 				{/if}
 				<dt>Approval</dt>
 				<dd>
 					{#if automation.approvedAt !== undefined}Revision {automation.revision}, {when(automation.approvedAt, zone)}
 					{:else if settled}Never approved
-					{:else if call}Nothing runs until you approve exactly {warning ? 'these calls' : 'this call'}
+					{:else if works}Nothing runs until you approve exactly {logic ? 'this Python and these tools' : program ? 'this program' : warning ? 'these calls' : 'this call'}
 					{:else}Nothing is sent until you approve{automation.revision > 1 ? ' this change' : ''}{/if}
 				</dd>
 			</dl>
+			{#if logic}<Source label="Python of {message}" code={logic.code} path="automation.py" />{/if}
+			{#if program && !settled}<InlineWarning>This runs outside Stampede’s sandbox and can do anything your account on this Host can.</InlineWarning>{/if}
 			{#each undelivered as incident (incident.occurrence.id)}
-				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} calls={!!call} /></div>
+				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} calls={works} /></div>
 			{/each}
 			{#if automation.latest && !stuck.has(automation.latest.id) && (expanded || !covered)}
-				<Occurrence occurrence={automation.latest} {zone} current={automation.revision} calls={!!call} />
+				<Occurrence occurrence={automation.latest} {zone} current={automation.revision} calls={works} />
 			{/if}
 			{#if expanded && older.length}
 				<ol aria-label="Earlier occurrences">
-					{#each older as past (past.id)}<li {@attach past.id === occurrence && reveal}><Occurrence occurrence={past} {zone} current={automation.revision} calls={!!call} /></li>{/each}
+					{#each older as past (past.id)}<li {@attach past.id === occurrence && reveal}><Occurrence occurrence={past} {zone} current={automation.revision} calls={works} /></li>{/each}
 				</ol>
 			{/if}
 			{#if automation.held && !settled}
@@ -225,12 +286,12 @@
 					{/if}
 					{#if !stopped}<Button disabled={!!pending} onclick={edit}>Edit</Button>{/if}
 					{#if automation.status !== 'proposed'}<Button disabled={!!pending || held || running(automation)} onclick={control('run')}>Run now</Button>{/if}
-					{#if call && automation.status !== 'proposed'}<Button variant="ghost" disabled={!!pending} onclick={control('revoke')}>Revoke approval</Button>{/if}
+					{#if works && automation.status !== 'proposed'}<Button variant="ghost" disabled={!!pending} onclick={control('revoke')}>Revoke approval</Button>{/if}
 					<Button variant="ghost" tone="danger" disabled={!!pending} onclick={control('cancel')}>Cancel</Button>
 				{/if}
 				{#if expanded && past?.next}<Button variant="ghost" onclick={() => load(past!.next)}>Show more</Button>{/if}
 				{#if automation.occurrences > 1}<Button variant="ghost" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Hide history' : 'History'}</Button>{/if}
-				{#if call}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(call.integration))}>Integration</Button>{/if}
+				{#if integrations.length === 1}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(integrations[0].integration))}>Integration</Button>{/if}
 				{#if inChat}<span class="all"><Button variant="ghost" onclick={() => openAutomations(automation.id)}>All Automations</Button></span>{/if}
 			</div>
 		{/if}
@@ -307,6 +368,10 @@
 	dd {
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.given {
+		padding-left: var(--space-4);
 	}
 
 	p {

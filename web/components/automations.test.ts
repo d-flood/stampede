@@ -1,4 +1,4 @@
-import { automationsView, openAutomations, updateAutomations, type Automation, type Occurrence, type Target } from '#lib/automations.svelte.ts';
+import { automationsView, openAutomations, updateAutomations, type Automation, type Occurrence, type Step, type Target } from '#lib/automations.svelte.ts';
 import AutomationItem from '#lib/automations/AutomationItem.svelte';
 import Automations from '#lib/automations/Automations.svelte';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -186,5 +186,32 @@ test('a warning and its sign-out share one card that is extended, explained and 
 	expect(view.getByRole('button', { name: /^(Approve|Extend)$/ }).elements()).toEqual([]);
 	await view.getByRole('button', { name: 'Only warn, now' }).click();
 	expect(sent(host).at(-1)![1]).toEqual({ action: 'warn', revision: 1 });
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('sandboxed logic and a Host program each show all that was approved, and history tells them apart', async () => {
+	answering();
+	const den = { kind: 'call', integration: 'den', name: 'Den', revision: 1, digest: 'a'.repeat(64), url: 'http://den.example/mcp' } as const;
+	const logic: Step = { kind: 'logic', name: 'Who is home', code: 'if ann != state:\n    porch()', inputs: ['ann'], actions: ['porch'] };
+	const read = { ...den, role: 'read', tool: 'who', arguments: { person: 'ann' } } as const;
+	const use = { ...den, tool: 'glow', arguments: { room: 'porch' } } as const;
+	const steps = [logic, read, use];
+	const partway: Occurrence = { ...occurrence, outcome: 'failed', deliveries: [], steps: [{ step: logic, attempt: 1, outcome: 'failed', error: 'The sandbox stopped unexpectedly.' }, { step: read, attempt: 1, outcome: 'succeeded', evidence: 'ann is in' }, { step: use, attempt: 1, outcome: 'succeeded', evidence: 'lamp glowing' }] };
+	const deciding: Automation = { ...reminder, project: undefined, assistant: 'home', steps, state: ['ben'], occurrences: 1, latest: partway };
+	updateAutomations({ paused: false, automations: [deciding] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	await expect.element(view.getByRole('region', { name: 'Python of Who is home' })).toMatchTextContent('if ann != state:');
+	for (const shown of ['person: "ann"', 'room: "porch"', '["ben"]', 'Stopped partway', 'Used glow of Den.']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+	expect(view.getByText(/outside Stampede’s sandbox/).elements()).toEqual([]);
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+
+	const pinned = (path: string) => ({ path, digest: 'b'.repeat(64) });
+	const program: Step = { kind: 'program', ...pinned('/usr/bin/python3'), arguments: ['/home/me/tidy.py', '--deep'], files: [pinned('/home/me/tidy.py')], requires: { git: pinned('/usr/bin/git') } };
+	const ran: Occurrence = { ...occurrence, outcome: 'succeeded', deliveries: [], steps: [{ step: program, attempt: 1, outcome: 'succeeded', evidence: 'tidied 3 files' }] };
+	updateAutomations({ paused: false, automations: [{ ...deciding, state: undefined, steps: [program], latest: ran }] });
+	await expect.element(view.getByRole('heading', { name: 'Run tidy.py' })).toBeVisible();
+	for (const shown of ['/usr/bin/python3', '--deep', '/usr/bin/git', 'Host program']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+	await expect.element(view.getByText(/outside Stampede’s sandbox/)).toBeVisible();
+	await expect.element(view.getByRole('region', { name: 'What it printed' })).toHaveTextContent('tidied 3 files');
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
 });

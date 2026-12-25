@@ -1,17 +1,12 @@
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     cell::{Cell, RefCell},
     fs,
     io::{self, BufReader, Read, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     process::{Command, Stdio},
-    ptr,
     rc::Rc,
-    sync::{
-        atomic::{AtomicIsize, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     time::Duration,
 };
 
@@ -29,7 +24,7 @@ const MAX_XML_BYTES: u64 = 64 * 1024 * 1024;
 /// Upper bound on extracted text stored per file.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const PDF_TIMEOUT: Duration = Duration::from_secs(60);
-const PDF_HEAP: isize = 1024 * 1024 * 1024;
+const PDF_HEAP: usize = 1024 * 1024 * 1024;
 
 /// Binary document kinds served from the search index instead of plain-text grep.
 pub const DOCUMENT_KINDS: &[&str] = &["pdf", "docx", "xlsx"];
@@ -131,7 +126,7 @@ fn extract_pdf(path: &Path) -> io::Result<String> {
 
 /// Runs as `stampede extract-pdf`, writing the text of the PDF at `path` to stdout and returning the exit code.
 pub fn print_pdf_text(path: &Path) -> i32 {
-    BUDGET.store(PDF_HEAP, Ordering::Relaxed);
+    crate::memory::cap(PDF_HEAP);
     crate::processes::lower_priority();
     let text = read_bounded(path)
         .and_then(|bytes| pdf_extract::extract_text_from_mem(&bytes).map_err(|error| io::Error::other(error.to_string())));
@@ -147,58 +142,6 @@ pub fn print_pdf_text(path: &Path) -> i32 {
             eprintln!("{error}");
             1
         }
-    }
-}
-
-/// Caps the heap of the `extract-pdf` child, which sets `BUDGET`; elsewhere it stays zero and each allocation costs
-/// one relaxed load.
-#[global_allocator]
-static ALLOCATOR: Budgeted = Budgeted;
-static BUDGET: AtomicIsize = AtomicIsize::new(0);
-static USED: AtomicIsize = AtomicIsize::new(0);
-
-struct Budgeted;
-
-fn admit(size: usize) -> bool {
-    let budget = BUDGET.load(Ordering::Relaxed);
-    if budget == 0 {
-        return true;
-    }
-    let size = size as isize;
-    if USED.fetch_add(size, Ordering::Relaxed).saturating_add(size) <= budget {
-        return true;
-    }
-    USED.fetch_sub(size, Ordering::Relaxed);
-    false
-}
-
-fn release(size: usize) {
-    if BUDGET.load(Ordering::Relaxed) != 0 {
-        USED.fetch_sub(size as isize, Ordering::Relaxed);
-    }
-}
-
-unsafe impl GlobalAlloc for Budgeted {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if admit(layout.size()) { unsafe { System.alloc(layout) } } else { ptr::null_mut() }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if admit(layout.size()) { unsafe { System.alloc_zeroed(layout) } } else { ptr::null_mut() }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        release(layout.size());
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if !admit(new_size) {
-            return ptr::null_mut();
-        }
-        let moved = unsafe { System.realloc(ptr, layout, new_size) };
-        release(if moved.is_null() { new_size } else { layout.size() });
-        moved
     }
 }
 

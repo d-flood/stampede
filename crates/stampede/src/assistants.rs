@@ -12,6 +12,7 @@ pub mod calls;
 pub mod credentials;
 pub mod drafts;
 pub mod home;
+pub mod host_programs;
 pub mod identity;
 pub mod integrations;
 mod learning;

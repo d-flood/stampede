@@ -270,6 +270,14 @@ _Avoid_: deleted Session, erased history
 A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
 
+**Logic**:
+Short Python in an Automation that decides, from what approved read-only tools answer and what it kept last time, whether to use other approved tools or tell the user something. Stampede evaluates it itself within fixed limits, and it can reach nothing on the Host.
+_Avoid_: script, code step, sandbox
+
+**Host program**:
+A program already on the Host that an Automation runs outside those limits, with the user's own access, because they chose it. Its approval names the exact program, arguments, files and other programs it needs.
+_Avoid_: script, command, shell step
+
 **Occurrence**:
 One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
 _Avoid_: Run, execution, job
@@ -283,7 +291,7 @@ What an Automation leaves in the Thread or Chat its user chose, shown there to t
 _Avoid_: message, prompt, result
 
 **Automation approval**:
-The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes; turning the tool on for Home is not that approval.
+The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes. For Logic it also names the Python, and for a Host program every file it pins. Turning the tool on for Home is not that approval.
 _Avoid_: Desktop access, Rig permission
 
 ### Pages

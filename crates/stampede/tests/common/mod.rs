@@ -79,7 +79,7 @@ fn format(terminal: &Terminal, format: Format) -> String {
 pub struct Server {
     pub port: u16,
     pub root: TempDir,
-    env: Vec<(&'static str, OsString)>,
+    pub env: Vec<(&'static str, OsString)>,
     child: Child,
 }
 

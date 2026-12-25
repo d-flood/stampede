@@ -3,7 +3,7 @@
 	import Source from '#lib/integrations/Source.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 
-	let { occurrence, zone, current, calls = false }: { occurrence: Occurrence; zone: string; /** The revision the Automation is on now. */ current: number; /** Whether the Automation calls an integration. */ calls?: boolean } = $props();
+	let { occurrence, zone, current, calls = false }: { occurrence: Occurrence; zone: string; /** The revision the Automation is on now. */ current: number; /** Whether the Automation does more than send a message. */ calls?: boolean } = $props();
 
 	const last = (role: Call['role']) => occurrence.steps.findLast(({ step }) => step.kind === 'call' && step.role === role);
 
@@ -12,15 +12,23 @@
 	const called = { ...outcomes, running: 'Under way…', succeeded: 'Done', uncertain: 'May have happened', missed: 'Not done', blocked: 'Not done' };
 	const step = $derived(occurrence.steps[0]?.step);
 	const call = $derived(step?.kind === 'call' ? step : undefined);
+	const logic = $derived(step?.kind === 'logic');
+	const program = $derived(step?.kind === 'program');
+	const works = $derived(!!call || logic || program);
 	const warning = $derived(!!call?.role);
+	/** The tools its logic was let use. */
+	const used = $derived(logic ? occurrence.steps.flatMap(({ step, outcome }) => (step.kind === 'call' && !step.role ? { step, outcome } : [])) : []);
 	const warn = $derived(last('warn'));
 	const signOut = $derived(last('sign_out'));
 	const answers = $derived(occurrence.steps.filter(({ evidence }) => evidence));
-	const evidence = $derived(warning ? answers.map(({ step, evidence }) => `${step.kind === 'call' && step.tool}: ${evidence}`).join('\n') : answers[0]?.evidence);
+	const told = $derived(logic ? occurrence.steps[0].evidence : undefined);
+	const evidence = $derived(warning || logic ? answers.flatMap(({ step, evidence }) => (step.kind === 'call' ? `${step.tool}: ${evidence}` : [])).join('\n') : answers[0]?.evidence);
+	const source = $derived(program ? 'It printed:' : logic ? 'Its tools answered:' : `${call?.name} answered:`);
 	const pushes = $derived(occurrence.deliveries.filter(({ to }) => !to));
 	const report = $derived(occurrence.deliveries.find(({ to, outcome }) => to && outcome !== 'redirected'));
-	const outcome = $derived((!call && report?.outcome) || occurrence.outcome);
+	const outcome = $derived((!works && report?.outcome) || occurrence.outcome);
 	const headline = $derived.by(() => {
+		if (outcome !== 'succeeded' && used.some(({ outcome }) => outcome === 'succeeded') && outcome !== 'running' && outcome !== 'uncertain') return 'Stopped partway';
 		if (!warning || outcome === 'running') return (calls ? called : report ? delivered : outcomes)[outcome];
 		if (!signOut) return { ...called, succeeded: 'Warned', uncertain: 'May have been warned' }[outcome];
 		return signOut.outcome === 'succeeded' ? 'Signed out' : signOut.outcome === 'uncertain' ? 'May have been signed out' : 'Not signed out';
@@ -48,12 +56,16 @@
 	});
 	const detail = $derived.by(() => {
 		const browsers = `${pushes.length} ${pushes.length === 1 ? 'browser' : 'browsers'}`;
-		if (call) {
+		if (works) {
 			const pushed = pushes.length ? `Notified ${reached} of ${browsers}.` : '';
 			if (warning) return [warned, leaves, answered, pushed].filter(Boolean).join(' ');
-			if (outcome === 'running') return `Using ${call.name}.`;
+			if (outcome === 'running') return logic ? 'Deciding what to do.' : program ? 'Running the program.' : `Using ${call!.name}.`;
 			if (outcome === 'missed') return 'The Host was off or paused until it was too late.';
-			if (outcome === 'blocked') return `Nothing was sent to ${call.name}. ${pushed}`;
+			if (logic) {
+				const did = used.length ? `Used ${used.map(({ step }) => `${step.tool} of ${step.name}`).join(', ')}.` : outcome === 'succeeded' && !told ? 'It had nothing to do or tell you.' : 'It used none of its tools.';
+				return [did, told && answered, pushed].filter(Boolean).join(' ');
+			}
+			if (outcome === 'blocked') return `${program ? 'The program wasn’t started.' : `Nothing was sent to ${call!.name}.`} ${pushed}`;
 			return `${answered} ${pushed}`.trim();
 		}
 		if (report) {
@@ -74,6 +86,7 @@
 	<div class="line">
 		<strong class={outcome}>{headline}</strong>
 		<Badge tone="outline">{occurrence.cause === 'manual' ? 'Run by you' : 'On schedule'}</Badge>
+		{#if program}<Badge tone="outline">Host program</Badge>{/if}
 		{#if occurrence.revision !== current}<Badge tone="outline">Revision {occurrence.revision}</Badge>{/if}
 	</div>
 	<time datetime={new Date(occurrence.startedAt).toISOString()}>{when(occurrence.startedAt, zone)}</time>
@@ -81,9 +94,10 @@
 	{#if detail}<span>{detail}</span>{/if}
 	{#each redirected as { to }}<span>First meant for {placeName(to!)}.</span>{/each}
 	{#each errors as error}<span class="error">{error}</span>{/each}
+	{#if told}<p>{told}</p>{/if}
 	{#if evidence}
-		<span>{call?.name} answered:</span>
-		<Source label="Answer from {call?.name}" code={evidence} path="answer.txt" />
+		<span>{source}</span>
+		<Source label={call ? `Answer from ${call.name}` : program ? 'What it printed' : 'Answers of its tools'} code={evidence} path="answer.txt" />
 	{/if}
 </div>
 
@@ -95,6 +109,12 @@
 		min-width: 0;
 		color: var(--muted-fg);
 		overflow-wrap: anywhere;
+	}
+
+	p {
+		margin: 0;
+		color: var(--color-fg);
+		white-space: pre-wrap;
 	}
 
 	.line {

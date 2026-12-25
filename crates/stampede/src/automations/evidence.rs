@@ -32,7 +32,7 @@ pub fn found(data: &Value) -> Found {
 /// When a server says it did what was asked of it for `login` between `asked` and `now`, if it says so at all.
 pub fn proof(role: Role, data: &Value, login: &str, asked: i64, now: i64) -> Option<i64> {
     let at = match role {
-        Role::Find => return None,
+        Role::Read | Role::Find => return None,
         Role::Warn => &data["displayed_at"],
         Role::SignOut => &data["signed_out_at"],
     };
