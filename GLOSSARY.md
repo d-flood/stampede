@@ -222,6 +222,10 @@ _Avoid_: context window, history
 What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from.
 _Avoid_: Session history, transcript
 
+**Forgotten memory**:
+A memory removed from an Assistant's knowledge and excluded from automatic recall and relearning from its known sources. Forgetting does not erase the original conversations from History.
+_Avoid_: deleted Session, erased history
+
 **Automation**:
 A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
