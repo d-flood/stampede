@@ -24,6 +24,7 @@ mod platform;
 mod checkout;
 mod evidence;
 pub(super) use checkout::Recovery;
+pub use checkout::{Lost, Proof};
 pub use evidence::{Admitted, Known, Past, Place};
 use platform::fingerprint;
 
@@ -442,6 +443,11 @@ impl Sessions {
         let (reply, result) = oneshot::channel();
         self.writer.send(Box::new(move |index, archive| { let _ = reply.send(job(index, archive)); })).map_err(|_| io::Error::other("Session writer stopped"))?;
         result.await.map_err(io::Error::other)?
+    }
+
+    /// The open Projects, as they change.
+    pub fn opened(&self) -> watch::Receiver<crate::projects::List> {
+        self.projects.subscribe()
     }
 
     pub(super) fn remember_selection(&self, chat: &Chat) {

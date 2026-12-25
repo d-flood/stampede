@@ -88,11 +88,11 @@ enum Control {
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "assistant.enable")]
-    EnableAssistant { rig: String },
+    EnableAssistant { rig: String, project_id: Option<String> },
     #[serde(rename = "assistant.rig")]
     RigAssistant { assistant_id: String, rig: String, revision: i64 },
     #[serde(rename = "thread.create")]
-    CreateThread { assistant_id: String, title: String, #[serde(default)] temporary: bool },
+    CreateThread { assistant_id: String, title: String, #[serde(default)] temporary: bool, project_id: Option<String> },
     #[serde(rename = "thread.open")]
     OpenThread { thread_id: String },
     #[serde(rename = "thread.renew")]
@@ -748,18 +748,18 @@ impl Device {
                     }
                 });
             }
-            Control::EnableAssistant { rig } => {
+            Control::EnableAssistant { rig, project_id } => {
                 let assistants = Arc::clone(&self.app.assistants);
-                self.assist(None, async move { assistants.enable(&rig).await.map(|()| None) });
+                self.assist(None, async move { assistants.enable(&rig, project_id.as_deref()).await.map(|()| None) });
             }
             Control::RigAssistant { assistant_id, rig, revision } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move { assistants.choose_rig(&assistant_id, &rig, revision).await.map(|()| None) });
             }
-            Control::CreateThread { assistant_id, title, temporary } => {
+            Control::CreateThread { assistant_id, title, temporary, project_id } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move {
-                    let thread_id = assistants.create_thread(&assistant_id, &title, temporary).await?;
+                    let thread_id = assistants.create_thread(&assistant_id, &title, temporary, project_id.as_deref()).await?;
                     Ok(Some(json!({ "type": "thread.created", "assistantId": assistant_id, "threadId": thread_id })))
                 });
             }

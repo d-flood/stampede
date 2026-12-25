@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { nameOf } from '#lib/assistants.svelte.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { change, type Action, type Draft, type Fact } from '#lib/memory.svelte.ts';
+	import { change, memoryView, type Action, type Draft, type Fact } from '#lib/memory.svelte.ts';
 	import { basename } from '#lib/paths.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -16,6 +17,7 @@
 	let { fact, gone = false, limit, draft = $bindable(), onsource, onchange }: { fact: Fact; gone?: boolean; limit: number; draft?: Draft; onsource(id: string): void; onchange(): Promise<void> } = $props();
 
 	const id = $props.id();
+	const who = $derived(nameOf(memoryView.assistant));
 	const categories = { preference: 'Preference', person: 'Person', project: 'Project', fact: 'Fact' };
 	let forgetting = $state(false);
 	let busy = $state<Action['action']>();
@@ -57,10 +59,10 @@
 		{categories[fact.category]}{fact.project ? ` about ${basename(fact.project.path, hostInfo())}` : ''} · {fact.origin === 'inferred' ? 'Guessed' : fact.earlier.length ? 'Corrected' : fact.origin === 'stated' ? 'Learned' : 'Saved'} {ago(fact.updatedAt)}{#each fact.sources as source, index (index)}{index ? ', ' : ' · From '}<Button variant="link" title="Show where you said this" onclick={() => onsource(source.id)}>{source.label}</Button>{/each}
 	</small>
 	{#each fact.earlier as { content, until } (until + content)}<small>Until {ago(until)}: “{content}”</small>{/each}
-	{#if fact.project?.excluded}<small>Home doesn’t get this while you exclude that Project.</small>
-	{:else if fact.withheld}<small>Home doesn’t get this, as it had read a Project you exclude when it guessed it.</small>{/if}
+	{#if fact.project?.excluded}<small>{who} doesn’t get this while you exclude that Project.</small>
+	{:else if fact.withheld}<small>{who} doesn’t get this, as it had read a Project you exclude when it guessed it.</small>{/if}
 	{#if fact.origin === 'inferred' && !draft && !gone && !forgetting}
-		<div class="guess"><span>Home worked this out. Is it right?</span><Button size="sm" disabled={!!busy} busy={busy === 'confirm'} onclick={() => act({ action: 'confirm' })}>Confirm</Button></div>
+		<div class="guess"><span>{who} worked this out. Is it right?</span><Button size="sm" disabled={!!busy} busy={busy === 'confirm'} onclick={() => act({ action: 'confirm' })}>Confirm</Button></div>
 	{/if}
 	{#if draft}
 		<form onsubmit={save}>
@@ -81,7 +83,7 @@
 			</div>
 		</form>
 	{:else if forgetting}
-		<p class="muted">Home will forget this, won’t bring it up by itself and won’t pick it up again from the same message. Open Sessions may still hold it until you start a new one, and Home can learn it again if you say it another time. Your History, exports and other copies keep it.</p>
+		<p class="muted">{who} will forget this, won’t bring it up by itself and won’t pick it up again from the same message. Open Sessions may still hold it until you start a new one, and {who} can learn it again if you say it another time. Your History, exports and other copies keep it.</p>
 		<div class="actions">
 			<Button variant="danger" disabled={!!busy} busy={busy === 'forget'} onclick={() => act({ action: 'forget' })}>Forget</Button>
 			<Button variant="ghost" disabled={!!busy} onclick={() => (forgetting = false)}>Keep</Button>

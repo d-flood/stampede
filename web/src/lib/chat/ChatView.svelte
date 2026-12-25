@@ -12,7 +12,7 @@
 <script lang="ts">
 	import { automations, reports as readReports, type Report } from '#lib/automations.svelte.ts';
 	import { sessionKey } from '#lib/shell/session-search.svelte.ts';
-	import { earlierSessions, threadOf } from '#lib/assistants.svelte.ts';
+	import { earlierSessions, nameOf, threadOf } from '#lib/assistants.svelte.ts';
 	import ChatComposer from '#lib/chat/ChatComposer.svelte';
 	import EarlierSessions from '#lib/chat/EarlierSessions.svelte';
 	import EmptyChat from '#lib/chat/EmptyChat.svelte';
@@ -48,7 +48,7 @@
 	import { logos } from '#lib/chat/sessions.ts';
 	import { agentNames, effortChoice, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
 	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings, type Subagent } from '#lib/device.svelte.ts';
-	import { drawerPlace, projectOf } from '#lib/owner.ts';
+	import { assistantOf, projectOf } from '#lib/owner.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -67,7 +67,7 @@
 	import GitFork from '~icons/ph/git-fork';
 	import Plus from '~icons/ph/plus';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, onsource, onnewsession, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Opens the conversation a source link names. */ onsource?(id: string): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, onsource, onnewsession, divert, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Opens the conversation a source link names. */ onsource?(id: string): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; /** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */ divert?(proceed: () => void): boolean; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -78,7 +78,7 @@
 	const owner = $derived(ownerKey(chat));
 	const ownProject = $derived(projectOf(chat));
 	/** A Thread keeps one Chat, so nothing branches from it. */
-	const branching = $derived(drawerPlace(owner) !== 'Home');
+	const branching = $derived(!assistantOf(owner));
 	const thread = $derived(threadOf(chat.id));
 	const copied = $derived(thread?.copied?.filter(({ current }) => current) ?? []);
 	const earlier = $derived(thread && earlierSessions(thread, chat));
@@ -103,7 +103,7 @@
 		}
 		return placed;
 	});
-	const lasting = $derived(thread?.temporary ? `Temporary Thread. Home brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
+	const lasting = $derived(thread?.temporary ? `Temporary Thread. ${nameOf(assistantOf(owner))} brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
 		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
@@ -440,6 +440,11 @@
 	}
 
 	function answer(request: Request, answer: Answer) {
+		const denies = 'allow' in answer && !answer.allow;
+		if (denies || !divert?.(() => respond(request, answer))) respond(request, answer);
+	}
+
+	function respond(request: Request, answer: Answer) {
 		const images = 'responses' in answer && !('images' in answer) ? composer?.take() : undefined;
 		device.send({ type: 'chat.answer', chatId: chat.id, requestId: request.id, answer: images?.length ? { ...answer, images } : answer });
 	}
@@ -765,7 +770,7 @@
 					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
 				{/if}
 			{:else if !continuable || !onnewsession}
-				<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+				<ChatComposer bind:this={composer} {device} {chat} {divert} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 			{/if}
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>

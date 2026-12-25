@@ -1,9 +1,10 @@
-use crate::common;
+use crate::{automations::{self, MINUTE, NINE}, common, integrations::{self, Lamp}};
 
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -403,4 +404,87 @@ async fn drawer_and_active_ticket_chats_ignore_main_checkout_changes() {
     let ticket = finished.iter().find(|id| **id != drawer["id"]).unwrap();
     let ticket = record(&server, ticket.as_str().unwrap());
     assert_eq!(Path::new(ticket["cwd"].as_str().unwrap()), repo.parent().unwrap().join("data/worktrees/work/1"));
+}
+
+#[tokio::test]
+async fn a_thread_and_its_approved_calls_stay_with_one_checkout_until_the_user_chooses_another() {
+    let server = automations::start("thread-target", NINE - 60 * MINUTE).await;
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
+    let repo = init(&root, "repo");
+    git(&repo, &["-c", "user.name=stampede", "-c", "user.email=test@stampede.invalid", "commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(&repo, &["worktree", "add", "-q", "../tree", "-b", "tree"]);
+    let mut devices = Vec::new();
+    for device in ["laptop", "phone"] {
+        let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+        control(&mut socket, json!({ "type": "hello", "deviceId": device })).await;
+        next_control(&mut socket, "hello").await;
+        devices.push(socket);
+    }
+    let [laptop, phone] = &mut devices[..] else { unreachable!() };
+    let mut projects = Vec::new();
+    for path in ["repo", "tree"] {
+        control(laptop, json!({ "type": "project.open", "path": root.join(path) })).await;
+        projects.push(next_control(laptop, "project.opened").await["projectId"].clone());
+    }
+    let [main, tree] = &projects[..] else { unreachable!() };
+    let first = async |socket: &mut Socket, expected: &dyn Fn(&Value) -> bool| timeout(Duration::from_secs(20), async {
+        loop {
+            let thread = next_control(socket, "assistants.changed").await["assistants"][0]["threads"][0].clone();
+            if expected(&thread) { break thread; }
+        }
+    }).await.expect("the Thread never changed as expected");
+    control(laptop, json!({ "type": "assistant.enable", "rig": "claude", "projectId": tree })).await;
+    let thread = first(laptop, &|_| true).await["id"].clone();
+    control(laptop, json!({ "type": "thread.open", "threadId": thread })).await;
+    let chat = first(laptop, &|thread| thread["chatId"].is_string()).await["chatId"].as_str().unwrap().to_owned();
+
+    let lamp = Arc::new(Mutex::new(Lamp { says: Some("Lights a room."), ..Lamp::default() }));
+    let url = integrations::light(&lamp).await;
+    let id = integrations::proposed(automations::offer(&server, &chat, json!({ "action": "propose", "kind": "server", "name": "Lamp", "description": "Lights a room.", "url": url })).await);
+    integrations::approve(&server, &id).await;
+    integrations::settled(&server, &id).await;
+    assert_eq!(integrations::choose(&server, &id, "glow", None).await, 204);
+    let elsewhere = automations::call(&server, &chat, automations::glow(&id, "09:00", json!(repo.join("lamp")))).await;
+    assert_eq!(elsewhere["content"][0]["text"], "This Thread acts only on its own target. The user can start a Thread in the other checkout.");
+    let kept = automations::arrange(&server, &chat, automations::glow(&id, "09:00", json!("porch"))).await;
+    let redirected = automations::arrange(&server, &chat, automations::glow(&id, "10:00", json!("porch"))).await;
+
+    // Another Device working elsewhere and closing the target leave both the Thread and what was approved alone.
+    control(phone, json!({ "type": "thread.create", "assistantId": automations::get(&server, &kept).await["assistant"], "title": "Main", "projectId": main })).await;
+    next_control(phone, "thread.created").await;
+    control(phone, json!({ "type": "project.close", "projectId": tree })).await;
+    let open = async || serde_json::from_slice::<Value>(&fs::read(root.join("data/projects.json")).unwrap()).unwrap().as_array().unwrap().iter().map(|project| project["id"].clone()).collect::<Vec<_>>();
+    timeout(Duration::from_secs(10), async { while open().await != [main.clone()] { sleep(Duration::from_millis(20)).await; } }).await.expect("the Project never closed");
+    automations::set_clock(&root, NINE);
+    automations::fired(&server, &kept, "succeeded").await;
+    assert_eq!(automations::calls(&lamp), 1);
+
+    fs::remove_dir_all(root.join("tree")).unwrap();
+    git(&root, &["clone", "-q", "repo", "tree"]);
+    control(laptop, json!({ "type": "chat.attach", "chatId": chat })).await;
+    control(laptop, json!({ "type": "chat.send", "chatId": chat, "text": "Remind me to water the ferns." })).await;
+    let lost = first(phone, &|thread| !thread["target"]["lost"].is_null()).await;
+    assert_eq!((&lost["target"]["project"], &lost["target"]["lost"], &lost["chatId"]), (tree, &json!("replaced"), &json!(chat)));
+    assert_eq!((record(&server, &chat)["dormant"].clone(), record(&server, &chat)["queued"].clone()), (json!(true), json!(["Remind me to water the ferns."])));
+    automations::set_clock(&root, NINE + 60 * MINUTE);
+    let stopped = automations::until(&server, &redirected, |shown| shown["status"] == "proposed").await;
+    assert!(stopped["held"].as_str().unwrap().ends_with("is no longer the checkout this was for."), "{stopped}");
+    assert_eq!((automations::calls(&lamp), open().await), (1, vec![main.clone()]));
+    let rebind = automations::act(&server, &redirected, json!({ "action": "rebind", "revision": 1 })).await;
+    assert!(rebind.unwrap_err().contains("must choose a target"));
+
+    let targets = format!("http://127.0.0.1:{}/api/threads/{}/targets", server.port, thread.as_str().unwrap());
+    let choices: Value = serde_json::from_str(&reqwest::get(&targets).await.unwrap().text().await.unwrap()).unwrap();
+    assert_eq!(choices.as_array().unwrap().iter().map(|choice| &choice["project"]).collect::<Vec<_>>(), [main]);
+    let choose = async |token: &Value| reqwest::Client::new().post(&targets).header("content-type", "application/json").body(json!({ "token": token }).to_string()).send().await.unwrap().status().as_u16();
+    assert_eq!((choose(&json!("made up")).await, choose(&choices[0]["token"]).await, choose(&choices[0]["token"]).await), (409, 204, 409));
+    timeout(Duration::from_secs(20), async {
+        while { let message = next(laptop).await; message["type"] != "chat.unread" || message["unread"][0]["text"] != "Remind me to water the ferns." } {}
+    }).await.expect("the waiting message was never sent");
+
+    // The approval was for the old checkout, so the new one needs its own.
+    automations::act(&server, &redirected, json!({ "action": "rebind", "revision": 1 })).await.unwrap();
+    let again = automations::get(&server, &redirected).await;
+    assert_eq!((&again["status"], &again["steps"][0]["project"]["id"]), (&json!("proposed"), main));
+    assert_eq!(automations::calls(&lamp), 1);
 }

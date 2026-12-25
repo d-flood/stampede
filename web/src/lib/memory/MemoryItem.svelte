@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { home } from '#lib/assistants.svelte.ts';
+	import { nameOf, revisions } from '#lib/assistants.svelte.ts';
 	import HomeItem from '#lib/chat/HomeItem.svelte';
 	import { change, openMemory, standing, type Standing } from '#lib/memory.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
@@ -11,9 +11,10 @@
 	let found = $state.raw<Standing>();
 	let failed = $state<string>();
 	let busy = $state(false);
-	const changes = $derived(home()?.taught);
+	const changes = $derived(revisions('taught'));
+	const who = $derived(nameOf(found?.assistant));
 	const fact = $derived(found?.fact);
-	const summary = $derived(failed ?? (fact ? fact.content : found?.status === 'forgotten' ? 'You forgot this. The conversation stays in History.' : found ? 'Undone. Home doesn’t remember it.' : 'Checking with Home…'));
+	const summary = $derived(failed ?? (fact ? fact.content : found?.status === 'forgotten' ? 'You forgot this. The conversation stays in History.' : found ? `Undone. ${who} doesn’t remember it.` : 'Checking…'));
 
 	$effect(() => {
 		void changes;
@@ -24,7 +25,7 @@
 	});
 
 	const guess = $derived(fact?.origin === 'inferred');
-	const name = $derived(!revision ? 'Home’s memory' : guess ? 'Home guessed this' : fact?.origin === 'stated' ? 'Home learned this' : 'Saved to Home’s memory');
+	const name = $derived(!revision ? `${who}’s memory` : guess ? `${who} guessed this` : fact?.origin === 'stated' ? `${who} learned this` : `Saved to ${who}’s memory`);
 
 	async function act(action: 'confirm' | 'undo') {
 		busy = true;
@@ -42,6 +43,6 @@
 	{#if fact}
 		{#if guess}<Button disabled={busy} onclick={() => act('confirm')}>Confirm</Button>{/if}
 		{#if fact.revision === revision}<Button disabled={busy} onclick={() => act('undo')}>Undo</Button>{/if}
-		<Button onclick={() => openMemory(memoryId)}>Show at Home</Button>
+		<Button onclick={() => openMemory(found!.assistant, memoryId)}>Show at {who}</Button>
 	{/if}
 </HomeItem>

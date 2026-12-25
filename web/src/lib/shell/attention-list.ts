@@ -1,6 +1,6 @@
 import { placeOf, tabOf, type Attention } from '#lib/attention.ts';
 import type { ChatSummary, Epic, Project } from '#lib/device.svelte.ts';
-import { drawerPlace, ownerKey } from '#lib/owner.ts';
+import { inDrawer, ownerKey } from '#lib/owner.ts';
 import type { Tile } from '#lib/projects.ts';
 import type { Side, TabGroup } from '#lib/split.ts';
 import { openedFirst, tabKey } from '#lib/tabs.ts';
@@ -26,7 +26,7 @@ export type Row = {
 	active?: boolean;
 };
 
-/** One root Project's rows in Needs attention, or the Drawer's or Home's. */
+/** One root Project's rows in Needs attention, or the Drawer's or an Assistant's. */
 export type Group = { projectId: string; rows: Row[] };
 
 export type Zones = { attention: Group[]; others: Row[] };
@@ -67,7 +67,7 @@ export function arrange({ items, chats, projects, tiles, epics = {}, includeWait
 		const tab = tabOf(item);
 		const identity = tabKey(projectId, tab);
 		const chat = 'chatId' in item ? byId.get(identity) : undefined;
-		const key = 'chatId' in item && !drawerPlace(projectId) ? `attention:${tab}` : tab;
+		const key = 'chatId' in item && !inDrawer(projectId) ? `attention:${tab}` : tab;
 		groups.set(root, [...(groups.get(root) ?? []), { key, identity, tab, projectId, root, chat, item, tile }]);
 	}
 	const attention = [...groups]
@@ -76,7 +76,7 @@ export function arrange({ items, chats, projects, tiles, epics = {}, includeWait
 			rows: rows.sort((a, b) => place(a.projectId).slot - place(b.projectId).slot || urgency(a.item!, b.item!)),
 			first: rows.map(({ item }) => item!).reduce((first, item) => (urgency(item, first) < 0 ? item : first))
 		}))
-		.sort((a, b) => Number(!!drawerPlace(a.projectId)) - Number(!!drawerPlace(b.projectId)) || urgency(a.first, b.first) || (rail.get(a.projectId) ?? rail.size) - (rail.get(b.projectId) ?? rail.size))
+		.sort((a, b) => Number(inDrawer(a.projectId)) - Number(inDrawer(b.projectId)) || urgency(a.first, b.first) || (rail.get(a.projectId) ?? rail.size) - (rail.get(b.projectId) ?? rail.size))
 		.map(({ projectId, rows }) => ({ projectId, rows }));
 
 	const listed = new Map(items.map((item) => [tabKey(placeOf(item), tabOf(item)), item]));
@@ -93,7 +93,7 @@ export function arrange({ items, chats, projects, tiles, epics = {}, includeWait
 		const projectId = ownerKey(chat);
 		const identity = tabKey(projectId, chat.id);
 		const item = listed.get(identity);
-		if (drawerPlace(projectId) && item) return [];
+		if (inDrawer(projectId) && item) return [];
 		const { root, tile } = place(projectId);
 		return { key: chat.id, identity, tab: chat.id, projectId, root, chat, tile, item };
 	});

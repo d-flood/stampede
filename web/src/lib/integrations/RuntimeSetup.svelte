@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { nameOf } from '#lib/assistants.svelte.ts';
 	import { hostName } from '#lib/config.svelte.ts';
-	import { interpreters, setUp, type Runtime } from '#lib/integrations.svelte.ts';
+	import { integrationsView, interpreters, setUp, type Runtime } from '#lib/integrations.svelte.ts';
 	import Source from '#lib/integrations/Source.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -9,6 +10,7 @@
 	let { integrationId, revision, runtime, onrun }: { integrationId: string; revision: number; runtime: Runtime; onrun(terminalId: string): void } = $props();
 
 	const id = $props.id();
+	const who = $derived(nameOf(integrationsView.assistant));
 	const setup = $derived(runtime.setup);
 	let busy = $state(false);
 	let error = $state<string>();
@@ -44,12 +46,12 @@
 					<dt>Goes in</dt>
 					<dd><code>{setup.folder}</code></dd>
 					<dt>For</dt>
-					<dd>Home’s MCP servers alone. Your PATH and other programs stay as they are.</dd>
+					<dd>{who}’s MCP servers alone. Your PATH and other programs stay as they are.</dd>
 					<dt>Access</dt>
 					<dd>Your account’s, without administrator rights</dd>
 				</dl>
 			{:else if setup.kind === 'script'}
-				<InlineWarning>This is executable code. Installing runs it once, exactly as shown, with your account’s full access to this Host. Stampede gives it no administrator rights and none of your secrets for Home’s servers.</InlineWarning>
+				<InlineWarning>This is executable code. Installing runs it once, exactly as shown, with your account’s full access to this Host. Stampede gives it no administrator rights and none of your secrets for {who}’s servers.</InlineWarning>
 				<dl>
 					<dt>Runs with</dt>
 					<dd>{interpreters[setup.interpreter].name}</dd>

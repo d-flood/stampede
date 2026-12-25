@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { nameOf } from '#lib/assistants.svelte.ts';
 	import { ago } from '#lib/chat/sessions.ts';
-	import { check, choose, type Server, type ServerTool } from '#lib/integrations.svelte.ts';
+	import { check, choose, integrationsView, type Server, type ServerTool } from '#lib/integrations.svelte.ts';
 	import CredentialField from '#lib/integrations/CredentialField.svelte';
 	import RuntimeSetup from '#lib/integrations/RuntimeSetup.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -8,7 +9,7 @@
 	import Loading from '#lib/ui/Loading.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
 
-	/** How far an approved MCP server gets, what it still needs, and the tools of it that Home may use. */
+	/** How far an approved MCP server gets, what it still needs, and the tools of it that its Assistant may use. */
 	let { integrationId, revision, name, server, host, exposed, onrun }: {
 		integrationId: string;
 		revision: number;
@@ -22,6 +23,7 @@
 	} = $props();
 
 	const id = $props.id();
+	const who = $derived(nameOf(integrationsView.assistant));
 	const steps = $derived([
 		{ step: 'installation', label: 'Installed', passed: 'Yes' },
 		{ step: 'connection', label: 'Connected', passed: 'Yes' },
@@ -91,8 +93,8 @@
 {/if}
 {#if server.tools.length}
 	<section aria-labelledby="{id}-tools">
-		<h5 id="{id}-tools">Tools Home may use</h5>
-		<p>Home can use the ones you turn on in any of its Threads, without asking each time. New and changed tools start off.</p>
+		<h5 id="{id}-tools">Tools {who} may use</h5>
+		<p>{who} can use the ones you turn on in any of its Threads, without asking each time. New and changed tools start off.</p>
 		<ul aria-labelledby="{id}-tools">
 			{#each server.tools as tool (tool.name)}
 				<li>

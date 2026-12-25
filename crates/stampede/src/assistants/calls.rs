@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{Assistants, integrations::{self, ALTERED, Integration, Material, Revision, deceptive}, scope, servers::{Address, BUSY, bounded, digest, key, offered}};
-use crate::{chats::sessions::Known, mcp_client::{Endpoint, Fault, Stage, Turn, fault}, paths};
+use crate::{chats::sessions::{Known, Lost, Proof}, mcp_client::{Endpoint, Fault, Stage, Turn, fault}, paths};
 
 const ARGUMENTS_BYTES: usize = 4 * 1024;
 const EVIDENCE_BYTES: usize = 4 * 1024;
@@ -47,6 +47,8 @@ pub struct Wanted {
     pub arguments: Map<String, Value>,
     pub target: Option<String>,
     pub project: Option<String>,
+    /// The Thread of a Project's assistant that asks, whose own target the call concerns.
+    pub thread: Option<String>,
 }
 
 /// An exact call, with all that identifies what would answer it.
@@ -75,6 +77,11 @@ pub struct Call {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<Concern>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
+    /// Which directories it concerned when the user reviewed it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkouts: Vec<Proof>,
 }
 
 impl Call {
@@ -88,7 +95,7 @@ impl Call {
 
     /// The same call, to be bound to what would answer it now.
     pub fn wanted(&self) -> Wanted {
-        Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().map(|project| project.id.clone()) }
+        Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().filter(|_| self.thread.is_none()).map(|project| project.id.clone()), thread: self.thread.clone() }
     }
 }
 
@@ -167,7 +174,7 @@ fn named<'a>(arguments: &Map<String, Value>, known: &'a [Known]) -> Vec<&'a Know
 impl Assistants {
     /// Finds exactly what would answer a call now, so the user can approve that and nothing else.
     pub async fn pin(self: &Arc<Self>, assistant: &str, wanted: Wanted, known: &[Known]) -> Result<Call, String> {
-        let Wanted { role, integration: id, tool, arguments, target, project } = wanted;
+        let Wanted { role, integration: id, tool, arguments, target, project, thread } = wanted;
         let shown = Value::Object(arguments.clone()).to_string();
         if shown.len() > ARGUMENTS_BYTES { return Err("Those `arguments` are over 4 KiB, too much for the user to review.".to_owned()); }
         let mut found = Vec::new();
@@ -202,21 +209,42 @@ impl Assistants {
             let path = program.ok_or("This Host doesn't have the program that starts it.")?;
             Some(executable(path).await?)
         };
-        let project = match project {
-            Some(id) => Some(known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")?),
-            None => named(&arguments, known).first().copied(),
-        }.map(|project| Concern { id: project.id.clone(), path: project.path.clone() });
-        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project };
+        let explicit = project.map(|id| known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")).transpose()?;
+        let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(&arguments, known)).collect();
+        let (project, checkouts) = match thread.as_ref().and_then(|id| self.thread(id)) {
+            Some((_, thread)) => {
+                self.steady(&thread)?;
+                let held = thread.target.ok_or("This Thread has no target.")?;
+                let within = |project: &&Known| Path::new(&project.path).starts_with(&held.path) || Path::new(&held.path).starts_with(&project.path);
+                if !concerned.iter().all(within) { return Err("This Thread acts only on its own target. The user can start a Thread in the other checkout.".to_owned()); }
+                (Some(Concern { id: held.project, path: held.path }), vec![held.proof])
+            }
+            None => {
+                concerned.dedup_by_key(|project| &project.id);
+                let mut checkouts = Vec::new();
+                for project in &concerned { checkouts.push(self.sessions.prove(Path::new(&project.path)).await.map_err(|error| error.to_string())?); }
+                (concerned.first().map(|project| Concern { id: project.id.clone(), path: project.path.clone() }), checkouts)
+            }
+        };
+        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project, thread, checkouts };
         self.standing(assistant, &call, known).map_err(|barred| barred.reason)?;
         Ok(call)
     }
 
     /// Whether everything the user approved of a call is as it was. Its decisions are serialized with those that change any of it.
     pub fn standing(&self, assistant: &str, call: &Call, known: &[Known]) -> Result<(), Barred> {
+        for proof in &call.checkouts {
+            match proof.lost(self.host()) {
+                Some(Lost::Missing) => return Err(held(Lost::Missing.reason(&proof.path))),
+                Some(Lost::Replaced) => return Err(stale(Lost::Replaced.reason(&proof.path))),
+                None => {}
+            }
+        }
+        let called = self.called(assistant);
         let db = self.db.lock().unwrap();
         let read = |error: rusqlite::Error| held(error.to_string());
         let name = &call.name;
-        let removed = || stale(format!("{name} was removed from Home."));
+        let removed = || stale(format!("{name} was removed from {called}."));
         let integration = integrations::find(&db, assistant, &call.integration).map_err(read)?.ok_or_else(removed)?;
         let active = integration.active.as_ref().ok_or_else(removed)?;
         if active.revision != call.revision || active.digest != call.digest { return Err(stale(format!("{name} is now revision {}, not the revision {} this was approved for.", active.revision, call.revision))); }
@@ -226,7 +254,7 @@ impl Assistants {
         let Some(tool) = tool else { return Err(stale(format!("{name} no longer offers {}.", call.tool))) };
         if tool.tool.digest != call.definition { return Err(stale(format!("{name} changed what {} does.", call.tool))); }
         if integration.disabled { return Err(held(format!("{name} is turned off."))); }
-        if !tool.enabled { return Err(held(format!("{} is turned off for Home.", call.tool))); }
+        if !tool.enabled { return Err(held(format!("{} is turned off for {called}.", call.tool))); }
         let excluded = scope::excluded(&db, assistant).map_err(read)?;
         let concern = call.project.iter().map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
         let concerned: Vec<Known> = concern.chain(named(&call.arguments, known).into_iter().cloned()).collect();
@@ -236,10 +264,14 @@ impl Assistants {
         }
     }
 
+    fn called(&self, assistant: &str) -> String {
+        self.list().iter().find(|other| other.id == assistant).map_or("Home".to_owned(), super::Assistant::called)
+    }
+
     /// Waits for the server a call is for, without starting or contacting it.
     pub async fn line(self: &Arc<Self>, assistant: &str, call: &Call) -> Result<Line, String> {
-        let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from Home.", call.name))?;
-        let active = integration.active.clone().ok_or_else(|| format!("{} was removed from Home.", call.name))?;
+        let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
+        let active = integration.active.clone().ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
         let turn = tokio::time::timeout(BUSY, self.servers.client.turn(&key(&integration.id, active.revision))).await.map_err(|_| format!("{} was busy with another call for too long.", call.name))?;
         Ok(Line { assistants: Arc::clone(self), integration, active, program: call.program.clone(), turn })
     }

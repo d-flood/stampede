@@ -18,7 +18,12 @@ export function projectOf({ owner }: { owner: Owner }): string | undefined {
 	return owner !== DRAWER && 'project' in owner ? owner.project : undefined;
 }
 
-/** What the Drawer shows under a key it holds, rather than a Project. */
-export function drawerPlace(key: string): 'Drawer' | 'Home' | undefined {
-	return key === DRAWER ? 'Drawer' : key.startsWith(ASSISTANT) ? 'Home' : undefined;
+/** The Assistant whose Threads a key holds. */
+export function assistantOf(key: string): string | undefined {
+	return key.startsWith(ASSISTANT) ? key.slice(ASSISTANT.length) : undefined;
+}
+
+/** Whether the Drawer holds what is under a key, rather than a Project. */
+export function inDrawer(key: string): boolean {
+	return key === DRAWER || key.startsWith(ASSISTANT);
 }

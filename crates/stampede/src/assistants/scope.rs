@@ -10,23 +10,24 @@ use super::{Assistant, Assistants};
 use crate::{AppState, chats::{Chat, sessions::{Admitted, Known, SessionKey}}, files::{self, Failure}, holder::Owner, paths};
 
 pub const EXCLUDED: &str = "The user excluded this Project from Home.";
+pub(super) const UNHELD: &str = "This Chat holds none of an Assistant's Threads.";
 const UNKNOWN: &str = "This Host knows no Project with that id.";
 
 /// Who is asking, from the Host's own record of the Chat and never from what the call claims.
 #[derive(Clone)]
 enum Caller {
     Project,
-    Home { thread: String, revision: i64, temporary: bool },
+    Thread { id: String, revision: i64, temporary: bool },
 }
 
-/// The Projects a caller may be supplied from: for a Project's Chat its own, and for Home every Project the user hasn't excluded.
+/// The Projects a caller may be supplied from: for a Project's Chat its own, for a Project's assistant those of its family, and for Home every Project the user hasn't excluded.
 #[derive(Clone)]
 pub struct Scope {
     caller: Caller,
     pub projects: Vec<Known>,
     /// Whether the Drawer's Chats are in it too.
     pub drawer: bool,
-    /// The roots of the Projects the user excluded, which other Projects may contain.
+    /// The roots of the Projects the user excluded or that belong to another family, which other Projects may contain.
     barred: Vec<PathBuf>,
     /// How many Projects the user excluded.
     pub excluded: usize,
@@ -42,11 +43,18 @@ impl Scope {
                 Ok(Self { caller: Caller::Project, projects: vec![own.ok_or("This Chat's Project is not open.")?], drawer: false, barred: Vec::new(), excluded: 0 })
             }
             Owner::Assistant(_) if chat.parent.is_none() => {
-                let (assistant, thread) = state.assistants.holding(&chat.id).ok_or("This Chat holds none of Home's Threads.")?;
+                let (assistant, thread) = state.assistants.holding(&chat.id).ok_or(UNHELD)?;
+                let caller = Caller::Thread { id: thread.id.clone(), revision: assistant.scope_revision, temporary: thread.temporary };
+                if let Some((family, target)) = assistant.family().zip(thread.target.as_ref()) {
+                    state.assistants.steady(&thread)?;
+                    let (mut projects, barred) = state.sessions.kin(family).await.map_err(|error| error.to_string())?;
+                    if !projects.iter().any(|project| project.id == target.project) { projects.push(Known { id: target.project.clone(), path: target.path.clone(), parent: None }); }
+                    return Ok(Self { caller, projects, drawer: false, barred, excluded: 0 });
+                }
                 let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
                 let known = state.sessions.known().await.map_err(|error| error.to_string())?;
                 let projects = known.into_iter().filter(|project| !assistant.excludes(project)).collect();
-                Ok(Self { caller: Caller::Home { thread: thread.id, revision: assistant.scope_revision, temporary: thread.temporary }, projects, drawer: true, excluded: barred.len(), barred })
+                Ok(Self { caller, projects, drawer: true, excluded: barred.len(), barred })
             }
             _ => Err("This Chat may not look at Projects.".to_owned()),
         }
@@ -54,8 +62,8 @@ impl Scope {
 
     pub fn project(&self, state: &AppState, id: &str) -> Result<&Known, String> {
         self.projects.iter().find(|project| project.id == id).ok_or_else(|| {
-            let excluded = matches!(self.caller, Caller::Home { .. })
-                && state.assistants.list().iter().any(|assistant| assistant.excluded.iter().any(|project| project.id == id));
+            let excluded = self.asker().and_then(|(thread, _)| state.assistants.thread(thread))
+                .is_some_and(|(assistant, _)| assistant.excluded.iter().any(|project| project.id == id));
             if excluded { EXCLUDED } else { UNKNOWN }.to_owned()
         })
     }
@@ -76,7 +84,7 @@ impl Scope {
     /// A path within a Project, unless it leads outside or into an excluded Project.
     pub fn resolve(&self, root: &Path, relative: &str) -> Result<PathBuf, String> {
         let path = files::resolve(root, relative).map_err(|(_, message)| message)?;
-        if self.bars(&path) { return Err(EXCLUDED.to_owned()); }
+        if self.bars(&path) { return Err(if self.excluded > 0 { EXCLUDED } else { UNKNOWN }.to_owned()); }
         Ok(path)
     }
 
@@ -89,7 +97,7 @@ impl Scope {
         self.barred.iter().filter_map(move |barred| barred.strip_prefix(root).ok())
     }
 
-    /// Which catalogued Sessions the caller may see. Home's own are left out, as they repeat what it was supplied.
+    /// Which catalogued Sessions the caller may see. An Assistant's own are left out, as they repeat what it was supplied.
     pub fn admitted(&self, state: &AppState) -> Admitted {
         Admitted {
             projects: self.projects.iter().map(|project| project.owner().to_owned()).collect(),
@@ -99,16 +107,16 @@ impl Scope {
     }
 
     /// The Thread that is asking and the exclusions it asked under, which whatever records what it gets must check again.
-    pub fn home(&self) -> Option<(&str, i64)> {
+    pub fn asker(&self) -> Option<(&str, i64)> {
         match &self.caller {
-            Caller::Home { thread, revision, .. } => Some((thread, *revision)),
+            Caller::Thread { id, revision, .. } => Some((id, *revision)),
             Caller::Project => None,
         }
     }
 
     /// Whether a Temporary Thread is asking.
     pub fn temporary(&self) -> bool {
-        matches!(self.caller, Caller::Home { temporary: true, .. })
+        matches!(self.caller, Caller::Thread { temporary: true, .. })
     }
 }
 
@@ -181,7 +189,7 @@ impl Assistants {
     /// Records what a call is about to supply, or refuses if the exclusions changed since it read them.
     /// Changing an exclusion takes the same lock, so it either refuses the call or knows what was supplied.
     pub async fn supply(&self, scope: &Scope, supplied: Supplied) -> io::Result<bool> {
-        let Some((thread, revision)) = scope.home() else { return Ok(true) };
+        let Some((thread, revision)) = scope.asker() else { return Ok(true) };
         let thread = thread.to_owned();
         self.write(move |db| {
             if !unchanged(db, &thread, revision)? { return Ok(false); }

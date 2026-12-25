@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
 	import { ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
-	import { drawerPlace } from '#lib/owner.ts';
+	import { drawerPlace } from '#lib/assistants.svelte.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import SessionPreview from '#lib/shell/SessionPreview.svelte';
 	import { RECENT } from '#lib/shell/new-tab.ts';

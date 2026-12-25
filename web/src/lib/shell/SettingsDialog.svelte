@@ -4,6 +4,8 @@
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
+	import { drawerPlace } from '#lib/assistants.svelte.ts';
+	import { assistantKey } from '#lib/owner.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename, shortenHome, type Edition } from '#lib/paths.ts';
@@ -202,7 +204,7 @@
 		}
 	}
 
-	type Grant = { owner: { project: string } | { chat: string }; home: boolean; name: string; website: string; level: WebsiteLevel };
+	type Grant = { owner: { project: string } | { chat: string }; assistant?: string; name: string; website: string; level: WebsiteLevel };
 	let grants = $state<Grant[]>();
 	let grantRefusal = $state<string | null>(null);
 	const levels: { value: WebsiteLevel; label: string }[] = [
@@ -213,7 +215,7 @@
 		const groups = new Map<string, { key: string; name: string; place?: string; grants: Grant[] }>();
 		for (const grant of grants ?? []) {
 			const key = JSON.stringify(grant.owner);
-			const group = groups.get(key) ?? { key, name: grant.name, place: grant.home ? 'Home' : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
+			const group = groups.get(key) ?? { key, name: grant.name, place: grant.assistant ? drawerPlace(assistantKey(grant.assistant)) : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
 			group.grants.push(grant);
 			groups.set(key, group);
 		}

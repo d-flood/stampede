@@ -1,14 +1,16 @@
+import { nameOf } from '#lib/assistants.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
 export type Role = 'soul' | 'user' | 'agents';
 export const roles: Record<Role, { title: string; file: string; about: string }> = {
-	soul: { title: 'Personality', file: 'SOUL.md', about: 'How Home sounds and behaves.' },
+	soul: { title: 'Personality', file: 'SOUL.md', about: 'How it sounds and behaves.' },
 	user: { title: 'Your preferences', file: 'USER.md', about: 'What you like, and how you want things done.' },
-	agents: { title: 'Operating instructions', file: 'AGENTS.md', about: 'How Home goes about its work.' }
+	agents: { title: 'Operating instructions', file: 'AGENTS.md', about: 'How it goes about its work.' }
 };
-/** A change to one of Home's files that it proposed. `diff` compares it with the text now approved. */
+/** A change to one of an Assistant's files that it proposed. `diff` compares it with the text now approved. */
 export type Proposal = {
 	id: string;
+	assistant: string;
 	role: Role;
 	status: 'open' | 'approved' | 'declined' | 'replaced';
 	content: string;
@@ -35,10 +37,10 @@ export type Fact = {
 	content: string;
 	category: 'preference' | 'person' | 'project' | 'fact';
 	importance: number;
-	/** `stated` came up in passing, and `inferred` is Home's guess until the user confirms it. */
+	/** `stated` came up in passing, and `inferred` is the Assistant's guess until the user confirms it. */
 	origin: 'explicit' | 'stated' | 'inferred';
 	pinned: boolean;
-	/** Home doesn't get it while a Project is excluded: the one it is about, or one read in the Session that led to it. */
+	/** Its Assistant doesn't get it while a Project is excluded: the one it is about, or one read in the Session that led to it. */
 	withheld: boolean;
 	/** Whether every Thread gets it. */
 	core: boolean;
@@ -64,19 +66,23 @@ export type Known = {
 	/** An edit of MEMORY.md outside Stampede. */
 	outside?: { digest: string; changes?: Change[] };
 };
-export type Standing = { status: 'active' | 'undone' | 'forgotten'; fact?: Fact };
+export type Standing = { assistant: string; status: 'active' | 'undone' | 'forgotten'; fact?: Fact };
 /** An unsaved correction, and what the text it corrects said when it began. */
 export type Draft = { text: string; was: string };
 
-export const memoryView = $state<{ open: boolean; id?: string }>({ open: false });
+export const memoryView = $state<{ open: boolean; id?: string; /** Home's, without one. */ assistant?: string }>({ open: false });
 
-export function openMemory(id?: string) {
+/** An Assistant's own data at a route that otherwise gives Home's. */
+export const of = (route: string, assistant?: string) => (assistant ? `${route}?assistant=${assistant}` : route);
+
+export function openMemory(assistant?: string, id?: string) {
+	memoryView.assistant = assistant;
 	memoryView.id = id;
 	memoryView.open = true;
 }
 
-export async function known(): Promise<Known> {
-	return json(await fetch('/api/home/memory'));
+export async function known(assistant?: string): Promise<Known> {
+	return json(await fetch(of('/api/home/memory', assistant)));
 }
 
 export async function standing(id: string): Promise<Standing> {
@@ -97,18 +103,18 @@ export type Action = { action: 'correct'; content: string } | { action: 'pin'; p
 /** Changes a memory, unless it moved on from the `revision` on screen. */
 export const change = (id: string, revision: number, action: Action) => send('POST', `memory/facts/${id}`, { ...action, revision });
 
-/** Replaces one of Home's files, along with the outside edit on screen if there is one. */
-export const write = ({ role, revision, outside }: Document, content: string) => send('PUT', `identity/${role}`, { content, revision, outside: outside?.digest });
+/** Replaces one of an Assistant's files, along with the outside edit on screen if there is one. */
+export const write = (assistant: string | undefined, { role, revision, outside }: Document, content: string) => send('PUT', of(`identity/${role}`, assistant), { content, revision, outside: outside?.digest });
 
 /** Approves or declines a proposal, as compared with the text on screen. */
 export const decide = (id: string, action: { action: 'approve'; revision: number } | { action: 'decline' }) => send('POST', `identity/proposals/${id}`, action);
 
 /** Takes over an edit of MEMORY.md, or puts Stampede's version back. */
-export const reconcile = (digest: string, taught: number, adopt: boolean) => send('POST', 'memory/file', { digest, taught, adopt });
+export const reconcile = (assistant: string | undefined, digest: string, taught: number, adopt: boolean) => send('POST', of('memory/file', assistant), { digest, taught, adopt });
 
-export function exportMemory() {
+export function exportMemory(assistant?: string) {
 	const link = document.createElement('a');
-	link.href = '/api/home/memory/export';
-	link.download = 'home-memory.md';
+	link.href = of('/api/home/memory/export', assistant);
+	link.download = `${nameOf(assistant).toLowerCase()}-memory.md`;
 	link.click();
 }

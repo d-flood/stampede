@@ -3,7 +3,7 @@ use crate::chats::{NativeSession, Unresumable, now};
 use crate::projects::{self, Checkout};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Identity {
     host: String,
     main: PathBuf,
@@ -35,14 +35,92 @@ pub(crate) struct Recovery {
     pub fork: bool,
 }
 
-impl Record {
+impl Identity {
     fn capture(host: &str, checkout: &Checkout) -> io::Result<Self> {
-        let identity = Identity {
+        Ok(Self {
             host: host.to_owned(), main: checkout.main.clone(), common: checkout.common.clone(),
             repository: platform::identity(&checkout.common)?,
             root: checkout.root.clone(), tree: platform::identity(&checkout.root)?,
             admin: platform::identity(&checkout.admin)?,
-        };
+        })
+    }
+}
+
+/// Which directory of this Host a Project was, so that nothing put at its path later can pass for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Proof {
+    pub path: PathBuf,
+    host: String,
+    folder: String,
+    /// Absent for a plain folder.
+    checkout: Option<Identity>,
+}
+
+/// Why a proven directory can't be acted on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lost {
+    Missing,
+    /// Something else is at its path.
+    Replaced,
+}
+
+impl Lost {
+    pub fn reason(self, path: &Path) -> String {
+        match self {
+            Self::Missing => format!("{} is missing.", path.display()),
+            Self::Replaced => format!("{} is no longer the checkout this was for.", path.display()),
+        }
+    }
+}
+
+fn family(host: &str, identity: &str) -> String {
+    crate::files::hash(format!("{host}\0{identity}").as_bytes())[..16].to_owned()
+}
+
+impl Proof {
+    /// Names its repository, which its local worktrees share and a clone doesn't. A plain folder is a family of its own.
+    pub fn family(&self) -> String {
+        family(&self.host, self.checkout.as_ref().map_or(&self.folder, |checkout| &checkout.repository))
+    }
+
+    /// The family its main checkout was before it became a repository.
+    pub fn origin(&self) -> Option<String> {
+        self.checkout.as_ref().and_then(|checkout| platform::identity(&checkout.main).ok()).map(|identity| family(&self.host, &identity))
+    }
+
+    /// The directory that stands for its whole family.
+    pub fn main(&self) -> &Path {
+        self.checkout.as_ref().map_or(&self.path, |checkout| &checkout.main)
+    }
+
+    pub fn id(&self) -> String {
+        projects::id(&self.path.to_string_lossy())
+    }
+
+    /// Whether this and `other` are one directory, though it may have moved.
+    pub fn same(&self, other: &Self) -> bool {
+        self.host == other.host && self.folder == other.folder && self.family() == other.family()
+    }
+
+    pub fn lost(&self, host: &str) -> Option<Lost> {
+        match crate::paths::canonicalize(&self.path) {
+            Ok(found) if found == self.path && found.is_dir() => {}
+            Ok(_) => return Some(Lost::Replaced),
+            Err(_) => return Some(Lost::Missing),
+        }
+        let is = |path: &Path, identity: &str| platform::identity(path).is_ok_and(|found| found == identity);
+        let holds = self.host == host && is(&self.path, &self.folder) && self.checkout.as_ref().is_none_or(|checkout| {
+            is(&checkout.common, &checkout.repository) && is(&checkout.root, &checkout.tree)
+                && crate::git::common_dir_sync(&self.path).as_ref() == Some(&checkout.common)
+        });
+        (!holds).then_some(Lost::Replaced)
+    }
+}
+
+impl Record {
+    fn capture(host: &str, checkout: &Checkout) -> io::Result<Self> {
+        let identity = Identity::capture(host, checkout)?;
         Ok(Self {
             identity, cwd: checkout.cwd.clone(), verified: now(), sequence: None, unresolved: false,
             project: Some(checkout.project.clone()), parent: checkout.parent.clone(),
@@ -99,6 +177,69 @@ pub(super) fn records(archive: &Connection, key: &Store) -> io::Result<HashMap<S
 }
 
 impl Sessions {
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Proves which directory is at a Project's path now.
+    pub async fn prove(&self, path: &Path) -> io::Result<Proof> {
+        let gone = || io::Error::other(format!("{} is no longer a directory on this Host.", path.display()));
+        if !crate::paths::local(path) || !crate::paths::canonicalize(path).is_ok_and(|found| found == path && found.is_dir()) { return Err(gone()); }
+        let checkout = match crate::git::common_dir(path).await {
+            // A bare repository is itself the directory its worktrees share.
+            Some(common) if common != path => Some(Projects::inspect(path, path).await.map_err(io::Error::other)?),
+            _ => None,
+        };
+        Ok(Proof {
+            path: path.to_owned(), host: self.host.clone(), folder: platform::identity(path)?,
+            checkout: checkout.as_ref().map(|checkout| Identity::capture(&self.host, checkout)).transpose()?,
+        })
+    }
+
+    /// Every directory that is verifiably of `family` now, among the worktrees of `last` and the open Projects.
+    pub async fn relatives(&self, family: &str, last: &Proof) -> Vec<Proof> {
+        let mut found = Vec::new();
+        for project in self.projects.list().iter() {
+            if let Ok(proof) = self.prove(Path::new(&project.path)).await && proof.family() == family { found.push(proof); }
+        }
+        let common = found.iter().chain([last]).filter_map(|proof| proof.checkout.as_ref())
+            .find(|checkout| platform::identity(&checkout.common).is_ok_and(|repository| repository == checkout.repository)).map(|checkout| checkout.common.clone());
+        let mut paths = vec![last.path.clone()];
+        if let Some(common) = common && let Ok(list) = crate::git::run_alone(&common, &["worktree", "list", "--porcelain", "-z"]).await {
+            paths.extend(list.split("\0\0").filter_map(|tree| tree.split('\0').next()?.strip_prefix("worktree ")).map(|path| crate::paths::native(PathBuf::from(path))));
+        }
+        for path in paths {
+            if found.iter().any(|proof| proof.path == path) { continue; }
+            if let Ok(proof) = self.prove(&path).await && proof.family() == family { found.push(proof); }
+        }
+        found
+    }
+
+    /// The Projects this Host has known in a family, with the worktrees of it that are gone, and the paths filed under them that something else took over.
+    pub async fn kin(&self, family: &str) -> io::Result<(Vec<Known>, Vec<PathBuf>)> {
+        let (known, host, wanted) = (self.known().await?, self.host.clone(), family.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let now = |project: &Known| {
+                let path = Path::new(&project.path);
+                path.is_dir().then(|| platform::identity(crate::git::common_dir_sync(path).as_deref().unwrap_or(path)).is_ok_and(|identity| self::family(&host, &identity) == wanted))
+            };
+            let judged: Vec<_> = known.into_iter().map(|project| (now(&project), project)).collect();
+            let present: std::collections::HashSet<_> = judged.iter().filter(|(kin, _)| *kin == Some(true)).map(|(_, project)| project.id.clone()).collect();
+            let (mut kin, mut strangers) = (Vec::new(), Vec::new());
+            for (now, mut project) in judged {
+                let parent = project.parent.as_ref().is_some_and(|parent| present.contains(parent));
+                if now.unwrap_or(parent) {
+                    // Without its parent here, it would admit another family's history.
+                    if !parent { project.parent = None; }
+                    kin.push(project);
+                } else if parent {
+                    strangers.push(PathBuf::from(project.path));
+                }
+            }
+            (kin, strangers)
+        }).await.map_err(io::Error::other)
+    }
+
     async fn record(&self, key: &SessionKey) -> io::Result<Option<Record>> {
         let key = key.clone();
         self.write(move |_, archive| read(archive, &key)).await

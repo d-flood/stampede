@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Source from '#lib/integrations/Source.svelte';
-	import { decide, roles, write, type Document, type Draft } from '#lib/memory.svelte.ts';
+	import { nameOf } from '#lib/assistants.svelte.ts';
+	import { decide, memoryView, roles, write, type Document, type Draft } from '#lib/memory.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -10,6 +11,7 @@
 
 	const id = $props.id();
 	const role = $derived(roles[document.role]);
+	const assistant = $derived(memoryView.assistant);
 	let draft = $state<Draft>();
 	let busy = $state<'save' | 'adopt' | 'restore' | 'approve' | 'decline'>();
 	let error = $state<string>();
@@ -42,7 +44,7 @@
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
-		void attempt('save', () => write(document, draft!.text));
+		void attempt('save', () => write(assistant, document, draft!.text));
 	}
 </script>
 
@@ -55,16 +57,16 @@
 		<p>{role.about}</p>
 		{#if document.outside}
 			{@const { text, diff } = document.outside}
-			<InlineWarning>{role.file} was changed outside Stampede. Home still uses the text you approved here.{text === undefined ? ' Stampede can’t read the file as text.' : ''}</InlineWarning>
+			<InlineWarning>{role.file} was changed outside Stampede. {nameOf(assistant)} still uses the text you approved here.{text === undefined ? ' Stampede can’t read the file as text.' : ''}</InlineWarning>
 			{#if diff}<Source label="Changes made to {role.file}" code={diff} path={role.file} diff />{/if}
 			<div class="actions">
-				{#if text !== undefined}<Button variant="primary" disabled={!!busy} busy={busy === 'adopt'} onclick={() => attempt('adopt', () => write(document, text))}>Use the changed file</Button>{/if}
-				<Button disabled={!!busy} busy={busy === 'restore'} onclick={() => attempt('restore', () => write(document, document.content))}>Put my text back</Button>
+				{#if text !== undefined}<Button variant="primary" disabled={!!busy} busy={busy === 'adopt'} onclick={() => attempt('adopt', () => write(assistant, document, text))}>Use the changed file</Button>{/if}
+				<Button disabled={!!busy} busy={busy === 'restore'} onclick={() => attempt('restore', () => write(assistant, document, document.content))}>Put my text back</Button>
 			</div>
 		{/if}
 		{#if reviewed && !draft}
 			<section aria-label="Proposed change">
-				<h5>Home proposes a change</h5>
+				<h5>{nameOf(assistant)} proposes a change</h5>
 				<p>{reviewed.proposal.reason} From <Button variant="link" onclick={() => onsource(reviewed.proposal.source)}>{reviewed.proposal.label}</Button></p>
 				<Source label="Proposed changes to {role.file}" code={reviewed.proposal.diff} path={role.file} diff />
 				{#if newer}<InlineWarning role="alert">This changed while you were reading. Review it again.</InlineWarning>{/if}

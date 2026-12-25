@@ -1388,12 +1388,14 @@ pub enum Lifecycle {
     Ended(Box<Chat>),
     /// A Dormant Chat's Agent has no history of its Session.
     Missing(String, sessions::SessionKey),
+    /// A message waits because the checkout its Thread works in is gone or was replaced.
+    Adrift(String),
 }
 
 impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
-            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) => chat,
+            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::Adrift(chat) => chat,
             Lifecycle::Ended(chat) => &chat.id,
         }
     }
@@ -2380,12 +2382,45 @@ impl Chats {
     fn send_if_idle(&self, entry: &Arc<Entry>, transcript: &mut Transcript) {
         if transcript.reported != Status::Done || !transcript.requests.is_empty() { return; }
         let mut chat = entry.chat.lock().unwrap();
-        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() {
+        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() && !self.adrift(&chat) {
             let text = chat.queued.remove(0);
             let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
             self.queued(entry, chat);
             self.send_prompt(entry, transcript, &text, &images, true);
         }
+    }
+
+    /// Whether a Chat holds a Thread whose checkout is gone or was replaced, so nothing may reach its Agent until the user chooses another.
+    fn adrift(&self, chat: &Chat) -> bool {
+        if chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_)) { return false; }
+        let adrift = self.catalogue().and_then(|sessions| crate::assistants::target::lost(&self.data_dir, sessions.host(), &chat.id).map_err(io::Error::other))
+            .unwrap_or_else(|error| { eprintln!("cannot check a Thread's target: {error}"); true });
+        if adrift { let _ = self.lifecycle.send(Lifecycle::Adrift(chat.id.clone())); }
+        adrift
+    }
+
+    /// Sends what waited for a Thread's checkout.
+    pub fn release(self: &Arc<Self>, id: &str) {
+        let Some(entry) = self.get(id) else { return };
+        let mut transcript = entry.transcript.lock().unwrap();
+        let dormant = {
+            let chat = entry.chat.lock().unwrap();
+            if chat.closing || chat.ended.is_some() || chat.gone || chat.queued.is_empty() || self.adrift(&chat) { return; }
+            chat.dormant
+        };
+        if !dormant { return self.send_if_idle(&entry, &mut transcript); }
+        if Self::begin(&entry, &mut transcript) {
+            drop(transcript);
+            self.wake(entry);
+        }
+    }
+
+    /// Whether an open Chat's Agent is in a turn or about to be.
+    pub fn running(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            transcript.starting || transcript.reported != Status::Done
+        })
     }
 
     /// The Chat driving a Session, if any.
@@ -3022,7 +3057,7 @@ impl Chats {
                         transcript.items.last(),
                         Some(Item::Notice { notice: Notice::Interrupted | Notice::Limit, .. })
                     );
-                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off {
+                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off && !self.adrift(&chat) {
                         let text = chat.queued.remove(0);
                         let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
                         self.queued(&entry, chat);
@@ -3538,8 +3573,9 @@ impl Chats {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
+            let adrift = self.adrift(&chat);
             self.queued(&entry, chat);
-            if Self::begin(&entry, &mut transcript) {
+            if !adrift && Self::begin(&entry, &mut transcript) {
                 drop(transcript);
                 self.wake(entry);
             }
@@ -3551,7 +3587,7 @@ impl Chats {
             let _ = self.changed.send(Change::Chats(owner));
             chat = entry.chat.lock().unwrap();
         }
-        if chat.location_error.is_some() || queue && chat.status != Status::Done {
+        if chat.location_error.is_some() || queue && chat.status != Status::Done || self.adrift(&chat) {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
@@ -3629,7 +3665,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) && entry.chat.lock().unwrap().location_error.is_none() { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
+        if let Some(entry) = self.get(id) && { let chat = entry.chat.lock().unwrap(); chat.location_error.is_none() && !self.adrift(&chat) } { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.
@@ -3959,6 +3995,7 @@ impl Chats {
     }
 
     pub fn answer(&self, id: &str, request_id: &str, answer: Answer) {
+        if !matches!(answer, Answer::Deny { .. }) && self.get(id).is_some_and(|entry| self.adrift(&entry.chat.lock().unwrap())) { return; }
         if let Some((child, request)) = request_id.split_once('/')
             && self.get(child).is_some_and(|entry| entry.chat.lock().unwrap().parent.as_deref() == Some(id))
         {

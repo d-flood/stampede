@@ -159,7 +159,7 @@ pub struct Project {
 #[serde(rename_all = "lowercase")]
 pub enum Belongs {
     Project(Project),
-    /// Home, by its Assistant's id.
+    /// Home or a Project's assistant, by its id.
     Assistant(String),
 }
 
@@ -396,7 +396,7 @@ impl Automations {
 
     /// Holds what an integration or exclusion the user changed no longer allows, as soon as they change it.
     fn watch(self: &Arc<Self>) {
-        let (automations, mut changed) = (Arc::clone(self), self.conversations.assistants.subscribe());
+        let (automations, mut changed, mut projects) = (Arc::clone(self), self.conversations.assistants.subscribe(), self.conversations.sessions.opened());
         tokio::spawn(async move {
             let mut seen = None;
             loop {
@@ -407,7 +407,14 @@ impl Automations {
                         Err((_, error)) => eprintln!("cannot check what Automations depend on: {error}"),
                     }
                 }
-                if changed.changed().await.is_err() { break; }
+                tokio::select! {
+                    changed = changed.changed() => if changed.is_err() { break },
+                    // Opening or deleting a Project can show that a checkout a call concerns changed.
+                    changed = projects.changed() => {
+                        if changed.is_err() { break }
+                        seen = None;
+                    }
+                }
             }
         });
     }
@@ -621,7 +628,7 @@ impl Automations {
             None => None,
         };
         let reviewed = current.as_ref().map(|automation| automation.revision);
-        let calls = self.asked(&belongs, current.as_ref().map_or(&[], |automation| &automation.steps), &mut request).await?;
+        let calls = self.asked(&belongs, here.held().map(str::to_owned), current.as_ref().map_or(&[], |automation| &automation.steps), &mut request).await?;
         self.write(move |db| {
             let current = match &request.automation {
                 Some(id) => match find(db, id)?.filter(|automation| automation.same(&belongs)) {
@@ -670,7 +677,7 @@ impl Automations {
 
     /// The calls a proposal asks for, bound to what would answer them, or nothing if it asks for a reminder. What it leaves out of a
     /// change stays the same.
-    async fn asked(&self, belongs: &Belongs, current: &[Step], request: &mut Proposal) -> Result<Option<Vec<Step>>, Failure> {
+    async fn asked(&self, belongs: &Belongs, thread: Option<String>, current: &[Step], request: &mut Proposal) -> Result<Option<Vec<Step>>, Failure> {
         let current: Vec<&Call> = current.iter().filter_map(Step::call).collect();
         let changed = request.integration.is_some() || request.tool.is_some() || request.arguments.is_some() || request.target.is_some();
         let new = changed || request.project.is_some() || request.warning.is_some();
@@ -684,22 +691,22 @@ impl Automations {
             let (Some(integration), Some(target)) = (request.integration.take(), request.target.take()) else { return refuse("Provide the `integration` and `target` along with a `warning`.") };
             let parts = [(Role::Find, Some(find), Some(target)), (Role::Warn, Some(warn), None), (Role::SignOut, sign_out, None)];
             let wanted = parts.into_iter().filter_map(|(role, part, target)| part.map(|part| Asked {
-                role: Some(role), integration: integration.clone(), tool: part.tool, arguments: part.arguments, target, project: project.clone(),
+                role: Some(role), integration: integration.clone(), tool: part.tool, arguments: part.arguments, target, project: project.clone(), thread: thread.clone(),
             }));
             return self.bind(assistant, wanted.collect()).await.map(Some);
         }
         if current.first().is_some_and(|call| call.role.is_some()) && request.tool.is_none() {
             if changed { return refuse("Provide the whole `warning` again to change what it calls."); }
-            return self.bind(assistant, current.iter().map(|call| Asked { project: project.clone().or(call.wanted().project), ..call.wanted() }).collect()).await.map(Some);
+            return self.bind(assistant, current.iter().map(|call| Asked { project: project.clone().or(call.wanted().project), thread: thread.clone(), ..call.wanted() }).collect()).await.map(Some);
         }
         let (integration, tool) = (request.integration.take(), request.tool.take());
         // What was meant for one tool says nothing of another.
         let kept = current.first().filter(|call| call.role.is_none() && integration.as_ref().is_none_or(|id| *id == call.integration) && tool.as_ref().is_none_or(|tool| *tool == call.tool)).map(|call| call.wanted());
         let wanted = match (kept, integration, tool) {
             (Some(kept), ..) => Asked {
-                arguments: request.arguments.take().unwrap_or(kept.arguments), target: request.target.take().or(kept.target), project: project.or(kept.project), ..kept
+                arguments: request.arguments.take().unwrap_or(kept.arguments), target: request.target.take().or(kept.target), project: project.or(kept.project), thread, ..kept
             },
-            (None, Some(integration), Some(tool)) => Asked { role: None, integration, tool, arguments: request.arguments.take().unwrap_or_default(), target: request.target.take(), project },
+            (None, Some(integration), Some(tool)) => Asked { role: None, integration, tool, arguments: request.arguments.take().unwrap_or_default(), target: request.target.take(), project, thread },
             _ => return refuse("Provide both the `integration` and the `tool` to call."),
         };
         self.bind(assistant, vec![wanted]).await.map(Some)
@@ -798,7 +805,7 @@ impl Automations {
                     let delivery = aimed.map(delivery::verified).transpose()?.unwrap_or_else(|| automation.delivery.clone());
                     let steps = match (automation.call(), message) {
                         (None, Some(message)) => vec![Step::Notify { message: valid(&message)? }],
-                        (Some(_), Some(_)) => return refuse("Ask Home to change what this Automation does."),
+                        (Some(_), Some(_)) => return refuse("Ask its Assistant to change what this Automation does."),
                         (_, None) => automation.steps.clone(),
                     };
                     if automation.call().is_none() && delivery == Delivery::Quiet { return refuse("A reminder has to go somewhere."); }
@@ -1543,6 +1550,7 @@ fn described(automation: &Automation) -> Value {
         Delivery::Devices => "devices",
         Delivery::Quiet => "nowhere",
         Delivery::Report { to, .. } if to.kind() == delivery::Kind::Chat => "chat",
+        Delivery::Report { .. } if matches!(automation.belongs, Belongs::Assistant(_)) => "thread",
         Delivery::Report { .. } => "home",
     };
     json!({
@@ -1558,7 +1566,7 @@ fn described(automation: &Automation) -> Value {
 /// Whose Automations a Chat may propose and see, by the Host's own record of it, and where its reports go.
 fn scope(state: &AppState, chat: &Chat) -> Result<(Belongs, Target), &'static str> {
     if let Owner::Assistant(owner) = &chat.owner {
-        let (home, thread) = state.assistants.holding(&chat.id).filter(|(home, _)| home.id == *owner).ok_or("This Chat no longer holds a Thread of Home.")?;
+        let (home, thread) = state.assistants.holding(&chat.id).filter(|(home, _)| home.id == *owner).ok_or("This Chat no longer holds one of its Assistant's Threads.")?;
         return if thread.temporary { Err(TEMPORARY) } else { Ok((Belongs::Assistant(home.id), Target::thread(&thread))) };
     }
     let project = state.projects.list().iter().find(|open| Some(open.id.as_str()) == chats::project(chat)).map(|open| Project { id: open.id.clone(), path: open.path.clone() });

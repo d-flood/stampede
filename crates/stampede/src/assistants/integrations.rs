@@ -2,7 +2,7 @@
 
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, sync::Arc};
 
-use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
+use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -202,7 +202,6 @@ pub(super) struct Revision {
 #[serde(rename_all = "camelCase")]
 pub struct Integration {
     pub(super) id: String,
-    #[serde(skip)]
     pub(super) assistant: String,
     status: Status,
     /// The latest revision, whatever became of it.
@@ -696,8 +695,8 @@ impl Assistants {
 }
 
 /// What a Chat's Agent gets for a proposal it made: enough to show the user, and nothing about the destination.
-fn submitted(id: &str, name: &str) -> Value {
-    let value = json!({ "integration": id, "name": name, "status": "Sent to Home for the user to review there. Nothing is installed, runs or connects until they approve it. Their reply in this Chat is not approval." });
+fn submitted(id: &str, name: &str, called: &str) -> Value {
+    let value = json!({ "integration": id, "name": name, "status": format!("Sent to {called} for the user to review there. Nothing is installed, runs or connects until they approve it. Their reply in this Chat is not approval.") });
     json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false })
 }
 
@@ -715,7 +714,7 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
 async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String> {
     let assistants = &state.assistants;
     let own = matches!(chat.owner, Owner::Assistant(_));
-    let (home, temporary) = if own { assistants.holding(&chat.id).map(|(home, thread)| (home, thread.temporary)) } else { assistants.home().map(|home| (home, false)) }.ok_or(NO_HOME)?;
+    let (home, temporary) = if own { assistants.holding(&chat.id).map(|(own, thread)| (own, thread.temporary)) } else { assistants.home().map(|home| (home, false)) }.ok_or(NO_HOME)?;
     let broken = |error: io::Error| error.to_string();
     let found = |id: &str| -> Result<(Integration, Revision, String), String> {
         let integration = assistants.integration(&home.id, id).map_err(broken)?.ok_or(UNKNOWN)?;
@@ -733,8 +732,9 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let name = draft.name.clone();
             let project = chats::project(&chat).and_then(|id| state.projects.list().iter().find(|project| project.id == id).map(|project| project.path.clone()));
             let origin = Origin { title: chat.title.unwrap_or(chat.rig), chat_id: chat.id, project, own };
+            let called = home.called();
             let id = assistants.submit(home.id, target, origin, draft).await.map_err(broken)??;
-            Ok(submitted(&id, &name))
+            Ok(submitted(&id, &name, &called))
         }
         _ if !own => Err(HOME_ONLY.to_owned()),
         Ask::List {} => {
@@ -817,12 +817,31 @@ pub(super) fn home(state: &AppState) -> Result<String, Failure> {
     state.assistants.home().map(|home| home.id).ok_or((StatusCode::NOT_FOUND, NO_HOME.to_owned()))
 }
 
-pub(super) fn located(state: &AppState, id: &str) -> Result<Integration, Failure> {
-    state.assistants.integration(&home(state)?, id).map_err(files::failure)?.ok_or((StatusCode::NOT_FOUND, "This integration no longer exists.".to_owned()))
+/// Whose data a Device asks for: Home's unless it names a Project's assistant.
+#[derive(Deserialize)]
+pub struct Whose {
+    assistant: Option<String>,
 }
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Integration>>, Failure> {
-    state.assistants.integrations(&home(&state)?).map(Json).map_err(files::failure)
+impl Whose {
+    pub(super) fn find(self, state: &AppState) -> Result<String, Failure> {
+        let Some(id) = self.assistant else { return home(state) };
+        state.assistants.list().iter().find(|assistant| assistant.id == id).map(|_| id).ok_or((StatusCode::NOT_FOUND, "This Assistant is no longer set up.".to_owned()))
+    }
+}
+
+/// The Assistant that keeps the row of `table` with an id, or Home if none does.
+pub(super) fn keeper(state: &AppState, table: &str, id: &str) -> Result<String, Failure> {
+    let found = state.assistants.db.lock().unwrap().query_row(&format!("SELECT assistant FROM {table} WHERE id = ?"), [id], |row| row.get(0)).optional();
+    found.map_err(|error| files::failure(io::Error::other(error)))?.map_or_else(|| home(state), Ok)
+}
+
+pub(super) fn located(state: &AppState, id: &str) -> Result<Integration, Failure> {
+    state.assistants.integration(&keeper(state, "integrations", id)?, id).map_err(files::failure)?.ok_or((StatusCode::NOT_FOUND, "This integration no longer exists.".to_owned()))
+}
+
+pub async fn list(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<Json<Vec<Integration>>, Failure> {
+    state.assistants.integrations(&whose.find(&state)?).map(Json).map_err(files::failure)
 }
 
 pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Review>, Failure> {
@@ -844,7 +863,7 @@ pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) ->
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
-    let home = home(&state)?;
+    let home = keeper(&state, "integrations", &id)?;
     let setups = state.assistants.setup_terminals(&id).map_err(files::failure)?;
     state.assistants.decide(home.clone(), id.clone(), action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
     // What the user no longer has isn't set up any further.

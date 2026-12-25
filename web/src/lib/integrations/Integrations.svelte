@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { home } from '#lib/assistants.svelte.ts';
+	import { nameOf, revisions } from '#lib/assistants.svelte.ts';
 	import { integrations, integrationsView, type Integration } from '#lib/integrations.svelte.ts';
 	import IntegrationCard from '#lib/integrations/IntegrationCard.svelte';
 	import KeptSecrets from '#lib/integrations/KeptSecrets.svelte';
@@ -11,7 +11,8 @@
 
 	let listed = $state.raw<Integration[]>();
 	let error = $state<string>();
-	const changes = $derived(home()?.integrated);
+	const changes = $derived(revisions('integrated'));
+	const who = $derived(nameOf(integrationsView.assistant));
 	const asked = $derived(listed?.filter(({ id }) => id === integrationsView.id) ?? []);
 	const shown = $derived(asked.length ? asked : listed ?? []);
 	const groups = $derived([
@@ -25,7 +26,7 @@
 	$effect(() => {
 		void changes;
 		let stale = false;
-		integrations().then((found) => !stale && ((listed = found), (error = undefined)), (caught: Error) => !stale && (error = caught.message));
+		integrations(integrationsView.assistant).then((found) => !stale && ((listed = found), (error = undefined)), (caught: Error) => !stale && (error = caught.message));
 		return () => (stale = true);
 	});
 
@@ -45,7 +46,7 @@
 				</ul>
 			</section>
 		{:else}
-			{#if !removed.length}<p>No integrations yet. Ask Home to connect to an MCP server or to keep a procedure as a skill or script, or ask any Chat to propose one for Home, and it waits here for your review.</p>{/if}
+			{#if !removed.length}<p>No integrations yet. Ask {who} to connect to an MCP server or to keep a procedure as a skill or script{integrationsView.assistant && who !== 'Home' ? '' : ', or ask any Chat to propose one for Home'}, and it waits here for your review.</p>{/if}
 		{/each}
 		{#if removed.length}
 			<section aria-label="Removed">
