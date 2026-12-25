@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::{config, git};
 
 const GIB: u64 = 1024 * 1024 * 1024;
+/// Where Compute keeps each slot's reusable build output on this Host.
+pub const BUILD_CACHES: &str = "compute-cache";
 pub const ENVIRONMENT: [&str; 9] = ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "NODE_COMPILE_CACHE", "npm_config_cache", "CARGO_TARGET_DIR", "STAMPEDE_SCRATCH", "STAMPEDE_CACHE"];
 
 #[derive(Clone)]
@@ -49,6 +51,68 @@ impl Drop for Lease {
 
 fn lease(path: &Path) -> io::Result<Lease> {
     OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path.join(".lease")).map(Lease)
+}
+
+/// One Compute slot's reusable build output, which only the job holding it may use.
+pub struct BuildCache {
+    pub path: PathBuf,
+    _lease: Lease,
+}
+
+impl BuildCache {
+    /// Evicts idle caches in `root` beyond `limit` bytes or unused for `age`, then holds `name` with its leftover temporary files
+    /// removed. Below `min_free_gib` it evicts every idle cache and holds none, so the job builds in its own folder.
+    pub fn lease(root: &Path, name: &str, limit: u64, age: Duration, min_free_gib: u64) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let low = free_space(root)? < min_free_gib.saturating_mul(GIB);
+        evict(root, if low { 0 } else { limit }, age)?;
+        if low { return Err(io::Error::new(io::ErrorKind::StorageFull, format!("disk space is below the {min_free_gib} GiB Stampede keeps free"))); }
+        let cache = Self::hold(root, name)?;
+        clear(&cache.temporary())?;
+        Ok(cache)
+    }
+
+    /// Holds `name` as it is, such as for a job whose command may still run.
+    pub fn hold(root: &Path, name: &str) -> io::Result<Self> {
+        let maintenance = lease(root)?;
+        maintenance.lock_shared()?;
+        let path = root.join(name);
+        fs::create_dir_all(&path)?;
+        let path = crate::paths::canonicalize(path)?;
+        let file = lease(&path)?;
+        if file.try_lock().is_err() { return Err(io::Error::new(io::ErrorKind::ResourceBusy, "another job still holds it")); }
+        fs::write(path.join(".used"), b"")?;
+        Ok(Self { path, _lease: file })
+    }
+
+    pub fn target(&self) -> PathBuf {
+        self.path.join("target")
+    }
+
+    /// Cargo's scratch folder for tests, which belongs to one job.
+    fn temporary(&self) -> PathBuf {
+        self.target().join("tmp")
+    }
+
+    /// Removes the job's temporary files and lets the next job have the cache.
+    pub fn release(self) -> io::Result<()> {
+        let _ = fs::write(self.path.join(".used"), b"");
+        clear(&self.temporary())
+    }
+}
+
+fn clear(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Evicts idle caches in `root`, oldest first, until they total at most `limit` bytes, and any unused for `age`.
+fn evict(root: &Path, limit: u64, age: Duration) -> io::Result<()> {
+    let maintenance = lease(root)?;
+    if maintenance.try_lock().is_err() { return Ok(()) }
+    trim(root, limit, age, &HashSet::new())
 }
 
 fn path_with_stampede(configured: Option<&String>) -> Option<String> {
@@ -147,28 +211,15 @@ impl Storage {
                 self.remove_scratch(&path)?;
             }
         }
-        self.trim(settings.cache_max_gib.saturating_mul(GIB), Duration::from_secs(settings.cache_max_age_days.saturating_mul(86400)), &active)
+        let age = Duration::from_secs(settings.cache_max_age_days.saturating_mul(86400));
+        self.trim(settings.cache_max_gib.saturating_mul(GIB), age, &active)?;
+        let builds = self.root.join(BUILD_CACHES);
+        if builds.exists() { evict(&builds, settings.compute_cache_max_gib.saturating_mul(GIB), age)?; }
+        Ok(())
     }
 
     fn trim(&self, limit: u64, age: Duration, active: &HashSet<PathBuf>) -> io::Result<()> {
-        let mut entries = Vec::new();
-        let mut total = 0u64;
-        for path in directories(&self.root.join("cache"))? {
-            let bytes = size(&path)?;
-            total = total.saturating_add(bytes);
-            let used = fs::metadata(path.join(".used")).and_then(|metadata| metadata.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            entries.push((used, path, bytes));
-        }
-        entries.sort_by_key(|(used, _, _)| *used);
-        for (used, path, bytes) in entries {
-            if active.contains(&path) { continue }
-            if total <= limit && used.elapsed().unwrap_or_default() < age { continue }
-            let file = lease(&path)?;
-            if file.try_lock().is_err() { continue }
-            fs::remove_dir_all(path)?;
-            total = total.saturating_sub(bytes);
-        }
-        Ok(())
+        trim(&self.root.join("cache"), limit, age, active)
     }
 
     pub fn pressure(&self, project: &Path, min_free_gib: u64) -> io::Result<Option<String>> {
@@ -178,7 +229,7 @@ impl Storage {
             let available = free_space(path)?;
             if available >= required { continue }
             let mut consumers = Vec::new();
-            for candidate in [self.root.join("scratch"), self.root.join("cache"), self.data.join("worktrees"), project.join("target")] {
+            for candidate in [self.root.join("scratch"), self.root.join("cache"), self.root.join(BUILD_CACHES), self.data.join("worktrees"), project.join("target")] {
                 consumers.push((size(&candidate)?, candidate));
             }
             consumers.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
@@ -190,6 +241,27 @@ impl Storage {
         }
         Ok(None)
     }
+}
+
+fn trim(caches: &Path, limit: u64, age: Duration, active: &HashSet<PathBuf>) -> io::Result<()> {
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for path in directories(caches)? {
+        let bytes = size(&path)?;
+        total = total.saturating_add(bytes);
+        let used = fs::metadata(path.join(".used")).and_then(|metadata| metadata.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        entries.push((used, path, bytes));
+    }
+    entries.sort_by_key(|(used, _, _)| *used);
+    for (used, path, bytes) in entries {
+        if active.contains(&path) { continue }
+        if total <= limit && used.elapsed().unwrap_or_default() < age { continue }
+        let file = lease(&path)?;
+        if file.try_lock().is_err() { continue }
+        fs::remove_dir_all(path)?;
+        total = total.saturating_sub(bytes);
+    }
+    Ok(())
 }
 
 impl Session {

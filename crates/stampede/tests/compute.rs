@@ -458,6 +458,14 @@ fn held(log: &Path, name: &str, flag: &Path, body: &str) -> String {
     format!("echo +{name} >> {0}; {body}touch {1}; while [ -e {1} ]; do sleep 0.05; done; echo -{name} >> {0}", log.display(), flag.display())
 }
 
+/// Leaves `name` and a temporary file in the job's build cache once the job's work is done.
+fn fill(name: &str) -> String {
+    format!(r#"; mkdir -p "$CARGO_TARGET_DIR/tmp" && echo {name} > "$CARGO_TARGET_DIR/reused" && touch "$CARGO_TARGET_DIR/tmp/left""#)
+}
+
+/// Reports who filled the build cache, whether their temporary file remains, and whether this job's files are newer than their output.
+const REUSE: &str = r#"printf 'reused=%s\n' "$(cat "$CARGO_TARGET_DIR/reused")"; [ -e "$CARGO_TARGET_DIR/tmp/left" ] && echo leftover; [ -n "$(find tracked.txt -newer "$CARGO_TARGET_DIR/reused")" ] && echo newer; "#;
+
 const INPUTS: &str = r#"printf 'tracked=%s\n' "$(cat tracked.txt)"; [ -e doomed.txt ] || echo deleted; mkdir -p out; printf '\377\000%s' "$(cat tracked.txt)" > out/result.bin; echo overwritten > tracked.txt; "#;
 
 #[tokio::test]
@@ -485,15 +493,15 @@ async fn independent_tickets_overlap_on_free_slots_and_a_blocked_or_unmatched_jo
 
     let log = root.join("occupancy.log");
     let flags = ["a", "b", "g"].map(|name| root.join(format!("{name}-held")));
-    let holding_a = spawn_call(&server, &a, json!({ "command": held(&log, "A", &flags[0], "") }));
+    let holding_a = spawn_call(&server, &a, json!({ "command": format!("{}{}", held(&log, "A", &flags[0], ""), fill("A")) }));
     exists(&flags[0]).await;
     let holding_b = spawn_call(&server, &b, json!({ "command": format!("{}; exit 4", held(&log, "B", &flags[1], INPUTS)), "outputs": ["out"] }));
     exists(&flags[1]).await;
-    let holding_g = spawn_call(&server, &g, json!({ "command": held(&log, "G1", &flags[2], ""), "destination": gpu }));
+    let holding_g = spawn_call(&server, &g, json!({ "command": format!("{}{}", held(&log, "G1", &flags[2], ""), fill("G1")), "destination": gpu }));
     exists(&flags[2]).await;
-    let blocked = spawn_call(&server, &h, json!({ "command": format!("echo +G2 >> {0}; echo -G2 >> {0}", log.display()), "requires": ["cuda"] }));
+    let blocked = spawn_call(&server, &h, json!({ "command": format!("echo +G2 >> {0}; {REUSE}echo -G2 >> {0}", log.display()), "requires": ["cuda"] }));
     queued(&mut socket, &h, "1 job ahead").await;
-    let waiting = spawn_call(&server, &c, json!({ "command": format!("echo +C >> {0}; {INPUTS}echo -C >> {0}; exit 5", log.display()), "outputs": ["out"] }));
+    let waiting = spawn_call(&server, &c, json!({ "command": format!("echo +C >> {0}; {REUSE}{INPUTS}echo -C >> {0}; exit 5", log.display()), "outputs": ["out"] }));
     queued(&mut socket, &c, "1 job ahead").await;
     fs::write(one.join("tracked.txt"), "later\n").unwrap();
     assert_eq!(fs::read_to_string(&log).unwrap(), "+A\n+B\n+G1\n");
@@ -502,13 +510,13 @@ async fn independent_tickets_overlap_on_free_slots_and_a_blocked_or_unmatched_jo
     let (ran_a, ran_c) = (holding_a.await.unwrap(), waiting.await.unwrap());
     assert_eq!((&ran_a["structuredContent"]["destination"], &ran_a["structuredContent"]["exitCode"]), (&json!("local"), &json!(0)), "{ran_a}");
     let result = &ran_c["structuredContent"];
-    assert_eq!((&result["destination"], &result["exitCode"], &result["outputTail"]), (&json!("local"), &json!(5), &json!("tracked=edited\ndeleted\n")), "{ran_c}");
+    assert_eq!((&result["destination"], &result["exitCode"], &result["outputTail"]), (&json!("local"), &json!(5), &json!("reused=A\nnewer\ntracked=edited\ndeleted\n")), "{ran_c}");
     assert_eq!(fs::read_to_string(&log).unwrap(), "+A\n+B\n+G1\n-A\n+C\n-C\n");
 
     fs::remove_file(&flags[2]).unwrap();
     assert_eq!(holding_g.await.unwrap()["structuredContent"]["destination"], json!(gpu));
     let ran_g = blocked.await.unwrap();
-    assert_eq!((&ran_g["structuredContent"]["destination"], &ran_g["structuredContent"]["exitCode"]), (&json!(gpu), &json!(0)), "{ran_g}");
+    assert_eq!((&ran_g["structuredContent"]["destination"], &ran_g["structuredContent"]["exitCode"], &ran_g["structuredContent"]["outputTail"]), (&json!(gpu), &json!(0), &json!("reused=G1\nnewer\n")), "{ran_g}");
     fs::remove_file(&flags[1]).unwrap();
     let ran_b = holding_b.await.unwrap();
     let result = &ran_b["structuredContent"];

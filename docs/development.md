@@ -94,3 +94,16 @@ Defaults leave room for the desktop: four Cargo jobs, four Rust test threads, tw
 Browser tests require a real GPU. Install full Chromium with `pnpm -C web exec playwright install chromium --no-shell`, and run checks with GPU access outside the agent sandbox. The [Chromium channel](https://playwright.dev/docs/browsers#chromium-new-headless-mode) uses full headless Chrome; Linux uses the [Vulkan ANGLE backend](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/gpu/using-gpu-hardware-in-headless-chrome.md) without requiring `DISPLAY`. SwiftShader fallback is disabled, and hardware compositing, rasterization, and WebGL are checked before and after each Playwright worker or Vitest browser test file. Software rendering fails the check. CI runners use `STAMPEDE_SOFTWARE_RENDERING=1` to disable GPU checks and browser performance budgets. Don't set it locally.
 
 Checks runs Rust tests on Linux x86_64 and aarch64 and splits Windows Rust tests across two runners. Linux x86_64 and Windows each run two desktop browser shards. One Linux browser shard runs the component suite. A separate macOS workflow runs Rust tests on Intel and Apple silicon. To reproduce the Linux Rust suite with cargo-nextest 0.9.152 installed, run `./check nextest -- --workspace --locked` after building the frontend. CI retries failures once for diagnosis. A pass on retry still fails the job and appears in the stability summary.
+
+## Compute acceptance
+
+Exercise Compute by hand only in a disposable Host and Project, never on an active Epic or an SSH account the user hasn't approved for it.
+
+1. Build `stampede` and copy the binary aside. Start it with `serve --port 0` and its own `--data-dir` and `--config`. Set `update_check = false`, `auto_fetch = false`, a Rig, and `STAMPEDE_RELEASES_URL=http://127.0.0.1:9/`. To simulate a computer on this Host, put `crates/stampede/tests/fake/ssh` first on the Host's `PATH` as `ssh` and set `STAMPEDE_TEST_ROOT`. Link the toolchains it needs, such as `~/.cargo`, `~/.rustup`, the pnpm store and `~/.cache/ms-playwright`, into `$STAMPEDE_TEST_ROOT/ssh/<alias>/home`.
+2. Clone this repository and add four linked worktrees with distinct committed and uncommitted changes. Break one Ticket's check on purpose.
+3. Open each worktree as a Project, create a Chat in each, allow the clone in **Settings → Compute**, and set **Jobs at a time**.
+4. From each Chat, call `run_compute` with `stampede chat-tools --data-dir <dir> --chat-id <chat>`. Use `./check e2e worktrees.spec.ts --project=desktop -g 'a Project at a repository root'` as the command and `["web/test-results"]` as `outputs`. Read queue and run times from `compute-jobs.json`.
+5. Run one local slot, then one local slot plus one computer. Run four slots only across computers that can each take a full check without slowing the others. Open the broken Ticket's returned screenshot and log from its own results folder. Then merge the branches locally.
+6. Stop the Host and delete its data folder. A computer's caches are under `~/.cache/stampede-compute-cache`.
+
+Each job's copy has no `.git`, so the copy's own `target/check/run.lock` serializes checks inside it, and Compute's slot limit spaces them out. `CARGO_TARGET_DIR` points at the slot's build cache. Compute never sets `STAMPEDE_CHECK_LOCKED`.

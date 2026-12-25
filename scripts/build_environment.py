@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import hashlib
 import os
 if os.name != "nt":
     import fcntl
@@ -6,8 +7,14 @@ from pathlib import Path
 import re
 import subprocess
 import shutil
+import stat
+import sys
 import tempfile
 import time
+
+# Chromium binds this beneath TMPDIR, and a socket path must fit in 104 bytes on macOS and 108 on Linux.
+SOCKET = "/org.chromium.Chromium.XXXXXX/SingletonSocket"
+SOCKET_ROOM = (104 if sys.platform == "darwin" else 108) - 1 - len(SOCKET)
 
 
 def repository_directory(root):
@@ -27,22 +34,41 @@ def target_directory(root):
 
 
 @contextmanager
+def short_alias(path):
+    """Links `/tmp/stampede-<uid>/<hash>` to `path` while in use when `path` is too long for Chromium's socket."""
+    if os.name == "nt" or len(os.fsencode(path)) <= SOCKET_ROOM:
+        yield path
+        return
+    base = Path(f"/tmp/stampede-{os.geteuid()}")
+    base.mkdir(mode=0o700, exist_ok=True)
+    info = base.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise RuntimeError(f"{base} is not a private directory")
+    link = base / hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
+    link.symlink_to(path, target_is_directory=True)
+    try:
+        yield str(link)
+    finally:
+        link.unlink(missing_ok=True)
+
+
+@contextmanager
 def build_environment(target, prefix):
     temporary = target / "tmp"
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=prefix, dir=temporary) as scratch:
-        with (Path(scratch) / ".lease").open("a") as lock:
+        with (Path(scratch) / ".lease").open("a") as lock, short_alias(scratch) as short:
             if os.name != "nt":
                 fcntl.flock(lock, fcntl.LOCK_SH)
             ceilings = os.pathsep.join(filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES"), str(temporary)]))
             yield os.environ | {
                 "CARGO_TARGET_DIR": str(target),
                 "STAMPEDE_BUILD_ROOT": str(Path(__file__).resolve().parents[1]),
-                "TMPDIR": scratch,
-                "TMP": scratch,
-                "TEMP": scratch,
-                "CLAUDE_CODE_TMPDIR": scratch,
-                "NODE_COMPILE_CACHE": str(Path(scratch) / "node-compile-cache"),
+                "TMPDIR": short,
+                "TMP": short,
+                "TEMP": short,
+                "CLAUDE_CODE_TMPDIR": short,
+                "NODE_COMPILE_CACHE": str(Path(short) / "node-compile-cache"),
                 "GIT_CEILING_DIRECTORIES": ceilings,
                 "STAMPEDE_BUILD_SCRATCH": scratch,
             }
