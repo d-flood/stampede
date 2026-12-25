@@ -1,4 +1,19 @@
-export type Thread = { id: string; title: string; default: boolean; /** The Chat holding its conversation, once a Device has opened it. */ chatId?: string };
+import type { Chat, SessionKey } from '#lib/device.svelte.ts';
+
+/** What a Session was given of its Thread's earlier messages. */
+export type Began = 'clean' | 'handoff';
+export type Link = { key: SessionKey; began?: Began };
+export type Thread = {
+	id: string;
+	title: string;
+	default: boolean;
+	/** The Chat holding its conversation, once a Device has opened it. */
+	chatId?: string;
+	/** Every Session it has held, oldest first. */
+	sessions: Link[];
+	/** How its Chat's Session begins, until that is among `sessions`. */
+	began?: Began;
+};
 export type Assistant = { id: string; scope: string; defaultRig: string; revision: number; threads: Thread[] };
 
 let listed = $state.raw<Assistant[]>([]);
@@ -22,6 +37,12 @@ export function home(): Assistant | undefined {
 
 export function threadOf(chatId: string): Thread | undefined {
 	return listed.flatMap(({ threads }) => threads).find((thread) => thread.chatId === chatId);
+}
+
+/** The Sessions a Thread held before the one its Chat is on, and how that one began. */
+export function earlierSessions({ sessions, began }: Thread, chat: Pick<Chat, 'agent' | 'sessionStore' | 'agentSession'>): { sessions: Link[]; began?: Began } {
+	const current = sessions.findIndex(({ key }) => key.agent === chat.agent && key.store === chat.sessionStore && key.sessionId === chat.agentSession);
+	return current < 0 ? { sessions, began } : { sessions: sessions.slice(0, current), began: sessions[current].began };
 }
 
 const key = (assistantId: string) => `stampede-thread-${assistantId}`;

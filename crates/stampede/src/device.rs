@@ -95,6 +95,10 @@ enum Control {
     CreateThread { assistant_id: String, title: String },
     #[serde(rename = "thread.open")]
     OpenThread { thread_id: String },
+    #[serde(rename = "thread.renew")]
+    RenewThread { thread_id: String, chat_id: Option<String>, rig: String, handoff: Option<String> },
+    #[serde(rename = "thread.earlier")]
+    EarlierThread { thread_id: String, key: SessionKey, before: Option<usize> },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
     #[serde(rename = "chat.handoff.cancel")]
@@ -763,6 +767,26 @@ impl Device {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(assistants.owner(&thread_id), async move { assistants.open(&thread_id).await.map(|_| None) });
             }
+            Control::RenewThread { thread_id, chat_id, rig, handoff } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match assistants.renew(&thread_id, chat_id.as_deref(), &rig, handoff.as_deref()).await {
+                        Ok(()) => send(&outgoing, json!({ "type": "thread.renewed", "threadId": thread_id })),
+                        Err(error) => send(&outgoing, json!({ "type": "thread.renew.error", "threadId": thread_id, "error": error.to_string() })),
+                    }
+                });
+            }
+            Control::EarlierThread { thread_id, key, before } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match assistants.earlier(&thread_id, &key, before).await {
+                        Ok((start, items, answered)) => send(&outgoing, json!({ "type": "thread.earlier", "threadId": thread_id, "key": key, "before": before, "start": start, "items": items, "answered": answered })),
+                        Err(error) => send(&outgoing, json!({ "type": "thread.earlier.error", "threadId": thread_id, "key": key, "error": error.to_string() })),
+                    }
+                });
+            }
             Control::HandoffChat { chat_id, rig, focus } => {
                 let result = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned()
                     .ok_or_else(|| std::io::Error::other("The target Rig is no longer configured."))
@@ -785,10 +809,12 @@ impl Device {
                         if let Owner::Project(id) = &source.owner && !projects.list().iter().any(|project| project.id == *id) {
                             return Err(std::io::Error::other("The source Project is no longer open."));
                         }
-                        chats.create_handoff(&source, &rig, text).await
+                        // A Thread changes Session only once the user has reviewed the brief.
+                        if let Owner::Assistant(_) = source.owner { return Ok(json!({ "type": "chat.handoff.drafted", "chatId": source.id, "text": text })); }
+                        chats.create_handoff(&source, &rig, text).await.map(|chat| json!({ "type": "chat.created", "chat": chat.for_device() }))
                     }.await;
                     match result {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
+                        Ok(message) => send(&outgoing, message),
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => send(&outgoing, json!({ "type": "chat.handoff.error", "chatId": chat_id, "error": error.to_string() })),
                     }
@@ -925,7 +951,13 @@ impl Device {
             Control::ShellChat { chat_id, command } => self.chats.shell(&chat_id, &command),
             Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
             Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
-            Control::CloseChat { chat_id } => self.chats.close(&chat_id),
+            Control::CloseChat { chat_id } => match self.chats.session_chat(&chat_id).map(|chat| chat.owner) {
+                Some(Owner::Assistant(id)) => {
+                    let assistants = Arc::clone(&self.app.assistants);
+                    self.assist(Some(id), async move { assistants.close(&chat_id).await.map(|()| None) });
+                }
+                _ => self.chats.close(&chat_id),
+            },
             Control::CancelCompute { chat_id, job_id } => self.app.compute.cancel(&chat_id, &job_id, "Cancelled by the user."),
             Control::ResolveCompute { chat_id, job_id } => self.app.compute.resolve(&chat_id, &job_id),
             Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),

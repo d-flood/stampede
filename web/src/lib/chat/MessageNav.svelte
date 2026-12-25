@@ -13,6 +13,8 @@
 
 	let { items, scroller, reveal, floating = false }: { floating?: boolean; items: Item[]; scroller?: HTMLElement | null; reveal(item: number, land: (node: HTMLElement) => void): void } = $props();
 	type Entry = { index: number; text: string };
+	/** The Chat's own messages, apart from those of a Thread's earlier Sessions above them. */
+	const OWN = '[data-user-message]:not([data-earlier] *)';
 	let prevItems: Item[] = [];
 	let prevMessages: Entry[] = [];
 	const messages = $derived.by(() => {
@@ -131,7 +133,7 @@
 	function update() {
 		if (!scroller) return;
 		const line = edge();
-		const nodes = scroller.querySelectorAll<HTMLElement>('[data-user-message]');
+		const nodes = scroller.querySelectorAll<HTMLElement>(OWN);
 		const at = findLastBefore(nodes, line + 2);
 		current = at ? Number(at.dataset.userMessage) : undefined;
 		const firstTop = nodes.length ? nodes[0].getBoundingClientRect().top : Infinity;
@@ -209,7 +211,7 @@
 	function step(direction: -1 | 1) {
 		if (!scroller) return;
 		const line = edge();
-		const nodes = scroller.querySelectorAll<HTMLElement>('[data-user-message]');
+		const nodes = scroller.querySelectorAll<HTMLElement>(OWN);
 		const target = direction < 0 ? findLastBefore(nodes, line - 2, true) : findFirstAfter(nodes, line + 2);
 		const index = target ? Number(target.dataset.userMessage) : direction < 0 ? lastUnrendered(nodes)?.index : undefined;
 		if (index !== undefined) reveal(index, jump);

@@ -2,9 +2,9 @@ use crate::common;
 
 use std::{fs, path::Path, time::Duration};
 
-use common::{Server, control, leftovers, next, next_control};
+use common::{Server, close_chat, control, leftovers, next, next_control};
 use serde_json::{Value, json};
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -135,6 +135,164 @@ async fn a_thread_whose_rig_is_gone_waits_for_another_instead_of_starting_its_si
     assert_eq!((&refitted["agent"], &refitted["dormant"], &refitted["queued"]), (&json!("claude-code"), &json!(true), &json!([GREET])));
 }
 
+#[tokio::test]
+async fn a_thread_changes_agents_with_only_what_the_user_reviewed() {
+    const SECRET: &str = "The heirloom tomatoes are a surprise.";
+    let scratch = tempfile::tempdir().unwrap();
+    let path = |name: &str| scratch.path().join(name).display().to_string();
+    let side = json!({ "stdin": { "type": "control_request", "request_id": "handoff", "request": { "subtype": "side_question" } } });
+    let mut entries = said("first", &[(SECRET, "Noted.")]);
+    entries.extend([
+        side.clone(), json!({ "gate": "handoff" }), json!({ "stdin": { "type": "control_cancel_request", "request_id": "cancel" } }), json!({ "gate": "cancelled" }),
+        side, json!({ "stdout": { "type": "control_response", "response": { "subtype": "success", "request_id": "handoff", "response": { "response": "Plan a party.", "synthetic": false } } } }),
+    ]);
+    write_fixture(Path::new(&path("first.jsonl")), &entries);
+    let config = format!(r#"{CODEX}
+[[rig]]
+name = "first"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_GATES = '{}' }}
+
+[[rig]]
+name = "last"
+agent = "claude-code"
+env = {{ STAMPEDE_FAKE_FIXTURE = "simple-turn", STAMPEDE_FAKE_RECEIVED = '{}' }}
+
+[[rig]]
+name = "broken"
+agent = "codex"
+env = {{ PATH = "" }}
+"#, path("first.jsonl"), scratch.path().display(), path("received.jsonl"));
+    let mut server = Server::with_config("assistants-agents", &config).await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "first" })).await;
+    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let source = bound(&mut socket, &general).await;
+    turn(&mut socket, &source, SECRET).await;
+    let before = holding(server.port, 1).await;
+
+    control(&mut socket, json!({ "type": "chat.handoff", "chatId": source, "rig": "codex" })).await;
+    reached(scratch.path(), "handoff").await;
+    control(&mut socket, json!({ "type": "chat.handoff.cancel", "chatId": source })).await;
+    fs::remove_file(scratch.path().join("handoff")).unwrap();
+    reached(scratch.path(), "cancelled").await;
+    fs::remove_file(scratch.path().join("cancelled")).unwrap();
+    control(&mut socket, json!({ "type": "chat.handoff", "chatId": source, "rig": "codex" })).await;
+    assert_eq!(next_control(&mut socket, "chat.handoff.drafted").await["text"], "Plan a party.");
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": source, "rig": "broken", "handoff": "Plan a party." })).await;
+    next_control(&mut socket, "thread.renew.error").await;
+    let (_, after) = connect(server.port, "observer").await;
+    assert_eq!(after["assistants"], before["assistants"], "a cancelled, drafted or failed Handoff changed the Thread");
+    let open: Vec<_> = after["chats"].as_array().unwrap().iter().filter(|chat| chat["closing"] != true).map(|chat| &chat["id"]).collect();
+    assert_eq!(open, [&json!(source)]);
+
+    let reviewed = "Plan a garden party for ten.";
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": source, "rig": "codex", "handoff": reviewed })).await;
+    let sessions = |home: &Value| home["threads"][0]["sessions"].as_array().unwrap().clone();
+    let home = changed(&mut socket, |home| sessions(home).len() == 2).await;
+    let codex = home["threads"][0]["chatId"].clone();
+    finished(&server, &codex).await;
+    let received = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
+    let openings: Vec<Value> = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["method"] == "turn/start").map(|message| message["params"]["input"][0]["text"].clone()).collect();
+    assert_eq!(openings, [json!(reviewed)]);
+    assert!(!received.contains("tomatoes") && !received.contains("Noted."), "the new Agent saw the old transcript: {received}");
+
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": codex, "rig": "last" })).await;
+    let home = changed(&mut socket, |home| home["threads"][0]["began"] == "clean").await;
+    turn(&mut socket, home["threads"][0]["chatId"].as_str().unwrap(), GREET).await;
+    let received = fs::read_to_string(path("received.jsonl")).unwrap();
+    let prompts: Vec<Value> = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").map(|message| message["message"]["content"].clone()).collect();
+    assert_eq!(prompts, [json!(GREET)]);
+    assert!(!received.contains("tomatoes") && !received.contains("party"), "a clean start carried earlier messages: {received}");
+
+    let (_, hello) = connect(server.port, "observer").await;
+    let sessions = sessions(&hello["assistants"][0]);
+    let kinds: Vec<_> = sessions.iter().map(|session| (&session["key"]["agent"], &session["began"])).collect();
+    assert_eq!(kinds, [(&json!("claude-code"), &Value::Null), (&json!("codex"), &json!("handoff")), (&json!("claude-code"), &json!("clean"))]);
+    assert_eq!(earlier(&mut socket, &general, &sessions[0]["key"]).await, [SECRET, "Noted."]);
+}
+
+#[tokio::test]
+async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture = scratch.path().join("long.jsonl");
+    let exchanges: Vec<_> = (0..60).map(|turn| (format!("Prompt {turn}"), format!("Reply {turn} {}", "x".repeat(5000)))).collect();
+    let exchanges: Vec<_> = exchanges.iter().map(|(prompt, reply)| (prompt.as_str(), reply.as_str())).collect();
+    let mut entries = said("long", &exchanges);
+    entries.extend([
+        json!({ "stdin": { "type": "user" } }),
+        json!({ "stdout": { "type": "system", "subtype": "init", "session_id": "long" } }),
+        json!({ "gate": "working" }),
+    ]);
+    write_fixture(&fixture, &entries);
+    let config = format!("{CODEX}\n[[rig]]\nname = \"long\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_GATES = '{}' }}\n", fixture.display(), scratch.path().display());
+    let mut server = Server::with_config("assistants-lost", &config).await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "long" })).await;
+    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let first = bound(&mut socket, &general).await;
+    turn(&mut socket, &first, "Prompt 0").await;
+
+    server.stop().await;
+    let grants = server.root.path().join("data/website-access.json");
+    fs::write(&grants, json!([{ "owner": { "chat": first }, "website": "example.com", "level": "act" }]).to_string()).unwrap();
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": first })).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": first, "text": "Keep going." })).await;
+    reached(scratch.path(), "working").await;
+    control(&mut socket, json!({ "type": "chat.detach", "chatId": first })).await;
+    let (mut other, hello) = connect(server.port, "other").await;
+    assert_eq!((&hello["chats"][0]["id"], &hello["chats"][0]["status"]), (&json!(first), &json!("working")), "hiding a Chat stopped it");
+
+    close_chat(&mut socket, server.root.path(), &first).await;
+    assert!(!fs::read_to_string(&grants).unwrap().contains(&first), "a closed Chat kept its access");
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let home = changed(&mut socket, |home| home["threads"][0]["chatId"] != first).await;
+    let (_, hello) = connect(server.port, "observer").await;
+    let chat = &hello["chats"][0];
+    assert_eq!((&chat["agentSession"], &chat["dormant"], &chat["status"]), (&json!("long"), &json!(true), &json!("done")));
+    let key = home["threads"][0]["sessions"][0]["key"].clone();
+    let whole: Vec<_> = exchanges.iter().flat_map(|(prompt, reply)| [*prompt, *reply]).collect();
+    assert_eq!(earlier(&mut socket, &general, &key).await, whole);
+    let reopened = chat["id"].as_str().unwrap().to_owned();
+    assert!(!leftovers(server.root.path()).iter().any(|process| process.contains(&reopened)), "reading a Thread started its Agent");
+
+    let project = server.root.path().join("home/.claude/projects");
+    for directory in fs::read_dir(project).unwrap() { fs::remove_file(directory.unwrap().path().join("long.jsonl")).unwrap(); }
+    control(&mut socket, json!({ "type": "chat.send", "chatId": reopened, "text": "Are you there?" })).await;
+    let ended = timeout(Duration::from_secs(10), async {
+        loop {
+            let chat = next_control(&mut socket, "chats.changed").await["chats"][0].clone();
+            if !chat["ended"].is_null() { break chat; }
+        }
+    }).await.expect("the lost Session never ended");
+    assert_eq!((&ended["draft"], &ended["dormant"]), (&json!("Are you there?"), &json!(true)));
+    control(&mut socket, json!({ "type": "chat.handoff", "chatId": reopened, "rig": "codex" })).await;
+    assert_eq!(next_control(&mut socket, "chat.handoff.error").await["error"], "The source Chat is no longer available.");
+
+    drop(other);
+    (other, _) = connect(server.port, "other").await;
+    let renew = json!({ "type": "thread.renew", "threadId": general, "chatId": reopened, "rig": "codex", "handoff": "We were counting prompts." });
+    tokio::join!(control(&mut socket, renew.clone()), control(&mut other, renew));
+    let (one, two) = tokio::join!(renewal(&mut socket), renewal(&mut other));
+    assert_ne!(one, two, "both Devices replaced the Session");
+    let hello = holding(server.port, 2).await;
+    let open: Vec<_> = hello["chats"].as_array().unwrap().iter().filter(|chat| chat["closing"] != true).collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    let codex = open[0]["id"].clone();
+    finished(&server, &codex).await;
+    let shown = attach(&mut socket, codex.as_str().unwrap()).await;
+    assert!(!shown.iter().any(|item| item["text"].as_str().is_some_and(|text| text.starts_with("Prompt"))), "{shown:?}");
+    assert_eq!(earlier(&mut socket, &general, &key).await, whole);
+}
+
 async fn connect(port: u16, device: &str) -> (Socket, Value) {
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": device })).await;
@@ -184,4 +342,86 @@ fn write_session(server: &Server, chats: &Value, chat_id: &str) {
         json!({ "type": "assistant", "uuid": "reply", "parentUuid": "prompt", "sessionId": SESSION, "cwd": workspace, "message": { "role": "assistant", "id": "reply", "content": [{ "type": "text", "text": "Hello" }] } }),
     ];
     fs::write(directory.join(format!("{SESSION}.jsonl")), entries.map(|entry| entry.to_string()).join("\n") + "\n").unwrap();
+}
+
+/// A Claude Code process that answers one message, having kept `exchanges` as the history of its Session.
+fn said(session: &str, exchanges: &[(&str, &str)]) -> Vec<Value> {
+    let reply = exchanges[0].1;
+    let mut entries = vec![
+        json!({ "stdin": { "type": "control_request", "request_id": "init", "request": { "subtype": "initialize" } } }),
+        json!({ "stdout": { "type": "control_response", "response": { "subtype": "success", "request_id": "init", "response": { "models": [], "commands": [] } } } }),
+        json!({ "stdin": { "type": "user" } }),
+        json!({ "stdout": { "type": "system", "subtype": "init", "session_id": session } }),
+        json!({ "stdout": { "type": "assistant", "message": { "id": "reply", "content": [{ "type": "text", "text": reply }] } } }),
+    ];
+    let mut parent = Value::Null;
+    for (turn, (prompt, reply)) in exchanges.iter().enumerate() {
+        for (role, content) in [("user", json!(prompt)), ("assistant", json!([{ "type": "text", "text": reply }]))] {
+            let uuid = json!(format!("{role}-{turn}"));
+            entries.push(json!({ "session": { "type": role, "uuid": uuid, "parentUuid": parent, "sessionId": session, "cwd": "/tmp/stampede-chat", "message": { "role": role, "id": uuid, "content": content } } }));
+            parent = uuid;
+        }
+    }
+    entries.push(json!({ "stdout": { "type": "result", "subtype": "success" } }));
+    entries
+}
+
+/// What a Device hears on connecting once Home's first Thread has held `sessions` Sessions.
+async fn holding(port: u16, sessions: usize) -> Value {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let (_, hello) = connect(port, "observer").await;
+            if hello["assistants"][0]["threads"][0]["sessions"].as_array().unwrap().len() == sessions { break hello; }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the Session never joined the Thread")
+}
+
+/// Waits for a fake Agent to stop at one of its gates.
+async fn reached(gates: &Path, gate: &str) {
+    timeout(Duration::from_secs(10), async { while !gates.join(gate).exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap_or_else(|_| panic!("the Agent never reached {gate}"));
+}
+
+fn write_fixture(path: &Path, entries: &[Value]) {
+    fs::write(path, entries.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+}
+
+/// The text of a Thread's earlier Session, gathered page by page.
+async fn earlier(socket: &mut Socket, thread: &Value, key: &Value) -> Vec<String> {
+    let mut texts: Vec<String> = Vec::new();
+    let mut before = Value::Null;
+    loop {
+        control(socket, json!({ "type": "thread.earlier", "threadId": thread, "key": key, "before": before })).await;
+        let page = timeout(Duration::from_secs(20), async {
+            loop {
+                let message = next(socket).await;
+                assert_ne!(message["type"], "thread.earlier.error", "{message}");
+                if message["type"] == "thread.earlier" { break message; }
+            }
+        }).await.expect("the page never came");
+        texts.splice(0..0, page["items"].as_array().unwrap().iter().filter_map(|item| item["text"].as_str().map(str::to_owned)));
+        if page["start"] == 0 { break texts; }
+        assert_ne!(page["start"], before, "the pages never reach the start");
+        before = page["start"].clone();
+    }
+}
+
+async fn renewal(socket: &mut Socket) -> String {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let kind = next(socket).await["type"].as_str().unwrap_or_default().to_owned();
+            if kind.starts_with("thread.renew") { break kind; }
+        }
+    }).await.expect("the Thread never answered")
+}
+
+async fn finished(server: &Server, chat: &Value) {
+    let record = server.root.path().join(format!("data/chats/{}.json", chat.as_str().unwrap()));
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let saved = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+            if saved["status"] == "done" && saved["title"].is_string() { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the turn never ended");
 }

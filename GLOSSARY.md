@@ -153,7 +153,7 @@ A new Chat that continues an earlier conversation from before one of its user me
 _Avoid_: branch, clone, copy
 
 **Handoff**:
-A new Chat on any Rig that starts from a brief of an earlier Chat. The source Agent writes the brief as a Side question, and it waits in the new Chat's Composer.
+A new Chat on any Rig that starts from a brief of an earlier Chat. The source Agent writes the brief as a Side question, and it waits in the new Chat's Composer. In a Thread, a Handoff instead begins the Thread's next Session, as its first message, once the user has reviewed it or written it themselves.
 _Avoid_: transfer, summary, continuation
 
 **Side question**:
@@ -207,7 +207,7 @@ A change to an Assistant's MCP servers, skills or reusable scripts, prepared by 
 _Avoid_: hook, installation command
 
 **Thread**:
-One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
+One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent
 
 **Temporary Thread**:

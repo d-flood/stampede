@@ -2218,6 +2218,7 @@
 					{chat}
 					chats={allChats}
 					movable={false}
+					onnewsession={threadOf(chat.id) ? () => drawer?.newSession() : undefined}
 					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 					onchat={openChat}
 					items={itemsOf(chat.id)}
@@ -2413,7 +2414,7 @@
 	title="Close {closingChat?.rig}?"
 	description={closingTicket
 		? `It holds ${closingTicket}. Closing the Chat stops its Agent and gives ${closingTicket} back to not started, keeping its worktree and session.`
-		: `${closingWork}Closing the Chat stops its Agent and everything it started.`}
+		: `${closingWork}Closing the Chat stops its Agent and everything it started.${closingChat && threadOf(closingChat.id) ? ' Its Thread keeps the messages.' : ''}`}
 >
 	{#if closingChat}{#await loadStopping() then { default: Stopping }}<Stopping items={closingChat.running ?? []} />{/await}{/if}
 	{#snippet actions()}

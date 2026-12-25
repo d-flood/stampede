@@ -10,7 +10,9 @@
 </script>
 
 <script lang="ts">
+	import { earlierSessions, threadOf } from '#lib/assistants.svelte.ts';
 	import ChatComposer from '#lib/chat/ChatComposer.svelte';
+	import EarlierSessions from '#lib/chat/EarlierSessions.svelte';
 	import EmptyChat from '#lib/chat/EmptyChat.svelte';
 	import FilePreview from '#lib/chat/FilePreview.svelte';
 	import Activity from '#lib/chat/Activity.svelte';
@@ -61,8 +63,9 @@
 	import ArrowDown from '~icons/ph/arrow-down';
 	import GitBranch from '~icons/ph/git-branch';
 	import GitFork from '~icons/ph/git-fork';
+	import Plus from '~icons/ph/plus';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, onnewsession, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -74,6 +77,8 @@
 	const ownProject = $derived(projectOf(chat));
 	/** A Thread keeps one Chat, so nothing branches from it. */
 	const branching = $derived(drawerPlace(owner) !== 'Home');
+	const thread = $derived(threadOf(chat.id));
+	const earlier = $derived(thread && earlierSessions(thread, chat));
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
 		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
@@ -158,7 +163,7 @@
 	const saved = untrack(() => savedScrolls.get(chat.id));
 	const attachment = untrack(() => attach(device, chat.id, saved?.item ?? (landings.has(chat.id) ? chat.landing?.item : undefined)));
 	const attached = $derived(attachment.attached);
-	const empty = $derived(attached && !items.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length);
+	const empty = $derived(attached && !items.length && !earlier?.sessions.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length);
 	const capabilities = $derived(attachment.capabilities);
 	let attending = $state<string>();
 	const request = $derived(attachment.requests.find(({ subagent }) => subagent && subagent === attending) ?? attachment.requests[0]);
@@ -250,16 +255,16 @@
 			};
 		});
 	}
+	const live = $derived(device.connection === 'connected');
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined);
-	const branches = $derived(chat.locationError || !branching ? [] : [
+	const onhandoff = $derived(onnewsession ?? (!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined));
+	const branches = $derived(chat.locationError ? [] : !branching ? (onnewsession ? [{ label: 'New Session…', icon: Plus, disabled: !live, onselect: onnewsession }] : []) : [
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
 	]);
 	const history = $derived(summary.history);
 	const shelling = $derived(summary.shelling);
-	const live = $derived(device.connection === 'connected');
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	let rewinding = $state(false);
 	let preview = $state<{ path: string; line?: number; anchor: DOMRect }>();
@@ -542,7 +547,7 @@
 	function locate(scroller: HTMLElement): Spot | undefined {
 		const edge = scroller.getBoundingClientRect().top;
 		// Measuring blocks of every turn would force layout of the skipped ones.
-		const turn = lastAbove(scroller.querySelector('.turns')!.children, edge);
+		const turn = lastAbove(scroller.querySelector(':scope > .column > .turns')!.children, edge);
 		const block = turn && lastAbove(turn.querySelectorAll('[data-item]'), edge);
 		const item = block?.getAttribute('data-item') ?? turn?.getAttribute('data-user-message');
 		return item ? { item: Number(item), offset: (block ?? turn)!.getBoundingClientRect().top - edge } : undefined;
@@ -637,6 +642,9 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={!!ownProject} />{/if}
+				{#if thread && earlier?.sessions.length}
+					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} active={active && !selected} />
+				{/if}
 				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
@@ -706,7 +714,9 @@
 			{#if continuable || chat.ended}
 				<div class="ended">
 					<p role="status">{chat.ended ? causes[chat.ended] : "This Session's worktree no longer exists"}</p>
-					{#if chat.ended && chat.agentSession && chat.sessionStore !== undefined}
+					{#if onnewsession}
+						<Button size="sm" disabled={!live} onclick={onnewsession}>New Session…</Button>
+					{:else if chat.ended && chat.agentSession && chat.sessionStore !== undefined}
 						{@const key = { agent: chat.agent, store: chat.sessionStore, sessionId: chat.agentSession }}
 						<Button size="sm" onclick={() => device.send({ type: 'sessions.dismiss', key })}>Dismiss</Button>
 					{/if}
@@ -718,7 +728,7 @@
 				{:else}
 					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
 				{/if}
-			{:else}
+			{:else if !continuable || !onnewsession}
 				<ChatComposer bind:this={composer} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 			{/if}
 		{:else}

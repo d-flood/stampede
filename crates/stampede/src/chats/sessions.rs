@@ -708,8 +708,9 @@ impl Sessions {
         let data = self.dir.parent().unwrap();
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
-        let drawer = fs::read_dir(data.join("drawer")).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path().to_str()?.to_owned()));
-        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(drawer).collect();
+        let children = |dir: &str| fs::read_dir(data.join(dir)).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path()));
+        let private = children("drawer").chain(children(crate::assistants::DIR).map(|assistant| assistant.join("workspace"))).filter_map(|path| Some(path.to_str()?.to_owned()));
+        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(private).collect();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue), OpenCode(opencode::Catalogue) }
         let mut catalogue = match key.0 {
             // Listing no directories needs no daemon.
@@ -980,14 +981,17 @@ impl Sessions {
         let mut refreshed = false;
         loop {
             updated.mark_unchanged();
-            let (dir, read) = (self.dir.clone(), key.clone());
-            let snapshot = tokio::task::spawn_blocking(move || stored(&dir, &read)).await.map_err(io::Error::other)??
-                .ok_or_else(|| io::Error::other("Session is not in the catalogue."))?;
             let store = (key.agent, key.store.clone());
-            if snapshot.current || tokio::time::Instant::now() >= deadline || refreshed && !self.running.lock().unwrap().contains_key(&store) {
-                return Ok(snapshot);
+            let last = tokio::time::Instant::now() >= deadline || refreshed && !self.running.lock().unwrap().contains_key(&store);
+            let (dir, read) = (self.dir.clone(), key.clone());
+            let snapshot = tokio::task::spawn_blocking(move || stored(&dir, &read)).await.map_err(io::Error::other)??;
+            let known = snapshot.is_some();
+            match snapshot {
+                Some(snapshot) if snapshot.current || last => return Ok(snapshot),
+                None if last => return Err(io::Error::new(io::ErrorKind::NotFound, "Session is not in the catalogue.")),
+                _ => {}
             }
-            if !built {
+            if known && !built {
                 built = true;
                 // Replay is read-only and save_snapshot rechecks the revision, so racing the store's flight is safe.
                 if let Err(error) = self.index_snapshots(&store, Some(&key.session_id)).await { eprintln!("cannot snapshot Session {}: {error}", key.session_id); }
@@ -1004,6 +1008,13 @@ impl Sessions {
             }
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), updated.changed()).await;
         }
+    }
+
+    /// What a Session that no Chat is on shows, read without starting its Agent.
+    pub async fn history(self: &Arc<Self>, key: &SessionKey) -> io::Result<(Vec<Item>, Vec<super::AnsweredQuestions>)> {
+        let snapshot = self.open_snapshot(key).await?;
+        if snapshot.items.is_empty() && !snapshot.current { return Err(io::Error::other("The Session's messages haven't been read yet.")); }
+        Ok((snapshot.items, snapshot.answered))
     }
 
     /// The Session's items as already indexed or archived, without rebuilding them; with `current`, only once they are up to date.
