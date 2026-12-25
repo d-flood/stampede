@@ -1,11 +1,12 @@
+import { updateAssistants, type Thread } from '#lib/assistants.svelte.ts';
 import { chatMarks } from '#lib/attention.ts';
 import { saveRig } from '#lib/config.svelte.ts';
-import type { Chat, Device } from '#lib/device.svelte.ts';
+import type { Chat, Device, ServerMessage } from '#lib/device.svelte.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import { toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
 import Drawer from '#lib/shell/Drawer.svelte';
 import { createRawSnippet } from 'svelte';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page } from 'vitest/browser';
 
@@ -64,4 +65,79 @@ test('a done Chat Tab carries its Attention list mark only while it needs attent
 	await expect.element(tabs.getByRole('tab', { name: /^Viewed/, includeHidden: true }).getByTitle('done', { exact: true })).toBeInTheDocument();
 	await expect.element(tabs.getByRole('tab', { name: /^Finished/, includeHidden: true }).getByTitle('done, unseen', { exact: true })).toBeInTheDocument();
 	await expect.element(tabs.getByRole('tab', { name: /^Broke/, includeHidden: true }).getByTitle('failed', { exact: true })).toBeInTheDocument();
+});
+
+test('a Thread keeps its earlier messages through a closed Chat and a reviewed new Session', async () => {
+	const key = (sessionId: string) => ({ agent: 'claude-code' as const, store: 'home', sessionId });
+	const thread: Thread = { id: 'general', title: 'General', default: true, chatId: 'one', sessions: [{ key: key('first') }, { key: key('second'), began: 'clean' }] };
+	const chat: Chat = {
+		id: 'one', owner: { assistant: 'home' }, rig: 'Claude', agent: 'claude-code', status: 'working', created: 0, sessionStore: 'home', agentSession: 'second',
+		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
+	};
+	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }, { name: 'Codex', agent: 'codex' }]));
+	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [thread] }]);
+	onTestFinished(() => updateAssistants([]));
+	const send = vi.fn();
+	const listeners = new Set<Parameters<Device['listen']>[0]>();
+	const hear = (message: ServerMessage) => { for (const listener of [...listeners]) listener.message?.(message); };
+	const device = { connection: 'connected', send, listen: (listener: Parameters<Device['listen']>[0]) => (listeners.add(listener), () => listeners.delete(listener)) } as unknown as Device;
+	const onclosechat = vi.fn();
+	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
+	const view = await render(Drawer, { device, chats: [], homeChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn() });
+	await view.component.toggle('home');
+	await view.component.toggle('home');
+	expect(send).not.toHaveBeenCalled();
+	expect(onclosechat).not.toHaveBeenCalled();
+	await view.component.toggle('home');
+	view.component.closeActiveTab();
+	expect(onclosechat).toHaveBeenCalledWith(chat);
+
+	await view.rerender({ homeChats: [] });
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.open', threadId: 'general' });
+	hear({ type: 'assistant.error', assistantId: 'home', error: 'That Session can’t resume.' });
+	const drawer = view.getByRole('region', { name: 'Drawer' });
+	await expect.element(drawer.getByRole('alert')).toHaveTextContent('That Session can’t resume.');
+	const reply = (sessionId: string, before: number | null, start: number, texts: string[]) => hear({ type: 'thread.earlier', threadId: 'general', key: key(sessionId), before, start, items: texts.map((text) => ({ kind: 'text', text, phase: 'final', streaming: false })), answered: [] });
+	const asked = (sessionId: string, before?: number) => expect.poll(() => send.mock.lastCall).toEqual([{ type: 'thread.earlier', threadId: 'general', key: key(sessionId), before }]);
+	await asked('second');
+	reply('second', null, 1, ['Fourth']);
+	await asked('second', 1);
+	reply('second', 1, 0, ['Third']);
+	reply('second', 1, 0, ['Third']);
+	await asked('first');
+	reply('first', null, 0, ['First', 'Second']);
+	const history = () => [...document.querySelectorAll('[data-earlier] :is(.text, h3)')].map((node) => node.textContent?.trim());
+	await expect.poll(history).toEqual(['First', 'Second', 'New Claude Code Session', 'Third', 'Fourth']);
+
+	await drawer.getByRole('button', { name: 'New Session…' }).click();
+	const dialog = page.getByRole('dialog', { name: 'New Session' });
+	const start = dialog.getByRole('button', { name: 'Start Session' });
+	await expect.element(start).toBeDisabled();
+	await dialog.getByRole('combobox', { name: 'Rig' }).selectOptions('Codex');
+	await dialog.getByRole('textbox', { name: 'Handoff' }).fill('Only this.');
+	send.mockClear();
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect.element(dialog).not.toBeInTheDocument();
+	expect(send).not.toHaveBeenCalled();
+	await drawer.getByRole('button', { name: 'New Session…' }).click();
+	await dialog.getByRole('combobox', { name: 'Rig' }).selectOptions('Codex');
+	await dialog.getByRole('textbox', { name: 'Handoff' }).fill('Only this.');
+	await start.click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.renew', threadId: 'general', chatId: 'one', rig: 'Codex', handoff: 'Only this.' });
+	hear({ type: 'thread.renew.error', threadId: 'general', error: 'Codex isn’t signed in.' });
+	await expect.element(dialog.getByRole('alert')).toHaveTextContent('Codex isn’t signed in.');
+	await expect.element(dialog.getByRole('textbox', { name: 'Handoff' })).toHaveValue('Only this.');
+
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await view.rerender({ homeChats: [{ ...chat, status: 'done' }] });
+	view.component.newSession();
+	await expect.element(dialog).toBeVisible();
+	hear({ type: 'chat.capabilities', chatId: 'one', capabilities: { ready: true, models: [], efforts: [], speeds: [], ultracode: false, modes: [], commands: [], forks: false, rewinds: false, compacts: false, sideQuestions: true } });
+	await dialog.getByRole('button', { name: 'Draft with Claude Code' }).click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'chat.handoff', chatId: 'one', rig: 'Claude', focus: '' });
+	await expect.element(start).toBeDisabled();
+	hear({ type: 'chat.handoff.drafted', chatId: 'one', text: 'Friday needs a caterer.' });
+	await expect.element(dialog.getByRole('textbox', { name: 'Handoff' })).toHaveValue('Friday needs a caterer.');
+	await expect.element(start).toBeEnabled();
 });

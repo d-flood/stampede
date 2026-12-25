@@ -291,6 +291,7 @@ export type ServerMessage =
 	| { type: 'terminal.resized'; terminalId: string; cols: number; rows: number }
 	| { type: 'chat.created'; chat: Chat; opened?: boolean }
 	| { type: 'chat.handoff.error'; chatId: string; error: string }
+	| { type: 'chat.handoff.drafted'; chatId: string; text: string }
 	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
 	| { type: 'chat.restart.error'; chatId: string; error: string }
@@ -303,6 +304,11 @@ export type ServerMessage =
 	| { type: 'automations.changed'; listed: Listed }
 	| { type: 'assistant.error'; assistantId?: string | null; error: string }
 	| { type: 'thread.created'; assistantId: string; threadId: string }
+	| { type: 'thread.renewed'; threadId: string }
+	| { type: 'thread.renew.error'; threadId: string; error: string }
+	/** A page of a Session the Thread held, ending at the `before` it answers. */
+	| { type: 'thread.earlier'; threadId: string; key: SessionKey; before: number | null; start: number; items: Item[]; answered: AnsweredQuestions[] }
+	| { type: 'thread.earlier.error'; threadId: string; key: SessionKey; error: string }
 	/** A transcript's latest page. `outline` has the items before `start` that show outside the transcript, by index. */
 	| { type: 'chat.items'; chatId: string; items: Item[]; start?: number; outline?: [number, Item][] }
 	| { type: 'chat.earlier'; chatId: string; start: number; items: Item[] }
@@ -373,6 +379,9 @@ export type ClientMessage =
 	| { type: 'assistant.rig'; assistantId: string; rig: string; revision: number }
 	| { type: 'thread.create'; assistantId: string; title: string }
 	| { type: 'thread.open'; threadId: string }
+	/** Replaces the Chat the Thread has, `chatId`, with one in a new Session that gets only `handoff`. */
+	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string }
+	| { type: 'thread.earlier'; threadId: string; key: SessionKey; before?: number }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move.project'; chatId: string; projectId: string }

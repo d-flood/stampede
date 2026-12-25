@@ -13,6 +13,8 @@ export const loadPicker = cached(() => import('#lib/shell/Picker.svelte'));
 export const loadThemeBar = cached(() => import('#lib/shell/ThemeBar.svelte'));
 export const loadMoveToProject = cached(() => import('#lib/chat/MoveToProject.svelte'));
 export const loadHtml = cached(() => import('#lib/chat/Html.svelte'));
+export const loadEarlierSessions = cached(() => import('#lib/chat/EarlierSessions.svelte'));
+export const loadNewSession = cached(() => import('#lib/chat/NewSession.svelte'));
 export const loadCloseTerminal = cached(() => import('#lib/shell/CloseTerminal.svelte'));
 export const loadStopping = cached(() => import('#lib/shell/Stopping.svelte'));
 export const loadAutomations = cached(() => import('#lib/automations/Automations.svelte'));

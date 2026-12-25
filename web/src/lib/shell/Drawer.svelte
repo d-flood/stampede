@@ -11,7 +11,7 @@
 	import { terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
-	import { loadChatView, loadCloseTerminal, loadTerminalView } from '#lib/shell/lazy.ts';
+	import { loadChatView, loadCloseTerminal, loadEarlierSessions, loadNewSession, loadTerminalView } from '#lib/shell/lazy.ts';
 	import { drawerItems, drawerMenu, rigItems } from '#lib/shell/new-tab.ts';
 	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
@@ -25,6 +25,7 @@
 	import type { Status } from '#lib/ui/TabMarks.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { on } from 'svelte/events';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
@@ -61,6 +62,7 @@
 	let threadError = $state('');
 	let naming = $state(false);
 	let threadName = $state('');
+	let renewing = $state(false);
 	const formId = $props.id();
 	let closing = $state<Terminal>();
 	const views = $state<Record<string, TerminalView>>({});
@@ -101,7 +103,7 @@
 	const thread = $derived(assistant && currentThread(assistant));
 	const threadChat = $derived(homeChats.find(({ id }) => id === thread?.chatId));
 	/** The default Rig's name once it's no longer configured, while the Thread still needs one to start. */
-	const missingRig = $derived(assistant && !rigs().some(({ name }) => name === assistant.defaultRig) && (!threadChat || (threadChat.dormant && !threadChat.agentSession)) ? assistant.defaultRig : undefined);
+	const missingRig = $derived(assistant && !rigs().some(({ name }) => name === assistant.defaultRig) && (threadChat ? threadChat.dormant && !threadChat.agentSession : !thread?.sessions.length) ? assistant.defaultRig : undefined);
 	const homeRigs = $derived({ rigs: rigItems(rigs(), chooseRig).map((item) => ({ ...item, shortcut: undefined })), tools: [], advanced: [] });
 	const inHome = $derived(open && place === 'home');
 
@@ -124,6 +126,35 @@
 		threadName = '';
 		threadError = '';
 		naming = true;
+	}
+
+	/** Keeps the latest messages in view as earlier ones load above them, until the reader scrolls up. */
+	function followEnd(scroller: HTMLElement) {
+		let pinned = true;
+		let top = 0;
+		scroller.style.overflowAnchor = 'none';
+		const observer = new ResizeObserver(() => {
+			if (pinned) scroller.scrollTop = scroller.scrollHeight;
+			top = scroller.scrollTop;
+		});
+		observer.observe(scroller);
+		observer.observe(scroller.firstElementChild!);
+		const off = on(scroller, 'scroll', () => {
+			if (scroller.scrollTop < top) {
+				pinned = false;
+				scroller.style.overflowAnchor = '';
+			}
+			top = scroller.scrollTop;
+		});
+		return () => {
+			observer.disconnect();
+			off();
+		};
+	}
+
+	/** Asks what the current Thread's next Session starts with. */
+	export function newSession() {
+		renewing = true;
 	}
 
 	function createThread(event: SubmitEvent) {
@@ -239,8 +270,13 @@
 	}
 
 	export function closeActiveTab() {
-		if (active && place === 'tabs') closeTab(active.id);
+		if (place === 'home') {
+			if (closable(threadChat)) onclosechat(threadChat);
+		} else if (active) closeTab(active.id);
 	}
+
+	/** Whether a Thread's Chat has an Agent to stop. */
+	const closable = (chat?: Chat): chat is Chat => !!chat && !chat.dormant && !chat.closing;
 
 	function slid(event: TransitionEvent) {
 		if (event.target === panel && event.propertyName === 'transform') slidOpen = open;
@@ -274,19 +310,27 @@
 		{#if place === 'home'}
 			{#if assistant}
 				<div role="tablist" aria-label="Threads">
-					{#each assistant.threads as { id, title, chatId } (id)}
+					{#each assistant.threads as { id, title, chatId, sessions } (id)}
 						{@const chat = homeChats.find((chat) => chat.id === chatId)}
-						<Tab
-							identity={tabKey(assistantKey(assistant.id), chatId ?? id)}
-							variant="agent"
-							agent={chat?.agent ?? rigs().find(({ name }) => name === assistant.defaultRig)?.agent}
-							dormant={!chat || chat.dormant}
-							status={!chat || chat.dormant ? undefined : status(chat)}
-							{...chat && marks?.get(chat.id)}
-							label={title}
-							active={id === thread?.id}
-							onclick={() => chooseThread(assistant.id, id)}
-						/>
+						<Menu context items={[
+							{ label: 'New Session…', onselect: () => { chooseThread(assistant.id, id); newSession(); } },
+							...(closable(chat) ? [{ label: 'Close Chat', onselect: () => onclosechat(chat) }] : [])
+						]}>
+							{#snippet trigger(props)}
+								<Tab
+									{...props}
+									identity={tabKey(assistantKey(assistant.id), chatId ?? id)}
+									variant="agent"
+									agent={chat?.agent ?? sessions.at(-1)?.key.agent ?? rigs().find(({ name }) => name === assistant.defaultRig)?.agent}
+									dormant={!chat || chat.dormant}
+									status={!chat || chat.dormant ? undefined : status(chat)}
+									{...chat && marks?.get(chat.id)}
+									label={title}
+									active={id === thread?.id}
+									onclick={() => chooseThread(assistant.id, id)}
+								/>
+							{/snippet}
+						</Menu>
 					{/each}
 				</div>
 				<IconButton label="New Thread" title="New Thread (Ctrl/Cmd+T)" onclick={newThread}><Plus /></IconButton>
@@ -377,11 +421,21 @@
 				</div>
 			</div>
 		{:else if onscreen && place === 'home' && thread && !threadChat && threadError}
-			<div class="start">
-				<div class="pad">
-					<h2>{thread.title}</h2>
-					<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>
+			<div class="lost">
+				<div class="start transcript" {@attach followEnd}>
+					<div class="pad">
+						<h2>{thread.title}</h2>
+						{#if thread.sessions.length}
+							{#key thread.id}
+								{#await loadEarlierSessions() then { default: EarlierSessions }}<EarlierSessions {device} threadId={thread.id} sessions={thread.sessions} active />{/await}
+							{/key}
+						{/if}
+					</div>
+				</div>
+				<div class="next">
+					<InlineWarning role="alert">{threadError}</InlineWarning>
 					<Button onclick={() => openThread(thread.id)}>Try again</Button>
+					<Button variant="primary" onclick={newSession}>New Session…</Button>
 				</div>
 			</div>
 		{/if}
@@ -461,6 +515,12 @@
 		<Button type="submit" form="{formId}-thread" variant="primary" disabled={!threadName.trim()}>Create</Button>
 	{/snippet}
 </Dialog>
+
+{#if renewing && assistant && thread}
+	{#await loadNewSession() then { default: NewSession }}
+		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={assistant.defaultRig} />
+	{/await}
+{/if}
 
 {#if closing}
 	{#await loadCloseTerminal() then { default: CloseTerminal }}
@@ -591,6 +651,37 @@
 		height: 100%;
 		padding: var(--space-4) var(--space-6) var(--space-6);
 		overflow-y: auto;
+	}
+
+	.lost {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+	}
+
+	.lost .start {
+		flex: 1;
+		min-height: 0;
+	}
+
+	.next {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: var(--space-2);
+		box-sizing: border-box;
+		width: min(var(--measure), 100%);
+		margin: 0 auto;
+		padding: var(--space-3) var(--space-4) var(--space-4);
+	}
+
+	.next > :global(.warning) {
+		flex: 1 1 16rem;
+	}
+
+	.phone .next > :global(.warning) {
+		flex-basis: 100%;
 	}
 
 	.pad {

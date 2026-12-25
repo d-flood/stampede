@@ -61,7 +61,8 @@ const LATEST_PAGE: usize = 128 << 10;
 const EARLIER_PAGE: usize = 512 << 10;
 
 const CLOSING: Duration = Duration::from_secs(5);
-const ONE_CHAT: &str = "A Thread keeps one Chat. Start a new Thread instead.";
+const STARTING: Duration = Duration::from_secs(60);
+const ONE_CHAT: &str = "A Thread keeps one Chat. Start a new Session in it, or a new Thread, instead.";
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
 const RESUMING: Duration = Duration::from_millis(1500);
 
@@ -1484,6 +1485,15 @@ impl Driver for Inert {
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
 }
 
+/// The page of a closed Session's `items` that ends at `before`, or its latest, and where that page starts.
+pub fn session_page(items: Vec<Item>, before: Option<usize>) -> (usize, Vec<Item>) {
+    let mut transcript = Transcript::new(Status::Done);
+    transcript.replace_all(items);
+    let end = before.unwrap_or(usize::MAX).min(transcript.items.len());
+    let start = transcript.page_start(end, end, if before.is_some() { EARLIER_PAGE } else { LATEST_PAGE });
+    (start, (start..end).filter_map(|index| transcript.brief_item(index)).collect())
+}
+
 /// Serialized items of a transcript from `start`, as they were at `seq`.
 pub struct Page {
     pub start: usize,
@@ -1841,6 +1851,68 @@ impl Chats {
         self.save(&entry, chat);
         let _ = self.changed.send(Change::Chats(owner));
         Ok(())
+    }
+
+    /// Starts a Chat in `cwd` with nothing of any earlier conversation, failing unless its Agent gets ready for a message.
+    pub async fn create_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        let mut changed = self.subscribe();
+        let chat = self.start(owner, Some(cwd), rig, None, Seed::default(), None, None).await?;
+        let ready = async {
+            while !self.get(&chat.id)?.capabilities.lock().unwrap().ready {
+                if let Err(broadcast::error::RecvError::Closed) = changed.recv().await { return None; }
+            }
+            self.get(&chat.id)
+        };
+        // Most Agents launch after their Chat opens, so a failure shows only as an error in it.
+        let failure = match tokio::time::timeout(STARTING, ready).await {
+            Ok(Some(entry)) => entry.transcript.lock().unwrap().items.iter().find_map(|item| match item {
+                Item::Notice { notice: Notice::Error, text } => Some(text.clone()),
+                _ => None,
+            }),
+            Ok(None) => Some(format!("{} stopped before it was ready.", rig.name)),
+            Err(_) => Some(format!("{} took too long to start.", rig.name)),
+        };
+        let Some(failure) = failure else { return Ok(chat) };
+        self.end(&chat.id);
+        Err(io::Error::other(failure))
+    }
+
+    /// Whether an open Chat has never been sent a message.
+    pub fn unused(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            let chat = entry.chat.lock().unwrap();
+            // A restored Chat still replaying its Session has no items yet, but has kept its title.
+            chat.title.is_none() && chat.queued.is_empty() && chat.unread.is_empty()
+                && !transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
+        })
+    }
+
+    pub fn idle(&self, id: &str) -> bool {
+        self.get(id).is_none_or(|entry| Self::settled(&entry, &entry.transcript.lock().unwrap()))
+    }
+
+    /// Closes a Chat only if that cuts nothing short.
+    pub fn close_idle(&self, id: &str) -> bool {
+        let Some(entry) = self.get(id) else { return true };
+        // Sending takes this lock first, so no message slips in before the Chat closes.
+        let transcript = entry.transcript.lock().unwrap();
+        if !Self::settled(&entry, &transcript) { return false; }
+        if entry.driver.get().is_some() {
+            self.close(id);
+            return true;
+        }
+        entry.chat.lock().unwrap().closing = true;
+        // Forgetting a Dormant Chat takes the lock again.
+        drop(transcript);
+        self.close(id);
+        true
+    }
+
+    fn settled(entry: &Entry, transcript: &Transcript) -> bool {
+        let chat = entry.chat.lock().unwrap();
+        !transcript.starting && transcript.reported == Status::Done && transcript.requests.is_empty()
+            && !working(chat.status, chat.background) && chat.queued.is_empty() && chat.unread.is_empty()
     }
 
     /// Starts a Chat beside `source`, with its owner and working directory, from a brief of it.
@@ -3289,7 +3361,6 @@ impl Chats {
         if chat.closing || chat.ended.is_some() || chat.gone {
             return Err(io::Error::other("The source Chat is no longer available."));
         }
-        if let Owner::Assistant(_) = chat.owner { return Err(io::Error::other(ONE_CHAT)); }
         if !Self::asks(&chat, &transcript) {
             return Err(io::Error::other("Send a message before preparing a handoff."));
         }

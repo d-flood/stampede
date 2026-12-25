@@ -4,7 +4,7 @@
 	import SubagentDot from '#lib/chat/SubagentDot.svelte';
 	import type { Item, Subagent } from '#lib/device.svelte.ts';
 
-	let { subagents, path, main, onopen, onattend }: { subagents: Subagent[]; path: string[]; main: Item[]; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
+	let { subagents, path, main, onopen, onattend }: { subagents: Subagent[]; path: string[]; main: Item[]; onopen?(path: string[]): void; onattend?(subagent: string): void } = $props();
 
 	function state(subagent: Subagent) {
 		if (subagent.status === 'waiting') return 'waiting for you';
@@ -17,7 +17,7 @@
 <div class="lines">
 	{#each subagents as subagent (subagent.id)}
 		{@const placed = [...path, subagent.id]}
-		<button class="spawn" class:failed={subagent.outcome === 'failed'} class:waiting={subagent.status === 'waiting'} onclick={() => (subagent.status === 'waiting' ? onattend(subagent.id) : onopen(placed))}>
+		<button class="spawn" class:failed={subagent.outcome === 'failed'} class:waiting={subagent.status === 'waiting'} disabled={!onopen} onclick={() => (subagent.status === 'waiting' ? onattend?.(subagent.id) : onopen?.(placed))}>
 			<SubagentDot color={color(main, placed)} pulse={subagent.status !== 'done'} />
 			{#if subagent.agent}{@const Logo = logos[subagent.agent]}<span class="logo" role="img" aria-label={agentNames[subagent.agent]} title={agentNames[subagent.agent]}><Logo aria-hidden="true" /></span>{/if}
 			{#if subagent.name}<span class="name">{subagent.name}</span>{/if}
@@ -31,7 +31,8 @@
 <style>
 	.lines { display: flex; flex-direction: column; align-items: flex-start; container-type: inline-size; }
 	.spawn { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: var(--target-min); padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2)); border: none; border-radius: var(--radius-md); background: none; color: var(--muted-fg); font-family: var(--font-ui); font-size: var(--font-size-md); white-space: nowrap; text-align: start; cursor: pointer; }
-	.spawn:hover { background: var(--hover); }
+	.spawn:enabled:hover { background: var(--hover); }
+	.spawn:disabled { cursor: default; }
 	.logo { display: inline-flex; flex: none; color: var(--color-fg); }
 	.name { flex: none; color: var(--color-fg); font-weight: 600; }
 	.role { flex: none; }

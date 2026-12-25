@@ -5,12 +5,13 @@ use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
-use crate::{chats::{Chat, Chats, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner};
+use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner};
 
 pub const DIR: &str = "assistants";
 const HOME: &str = "home";
 const DEFAULT_THREAD: &str = "General";
 const TITLE_CHARS: usize = 80;
+const BUSY: &str = "This Thread is still working or has queued messages. Wait for it to finish, or stop it first.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +32,40 @@ pub struct Thread {
     /// The Chat holding the Thread's conversation, once a Device has opened it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    /// Every Session it has held, oldest first.
+    pub sessions: Vec<Link>,
+    /// How its Chat's Session begins, until the Agent gives that an identity to list it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began: Option<Began>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Link {
+    pub key: SessionKey,
+    /// Absent for a Thread's first Session and for one its Agent began itself, as when the user clears the conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began: Option<Began>,
+}
+
+/// What the user chose to carry into a Thread's next Session.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Began {
+    Clean,
+    Handoff,
+}
+
+impl Began {
+    fn name(self) -> &'static str {
+        match self {
+            Began::Clean => "clean",
+            Began::Handoff => "handoff",
+        }
+    }
+
+    fn named(name: Option<String>) -> Option<Self> {
+        [Began::Clean, Began::Handoff].into_iter().find(|began| name.as_deref() == Some(began.name()))
+    }
 }
 
 pub struct Assistants {
@@ -136,17 +171,58 @@ impl Assistants {
             self.chats.end(id);
         }
         let owner = Owner::Assistant(assistant.id.clone());
-        let chat = match self.latest_session(thread_id)? {
-            Some(key) => self.sessions.open(key, owner, None, Arc::clone(&self.chats)).await?,
-            None => {
-                let rig = self.rig(&assistant.default_rig)?;
-                let workspace = self.workspace(&assistant.id);
-                private_dir(&workspace)?;
-                self.chats.create_dormant(owner, &workspace, &rig).await?
-            }
+        let workspace = self.workspace(&assistant.id);
+        private_dir(&workspace)?;
+        let chat = match thread.sessions.last() {
+            Some(link) => self.sessions.open(link.key.clone(), owner, None, Arc::clone(&self.chats)).await
+                .map_err(|error| if error.kind() == io::ErrorKind::NotFound { io::Error::other("Its last Session’s history is gone, so that Session can’t resume.") } else { error })?,
+            None => self.chats.create_dormant(owner, &workspace, &self.rig(&assistant.default_rig)?).await?,
         };
-        self.bind(thread_id, &chat.id).await?;
+        self.bind(thread_id, &chat.id, None).await?;
         Ok(chat)
+    }
+
+    /// Replaces a Thread's Chat with one on `rig` in a new Session, which gets `handoff` as its first message and nothing else of the Thread.
+    /// The Thread keeps the Chat it has, named by `from`, unless the new one starts.
+    pub async fn renew(&self, thread_id: &str, from: Option<&str>, rig: &str, handoff: Option<&str>) -> io::Result<()> {
+        let _opening = self.opening.lock().await;
+        let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        if thread.chat_id.as_deref() != from { return Err(io::Error::other("This Thread changed on another Device. Review it, then try again.")); }
+        if handoff.is_some_and(|text| text.trim().is_empty()) { return Err(io::Error::other("Write the Handoff first.")); }
+        let rig = self.rig(rig)?;
+        if from.is_some_and(|id| !self.chats.idle(id)) { return Err(io::Error::other(BUSY)); }
+        let workspace = self.workspace(&assistant.id);
+        private_dir(&workspace)?;
+        let chat = self.chats.create_ready(Owner::Assistant(assistant.id), &workspace, &rig).await?;
+        let replaced = async {
+            if let Some(id) = from {
+                self.link_open(id).await?;
+                if !self.chats.close_idle(id) { return Err(io::Error::other(BUSY)); }
+            }
+            self.bind(thread_id, &chat.id, Some(if handoff.is_some() { Began::Handoff } else { Began::Clean })).await
+        }.await;
+        if let Err(error) = replaced {
+            self.chats.end(&chat.id);
+            return Err(error);
+        }
+        if let Some(text) = handoff { self.chats.send(&chat.id, text, false, &[]); }
+        Ok(())
+    }
+
+    /// Stops a Thread's Chat. The Thread keeps its Sessions, and opening it again resumes the last.
+    pub async fn close(&self, chat_id: &str) -> io::Result<()> {
+        let linked = self.link_open(chat_id).await;
+        self.chats.close(chat_id);
+        linked
+    }
+
+    /// The page of an earlier Session of a Thread that ends at `before`, or its latest, and where that page starts.
+    pub async fn earlier(&self, thread_id: &str, key: &SessionKey, before: Option<usize>) -> io::Result<(usize, Vec<Item>, Vec<AnsweredQuestions>)> {
+        let (_, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        if !thread.sessions.iter().any(|link| link.key == *key) { return Err(io::Error::other("That Session isn't one of this Thread's.")); }
+        let (items, answered) = self.sessions.history(key).await?;
+        let (start, items) = tokio::task::spawn_blocking(move || chats::session_page(items, before)).await.map_err(io::Error::other)?;
+        Ok((start, items, answered))
     }
 
     fn rig(&self, name: &str) -> io::Result<Rig> {
@@ -158,31 +234,37 @@ impl Assistants {
         self.dir.join(assistant).join("workspace")
     }
 
-    fn latest_session(&self, thread: &str) -> io::Result<Option<SessionKey>> {
-        let latest: Option<(String, String, String)> = self.db.lock().unwrap()
-            .query_row("SELECT agent, store, session_id FROM sessions WHERE thread = ? ORDER BY position DESC LIMIT 1", [thread], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .optional().map_err(io::Error::other)?;
-        Ok(latest.and_then(|(agent, store, session_id)| {
-            Some(SessionKey { agent: Agent::ALL.into_iter().find(|other| other.name() == agent)?, store, session_id })
-        }))
-    }
-
-    async fn bind(&self, thread: &str, chat: &str) -> io::Result<()> {
+    async fn bind(&self, thread: &str, chat: &str, began: Option<Began>) -> io::Result<()> {
         let (thread, chat) = (thread.to_owned(), chat.to_owned());
-        self.write(move |db| db.execute("UPDATE threads SET chat = ? WHERE id = ?", [chat, thread]).map(|_| ())).await
+        self.write(move |db| db.execute("UPDATE threads SET chat = ?, began = ? WHERE id = ?", params![chat, began.map(Began::name), thread]).map(|_| ())).await
     }
 
-    /// Appends the Session a Thread's Chat is on to those the Thread has held.
+    /// Puts the Session a Thread's Chat is on last among those the Thread has held.
     async fn link(&self, chat: &Chat) -> io::Result<()> {
         let Some(key) = chat.session_key() else { return Ok(()) };
+        // Some Agents name a Session at launch, yet keep nothing to reopen until its first message.
+        if self.chats.unused(&chat.id) { return Ok(()); }
+        let held = |thread: &Thread| thread.chat_id.as_ref() == Some(&chat.id) && thread.sessions.last().is_some_and(|last| last.key == key);
+        if self.list().iter().flat_map(|assistant| &assistant.threads).any(held) { return Ok(()); }
         let id = chat.id.clone();
         self.write(move |db| {
+            let thread: Option<(String, Option<String>)> = db.query_row("SELECT id, began FROM threads WHERE chat = ?", [&id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            let Some((thread, began)) = thread else { return Ok(()) };
+            if links(db, &thread)?.last().is_some_and(|last| last.key == key) { return Ok(()); }
             db.execute("
-                INSERT INTO sessions(thread, position, agent, store, session_id)
-                SELECT id, (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE thread = threads.id), ?1, ?2, ?3 FROM threads WHERE chat = ?4
-                ON CONFLICT(agent, store, session_id) DO UPDATE SET thread = excluded.thread, position = excluded.position",
-                params![key.agent.name(), key.store, key.session_id, id]).map(|_| ())
+                INSERT INTO sessions(thread, position, agent, store, session_id, began)
+                VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE thread = ?1), ?2, ?3, ?4, ?5)
+                ON CONFLICT(agent, store, session_id) DO UPDATE SET thread = excluded.thread, position = excluded.position, began = excluded.began",
+                params![thread, key.agent.name(), key.store, key.session_id, began])?;
+            db.execute("UPDATE threads SET began = NULL WHERE id = ?", [thread]).map(|_| ())
         }).await
+    }
+
+    async fn link_open(&self, chat_id: &str) -> io::Result<()> {
+        match self.chats.session_chat(chat_id) {
+            Some(chat) if matches!(chat.owner, Owner::Assistant(_)) => self.link(&chat).await,
+            _ => Ok(()),
+        }
     }
 
     /// Links the Sessions of restored Chats, and ends any Chat no Thread claims.
@@ -200,10 +282,7 @@ impl Assistants {
         tokio::spawn(async move {
             loop {
                 let linked = match lifecycle.recv().await {
-                    Ok(Lifecycle::Session(id, _)) => match assistants.chats.session_chat(&id) {
-                        Some(chat) if matches!(chat.owner, Owner::Assistant(_)) => assistants.link(&chat).await,
-                        _ => Ok(()),
-                    },
+                    Ok(Lifecycle::Session(id, _) | Lifecycle::Status(id, _)) => assistants.link_open(&id).await,
                     Ok(_) => Ok(()),
                     Err(RecvError::Lagged(_)) => {
                         let _opening = assistants.opening.lock().await;
@@ -262,16 +341,37 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 1;")?;
         transaction.commit()?;
     }
+    if version < 2 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("
+            ALTER TABLE threads ADD COLUMN began TEXT;
+            ALTER TABLE sessions ADD COLUMN began TEXT;
+            PRAGMA user_version = 2;")?;
+        transaction.commit()?;
+    }
     Ok(db)
+}
+
+fn links(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Link>> {
+    let mut links = db.prepare_cached("SELECT agent, store, session_id, began FROM sessions WHERE thread = ? ORDER BY position")?;
+    let rows = links.query_map([thread], |row| {
+        let agent: String = row.get(0)?;
+        let agent = Agent::ALL.into_iter().find(|other| other.name() == agent);
+        Ok(agent.map(|agent| Ok(Link { key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? }, began: Began::named(row.get(3)?) })))
+    })?;
+    rows.filter_map(Result::transpose).map(|link| link?).collect()
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
     let mut assistants = db.prepare("SELECT id, scope, default_rig, revision FROM assistants WHERE enabled = 1 ORDER BY created")?;
-    let mut threads = db.prepare("SELECT id, title, is_default, chat FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
+    let mut threads = db.prepare("SELECT id, title, is_default, chat, began FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
     let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, threads: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
-        let threads = threads.query_map([&assistant.id], |row| Ok(Thread { id: row.get(0)?, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)? }))?.collect::<rusqlite::Result<_>>()?;
+        let threads = threads.query_map([&assistant.id], |row| {
+            let id: String = row.get(0)?;
+            Ok(Thread { sessions: links(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
+        })?.collect::<rusqlite::Result<_>>()?;
         Ok(Assistant { threads, ..assistant })
     }).collect()
 }
