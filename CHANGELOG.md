@@ -1,3 +1,18 @@
+## 0.17.0
+
+- Agent updates no longer wait for your Chats to finish. A Claude Code Chat still on an older version offers a restart that keeps the conversation.
+- Agents can keep working while a Subagent runs on another Rig, check its progress and messages, or wait for its report. Stampede delivers the report automatically, even if the calling Agent has finished its turn.
+- Compute jobs reuse Rust build output on each destination, kept apart per repository and slot, so repeated checks start warm without seeing another job's files. Idle caches are bounded by `compute_cache_max_gib` and `cache_max_age_days`.
+- In Settings › Compute, add computers you already reach over SSH, declare capabilities such as CUDA, check them and allow repositories to use them, so independent jobs run side by side across this Host and those computers up to each one's limit. A lost connection or missing tool is reported apart from a failing command, and a job that may still be running is never rerun.
+- Agents can run a build or test command on a private copy of a Chat's worktree, including uncommitted changes, and get back its exit code, full log and requested files such as failure screenshots, even when it fails. Turn on Compute for a repository in Settings › Compute; jobs wait for a free slot, and the Chat's Tray shows where each runs and why it waits, and lets you cancel it.
+- Ctrl+W and Cmd+W close the correct Tab when focus is inside an Artifact, Browser preview, HTML preview or interactive Chat response. New Tab and Command Palette shortcuts also work there.
+- Chat now describes Stampede actions in plain language as they happen and in the conversation history. Expand an action to see its technical details.
+- Cloud Hosts are retired: worktrees are always local, and Stampede no longer contacts Fly.io. If you used them, Settings › Cloud Hosts lists the Sprites this Host recorded and explains how to rescue their commits, files and Sessions before deleting them yourself, since they may still bill you.
+- Scrollbars now match your theme instead of showing a white track on hover, and the Project rail no longer shows one.
+- Messages appear in the Chat the moment you send them, and say when they are still waiting for the Agent to read them. Launching a Chat no longer holds up the rest of the window, and Chats with very long commands open faster.
+- Settings shows live progress while Stampede and Agents update, including how much of a Stampede download is done. You can start more updates while one runs, and they take turns.
+- On Windows, closing a Terminal no longer occasionally warns about Stampede's own processes as if they were your commands.
+
 ## 0.16.0
 
 - An Agent delegating to a Rig can now override its model or effort for that one task, and can follow up with a Subagent that has already returned, which continues its conversation with the settings it ran with. Each call gets its own row in the transcript; opening any of them shows the whole Subagent conversation, and its header shows the model and effort that ran.
