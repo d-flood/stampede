@@ -291,9 +291,9 @@
 		});
 	}
 
-	/** Opens the Drawer on one of its Tabs, or on the Thread a Chat holds. */
+	/** Opens the Drawer on one of its Tabs, or on a Thread, by its own id or its Chat's. */
 	export async function show(id: string) {
-		const held = threadOf(id);
+		const held = threadOf(id) ?? assistantOfThread(id)?.threads.find((thread) => thread.id === id);
 		const keeper = held && assistantOfThread(held.id);
 		if (keeper) chooseThread(keeper.id, held.id);
 		else chosen = id;

@@ -18,6 +18,7 @@ mod websites;
 pub(crate) mod sessions;
 
 pub use html::structured;
+pub(crate) use delegation::pick;
 pub use scoped::{project, reply as tool_reply};
 pub use spill::Stored;
 
@@ -94,6 +95,8 @@ pub enum Item {
     Automation { id: String, message: String },
     /// A Chat Home drafted, shown live from the Host's record of it.
     Draft { id: String, title: String },
+    /// A Linked Chat an Assistant started or queued.
+    Linked { id: String, title: String },
     /// An integration the Agent proposed or offered, shown live from the Host's record of it.
     Integration { id: String, name: String },
     /// Something Home remembered or offered, shown live from the Host's record of it. `revision` is the save it can undo.
@@ -259,7 +262,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::memory::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::linked::TOOL, crate::assistants::memory::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1911,8 +1914,17 @@ impl Chats {
 
     /// Starts a Chat in `cwd` with nothing of any earlier conversation, failing unless its Agent gets ready for a message.
     pub async fn create_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        self.start_ready(owner, cwd, rig, Seed::default()).await
+    }
+
+    /// Starts a Project's Chat like `create_ready`, under an `id` its caller has already recorded.
+    pub async fn create_linked(self: &Arc<Self>, id: String, project: String, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        self.start_ready(Owner::Project(project), cwd, rig, Seed { id: Some(id), ..Seed::default() }).await
+    }
+
+    async fn start_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, seed: Seed) -> io::Result<Chat> {
         let mut changed = self.subscribe();
-        let chat = self.start(owner, Some(cwd), rig, None, Seed::default(), None, None).await?;
+        let chat = self.start(owner, Some(cwd), rig, None, seed, None, None).await?;
         let ready = async {
             while !self.get(&chat.id)?.capabilities.lock().unwrap().ready {
                 if let Err(broadcast::error::RecvError::Closed) = changed.recv().await { return None; }
@@ -2425,6 +2437,15 @@ impl Chats {
         self.get(id).is_some_and(|entry| {
             let transcript = entry.transcript.lock().unwrap();
             transcript.starting || transcript.reported != Status::Done
+        })
+    }
+
+    /// Whether an open Chat has work under way or stopped for the user's answer. Messages an interrupted turn left queued don't count.
+    pub fn engaged(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            let chat = entry.chat.lock().unwrap();
+            transcript.starting || !chat.dormant && (transcript.reported != Status::Done || !transcript.requests.is_empty() || working(chat.status, chat.background))
         })
     }
 
@@ -4590,6 +4611,7 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
             Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
             Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
+            Item::Linked { title, .. } => (false, vec![format!("- Started or queued a Linked Chat: {title}")]),
             Item::Memory { .. } => (false, vec!["- Showed one of Home's memories".to_owned()]),
             Item::Identity { .. } => (false, vec!["- Proposed a change to Home's identity".to_owned()]),
             Item::Integration { name, .. } => (false, vec![format!("- Showed an integration for Home: {name}")]),

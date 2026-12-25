@@ -28,6 +28,7 @@
 		['search_project', 'Search Project'],
 		['project_automation', 'Propose Automations'],
 		['home_projects', 'Read Projects from an Assistant'],
+		['linked_chats', 'Start Linked Chats from an Assistant'],
 		['home_memory', 'Use an Assistant’s memory'],
 		['assistant_integrations', 'Propose and read integrations'],
 		['use_integration', 'Use an Assistant’s MCP servers'],

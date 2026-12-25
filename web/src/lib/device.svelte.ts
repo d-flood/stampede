@@ -71,6 +71,7 @@ export type Item =
 	| { kind: 'media'; title: string; asset: string }
 	| { kind: 'automation'; id: string; message: string }
 	| { kind: 'draft'; id: string; title: string }
+	| { kind: 'linked'; id: string; title: string }
 	| { kind: 'integration'; id: string; name: string }
 	/** `revision` is of the save it offers to undo. */
 	| { kind: 'memory'; id: string; revision?: number }

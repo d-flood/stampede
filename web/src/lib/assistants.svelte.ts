@@ -30,6 +30,30 @@ export type Thread = {
 	copied?: Copied[];
 	/** Absent for Home's Threads. */
 	target?: Target;
+	/** The Linked Chats it started or queued, oldest first. */
+	linked?: Linked[];
+};
+/** A Project Chat an Assistant started for a Thread. Whether it's at work shows on the Chat itself. */
+export type Linked = {
+	id: string;
+	title: string;
+	/** Where it was started. */
+	project: string;
+	path: string;
+	/** Where its Chat works now. */
+	checkout?: string;
+	rig: string;
+	model?: string;
+	effort?: string;
+	state: 'queued' | 'starting' | 'started' | 'failed' | 'cancelled' | 'withdrawn';
+	/** Why it never started, or what keeps it queued besides the limit. */
+	problem?: string;
+	/** The Chat that last held it, which its Sessions find again once that closed or moved. */
+	chatId?: string;
+	/** Oldest first. */
+	sessions: SessionKey[];
+	/** The source its conversation opens by. */
+	source?: string;
 };
 export type Assistant = {
 	id: string;
@@ -39,6 +63,8 @@ export type Assistant = {
 	defaultRig: string;
 	revision: number;
 	threads: Thread[];
+	/** How many of its Linked Chats may be at work at once. */
+	linkedLimit?: number;
 	/** Rises when the Projects it may read change. */
 	scopeRevision?: number;
 	/** Rises when any of its Chat drafts change. */
@@ -115,6 +141,47 @@ export function threadOf(chatId: string): Thread | undefined {
 	return listed.flatMap(({ threads }) => threads).find((thread) => thread.chatId === chatId);
 }
 
+const holds = ({ chatId, sessions }: Linked, chat: Pick<Chat, 'id' | 'agent' | 'sessionStore' | 'agentSession'>) =>
+	chat.id === chatId || sessions.some((key) => key.agent === chat.agent && key.store === chat.sessionStore && key.sessionId === chat.agentSession);
+
+/** The open Chat that holds a Linked Chat's conversation, wherever that went. */
+export function linkedChat(linked: Linked, chats: Chat[]): Chat | undefined {
+	return chats.find(({ id, closing }) => id === linked.chatId && !closing) ?? chats.findLast((chat) => !chat.closing && holds(linked, chat));
+}
+
+export function linkedById(id: string): { assistant: Assistant; thread: Thread; linked: Linked } | undefined {
+	return linkedWhere((linked) => linked.id === id);
+}
+
+/** The Thread a Linked Chat was started from. */
+export function originOf(chat: Chat): Thread | undefined {
+	return linkedWhere((linked) => holds(linked, chat))?.thread;
+}
+
+function linkedWhere(is: (linked: Linked) => boolean) {
+	for (const assistant of listed) {
+		for (const thread of assistant.threads) {
+			const linked = thread.linked?.find(is);
+			if (linked) return { assistant, thread, linked };
+		}
+	}
+}
+
+export type LinkedStatus = { label: string; tone: 'working' | 'waiting' | 'done' | 'failed' | 'idle' };
+
+/** What a Linked Chat is doing, given its open Chat. */
+export function linkedStatus({ state, problem }: Linked, chat?: Chat): LinkedStatus {
+	if (state === 'queued') return problem ? { label: 'On hold', tone: 'waiting' } : { label: 'Queued', tone: 'idle' };
+	if (state === 'starting') return { label: 'Starting', tone: 'working' };
+	if (state === 'failed') return { label: 'Didn’t start', tone: 'failed' };
+	if (state === 'cancelled') return { label: 'Cancelled', tone: 'idle' };
+	if (state === 'withdrawn') return { label: 'Withdrawn', tone: 'idle' };
+	if (!chat) return { label: 'Closed', tone: 'idle' };
+	if (chat.status === 'waiting') return { label: 'Waiting for you', tone: 'waiting' };
+	if (chat.status === 'working' || chat.background) return { label: 'Working', tone: 'working' };
+	return { label: 'Turn ended', tone: 'done' };
+}
+
 /** The Sessions a Thread held before the one its Chat is on, and how that one began. */
 export function earlierSessions({ sessions, began }: Thread, chat: Pick<Chat, 'agent' | 'sessionStore' | 'agentSession'>): { sessions: Link[]; began?: Began } {
 	const current = sessions.findIndex(({ key }) => key.agent === chat.agent && key.store === chat.sessionStore && key.sessionId === chat.agentSession);
@@ -170,6 +237,17 @@ export async function chatDraft(id: string): Promise<ChatDraft> {
 
 export async function settleDraft(id: string, action: { action: 'open'; rig: string; text: string } | { action: 'cancel' }): Promise<ChatDraft> {
 	return json(await fetch(`/api/home/drafts/${id}`, send('POST', action)));
+}
+
+/** The opening message a Linked Chat gets. */
+export async function linkedOpening(id: string): Promise<string> {
+	return (await json<{ text: string }>(await fetch(`/api/home/linked/${id}`))).text;
+}
+
+/** Takes a Linked Chat out of the queue. */
+export async function cancelLinked(id: string): Promise<void> {
+	const response = await fetch(`/api/home/linked/${id}`, send('POST', { action: 'cancel' }));
+	if (!response.ok) throw new Error(await response.text());
 }
 
 /** Finds the conversation behind a source link: its open Chat, or else its Session. */

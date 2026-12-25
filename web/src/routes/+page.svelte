@@ -2028,6 +2028,7 @@
 								movable={!chat.dormant && !chat.locationError}
 								onchat={openChat}
 								onsource={openSource}
+								onthread={(id) => void drawer?.show(id)}
 								items={itemsOf(chat.id)}
 								opened={openSubagents[chat.id] ?? []}
 								bind:scroller={transcripts[chat.id]}

@@ -213,6 +213,7 @@ pub fn shown(tool: &str, result: &Value) -> Option<Item> {
         crate::media::TOOL => crate::media::item(result),
         crate::automations::TOOL => crate::automations::item(result),
         crate::assistants::home::TOOL => crate::assistants::drafts::item(result),
+        crate::assistants::linked::TOOL => crate::assistants::linked::item(result),
         crate::assistants::memory::TOOL => crate::assistants::memory::item(result),
         crate::assistants::integrations::TOOL => crate::assistants::integrations::item(result),
         _ => None,

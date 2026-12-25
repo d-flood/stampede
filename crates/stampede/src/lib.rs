@@ -240,6 +240,7 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/projects", get(assistants::scope::choices))
         .route("/api/home/projects/{id}", put(assistants::scope::choose))
         .route("/api/home/sources/{id}", get(assistants::scope::source))
+        .route("/api/home/linked/{id}", get(assistants::linked::inspect).post(assistants::linked::act))
         .route("/api/home/drafts/{id}", get(assistants::drafts::inspect).post(assistants::drafts::act))
         .route("/api/projects/{id}/assistant", get(assistants::target::locate))
         .route("/api/threads/{id}/targets", get(assistants::target::choices).post(assistants::target::choose))

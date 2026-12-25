@@ -138,6 +138,7 @@ impl Assistants {
         tokio::spawn(async move {
             while projects.changed().await.is_ok() {
                 if let Err(error) = assistants.recheck().await { eprintln!("cannot check the targets of Threads: {error}"); }
+                assistants.admit_or_log().await;
             }
         });
     }

@@ -183,18 +183,22 @@ async fn find(state: &AppState, scope: &Scope, query: &str, range: Range) -> Res
 
 async fn read(state: &AppState, scope: &Scope, source: &str, before: Option<usize>) -> Result<(String, Supplied), String> {
     let id = source.rsplit('=').next().unwrap_or_default();
-    let source = state.assistants.source(id).ok_or(GONE)?;
+    messages(state, scope, state.assistants.source(id).ok_or(GONE)?, before, TEXT_CHARS).await
+}
+
+/// A conversation's newest messages before `before` within `budget` characters, as evidence.
+pub(super) async fn messages(state: &AppState, scope: &Scope, source: Source, before: Option<usize>, budget: usize) -> Result<(String, Supplied), String> {
     let located = briefing::locate(state, scope, &source).await.map_err(|error| error.to_string())?.ok_or(GONE)?;
     let (title, place, text, start) = match located {
         briefing::Located::Chat(project, chat) => {
-            let (chat, text, start) = state.chats.excerpt(&chat.id, before, TEXT_CHARS).ok_or(GONE)?;
+            let (chat, text, start) = state.chats.excerpt(&chat.id, before, budget).ok_or(GONE)?;
             (chat.title.unwrap_or(chat.rig), project.zip(Some(chat.cwd)), text, start)
         }
         briefing::Located::Session(past) => {
             let (items, _) = state.sessions.history(&past.key).await.map_err(|error| error.to_string())?;
             let data_dir = state.chats.data_dir().to_owned();
             let agent = past.key.agent;
-            let (text, start) = blocking(move || Ok(chats::rendered(agent, &items, &data_dir, before, TEXT_CHARS))).await?;
+            let (text, start) = blocking(move || Ok(chats::rendered(agent, &items, &data_dir, before, budget))).await?;
             (past.title, past.project.zip(Some(past.directory)), text, start)
         }
     };

@@ -113,6 +113,7 @@ pub mod tools {
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
     pub const PROJECT_AUTOMATION: &str = include_str!("templates/tools/project_automation.md").trim_ascii_end();
     pub const HOME_PROJECTS: &str = include_str!("templates/tools/home_projects.md").trim_ascii_end();
+    pub const LINKED_CHATS: &str = include_str!("templates/tools/linked_chats.md").trim_ascii_end();
     pub const HOME_MEMORY: &str = include_str!("templates/tools/home_memory.md").trim_ascii_end();
     pub const ASSISTANT_INTEGRATIONS: &str = include_str!("templates/tools/assistant_integrations.md").trim_ascii_end();
     pub const USE_INTEGRATION: &str = include_str!("templates/tools/use_integration.md").trim_ascii_end();
