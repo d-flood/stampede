@@ -53,11 +53,14 @@ pub fn command(pid: u32) -> Option<String> {
 
 pub(crate) fn terminal_status(launcher: u32) -> (Option<i32>, Option<i32>, Vec<String>) {
     let entries = table();
-    let Some(shell) = entries.iter().find(|entry| entry.th32ParentProcessID == launcher) else {
+    let Some(launched) = started(launcher) else { return (None, None, Vec::new()) };
+    // Windows reuses PIDs, so an older process may name the launcher's as its long-gone parent's.
+    let Some((shell_started, shell)) = entries.iter().filter(|entry| entry.th32ParentProcessID == launcher)
+        .filter_map(|entry| Some((started(entry.th32ProcessID)?, entry.th32ProcessID)))
+        .find(|(created, _)| *created >= launched)
+    else {
         return (None, None, Vec::new());
     };
-    let shell = shell.th32ProcessID;
-    let Some(shell_started) = started(shell) else { return (None, None, Vec::new()) };
     let mut running: Vec<_> = entries.iter().filter(|entry| entry.th32ParentProcessID == shell)
         .filter_map(|entry| {
             let created = started(entry.th32ProcessID)?;
