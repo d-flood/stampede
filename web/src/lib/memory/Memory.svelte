@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { home } from '#lib/assistants.svelte.ts';
-	import { exportMemory, known, memoryView, reconcile, type Draft, type Fact, type Known } from '#lib/memory.svelte.ts';
+	import { exportMemory, known, meaning, memoryView, reconcile, type Draft, type Fact, type Known } from '#lib/memory.svelte.ts';
 	import DocumentCard from '#lib/memory/DocumentCard.svelte';
 	import FactRow from '#lib/memory/FactRow.svelte';
+	import MeaningCard from '#lib/memory/MeaningCard.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -97,7 +98,7 @@
 			<section aria-label={title}>
 				<h3>{title}</h3>
 				{#if core && !alone}<p>Pinned memories first, then the most important that fit. {view.used.toLocaleString()} of {view.limit.toLocaleString()} characters used.</p>
-				{:else if !alone}<p>Home recalls these when a message shares words with them, and can search them. Its guesses stay here until you confirm them.</p>{/if}
+				{:else if !alone}<p>Home recalls these when a message shares words{meaning()?.state === 'ready' ? ' or meaning' : ''} with them, and can search them. Its guesses stay here until you confirm them.</p>{/if}
 				{#if rows.length}
 					<ul class="facts">
 						{#each rows as fact (fact.id)}
@@ -107,6 +108,7 @@
 				{:else}<p>{empty}</p>{/if}
 			</section>
 		{/each}
+		{#if !alone && meaning()}<MeaningCard meaning={meaning()!} />{/if}
 		<div class="actions">
 			{#if alone}<Button onclick={() => (memoryView.id = undefined)}>Show everything</Button>
 			{:else}<Button onclick={exportMemory}>Export as Markdown</Button>{/if}

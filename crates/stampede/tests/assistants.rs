@@ -1,9 +1,11 @@
 use crate::common;
 
-use std::{fs, path::Path, process::Stdio, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
+use axum::{Router, http::Uri};
 use common::{Server, close_chat, control, leftovers, next, next_control};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -749,6 +751,155 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
         let kept = fs::read(server.root.path().join("data/assistants").join(name)).unwrap_or_default();
         assert!(!kept.windows(SENTINEL.len()).any(|bytes| bytes == SENTINEL.as_bytes()), "{name} kept what a Temporary Thread said");
     }
+}
+
+#[tokio::test]
+async fn recall_by_meaning_only_adds_to_shared_words_and_never_outlives_a_fact() {
+    const TOLD: &str = "I am planning the garden gate.";
+    const VEHICLE: [f32; 3] = [1.0, 0.0, 0.0];
+    const WOOD: [f32; 3] = [0.0, 1.0, 0.0];
+    const DEVICE: [f32; 3] = [0.0, 0.0, 1.0];
+    let scratch = tempfile::tempdir().unwrap();
+    let path = |name: &str| scratch.path().join(name).display().to_string();
+    write_fixture(Path::new(&path("told.jsonl")), &said("told", &[(TOLD, "Noted.")]));
+    write_fixture(Path::new(&path("later.jsonl")), &answers("later", 2));
+    let rig = |name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = '{}' }}\n", path(&format!("{name}.jsonl")), path(name));
+
+    let served: Arc<Mutex<(HashMap<String, Vec<u8>>, usize)>> = Arc::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let files = format!("http://{}/", listener.local_addr().unwrap());
+    let shared = Arc::clone(&served);
+    // It never answers for a file it lacks, like a download that stalls.
+    let site = Router::new().fallback(async move |uri: Uri| {
+        let found = { let mut served = shared.lock().unwrap(); served.1 += 1; served.0.get(uri.path().trim_start_matches('/')).cloned() };
+        match found { Some(bytes) => bytes, None => std::future::pending().await }
+    });
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let offer = |name: &str, words: &[(&str, [f32; 3])]| {
+        let hash = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let vocabulary = json!({ "model": { "vocab": words.iter().enumerate().map(|(id, (word, _))| (word.to_string(), json!(id))).collect::<serde_json::Map<_, _>>() } }).to_string().into_bytes();
+        let vectors: Vec<u8> = words.iter().flat_map(|(_, vector)| vector).flat_map(|value| value.to_le_bytes()).collect();
+        let header = json!({ "embeddings": { "dtype": "F32", "shape": [words.len(), 3], "data_offsets": [0, vectors.len()] } }).to_string();
+        let weights = [&(header.len() as u64).to_le_bytes()[..], header.as_bytes(), &vectors].concat();
+        fs::write(path("model.toml"), format!("name = '{name}'\nauthor = 'Nobody'\nlicense = 'MIT'\npage = '{files}'\nfiles = '{files}'\nbytes = {}\nweights = '{}'\nvocabulary = '{}'\nasked = 0.4\nunasked = 0.6\n", weights.len() + vocabulary.len(), hash(&weights), hash(&vocabulary))).unwrap();
+        served.lock().unwrap().0 = HashMap::from([("tokenizer.json".to_owned(), vocabulary)]);
+        weights
+    };
+    let weights = offer("first", &[("automobile", VEHICLE), ("sedan", VEHICLE), ("timber", WOOD), ("walnut", WOOD), ("xk", DEVICE)]);
+    let requests = || served.lock().unwrap().1;
+
+    let mut server = Server::with_env("assistants-meaning", &format!("{}{}", rig("told"), rig("later")), vec![("STAMPEDE_MEANING_MODEL", path("model.toml").into())]).await;
+    let project = server.root.path().join("home/garden");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("notes.txt"), "A walnut gate.").unwrap();
+    let (mut socket, _) = connect(server.port, "device").await;
+    let offered = standing(&mut socket, "off").await["model"].clone();
+    control(&mut socket, json!({ "type": "project.open", "path": project })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "told" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let general = home["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let chat = bound(&mut socket, &general).await;
+    turn(&mut socket, &chat, TOLD).await;
+    let remember = async |server: &Server, text: &str, importance: u8| saved(call(server, &chat, "home_memory", json!({ "action": "remember", "text": text, "importance": importance })).await);
+    // These fill core memory, which every Thread gets without recall.
+    for index in 0..8 { remember(&server, &format!("Fact {index}. {}", "x".repeat(492)), 3).await; }
+    let car = remember(&server, "Drives a sedan.", 2).await;
+    let machine = remember(&server, "The attic machine is XK-42.", 1).await;
+    for index in 0..6 { remember(&server, &format!("Sold sedan {index}. {}", "y".repeat(280)), 1).await; }
+    answered(look(&server, &chat, json!({ "action": "file", "project": project, "path": "notes.txt" })).await);
+    let gate = saved(call(&server, &chat, "home_memory", json!({ "action": "learn", "text": "Wants a walnut gate.", "basis": "inferred", "quote": TOLD })).await);
+    let search = async |server: &Server, query: &str| {
+        let found: Value = serde_json::from_str(&answered(call(server, &chat, "home_memory", json!({ "action": "search", "query": query })).await)).unwrap();
+        found["memories"].as_array().unwrap().clone()
+    };
+    let ids = |found: &[Value]| found.iter().map(|fact| fact["memory"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let choose = async |server: &Server, model: Value| request(server, "PUT", "memory/meaning", json!({ "model": model })).await.0;
+    let kept = server.root.path().join("data/assistants/meaning");
+
+    assert!(search(&server, "automobile").await.is_empty() && !kept.exists() && requests() == 0, "it worked before the user turned it on");
+    assert_eq!(choose(&server, offered["key"].clone()).await, 204);
+    standing(&mut socket, "downloading").await;
+    assert_eq!(ids(&search(&server, "XK-42").await), [&*machine]);
+    assert_eq!(choose(&server, Value::Null).await, 204);
+    standing(&mut socket, "off").await;
+    assert!(!kept.exists(), "cancelling left the download behind");
+
+    served.lock().unwrap().0.insert("model.safetensors".to_owned(), weights);
+    assert_eq!(choose(&server, offered["key"].clone()).await, 204);
+    assert_eq!(standing(&mut socket, "ready").await["memories"], 17);
+    let found = search(&server, "automobile").await;
+    assert_eq!((found.len(), &found[0]["memory"], found[0]["from"].as_str().unwrap().starts_with("[General](/?source=")), (7, &json!(car), true));
+    assert_eq!(ids(&search(&server, "timber").await), [&*gate]);
+
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "later", "revision": home["revision"] })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later" })).await;
+    let later = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": later })).await;
+    let other = bound(&mut socket, &later).await;
+    turn(&mut socket, &other, "Which automobile did I leave by XK-42?").await;
+    let recalled = recollection(received(&path("later")).last().unwrap())["recalled"].as_array().unwrap().clone();
+    let size: usize = recalled.iter().map(|fact| fact["text"].as_str().unwrap().chars().count()).sum();
+    assert_eq!(ids(&recalled)[..2], [machine.clone(), car.clone()], "{recalled:?}");
+    assert!(recalled.len() == 5 && size <= 1200, "{recalled:?}");
+
+    // What the user corrects, forgets or excludes is gone at once, and soon from the index too.
+    ask(&server, "POST", &format!("memory/facts/{car}"), json!({ "action": "correct", "revision": 1, "content": "Rides a bicycle." })).await;
+    let sold = found[1]["memory"].as_str().unwrap().to_owned();
+    ask(&server, "POST", &format!("memory/facts/{sold}"), json!({ "action": "forget", "revision": 1 })).await;
+    ask(&server, "PUT", &format!("projects/{project}"), json!({ "excluded": true })).await;
+    let found = ids(&search(&server, "automobile").await);
+    assert!(found.len() == 5 && !found.contains(&car) && !found.contains(&sold), "{found:?}");
+    assert!(search(&server, "timber").await.is_empty());
+    let index = rusqlite::Connection::open(kept.join(offered["key"].as_str().unwrap()).join("index.sqlite")).unwrap();
+    let indexed = || index.prepare("SELECT fact, revision FROM vectors").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<HashMap<String, i64>>>().unwrap();
+    timeout(Duration::from_secs(10), async { while { let held = indexed(); held.len() != 15 || held[&car] != 2 } { sleep(Duration::from_millis(20)).await; } }).await.expect("the index kept what no longer stands");
+    drop(index);
+
+    // Another model needs the user's word before anything is fetched, and shares nothing with the last.
+    let facts = ask(&server, "GET", "memory", Value::Null).await["facts"].clone();
+    let weights = offer("second", &[("automobile", DEVICE), ("sedan", VEHICLE), ("xk", DEVICE)]);
+    served.lock().unwrap().0.insert("model.safetensors".to_owned(), weights);
+    let before = requests();
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    let offer = standing(&mut socket, "unavailable").await["model"].clone();
+    assert_eq!((ids(&search(&server, "sedan").await).len(), search(&server, "automobile").await.len(), requests()), (5, 0, before));
+    assert_eq!(choose(&server, offered["key"].clone()).await, 409);
+    assert_eq!(choose(&server, offer["key"].clone()).await, 204);
+    standing(&mut socket, "ready").await;
+    assert_eq!(ids(&search(&server, "automobile").await), [&*machine]);
+
+    // Asking again starts a damaged index over instead of calling it ready.
+    let folder = kept.join(offer["key"].as_str().unwrap());
+    let index = fs::read(folder.join("index.sqlite")).unwrap();
+    fs::write(folder.join("index.sqlite"), [&index[..4096], &vec![0xff; index.len() - 4096]].concat()).unwrap();
+    ask(&server, "GET", "memory", Value::Null).await;
+    standing(&mut socket, "unavailable").await;
+    assert_eq!((search(&server, "automobile").await.len(), choose(&server, offer["key"].clone()).await), (0, 204));
+    standing(&mut socket, "ready").await;
+    assert_eq!(ids(&search(&server, "automobile").await), [&*machine]);
+
+    let model = folder.join("model.safetensors");
+    fs::write(&model, &fs::read(&model).unwrap()[..40]).unwrap();
+    assert_eq!(ask(&server, "GET", "memory", Value::Null).await["facts"], facts);
+    standing(&mut socket, "unavailable").await;
+    assert_eq!((search(&server, "automobile").await.len(), ids(&search(&server, "XK-42").await)), (0, vec![machine]));
+    assert_eq!(choose(&server, Value::Null).await, 204);
+    standing(&mut socket, "off").await;
+    assert!(!kept.exists());
+    assert_eq!(ask(&server, "GET", "memory", Value::Null).await["facts"], facts);
+}
+
+/// How recall by meaning stands once it reaches `state`.
+async fn standing(socket: &mut Socket, state: &str) -> Value {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let meaning = next_control(socket, "meaning.changed").await["meaning"].clone();
+            if meaning["state"] == state { break meaning; }
+        }
+    }).await.unwrap_or_else(|_| panic!("recall by meaning never became {state}"))
 }
 
 /// The messages a fake Claude Code process recorded.

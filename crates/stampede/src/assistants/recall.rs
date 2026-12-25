@@ -1,4 +1,4 @@
-//! Finding what an Assistant knows. Only what it may be given is ever indexed, and the index lasts no longer than the search.
+//! Finding what an Assistant knows. Only what it may be given is ever indexed, and the index of its words lasts no longer than the search.
 
 use std::{collections::{BTreeMap, HashMap, HashSet}};
 
@@ -13,26 +13,37 @@ const RECALLED: usize = 5;
 const RECALLED_CHARS: usize = 1200;
 /// How many of a message's words are looked for.
 const TERMS: usize = 48;
-/// How far behind the best match others may fall and still be brought up unasked.
+/// How far behind the best match of words others may fall and still be brought up unasked.
 const RELEVANT: f64 = 0.25;
 pub(super) const PAGE: usize = 10;
 
-/// The facts that share words with `text`, best first, each with its score.
-pub(super) fn ranked<'a>(facts: &[&'a Fact], text: &str) -> rusqlite::Result<Vec<(&'a Fact, f64)>> {
+/// The facts that share words with `text` or are among those `alike` to it in meaning, best first, each with how well its words match.
+pub(super) fn ranked<'a>(facts: &[&'a Fact], text: &str, alike: &HashMap<String, f64>) -> rusqlite::Result<Vec<(&'a Fact, f64)>> {
+    let worded = worded(facts, text)?;
+    let most = worded.values().copied().fold(f64::MIN_POSITIVE, f64::max);
+    let now = now();
+    let mut found: Vec<_> = facts.iter().enumerate().filter_map(|(index, fact)| {
+        let (words, likeness) = (worded.get(&index).map(|score| score / most), alike.get(&fact.id));
+        if words.is_none() && likeness.is_none() { return None; }
+        let (words, weight) = (words.unwrap_or_default(), fact.weight(now));
+        // An exact name must not lose its place to facts that are only alike.
+        let named = !alike.is_empty() && words == 1.0;
+        Some((named, (words + likeness.unwrap_or(&0.0)) * weight, *fact, words * weight))
+    }).collect();
+    found.sort_by(|(one, x, a, _), (other, y, b, _)| other.cmp(one).then_with(|| y.total_cmp(x)).then_with(|| b.updated_at.cmp(&a.updated_at)));
+    Ok(found.into_iter().map(|(_, _, fact, words)| (fact, words)).collect())
+}
+
+/// How well each fact that shares words with `text` matches them, by its place in `facts`.
+fn worded(facts: &[&Fact], text: &str) -> rusqlite::Result<HashMap<usize, f64>> {
     let terms: Vec<_> = words(text).into_iter().take(TERMS).map(|word| format!("\"{word}\"")).collect();
-    if terms.is_empty() || facts.is_empty() { return Ok(Vec::new()); }
+    if terms.is_empty() || facts.is_empty() { return Ok(HashMap::new()); }
     let db = Connection::open_in_memory()?;
     db.execute_batch("CREATE VIRTUAL TABLE facts USING fts5(content, tokenize='porter unicode61 remove_diacritics 2'); BEGIN")?;
     let mut insert = db.prepare("INSERT INTO facts(rowid, content) VALUES (?, ?)")?;
     for (index, fact) in facts.iter().enumerate() { insert.execute(params![index as i64, fact.content])?; }
     let mut matching = db.prepare("SELECT rowid, -bm25(facts) FROM facts WHERE facts MATCH ?")?;
-    let now = now();
-    let mut found = matching.query_map([terms.join(" OR ")], |row| {
-        let fact = facts[row.get::<_, i64>(0)? as usize];
-        Ok((fact, row.get::<_, f64>(1)? * fact.weight(now)))
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    found.sort_by(|(one, a), (other, b)| b.total_cmp(a).then_with(|| other.updated_at.cmp(&one.updated_at)));
-    Ok(found)
+    matching.query_map([terms.join(" OR ")], |row| Ok((row.get::<_, i64>(0)? as usize, row.get(1)?)))?.collect()
 }
 
 impl Fact {
@@ -82,7 +93,7 @@ impl Recollection {
 }
 
 /// Picks what to give with `prompt`. `given` holds the revisions its Session already has, and is brought up to date.
-pub(super) fn recollect(facts: &[Fact], given: &mut BTreeMap<String, i64>, prompt: &str) -> rusqlite::Result<Recollection> {
+pub(super) fn recollect(facts: &[Fact], given: &mut BTreeMap<String, i64>, prompt: &str, alike: impl FnOnce(&[&Fact]) -> HashMap<String, f64>) -> rusqlite::Result<Recollection> {
     let usable: HashMap<&str, &Fact> = facts.iter().filter(|fact| !fact.withheld).map(|fact| (fact.id.as_str(), fact)).collect();
     let mut dropped = Vec::new();
     let mut picked: Vec<&Fact> = Vec::new();
@@ -96,10 +107,11 @@ pub(super) fn recollect(facts: &[Fact], given: &mut BTreeMap<String, i64>, promp
         }
     });
     let eligible: Vec<_> = usable.values().copied().filter(|fact| !fact.core && !given.contains_key(&fact.id) && !picked.iter().any(|other| other.id == fact.id)).collect();
-    let found = ranked(&eligible, prompt)?;
-    let least = found.first().map_or(0.0, |(_, best)| best * RELEVANT);
+    let alike = alike(&eligible);
+    let found = ranked(&eligible, prompt, &alike)?;
+    let least = found.iter().map(|(_, words)| *words).fold(0.0, f64::max) * RELEVANT;
     let corrected = picked.len();
-    picked.extend(found.into_iter().filter(|(_, score)| *score >= least).map(|(fact, _)| fact));
+    picked.extend(found.into_iter().filter(|(fact, words)| *words >= least || alike.contains_key(&fact.id)).map(|(fact, _)| fact));
     let (mut recalled, mut chars) = (Vec::new(), 0);
     for (index, fact) in picked.into_iter().enumerate() {
         let size = fact.content.chars().count();

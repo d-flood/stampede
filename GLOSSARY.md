@@ -262,6 +262,10 @@ _Avoid_: context window, history
 What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from. Its own guesses stay here, marked as such, until the user confirms them.
 _Avoid_: Session history, transcript
 
+**Recall by meaning**:
+An option, off until the user turns it on, for an Assistant to find memories that say something in other words, besides those that share words with a message. A small model on the Host does it, and turning it off removes the model without touching any memory.
+_Avoid_: semantic search, embeddings, vector database
+
 **Forgotten memory**:
 A memory removed from an Assistant's knowledge and excluded from automatic recall and relearning from its known sources. Forgetting does not erase the original conversations from History.
 _Avoid_: deleted Session, erased history

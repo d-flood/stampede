@@ -242,6 +242,7 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/memory", get(assistants::memory::inspect))
         .route("/api/home/memory/export", get(assistants::memory::export))
         .route("/api/home/memory/file", post(assistants::memory::reconcile))
+        .route("/api/home/memory/meaning", put(assistants::meaning::choose))
         .route("/api/home/memory/facts/{id}", get(assistants::memory::find).post(assistants::memory::act))
         .route("/api/home/identity/{role}", put(assistants::identity::save))
         .route("/api/home/identity/proposals/{id}", get(assistants::identity::inspect).post(assistants::identity::decide))

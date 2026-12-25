@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{deceptive, home}, is_id, learning, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
+use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{deceptive, home}, is_id, learning, meaning::{self, Reason}, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
 use crate::{AppState, chats::{self, Chat, Item, sessions::Known, tool_reply}, files::{self, Failure}, holder::Owner};
 
 pub const TOOL: &str = "home_memory";
@@ -621,6 +621,7 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
     let usable = || -> Result<Vec<Fact>, String> {
         Ok(facts(&assistants.db.lock().unwrap(), &home.id).map_err(|error| error.to_string())?.into_iter().filter(|fact| !fact.withheld).collect())
     };
+    let alike = |facts: &[&Fact], text: &str| meaning::alike(assistants.dir(), home.meaning.as_deref(), facts, text, Reason::Search);
     match ask {
         Ask::Remember { .. } | Ask::Learn { .. } => {
             let (text, learned, category, importance, project, memory, revision) = match ask {
@@ -664,14 +665,15 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let status = if origin == Origin::Inferred { "Kept as a guess until the user confirms it, and shown to them. Say so whenever you rely on it." } else { "Saved, and shown to the user, who can correct, undo or forget it." };
             let known = usable()?;
             let others: Vec<_> = known.iter().filter(|fact| fact.id != id).collect();
-            let related: Vec<_> = recall::ranked(&others, &said).map_err(|error| error.to_string())?.iter().take(RELATED).map(|(fact, _)| Given::of(fact)).collect();
+            let related: Vec<_> = recall::ranked(&others, &said, &alike(&others, &said)).map_err(|error| error.to_string())?.iter().take(RELATED).map(|(fact, _)| Given::of(fact)).collect();
             let mut value = json!({ "memory": id, "revision": revision, "status": status });
             if !related.is_empty() { value["related"] = json!(related); }
             Ok(shown(value))
         }
         Ask::Search { query, place: Place::Memories, offset } => {
             let known = usable()?;
-            let found = recall::ranked(&known.iter().collect::<Vec<_>>(), &query).map_err(|error| error.to_string())?;
+            let known: Vec<_> = known.iter().collect();
+            let found = recall::ranked(&known, &query, &alike(&known, &query)).map_err(|error| error.to_string())?;
             let listed: Vec<_> = found.iter().skip(offset).take(recall::PAGE).map(|(fact, _)| Given::of(fact)).collect();
             Ok(tool_reply(json!({ "more": found.len().saturating_sub(offset + listed.len()), "memories": listed }), false))
         }
@@ -727,6 +729,7 @@ async fn viewed(state: AppState, home: String) -> Result<View, Failure> {
 
 pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failure> {
     let home = home(&state)?;
+    state.assistants.look_at_meaning();
     viewed(state, home).await.map(Json)
 }
 

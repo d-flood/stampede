@@ -65,10 +65,26 @@ export type Known = {
 	outside?: { digest: string; changes?: Change[] };
 };
 export type Standing = { status: 'active' | 'undone' | 'forgotten'; fact?: Fact };
+/** How recall by meaning stands. `model` is on offer until its `key` is sent back to turn it on. */
+export type Meaning = { model: { key: string; name: string; author: string; license: string; page: string; bytes: number; folder: string } } & (
+	| { state: 'off' }
+	| { state: 'downloading'; percent: number }
+	| { state: 'indexing'; done: number; total: number }
+	| { state: 'ready'; memories: number }
+	/** The user wants it, but only shared words count for now. */
+	| { state: 'unavailable'; reason: string }
+);
 /** An unsaved correction, and what the text it corrects said when it began. */
 export type Draft = { text: string; was: string };
 
 export const memoryView = $state<{ open: boolean; id?: string }>({ open: false });
+
+let current = $state.raw<Meaning>();
+export const meaning = () => current;
+
+export function updateMeaning(next?: Meaning) {
+	current = next;
+}
 
 export function openMemory(id?: string) {
 	memoryView.id = id;
@@ -105,6 +121,9 @@ export const decide = (id: string, action: { action: 'approve'; revision: number
 
 /** Takes over an edit of MEMORY.md, or puts Stampede's version back. */
 export const reconcile = (digest: string, taught: number, adopt: boolean) => send('POST', 'memory/file', { digest, taught, adopt });
+
+/** Turns recall by meaning on with the model on screen, downloading it if need be, or off, which removes it. */
+export const recallByMeaning = (model: string | null) => send('PUT', 'memory/meaning', { model });
 
 export function exportMemory() {
 	const link = document.createElement('a');
