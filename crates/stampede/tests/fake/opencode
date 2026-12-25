@@ -103,12 +103,21 @@ DURABLE = {
 }
 
 
+# Like OpenCode, move a Session's updated time with these events, which tells Stampede its snapshot is stale.
+TOUCHING = {
+    'session.moved', 'session.renamed', 'session.agent.selected', 'session.model.selected', 'session.permissions',
+    'session.inbox.enqueued', 'session.step.started', 'session.step.ended', 'session.step.failed',
+}
+
+
 def emit(kind, data, location=None):
     event = {'id': ident('evt'), 'created': now(), 'type': kind, 'data': data}
     if location:
         event['location'] = {'directory': location}
     with lock:
         session = data.get('sessionID')
+        if kind in TOUCHING and session in sessions:
+            sessions[session]['time']['updated'] = event['created']
         if kind in DURABLE and session:
             log = logs.setdefault(session, [])
             event['durable'] = {'aggregateID': session, 'seq': len(log), 'version': 1}
