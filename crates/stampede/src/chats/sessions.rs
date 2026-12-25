@@ -140,6 +140,11 @@ struct KnownProject {
     common_dir: Option<String>,
 }
 
+/// A title without what Stampede added to the first message it came from.
+fn typed(title: &str) -> &str {
+    crate::templates::untaught(title).unwrap_or(title)
+}
+
 #[derive(Clone)]
 struct Row {
     session_id: String,
@@ -737,7 +742,7 @@ impl Sessions {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
                 let directory = canonical(Path::new(&session.directory)).to_string_lossy().into_owned();
                 let project = attribute(&directory, &known, data, &self.epics);
-                Some(Row { session_id: session.session_id, directory, project, title: session.title,
+                Some(Row { session_id: session.session_id, directory, project, title: typed(&session.title).to_owned(),
                     updated_at: session.updated_at as i64, revision: session.updated_at.to_string() })
             }).collect();
             let scope = key.clone();
@@ -806,7 +811,7 @@ impl Sessions {
                     .or_else(|| thread["preview"].as_str().filter(|preview| !preview.trim().is_empty()));
                 let Some(title) = title else { continue };
                 let updated = thread["updatedAt"].as_i64().ok_or_else(|| io::Error::other("Thread without updatedAt"))?;
-                rows.push(Row { session_id: id.to_owned(), directory, project, title: title.chars().take(200).collect(), updated_at: updated * 1000, revision: updated.to_string() });
+                rows.push(Row { session_id: id.to_owned(), directory, project, title: typed(title).chars().take(200).collect(), updated_at: updated * 1000, revision: updated.to_string() });
             }
             let scope = key.clone();
             let filter = target.map(str::to_owned);
@@ -1278,7 +1283,8 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             let project = attribute(&directory, known, data, epics);
             if project.is_none() && !recorded.contains_key(id) { continue; }
             let Some(title) = claude::catalogue_title(&path)? else { continue };
-            let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
+            let title = typed(&title);
+            let title = crate::templates::recognize(title, data).map_or_else(|| title.to_owned(), |(_, typed)| typed);
             if fingerprint(&path, &fs::metadata(&path)?) != revision {
                 if let Some(old) = previous.get(id) {
                     rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });

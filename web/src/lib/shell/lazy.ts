@@ -20,6 +20,7 @@ export const loadCloseTerminal = cached(() => import('#lib/shell/CloseTerminal.s
 export const loadStopping = cached(() => import('#lib/shell/Stopping.svelte'));
 export const loadAutomations = cached(() => import('#lib/automations/Automations.svelte'));
 export const loadIntegrations = cached(() => import('#lib/integrations/Integrations.svelte'));
+export const loadMemory = cached(() => import('#lib/memory/Memory.svelte'));
 export const loadPeek = cached(() => import('#lib/shell/Peek.svelte'));
 export const loadChatFinder = cached(() => import('#lib/shell/ChatFinder.svelte'));
 export const loadArtifacts = cached(() => import('#lib/shell/Artifacts.svelte'));

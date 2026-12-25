@@ -446,12 +446,133 @@ async fn home_briefs_from_permitted_projects_and_only_drafts_work_in_them() {
     assert_eq!((&copied[0]["id"], &copied[0]["current"]), (&json!(beta), &json!(false)));
 }
 
+#[tokio::test]
+async fn home_carries_only_what_the_user_approved_and_kept() {
+    const ASKED: &str = "Remember that I grow tomatoes.";
+    let scratch = tempfile::tempdir().unwrap();
+    let path = |name: &str| scratch.path().join(name).display().to_string();
+    let mut entries = said("taught", &[(ASKED, "I'll remember that.")]);
+    let save = json!({ "action": "remember", "text": "Grows tomatoes." });
+    let end = entries.pop().unwrap();
+    entries.extend([
+        json!({ "stdout": { "type": "assistant", "message": { "id": "save", "content": [{ "type": "tool_use", "id": "home", "name": "mcp__stampede_chat__home_memory", "input": save }] } } }),
+        json!({ "home": save, "tool": "home_memory" }), end.clone(),
+    ]);
+    for _ in 0..4 { entries.extend([json!({ "stdin": { "type": "user" } }), end.clone()]); }
+    write_fixture(Path::new(&path("home.jsonl")), &entries);
+    let config = format!("{CODEX}\n[[rig]]\nname = \"home\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = '{}' }}\n\n[[rig]]\nname = \"plain\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = \"simple-turn\", STAMPEDE_FAKE_RECEIVED = '{}' }}\n", path("home.jsonl"), path("home"), path("plain"));
+    let mut server = Server::with_config("assistants-taught", &config).await;
+    let received = |name: &str| fs::read_to_string(path(name)).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|message| message["type"] == "user").map(|message| message["message"]["content"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "home" })).await;
+    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    for (role, content) in [("soul", "Dry wit."), ("user", "Prefers metric."), ("agents", "Lists options first.")] {
+        ask(&server, "PUT", &format!("identity/{role}"), json!({ "content": content, "revision": 0 })).await;
+    }
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let chat = bound(&mut socket, &general).await;
+    turn(&mut socket, &chat, ASKED).await;
+    let prompt = received("home").pop().unwrap();
+    assert!(prompt.starts_with(ASKED) && prompt.contains(r#"{"SOUL.md":"Dry wit.","USER.md":"Prefers metric.","AGENTS.md":"Lists options first.","MEMORY.md":[],"more":false}"#), "{prompt}");
+    let items = attach(&mut socket, &chat).await;
+    assert_eq!(items[0]["text"], ASKED);
+    let card = items.iter().find(|item| item["kind"] == "memory").unwrap_or_else(|| panic!("the save never showed: {items:?}")).clone();
+
+    // The user takes the save back, asks for it again and follows it to where they said it.
+    let tool = |arguments: Value| call(&server, &chat, "home_memory", arguments);
+    ask(&server, "POST", &format!("memory/facts/{}", card["id"].as_str().unwrap()), json!({ "action": "undo", "revision": card["revision"] })).await;
+    assert_eq!(ask(&server, "GET", "memory", Value::Null).await["facts"], json!([]));
+    let id = tool(save).await["structuredContent"]["memory"].as_str().unwrap().to_owned();
+    let known = format!("memory/facts/{id}");
+    let fact = ask(&server, "GET", &known, Value::Null).await["fact"].clone();
+    let source = format!("sources/{}", fact["sources"][0]["id"].as_str().unwrap());
+    assert_eq!(ask(&server, "GET", &source, Value::Null).await["chatId"], chat);
+
+    let propose = |content: &str| tool(json!({ "action": "propose", "file": "SOUL.md", "content": content, "reason": "You asked." }));
+    let declined = propose("Talk like a pirate.").await["structuredContent"]["identity"].as_str().unwrap().to_owned();
+    turn(&mut socket, &chat, "Go on.").await;
+    ask(&server, "POST", &format!("identity/proposals/{declined}"), json!({ "action": "decline" })).await;
+    let approved = propose("Warm and brief.").await["structuredContent"]["identity"].as_str().unwrap().to_owned();
+    for (revision, status) in [(0, 409), (1, 204)] {
+        assert_eq!(request(&server, "POST", &format!("identity/proposals/{approved}"), json!({ "action": "approve", "revision": revision })).await.0, status);
+    }
+    turn(&mut socket, &chat, "Go on.").await;
+    turn(&mut socket, &chat, "Go on.").await;
+    let prompts = received("home");
+    assert!(prompts[1].contains("Dry wit.") && prompts[1].contains("Grows tomatoes.") && prompts[2].contains("Warm and brief."), "{prompts:?}");
+    assert_eq!(prompts[3], "Go on.", "the Agent was given what it already has");
+    assert!(!prompts.concat().contains("pirate"), "{prompts:?}");
+
+    let project = server.root.path().join("home/plain");
+    fs::create_dir_all(&project).unwrap();
+    control(&mut socket, json!({ "type": "project.open", "path": project })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "plain" })).await;
+    let plain = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    turn(&mut socket, &plain, GREET).await;
+    assert_eq!(received("plain"), [GREET]);
+
+    // Two Devices correct the pinned fact they both see, then more important facts fill core memory.
+    let act = |action: Value| request(&server, "POST", &known, action);
+    assert_eq!(act(json!({ "action": "pin", "revision": 1, "pinned": true })).await.0, 204);
+    let (one, two) = tokio::join!(
+        act(json!({ "action": "correct", "revision": 2, "content": "Grows only heirloom tomatoes." })),
+        act(json!({ "action": "correct", "revision": 2, "content": "Grows only heirloom tomatoes, indoors." })));
+    assert_eq!(one.0 + two.0, 204 + 409, "both corrections were kept");
+    let kept = ask(&server, "GET", &known, Value::Null).await["fact"].clone();
+    let corrected = kept["content"].as_str().unwrap().to_owned();
+    assert_eq!((&kept["earlier"][0]["content"], &kept["pinned"]), (&json!("Grows tomatoes."), &json!(true)));
+    let filler = |index: usize| format!("Fact {index}. {}", "x".repeat(480));
+    for index in 0..12 { tool(json!({ "action": "remember", "text": filler(index), "importance": 3 })).await; }
+
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    let view = ask(&server, "GET", "memory", Value::Null).await;
+    let facts = view["facts"].as_array().unwrap();
+    assert!(view["used"].as_u64().unwrap() <= view["limit"].as_u64().unwrap() && facts.iter().any(|fact| fact["core"] == false), "{view}");
+    let exported = export(&server).await;
+    for index in 0..12 { assert_eq!(exported.matches(&filler(index)).count(), 1, "{exported}"); }
+    assert!(exported.contains(&corrected) && exported.contains("Warm and brief.") && exported.contains("General"), "{exported}");
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "codex", "handoff": "We were gardening." })).await;
+    let codex = changed(&mut socket, |home| home["threads"][0]["began"] == "handoff").await["threads"][0]["chatId"].clone();
+    finished(&server, &codex).await;
+    let given = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
+    assert!(given.contains(&corrected) && given.contains("Warm and brief.") && !given.contains("Grows tomatoes."), "{given}");
+
+    // A file edited outside Stampede changes nothing until the user takes it over.
+    let file = Path::new(view["path"].as_str().unwrap());
+    fs::write(file, fs::read_to_string(file).unwrap() + "- Owns a kayak.\n").unwrap();
+    let edited = ask(&server, "GET", "memory", Value::Null).await;
+    assert_eq!(edited["outside"]["changes"], json!([{ "kind": "add", "text": "Owns a kayak." }]));
+    assert_eq!(edited["facts"], view["facts"]);
+    let adopt = json!({ "digest": edited["outside"]["digest"], "taught": edited["taught"], "adopt": true });
+    ask(&server, "POST", "memory/file", adopt.clone()).await;
+    assert_eq!(request(&server, "POST", "memory/file", adopt).await.0, 409);
+
+    ask(&server, "POST", &known, json!({ "action": "forget", "revision": kept["revision"] })).await;
+    assert_eq!(ask(&server, "GET", &known, Value::Null).await, json!({ "status": "forgotten" }));
+    let exported = export(&server).await;
+    assert!(!exported.contains("heirloom") && exported.contains("Owns a kayak."), "{exported}");
+    assert_eq!(ask(&server, "GET", &source, Value::Null).await["session"]["title"], ASKED, "forgetting changed History");
+    let db = rusqlite::Connection::open(server.root.path().join("data/assistants/assistants.sqlite")).unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM forgotten_evidence", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+}
+
+async fn export(server: &Server) -> String {
+    reqwest::get(format!("http://127.0.0.1:{}/api/home/memory/export", server.port)).await.unwrap().text().await.unwrap()
+}
+
 /// Calls Home's tool as the Agent of `chat` would.
 async fn look(server: &Server, chat: &str, arguments: Value) -> Value {
+    call(server, chat, "home_projects", arguments).await
+}
+
+async fn call(server: &Server, chat: &str, tool: &str, arguments: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data")).arg("--chat-id").arg(chat)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-    let request = json!({ "id": 1, "method": "tools/call", "params": { "name": "home_projects", "arguments": arguments } });
+    let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
     child.stdin.take().unwrap().write_all(format!("{request}\n").as_bytes()).await.unwrap();
     let output = timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
@@ -459,10 +580,15 @@ async fn look(server: &Server, chat: &str, arguments: Value) -> Value {
 
 /// What the Host answers a Device about Home, or null for no content.
 async fn ask(server: &Server, method: &str, path: &str, body: Value) -> Value {
+    let (status, text) = request(server, method, path, body).await;
+    assert!((200..300).contains(&status), "{path}: {text}");
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+async fn request(server: &Server, method: &str, path: &str, body: Value) -> (u16, String) {
     let request = reqwest::Client::new().request(method.parse().unwrap(), format!("http://127.0.0.1:{}/api/home/{path}", server.port));
     let response = request.header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
-    assert!(response.status().is_success(), "{path}: {}", response.text().await.unwrap());
-    serde_json::from_str(&response.text().await.unwrap()).unwrap_or_default()
+    (response.status().as_u16(), response.text().await.unwrap())
 }
 
 async fn connect(port: u16, device: &str) -> (Socket, Value) {

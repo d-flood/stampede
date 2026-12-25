@@ -42,7 +42,7 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
     assert!(discovery.contains("render_html") && discovery.contains("ask_questions"), "{discovery}");
     assert!(instructions.contains("render_media"));
     let names: Vec<_> = responses[1]["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "project_automation", "home_projects", "assistant_integrations", "use_integration", "render_html", "render_media", "pr_review"]);
+    assert_eq!(names, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "project_automation", "home_projects", "home_memory", "assistant_integrations", "use_integration", "render_html", "render_media", "pr_review"]);
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(responses[3]["result"]["isError"], true);
     assert_eq!(responses[4]["result"]["isError"], true);

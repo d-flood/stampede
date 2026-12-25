@@ -1,0 +1,110 @@
+import { json, RequestError } from '#lib/files.svelte.ts';
+
+export type Role = 'soul' | 'user' | 'agents';
+export const roles: Record<Role, { title: string; file: string; about: string }> = {
+	soul: { title: 'Personality', file: 'SOUL.md', about: 'How Home sounds and behaves.' },
+	user: { title: 'Your preferences', file: 'USER.md', about: 'What you like, and how you want things done.' },
+	agents: { title: 'Operating instructions', file: 'AGENTS.md', about: 'How Home goes about its work.' }
+};
+/** A change to one of Home's files that it proposed. `diff` compares it with the text now approved. */
+export type Proposal = {
+	id: string;
+	role: Role;
+	status: 'open' | 'approved' | 'declined' | 'replaced';
+	content: string;
+	diff: string;
+	reason: string;
+	/** Where the user asked for it, as a source link. */
+	source: string;
+	label: string;
+	createdAt: number;
+};
+export type Document = {
+	role: Role;
+	path: string;
+	/** What the user wrote or approved, which alone reaches an Agent. */
+	content: string;
+	revision: number;
+	/** An edit of the file outside Stampede. It lacks a `text` if it can't be read. */
+	outside?: { digest: string; text?: string; diff?: string };
+	proposal?: Proposal;
+};
+export type Fact = {
+	id: string;
+	revision: number;
+	content: string;
+	category: 'preference' | 'person' | 'project' | 'fact';
+	importance: number;
+	pinned: boolean;
+	/** Whether every Thread gets it. */
+	core: boolean;
+	project?: { id: string; path: string; excluded: boolean };
+	createdAt: number;
+	updatedAt: number;
+	/** Where the user said it, newest first. */
+	sources: { id: string; label: string; at: number }[];
+	/** What it said before each correction, newest first. */
+	earlier: { content: string; until: number }[];
+};
+/** `now` is what a Device made of the same memory since the file was written. */
+export type Change = { kind: 'add'; text: string } | { kind: 'correct'; id: string; from: string; text: string; now?: string } | { kind: 'forget'; id: string; from: string; now?: string };
+export type Known = {
+	taught: number;
+	documents: Document[];
+	facts: Fact[];
+	/** Characters of core memory. */
+	used: number;
+	limit: number;
+	factLimit: number;
+	path: string;
+	/** An edit of MEMORY.md outside Stampede. */
+	outside?: { digest: string; changes?: Change[] };
+};
+export type Standing = { status: 'active' | 'undone' | 'forgotten'; fact?: Fact };
+/** An unsaved correction, and what the text it corrects said when it began. */
+export type Draft = { text: string; was: string };
+
+export const memoryView = $state<{ open: boolean; id?: string }>({ open: false });
+
+export function openMemory(id?: string) {
+	memoryView.id = id;
+	memoryView.open = true;
+}
+
+export async function known(): Promise<Known> {
+	return json(await fetch('/api/home/memory'));
+}
+
+export async function standing(id: string): Promise<Standing> {
+	return json(await fetch(`/api/home/memory/facts/${id}`));
+}
+
+export async function proposal(id: string): Promise<Proposal> {
+	return json(await fetch(`/api/home/identity/proposals/${id}`));
+}
+
+async function send(method: 'POST' | 'PUT', path: string, body: object): Promise<void> {
+	const response = await fetch(`/api/home/${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+	if (!response.ok) throw new RequestError(response.status, await response.text());
+}
+
+export type Action = { action: 'correct'; content: string } | { action: 'pin'; pinned: boolean } | { action: 'undo' | 'forget' };
+
+/** Changes a memory, unless it moved on from the `revision` on screen. */
+export const change = (id: string, revision: number, action: Action) => send('POST', `memory/facts/${id}`, { ...action, revision });
+
+/** Replaces one of Home's files, along with the outside edit on screen if there is one. */
+export const write = ({ role, revision, outside }: Document, content: string) => send('PUT', `identity/${role}`, { content, revision, outside: outside?.digest });
+
+/** Approves or declines a proposal, as compared with the text on screen. */
+export const decide = (id: string, action: { action: 'approve'; revision: number } | { action: 'decline' }) => send('POST', `identity/proposals/${id}`, action);
+
+/** Takes over an edit of MEMORY.md, or puts Stampede's version back. */
+export const reconcile = (digest: string, taught: number, adopt: boolean) => send('POST', 'memory/file', { digest, taught, adopt });
+
+export function exportMemory() {
+	const link = document.createElement('a');
+	link.href = '/api/home/memory/export';
+	link.download = 'home-memory.md';
+	link.click();
+}

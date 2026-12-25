@@ -96,6 +96,10 @@ pub enum Item {
     Draft { id: String, title: String },
     /// An integration the Agent proposed or offered, shown live from the Host's record of it.
     Integration { id: String, name: String },
+    /// Something Home remembered or offered, shown live from the Host's record of it. `revision` is the save it can undo.
+    Memory { id: String, #[serde(default, skip_serializing_if = "Option::is_none")] revision: Option<i64> },
+    /// A change Home proposed to what it is, shown live from the Host's record of it.
+    Identity { id: String },
     Edit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -255,7 +259,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::memory::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -287,6 +291,7 @@ fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
     }
     crate::media::cache_images(data, item);
     crate::canvas::recognize(data, cwd, item);
+    if let Item::User { text, .. } = item && let Some(typed) = templates::untaught(text) { *text = typed.to_owned(); }
     if let Item::User { text, template, .. } = item
         && let Some((name, typed)) = templates::recognize(text, data)
     {
@@ -1230,6 +1235,9 @@ pub struct Chat {
     pub continuation: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing: Option<Landing>,
+    /// The digest of what its Session was last given of its Assistant's identity and memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taught: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1756,6 +1764,13 @@ impl Chats {
         let chat = entry.chat.lock().unwrap().clone();
         let (text, start) = rendered(chat.agent, &items, &self.data_dir, before, budget);
         Some((chat, text, start))
+    }
+
+    /// What the user of an open Chat asked last.
+    pub fn asked(&self, id: &str) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        transcript.items.iter().rev().find_map(|item| if let Item::User { text, .. } = item { Some(text.clone()) } else { None })
     }
 
     /// A Dormant Chat and the transcript it shows.
@@ -2727,6 +2742,7 @@ impl Chats {
             gone: false,
             continuation: None,
             landing: None,
+            taught: None,
             parent: None,
             duty: None,
             draft,
@@ -2923,6 +2939,7 @@ impl Chats {
                 Event::SessionCleared => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.agent_session = None;
+                    chat.taught = None;
                     chat.resume_at = None;
                     chat.forking = false;
                     let owner = chat.owner.clone();
@@ -3093,6 +3110,11 @@ impl Chats {
                     } else {
                         None
                     };
+                    // A summary of the conversation can drop what its Agent was given.
+                    if index >= transcript.items.len() && matches!(item, Item::Notice { notice: Notice::Compacted, .. }) {
+                        let mut chat = entry.chat.lock().unwrap();
+                        if chat.taught.take().is_some() { self.save(&entry, chat); }
+                    }
                     let stored = transcript.put(index, item);
                     if let Some(notice) = new_notice {
                         let _ = self.lifecycle.send(Lifecycle::Notice(id.clone(), notice));
@@ -3111,6 +3133,7 @@ impl Chats {
                     let mut transcript = entry.transcript.lock().unwrap();
                     let mut chat = entry.chat.lock().unwrap();
                     chat.create_epic = None;
+                    chat.taught = None;
                     self.save(&entry, chat);
                     transcript.recoverable = false;
                     transcript.truncate(len);
@@ -3532,10 +3555,6 @@ impl Chats {
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
         let (owner, cwd) = (chat.owner.clone(), chat.cwd.clone());
         let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: Some(transcript.items.len()), session: chat.session_key() };
-        self.save(entry, chat);
-        if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
-        transcript.reported = Status::Working;
-        transcript.recoverable = false;
         let expanded = templates::expand(text, &self.data_dir);
         let expanded = match continuation {
             Some(path) => std::borrow::Cow::Owned(templates::continued(&path, &expanded)),
@@ -3545,6 +3564,17 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
+        let prompt = match crate::assistants::identity::taught(&self.data_dir, &chat, &prompt) {
+            Some((prompt, digest)) => {
+                chat.taught = Some(digest);
+                std::borrow::Cow::Owned(prompt)
+            }
+            None => prompt,
+        };
+        self.save(entry, chat);
+        if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
+        transcript.reported = Status::Working;
+        transcript.recoverable = false;
         let before = match owner {
             Owner::Project(project) => Some((project, cwd, turn)),
             _ => None,
@@ -4222,6 +4252,7 @@ impl Chat {
     pub(crate) fn for_device(mut self) -> Self {
         self.reported_renders.clear();
         self.pending_render_errors.clear();
+        self.taught = None;
         self
     }
 
@@ -4278,6 +4309,7 @@ impl Chat {
             continued_from: None,
             continuation: None,
             landing: None,
+            taught: None,
             parent: None,
             duty: None,
             draft: None,
@@ -4487,6 +4519,8 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
             Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
             Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
+            Item::Memory { .. } => (false, vec!["- Showed one of Home's memories".to_owned()]),
+            Item::Identity { .. } => (false, vec!["- Proposed a change to Home's identity".to_owned()]),
             Item::Integration { name, .. } => (false, vec![format!("- Showed an integration for Home: {name}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
             Item::Notice { text, .. } => (false, vec![format!("- {text}")]),
