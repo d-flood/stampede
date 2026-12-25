@@ -244,7 +244,7 @@
 		await loadGrants();
 	}
 
-	type Repository = { repository: string; name: string; enabled: boolean };
+	type Repository = { repository: string; name: string; enabled: boolean; computers: string[] };
 	let repositories = $state<Repository[]>();
 	let computeRefusal = $state<string | null>(null);
 
@@ -259,12 +259,13 @@
 		}
 	}
 
-	async function changeCompute(repository: Repository, enabled: boolean) {
+	async function changeCompute(repository: Repository, enabled: boolean, destination?: string) {
 		computeRefusal = null;
-		repository.enabled = enabled;
+		if (!destination) repository.enabled = enabled;
+		else repository.computers = enabled ? [...repository.computers, destination] : repository.computers.filter((id) => id !== destination);
 		try {
 			const response = await fetch('/api/compute', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, enabled })
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, destination, enabled })
 			});
 			if (!response.ok) throw new Error(await response.text());
 		} catch (error) {
@@ -283,6 +284,16 @@
 	let savingComputer = $state(false);
 	let removingComputer = $state(false);
 	let checkingComputers = $state<Record<string, boolean>>({});
+	let granting = $state<{ repository: Repository; computer: Computer }>();
+	let grantingBusy = $state(false);
+
+	async function grantComputer() {
+		if (!granting) return;
+		grantingBusy = true;
+		await changeCompute(granting.repository, true, granting.computer.id);
+		grantingBusy = false;
+		granting = undefined;
+	}
 	const platforms = { linux: 'Linux', macos: 'macOS' };
 
 	async function loadComputers(signal?: AbortSignal) {
@@ -986,25 +997,39 @@
 				{:else if current === 'compute'}
 					<p class="lede">Agents can submit a build or test command with run_compute to run on a private copy of their Chat's files, including uncommitted changes. Each Agent's mode still decides whether a command may run.</p>
 					<h4 id="compute-label">Repositories</h4>
-					<p class="lede">Lets a repository's Chats, including its linked and Ticket Worktrees, run commands on this Host. Commands run with your account's privileges; the copy keeps them out of your working files, not out of the rest of your account. Turning Compute off stops a running command.</p>
+					<p class="lede">Choose where each repository's Chats, including its linked and Ticket Worktrees, may run commands. Another clone of a repository needs its own choice. Commands run with that account's privileges; the private copy keeps them out of your working files, not out of the rest of the account. Turning one off stops its running commands.</p>
 					{#if computeRefusal}<p role="alert">{computeRefusal}</p>{/if}
-					<div class="group" role="group" aria-labelledby="compute-label">
-						{#each repositories ?? [] as repository, index (repository.repository)}
-							<section class="row location" aria-labelledby="compute-{index}">
+					{#each repositories ?? [] as repository, index (repository.repository)}
+						<section class="group grants" aria-labelledby="compute-{index}">
+							<div class="row owner">
 								<div class="text">
 									<span class="label" id="compute-{index}">{basename(repository.name, hostInfo())}</span>
 									<p>{shortenHome(repository.name, hostInfo())}</p>
 								</div>
+							</div>
+							<section class="row location" aria-labelledby="compute-{index}-host">
+								<span class="text" id="compute-{index}-host">This Host</span>
 								<div class="control">
-									<Toggle aria-labelledby="compute-{index}" bind:checked={() => repository.enabled, (enabled) => changeCompute(repository, enabled)} />
+									<Toggle aria-label="Run {basename(repository.name, hostInfo())} commands on this Host" bind:checked={() => repository.enabled, (enabled) => changeCompute(repository, enabled)} />
 								</div>
 							</section>
-						{:else}
-							{#if repositories}<p class="row none">Open a repository as a Project to turn on Compute.</p>{/if}
-						{/each}
-					</div>
+							{#each computers?.destinations ?? [] as computer (computer.id)}
+								<section class="row location" aria-labelledby="compute-{index}-{computer.id}">
+									<div class="text">
+										<span id="compute-{index}-{computer.id}">{computer.name}</span>
+										<p class="alias"><code>{computer.alias}</code>{computer.check?.state === 'ready' ? '' : ' · Not ready until it passes a check'}</p>
+									</div>
+									<div class="control">
+										<Toggle aria-label="Run {basename(repository.name, hostInfo())} commands on {computer.name}" bind:checked={() => repository.computers.includes(computer.id), (enabled) => enabled ? (granting = { repository, computer }) : changeCompute(repository, false, computer.id)} />
+									</div>
+								</section>
+							{/each}
+						</section>
+					{:else}
+						{#if repositories}<div class="group"><p class="row none">Open a repository as a Project to turn on Compute.</p></div>{/if}
+					{/each}
 					<h4 id="computers-label">Computers</h4>
-					<p class="lede">Connect a computer you already reach with an alias from your SSH config. Stampede uses your OpenSSH settings without prompts, connects only when you check, installs nothing and never forwards your SSH agent or Agent logins. Commands there will run with that account's privileges, and their private folder isn't a sandbox, so use a dedicated account. Adding a computer doesn't let any repository use it.</p>
+					<p class="lede">Connect a computer you already reach with an alias from your SSH config. Stampede uses your OpenSSH settings without prompts, connects only when you check, installs nothing and never forwards your SSH agent or Agent logins. Commands there will run with that account's privileges, and their private folder isn't a sandbox, so use a dedicated account. Adding a computer doesn't let any repository use it; allow each repository above. Changing a computer's alias or removing it withdraws those permissions.</p>
 					{#if computersRefusal}<p role="alert">{computersRefusal}</p>{/if}
 					<div class="group" role="group" aria-labelledby="computers-label">
 						{#if computers}
@@ -1466,6 +1491,18 @@
 		{/if}
 	{/snippet}
 </Dialog>
+<Dialog bind:open={() => !!granting, (open) => { if (!open && !grantingBusy) granting = undefined; }} title={granting ? `Let ${basename(granting.repository.name, hostInfo())} use ${granting.computer.name}?` : ''}>
+	{#if granting}
+		<div class="consent">
+			<p>Agents in this repository's Chats, including its linked and Ticket Worktrees, can then send a copy of their worktree's files, uncommitted changes included, to <code>{granting.computer.alias}</code> and run commands there. Ignored files and Git history stay here. Other clones need their own permission.</p>
+			<p>Commands run with that account's privileges. Each job's private folder keeps jobs apart, not away from the rest of the account, so use a dedicated account. Changing the computer's alias or removing it withdraws this.</p>
+		</div>
+	{/if}
+	{#snippet actions()}
+		<Button disabled={grantingBusy} onclick={() => (granting = undefined)}>Cancel</Button>
+		<Button variant="primary" busy={grantingBusy} disabled={grantingBusy} onclick={grantComputer}>Allow</Button>
+	{/snippet}
+</Dialog>
 <Dialog bind:open={() => confirming && !!applicable, (open) => (confirming = open)} title="Update Stampede?" description={release && `Updating to Stampede ${release.version} restarts this Host.`}>
 	{#if release?.interrupts.length}
 		<p>These working Chats stop mid-turn:</p>
@@ -1520,6 +1557,13 @@
 		margin-top: 0;
 	}
 	.removal {
+		margin: 0;
+	}
+	.consent {
+		display: grid;
+		gap: var(--space-2);
+	}
+	.consent p {
 		margin: 0;
 	}
 	.row.location {

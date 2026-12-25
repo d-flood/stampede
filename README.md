@@ -140,7 +140,11 @@ tail -f ~/Library/Logs/stampede.log
 - An alias in `~/.ssh/config` (or `user@host`) that `ssh <alias>` reaches from this Host without a password or host-key prompt. Stampede uses your OpenSSH configuration, keys and `known_hosts` as they are, never prompts, and never forwards your SSH agent, X11, ports or Agent logins.
 - Linux or macOS with `sh`, `uname`, `tar`, `mkdir`, `mktemp`, `chmod` and `rm`, and a writable `~/.cache/stampede-compute` (or under `$XDG_CACHE_HOME`). Stampede installs nothing there; no Stampede, Agent or login is needed.
 
-**Check** connects once to confirm the platform, the commands and a private scratch folder, then removes what it created. It reports an unknown alias, an untrusted host key, a refused sign-in, an incompatible shell or platform, missing commands, an unwritable folder or a timeout. Stampede never connects otherwise. Changing the alias clears the last check.
+**Check** connects once to confirm the platform, the commands and a private scratch folder, then removes what it created. It reports an unknown alias, an untrusted host key, a refused sign-in, an incompatible shell or platform, missing commands, an unwritable folder or a timeout. Changing the alias clears the last check.
+
+Under **Repositories**, turn a computer on for a repository to let its Chats, including its linked and Ticket Worktrees, pin jobs there; another clone needs its own permission. Each job sends a copy of the worktree's submitted files (never ignored files or Git history) to a fresh folder under `~/.cache/stampede-compute`, runs the command with `sh` there, returns its log and requested outputs, then removes the folder. Jobs never fall back to another computer. Changing a computer's alias or removing it withdraws every repository's permission and stops its jobs. A job also needs `find`, `wc`, `cat`, `mv`, `ps`, `tr`, `sleep`, `head` and `dirname` there.
+
+If the connection drops after a command starts, Stampede reconnects to stop it, never reruns it and tells the Agent whether retrying is safe. When it can't confirm the command stopped, after a lost connection or a restart of this Host, the job shows as uncertain in the Chat's Tray and keeps one of that computer's slots while Stampede keeps checking. Once you've made sure it stopped, **Mark stopped** frees the slot.
 
 Capabilities such as `cuda` or `gpu-24gb` are labels you declare for this Host or a computer so Agents can ask for suitable hardware; Stampede doesn't verify them. Commands run there with that account's privileges and its private folder isn't a sandbox, so use a dedicated account. Adding or checking a computer doesn't let any repository use it.
 
@@ -173,7 +177,7 @@ The requests Stampede makes without being asked happen only while a Device is co
 
 - **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Stampede Work also checks each installed Agent's version against its provider's release service (OpenAI, Anthropic or Google). Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
 - **Auto-fetch**: runs `git fetch --quiet origin` for each open Project with an `origin` remote when a Device connects and every 30 minutes after that (it never pulls). Turn it off in **Settings → General → Check origin** or with `auto_fetch = false` in `~/.config/stampede/config.toml`.
-- **Compute computers**: Stampede connects to a computer in **Settings → Compute** only when you press **Check**, never on a schedule.
+- **Compute computers**: Stampede connects to a computer in **Settings → Compute** only when you press **Check**, or to run, stop and clean up a job an Agent pinned there for a repository you allowed, including checking an uncertain job until it confirms it stopped.
 - **Agent Usage windows**: asks each Agent that has a configured Rig for its Usage windows through that Agent's CLI when a Device connects and every 5 minutes after that (no model call is made). Removing all Rigs for an Agent in **Settings → Rigs** (or setting `rig = []` in `~/.config/stampede/config.toml`) stops checking that Agent's Usage windows.
 
 ## Feedback

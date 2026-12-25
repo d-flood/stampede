@@ -19,7 +19,7 @@
 	const LINGER = 1000;
 	const DOTS = 3;
 
-	let { items, subagents: precomputedSubagents, allCommands, todos = [], compute = [], changes = 0, branch, onchanges, oncancel, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; compute?: ComputeJob[]; changes?: number; branch?: string; onchanges?(): void; oncancel?(job: string): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
+	let { items, subagents: precomputedSubagents, allCommands, todos = [], compute = [], changes = 0, branch, onchanges, oncancel, onresolve, onopen, onattend }: { items: Item[]; subagents?: Placed[]; allCommands?: Tracked[]; todos?: Todo[]; compute?: ComputeJob[]; changes?: number; branch?: string; onchanges?(): void; oncancel?(job: string): void; onresolve?(job: string): void; onopen(path: string[]): void; onattend(subagent: string): void } = $props();
 	const completed = $derived(todos.length > 0 && todos.every((todo) => todo.status === 'done'));
 
 	const all = $derived(allCommands ?? commands(items));
@@ -140,7 +140,7 @@
 				{/if}
 			</section>
 		{/if}
-		{#if compute.length && oncancel}<Compute jobs={compute} {oncancel} />{/if}
+		{#if compute.length && oncancel}<Compute jobs={compute} {oncancel} {onresolve} />{/if}
 		{#if shells.length}<Shells {shells} />{/if}
 	</section>
 {/if}

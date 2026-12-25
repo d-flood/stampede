@@ -1,18 +1,52 @@
 #!/usr/bin/env python3
 """OpenSSH for tests. Each alias is a folder in $STAMPEDE_TEST_ROOT/ssh whose `home` is the remote account.
 
-An optional `behavior` file there makes the connection fail as OpenSSH would: `unknown-host-key`, or `cmd` for a
-Windows account whose shell is cmd.exe. Every connection is appended to ssh/connections.log.
+The remote shell runs in a session of its own, as under sshd, so it outlives a dropped connection. An optional `behavior`
+file there holds one behavior per line: `unknown-host-key`; `cmd` for a Windows account whose shell is cmd.exe;
+`hide <tool>` to leave a command off the remote PATH; `refuse <step>` to refuse a Compute step's connection, such as
+`refuse finish`; and `drop-after-start` to drop a Compute run's connection once it reports its start. Every connection
+is appended to ssh/connections.log.
 """
 import json
 import os
+import re
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 
 def fail(message, code=255):
     print(message, file=sys.stderr)
     sys.exit(code)
+
+
+def hidden_path(remote, hidden):
+    """A PATH whose single folder links every command on this computer's PATH except `hidden`."""
+    folder = remote / ('bin-without-' + '-'.join(sorted(hidden)))
+    if not folder.is_dir():
+        folder.mkdir()
+        for directory in os.environ['PATH'].split(os.pathsep):
+            for entry in Path(directory).glob('*') if Path(directory).is_dir() else []:
+                link = folder / entry.name
+                if entry.name in hidden or link.exists() or link.is_symlink() or not os.access(entry, os.X_OK):
+                    continue
+                link.symlink_to(entry)
+    return str(folder)
+
+
+def pump(source, target, watch=None):
+    while True:
+        data = os.read(source.fileno(), 65536)
+        if not data:
+            break
+        try:
+            target.write(data)
+            target.flush()
+        except (BrokenPipeError, ValueError):
+            break
+        if watch and re.search(rb'^stampede-compute \w+ started$', data, re.M):
+            watch()
 
 
 def main(args):
@@ -36,15 +70,43 @@ def main(args):
     remote = root / alias
     if not remote.is_dir():
         fail(f'ssh: Could not resolve hostname {alias}: Name or service not known')
-    behavior = (remote / 'behavior').read_text().strip() if (remote / 'behavior').exists() else ''
-    if behavior == 'unknown-host-key':
+    behaviors = (remote / 'behavior').read_text().split('\n') if (remote / 'behavior').exists() else []
+    script = ' '.join(command)
+    step = re.search(r'stampede-compute-([a-z]+)', script)
+    if 'unknown-host-key' in behaviors:
         fail(f'No ED25519 host key is known for {alias} and you have requested strict checking.\nHost key verification failed.')
-    if behavior == 'cmd':
+    if 'cmd' in behaviors:
         fail("'sh' is not recognized as an internal or external command,\noperable program or batch file.", 1)
+    if step and f'refuse {step.group(1)}' in behaviors:
+        fail(f'ssh: connect to host {alias} port 22: Connection refused')
+    hidden = {line.split()[1] for line in behaviors if line.startswith('hide ')}
     home = remote / 'home'
-    os.chdir(home)
-    environment = {'HOME': str(home), 'USER': alias, 'LOGNAME': alias, 'SHELL': '/bin/sh', 'PATH': os.environ['PATH']}
-    os.execvpe('sh', ['sh', '-c', ' '.join(command)], environment)
+    path = hidden_path(remote, hidden) if hidden else os.environ['PATH']
+    environment = {'HOME': str(home), 'USER': alias, 'LOGNAME': alias, 'SHELL': '/bin/sh', 'PATH': path}
+    shell = subprocess.Popen(['/bin/sh', '-c', script], cwd=home, env=environment, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+    def drop():
+        sys.stderr.buffer.write(f'Connection to {alias} closed by remote host.\n'.encode())
+        sys.stderr.flush()
+        os._exit(255)
+
+    def send():
+        pump(sys.stdin.buffer, shell.stdin)
+        shell.stdin.close()
+
+    dropping = drop if step and step.group(1) == 'run' and 'drop-after-start' in behaviors else None
+    threads = [threading.Thread(target=send, daemon=True),
+               threading.Thread(target=pump, args=(shell.stdout, sys.stdout.buffer), daemon=True),
+               threading.Thread(target=pump, args=(shell.stderr, sys.stderr.buffer, dropping), daemon=True)]
+    for thread in threads:
+        thread.start()
+    code = shell.wait()
+    for thread in threads[1:]:
+        thread.join(1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code if code >= 0 else 255)
 
 
 main(sys.argv[1:])

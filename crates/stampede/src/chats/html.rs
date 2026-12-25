@@ -214,6 +214,9 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             if let Some(chat) = &chat {
                 tools.retain(|tool| unavailable(chat, tool["name"].as_str().unwrap_or_default()).is_none());
             }
+            if let Some(tool) = tools.iter_mut().find(|tool| tool["name"] == crate::compute::TOOL) && let Some(described) = super::delegation::compute_tool(args) {
+                *tool = described;
+            }
             if !chat.as_ref().is_some_and(|chat| off(&chat.disabled_tools, crate::stampede_browser::TOOL)) {
                 tools.extend(super::delegation::browser_tools(data_dir));
             }

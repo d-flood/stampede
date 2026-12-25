@@ -370,6 +370,7 @@ export type ClientMessage =
 	| { type: 'chat.shell'; chatId: string; command: string }
 	| { type: 'chat.close' | 'chat.detach' | 'chat.interrupt'; chatId: string }
 	| { type: 'compute.cancel'; chatId: string; jobId: string }
+	| { type: 'compute.resolve'; chatId: string; jobId: string }
 	/** `from` is an item the first page must reach back to. */
 	| { type: 'chat.attach'; chatId: string; from: number }
 	| { type: 'chat.earlier'; chatId: string; before: number }
