@@ -1,3 +1,4 @@
+import type { Assistant } from '#lib/assistants.svelte.ts';
 import type { Attention } from '#lib/attention.ts';
 import type { Owner } from '#lib/owner.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
@@ -278,7 +279,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -295,7 +296,10 @@ export type ServerMessage =
 	| { type: 'chat.relocated'; from: string; chat: Chat }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
-	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }
+	| { type: 'chats.changed'; projectId?: string; assistantId?: string; drawer?: true; chats: Chat[] }
+	| { type: 'assistants.changed'; assistants: Assistant[] }
+	| { type: 'assistant.error'; assistantId?: string | null; error: string }
+	| { type: 'thread.created'; assistantId: string; threadId: string }
 	/** A transcript's latest page. `outline` has the items before `start` that show outside the transcript, by index. */
 	| { type: 'chat.items'; chatId: string; items: Item[]; start?: number; outline?: [number, Item][] }
 	| { type: 'chat.earlier'; chatId: string; start: number; items: Item[] }
@@ -362,6 +366,10 @@ export type ClientMessage =
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.create'; owner: 'drawer'; rig: string }
+	| { type: 'assistant.enable'; rig: string }
+	| { type: 'assistant.rig'; assistantId: string; rig: string; revision: number }
+	| { type: 'thread.create'; assistantId: string; title: string }
+	| { type: 'thread.open'; threadId: string }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move.project'; chatId: string; projectId: string }

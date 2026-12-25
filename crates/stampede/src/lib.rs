@@ -1,5 +1,6 @@
 mod addresses;
 mod artifacts;
+mod assistants;
 mod attention;
 mod browser;
 mod canvas;
@@ -118,6 +119,7 @@ struct AppState {
     snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
+    assistants: Arc<assistants::Assistants>,
     sessions: Arc<chats::sessions::Sessions>,
     attention: Arc<Feed>,
     recovery: Arc<cloud_records::CloudRecovery>,
@@ -363,6 +365,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let destinations = Arc::new(destinations::Destinations::load(&args.data_dir));
     let compute = compute::Compute::load(&args.data_dir, &host_id, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
+    let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions)).await?;
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),
@@ -394,7 +397,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let work = Arc::<toolkit::work::Setup>::default();
     let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, terminal_notice, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, assistants, sessions, attention, recovery, terminal_notice, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
     toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
     let listener = listener.tap_io(|stream| {

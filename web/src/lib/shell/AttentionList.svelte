@@ -2,9 +2,10 @@
 	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
-	import { DRAWER, ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
+	import { ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
+	import { drawerPlace } from '#lib/owner.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { arrange, railRows, steady, type RailLayout, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
@@ -75,13 +76,13 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
-	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
+	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? id;
 	const phone = $derived(!!sheet);
 	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !phone });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
-	const drawerRows = $derived(zones.others.filter((row) => row.root === DRAWER));
+	const drawerZones = $derived((['Home', 'Drawer'] as const).map((place) => ({ place, rows: zones.others.filter((row) => drawerPlace(row.root) === place) })).filter(({ rows }) => rows.length));
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
 	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (!sheet || sheet.peek === peeking));
@@ -403,16 +404,16 @@
 			{/each}
 		</div>
 	{/if}
-	{#if drawerRows.length}
-		<div class="zone" role="group" aria-label="Drawer">
-			<ListLabel element="h3">Drawer</ListLabel>
-			<NavList element="ul" aria-label="Chats in Drawer">
-				{#each drawerRows as row, index (row.identity)}
-					{@render item(row, drawerRows, index, true)}
+	{#each drawerZones as { place, rows } (place)}
+		<div class="zone" role="group" aria-label={place}>
+			<ListLabel element="h3">{place}</ListLabel>
+			<NavList element="ul" aria-label="Chats in {place}">
+				{#each rows as row, index (row.identity)}
+					{@render item(row, rows, index, true)}
 				{/each}
 			</NavList>
 		</div>
-	{/if}
+	{/each}
 	<ol class="projects">
 		{#each projects as project (project.id)}
 			{@const branch = tree(project)}

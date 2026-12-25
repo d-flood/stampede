@@ -1,5 +1,5 @@
 import { self } from '$app/service-worker';
-import { tabOf, type Attention } from '#lib/attention.ts';
+import { placeOf, tabOf, type Attention } from '#lib/attention.ts';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -18,7 +18,7 @@ async function open(item: Attention) {
 	if (!client) {
 		const tab = tabOf(item);
 		const query = new URLSearchParams({ tab });
-		if (item.projectId) query.set('project', item.projectId);
+		if (item.projectId || item.assistantId) query.set('project', placeOf(item));
 		await self.clients.openWindow(`/?${query}`);
 		return;
 	}

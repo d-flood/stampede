@@ -868,7 +868,7 @@ impl Sessions {
         }
         let snapshot = self.open_snapshot(&key).await?;
         let projects = self.projects.list();
-        let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
+        let project = match &owner { Owner::Project(id) => id.clone(), Owner::Assistant(_) | Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
             && snapshot.project != DRAWER && entry.worktree.as_ref().is_none_or(|worktree| worktree.parent == snapshot.project)) {
             return Err(io::Error::other("Session is not in the catalogue."));
@@ -891,12 +891,13 @@ impl Sessions {
             let cwd = PathBuf::from(directory);
             let gone = !cwd.is_dir();
             let resumable = ended.is_none() && !gone;
-            let rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
+            let mut rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
                 .or_else(|| (!resumable).then(|| config.rigs.iter().find(|rig| rig.agent == agent).cloned().unwrap_or_else(|| Rig::starter(agent))))
                 .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
             let rigs = if resumable { eligible_rigs(&config.rigs, agent, &store, &rig.name) } else { Vec::new() };
+            if let (Owner::Assistant(_), Some(name)) = (&owner, preferred) { rig.name = name; }
             let owner = match owner {
-                Owner::Drawer => Owner::Drawer,
+                Owner::Assistant(_) | Owner::Drawer => owner,
                 Owner::Project(_) => projects.iter().find(|entry| entry.path == cwd.to_string_lossy())
                     .or_else(|| projects.iter().find(|entry| entry.id == project))
                     .map(|project| Owner::Project(project.id.clone()))
@@ -1192,7 +1193,7 @@ fn known_projects(archive: &Connection) -> io::Result<Vec<KnownProject>> {
 }
 
 fn attribute(directory: &str, known: &[KnownProject], data: &Path, epics: &Epics) -> Option<String> {
-    if Path::new(directory).starts_with(data.join("drawer")) {
+    if ["drawer", crate::assistants::DIR].iter().any(|dir| Path::new(directory).starts_with(data.join(dir))) {
         return Some(DRAWER.to_owned());
     }
     if let Some(project) = known.iter().find(|project| project.path == directory) {
@@ -1395,7 +1396,7 @@ fn archive_dormant(archive: &mut Connection, key: &SessionKey, chat: &Chat, item
     let directory = chat.cwd.to_string_lossy().into_owned();
     let project = attribute(&directory, &known_projects(archive)?, data, epics).unwrap_or_else(|| match &chat.owner {
         Owner::Project(id) => id.clone(),
-        Owner::Drawer => DRAWER.to_owned(),
+        Owner::Assistant(_) | Owner::Drawer => DRAWER.to_owned(),
     });
     let encoded = serde_json::to_vec(items).map_err(io::Error::other)?;
     let now = super::now() as i64;

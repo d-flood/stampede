@@ -58,6 +58,7 @@ const LATEST_PAGE: usize = 128 << 10;
 const EARLIER_PAGE: usize = 512 << 10;
 
 const CLOSING: Duration = Duration::from_secs(5);
+const ONE_CHAT: &str = "A Thread keeps one Chat. Start a new Thread instead.";
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
 const RESUMING: Duration = Duration::from_millis(1500);
 
@@ -1806,6 +1807,37 @@ impl Chats {
         self.start(Owner::Drawer, None, rig, None, Seed::default(), None, None).await
     }
 
+    /// Opens a Dormant Chat with no Session yet, whose first message starts its Agent.
+    pub async fn create_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        let cloned = rig.clone();
+        let store = tokio::task::spawn_blocking(move || sessions::store(cloned.agent, &cloned.env)).await.map_err(io::Error::other)?;
+        let chat = Chat { dormant: true, ..Chat::new(owner, cwd, rig, store, None)? };
+        fs::create_dir_all(self.data_dir.join("chats"))?;
+        write_record(&self.data_dir, &chat)?;
+        self.adopt_dormant(chat.clone(), Vec::new());
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
+        Ok(chat)
+    }
+
+    /// Moves a Dormant Chat that has no Session onto `rig`, whatever its Agent.
+    pub async fn refit(&self, id: &str, rig: &Rig) -> io::Result<()> {
+        let Some(entry) = self.get(id) else { return Ok(()) };
+        let cloned = rig.clone();
+        let store = tokio::task::spawn_blocking(move || sessions::store(cloned.agent, &cloned.env)).await.map_err(io::Error::other)?;
+        let transcript = entry.transcript.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
+        if !chat.dormant || chat.agent_session.is_some() || transcript.starting { return Ok(()); }
+        chat.rig.clone_from(&rig.name);
+        chat.agent = rig.agent;
+        chat.session_store = store;
+        chat.settings = Settings { chosen: rig.settings(), pending: Vec::new() };
+        chat.disabled_tools.clone_from(&rig.disabled_tools);
+        let owner = chat.owner.clone();
+        self.save(&entry, chat);
+        let _ = self.changed.send(Change::Chats(owner));
+        Ok(())
+    }
+
     /// Starts a Chat beside `source`, with its owner and working directory, from a brief of it.
     pub async fn create_handoff(self: &Arc<Self>, source: &Chat, rig: &Rig, text: String) -> io::Result<Chat> {
         self.start(source.owner.clone(), Some(&source.cwd), rig, None, Seed { handoff_from: Some(source.id.clone()), draft: Some(text), ..Seed::default() }, None, None).await
@@ -1884,6 +1916,7 @@ impl Chats {
                 let project = if gone { project.worktree.as_ref().and_then(|worktree| projects.iter().find(|other| other.id == worktree.parent)).unwrap_or(project) } else { project };
                 (Owner::Project(project.id.clone()), if gone { PathBuf::from(&project.path) } else { source.cwd.clone() })
             }
+            Owner::Assistant(_) => return Err(io::Error::other(ONE_CHAT)),
             Owner::Drawer => {
                 fs::create_dir_all(&source.cwd)?;
                 (Owner::Drawer, source.cwd.clone())
@@ -2090,7 +2123,8 @@ impl Chats {
                 return;
             }
             let index = transcript.items.len();
-            let item = Item::Notice { notice: Notice::Error, text: format!("Couldn't resume this Session: {error}") };
+            let failed = if entry.chat.lock().unwrap().agent_session.is_some() { "Couldn't resume this Session" } else { "Couldn't start the Agent" };
+            let item = Item::Notice { notice: Notice::Error, text: format!("{failed}: {error}") };
             transcript.items.push(item.clone());
             transcript.seq += 1;
             let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item: Arc::new(item), stored: Stored::InMemory });
@@ -2138,6 +2172,9 @@ impl Chats {
         let (agent, store, name) = (source.agent, source.session_store.clone(), source.rig.clone());
         let rig = tokio::task::spawn_blocking(move || sessions::matching_rig(&rigs, agent, &store, Some(&name))).await.map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
+        if let Owner::Assistant(_) = source.owner && rig.name != source.rig {
+            return Err(io::Error::other(format!("The Rig {} is no longer configured. Choose another Rig.", source.rig)));
+        }
         if rig.name != source.rig {
             let mut chat = entry.chat.lock().unwrap();
             chat.rig.clone_from(&rig.name);
@@ -2274,6 +2311,11 @@ impl Chats {
                 write_record(&self.data_dir, &chat)?;
             }
             sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+            if let Owner::Assistant(_) = chat.owner && !chat.closing && !chat.dormant && chat.parent.is_none() && !rigs.iter().any(|rig| rig.name == chat.rig) {
+                (chat.dormant, chat.status) = (true, Status::Done);
+                if let Err(error) = holder::end(&self.data_dir, &chat.id).await { eprintln!("cannot stop the Agent of chat {}: {error}", chat.id); }
+                write_record(&self.data_dir, &chat)?;
+            }
             if !chat.closing && !chat.dormant && chat.agent == Agent::ClaudeCode && chat.location_error.is_some() {
                 let storage = match crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await {
                     Ok(storage) => storage,
@@ -2302,7 +2344,10 @@ impl Chats {
                 write_record(&self.data_dir, &chat)?;
             }
             if chat.dormant {
-                let Some(key) = chat.session_key() else { continue };
+                let Some(key) = chat.session_key() else {
+                    if let Owner::Assistant(_) = chat.owner { self.adopt_dormant(chat, Vec::new()); }
+                    continue;
+                };
                 if chat.ended.is_none() && !chat.gone {
                     let (rigs, agent, store, current) = (rigs.to_vec(), chat.agent, chat.session_store.clone(), chat.rig.clone());
                     chat.rigs = tokio::task::spawn_blocking(move || sessions::eligible_rigs(&rigs, agent, &store, &current)).await.map_err(io::Error::other)?;
@@ -2499,6 +2544,7 @@ impl Chats {
         let (agent, current) = {
             let chat = entry.chat.lock().unwrap();
             if let Some(error) = &chat.location_error { return Err(io::Error::other(error.clone())); }
+            if let Owner::Assistant(_) = chat.owner { return Err(io::Error::other(ONE_CHAT)); }
             (chat.agent, chat.rig.clone())
         };
         let target = match rig.filter(|name| *name != current) {
@@ -3238,6 +3284,7 @@ impl Chats {
         if chat.closing || chat.ended.is_some() || chat.gone {
             return Err(io::Error::other("The source Chat is no longer available."));
         }
+        if let Owner::Assistant(_) = chat.owner { return Err(io::Error::other(ONE_CHAT)); }
         if !Self::asks(&chat, &transcript) {
             return Err(io::Error::other("Send a message before preparing a handoff."));
         }
@@ -4157,7 +4204,8 @@ impl Chat {
 
     fn attention(&self) -> Attention {
         Attention {
-            project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None },
+            project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), _ => None },
+            assistant_id: match &self.owner { Owner::Assistant(id) => Some(id.clone()), _ => None },
             tab: Tab::Chat { chat_id: self.id.clone() },
             label: self.rig.clone(),
             status: self.status,

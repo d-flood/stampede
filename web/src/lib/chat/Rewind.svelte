@@ -3,6 +3,7 @@
 	import RestoreFiles from '#lib/chat/RestoreFiles.svelte';
 	import { agentNames } from '#lib/config.svelte.ts';
 	import type { Chat, Item } from '#lib/device.svelte.ts';
+	import { projectOf } from '#lib/owner.ts';
 	import { plan, restore, type Plan } from '#lib/snapshots.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
@@ -37,7 +38,7 @@
 	const number = $derived(messages.findIndex(({ index }) => index === boundary) + 1);
 	const selectedNumber = $derived(messages.findIndex(({ index }) => index === target) + 1);
 	const snapshot = $derived(boundary === undefined ? undefined : restorable.get(boundary));
-	const project = $derived(chat.owner === 'drawer' ? undefined : chat.owner.project);
+	const project = $derived(projectOf(chat));
 	const options: { value: Mode; label: string; disabled?: boolean }[] = $derived([
 		{ value: 'conversation', label: 'Conversation' },
 		{ value: 'files', label: 'Files', disabled: target === undefined || !restorable.has(target) },

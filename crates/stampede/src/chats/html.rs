@@ -114,25 +114,26 @@ fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
 
 const OFF: &str = "This tool is turned off for this Rig.";
 const DELEGATED: &str = "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.";
-const NO_PROJECT: &str = "This Chat is in the Drawer, which has no Project to review pull requests in.";
-const NO_SEARCH: &str = "This Chat is in the Drawer, which has no Project to search.";
+const NO_PROJECT: &str = "This Chat has no Project to review pull requests in.";
+const NO_SEARCH: &str = "This Chat has no Project to search.";
 const NO_REPOSITORY: &str = "Compute runs commands only for Chats in a repository Project.";
 
 /// Why `chat` may not call `name` at all, if it may not.
 fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
+    let project = matches!(chat.owner, crate::holder::Owner::Project(_));
     if off(&chat.disabled_tools, name) {
         Some(OFF)
     } else if chat.parent.is_some() && super::delegation::TOOLS.contains(&name) {
         Some(DELEGATED)
     } else if name == crate::cli::TOOL && chat.duty.is_none() {
         Some(crate::cli::NO_RUN)
-    } else if name == crate::pr_reviews::TOOL && chat.owner == crate::holder::Owner::Drawer {
+    } else if name == crate::pr_reviews::TOOL && !project {
         Some(NO_PROJECT)
-    } else if name == super::project_search::TOOL && chat.owner == crate::holder::Owner::Drawer {
+    } else if name == super::project_search::TOOL && !project {
         Some(NO_SEARCH)
     } else if chat.parent.is_some() && name == crate::compute::TOOL {
         Some(crate::compute::DELEGATED)
-    } else if name == crate::compute::TOOL && (chat.owner == crate::holder::Owner::Drawer || !crate::git::in_repository(&chat.cwd)) {
+    } else if name == crate::compute::TOOL && (!project || !crate::git::in_repository(&chat.cwd)) {
         Some(NO_REPOSITORY)
     } else {
         None

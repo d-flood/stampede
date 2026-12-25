@@ -657,7 +657,7 @@ impl Runs {
     async fn item(&self, slug: &str, status: chats::Status) -> Result<Attention, String> {
         let project = self.project(&self.epics.get(slug)?).await?;
         let (tab, label) = (Tab::Epic { epic: slug.to_owned() }, format!("Epic {slug}"));
-        Ok(Attention { project_id: Some(project.id), tab, label, status, since: None, why: None, failed: false })
+        Ok(Attention { project_id: Some(project.id), assistant_id: None, tab, label, status, since: None, why: None, failed: false })
     }
 
     /// The open Project that checks out the Epic's repository, its main checkout before any other worktree,

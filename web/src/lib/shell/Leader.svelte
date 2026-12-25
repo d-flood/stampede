@@ -6,9 +6,9 @@
 	import Kbd from '#lib/ui/Kbd.svelte';
 	import { onMount } from 'svelte';
 
-	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
+	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onhome(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
 
-	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onpalette, onrig, onsplit, onnext }: Props = $props();
+	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onhome, onpalette, onrig, onsplit, onnext }: Props = $props();
 
 	const modifiers = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'];
 	let pending = $state<Pending>();
@@ -25,6 +25,7 @@
 			case 'close': return onclose(target);
 			case 'palette': return onpalette();
 			case 'drawer': return ondrawer();
+			case 'home': return onhome();
 			case 'leader': pending = 'leader'; return;
 			case 'rig':
 				if (shortcuts.length) pending = 'rig';

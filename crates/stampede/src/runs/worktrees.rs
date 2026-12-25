@@ -71,7 +71,7 @@ impl Runs {
             return Err("An Epic's Run owns this Chat.".to_owned());
         }
         let projects = self.projects.list();
-        let Owner::Project(project_id) = &source.owner else { return Err("A Chat in the Drawer has no Project to branch.".to_owned()) };
+        let Owner::Project(project_id) = &source.owner else { return Err("This Chat has no Project to branch.".to_owned()) };
         let project = projects.iter().find(|project| project.id == *project_id).ok_or("The Chat's Project is no longer open.")?;
         let checkout = Path::new(&project.path);
         if source.cwd != checkout {

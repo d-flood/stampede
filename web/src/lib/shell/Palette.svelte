@@ -11,6 +11,7 @@
 	import { documentName } from '#lib/paths.ts';
 	import { edition, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { DRAWER, type Chat, type FoundSession, type Project, type Session } from '#lib/device.svelte.ts';
+	import { drawerPlace, ownerKey } from '#lib/owner.ts';
 	import { listing } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { split } from '#lib/git.ts';
@@ -59,6 +60,8 @@
 	type Entry = { value: string; label: string; parent?: string; icon?: Component; projectIcon?: string; hint?: string; shortcut?: string; onselect(): void };
 
 	let { scope, projects, labels, focused, actions = [], chats = [], status, marks, sessions = {}, search, selectable, onproject, onrig, onfile, onchat, onsession, wide = $bindable(false) }: Props = $props();
+
+	const placeName = (chat: Chat) => drawerPlace(ownerKey(chat)) ?? labels.get(ownerKey(chat));
 
 	let query = $state('');
 	let command: Command.Root | undefined;
@@ -198,7 +201,7 @@
 		status={chat && status?.(chat)}
 		{...(chat && marks?.get(chat.id))}
 		time={session.updatedAt}
-		project={chat ? chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project) : project}
+		project={chat ? placeName(chat) : project}
 		excerpt={'excerpt' in session && session.excerpt ? { ...session.excerpt, matches: session.matches } : undefined}
 		open={!!session.chatId}
 		ended={!!session.ended}
@@ -243,7 +246,7 @@
 									{@render heading('Open Chats')}
 									<Command.GroupItems>
 										{#each open as chat (chat.id)}
-											<ChatItem {chat} highlighted={highlighted === `chat:${chat.id}`} value="chat:{chat.id}" open={!!query} agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={chat.owner === DRAWER ? 'Drawer' : labels.get(chat.owner.project)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
+											<ChatItem {chat} highlighted={highlighted === `chat:${chat.id}`} value="chat:{chat.id}" open={!!query} agent={chat.agent} title={chat.title ?? chat.rig} time={chat.created / 1e6} project={placeName(chat)} status={status?.(chat)} fresh={!chat.title} {...marks?.get(chat.id)} onselect={() => onchat?.(chat)} />
 										{/each}
 									</Command.GroupItems>
 								</Command.Group>

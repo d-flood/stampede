@@ -87,6 +87,14 @@ enum Control {
     AcknowledgeTerminalNotice,
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
+    #[serde(rename = "assistant.enable")]
+    EnableAssistant { rig: String },
+    #[serde(rename = "assistant.rig")]
+    RigAssistant { assistant_id: String, rig: String, revision: i64 },
+    #[serde(rename = "thread.create")]
+    CreateThread { assistant_id: String, title: String },
+    #[serde(rename = "thread.open")]
+    OpenThread { thread_id: String },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
     #[serde(rename = "chat.handoff.cancel")]
@@ -325,6 +333,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut changes = terminals.subscribe();
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
+    let mut assistant_changes = app.assistants.subscribe();
     let mut attention_changes = attention.subscribe();
     let mut usage_changes = usage.subscribe();
     let mut disk = disk.subscribe();
@@ -543,12 +552,19 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                         device.chats_changed(&Owner::Project(project.id.clone()));
                     }
                     device.chats_changed(&Owner::Drawer);
+                    for assistant in device.app.assistants.list().iter() {
+                        device.chats_changed(&Owner::Assistant(assistant.id.clone()));
+                    }
                     for (chat_id, from) in device.attached.iter().map(|(chat_id, attached)| (chat_id.clone(), attached.from)).collect::<Vec<_>>() {
                         device.attach_chat(chat_id, from);
                     }
                 }
                 Err(RecvError::Closed) => break,
             },
+            Ok(()) = assistant_changes.changed() => {
+                let assistants = assistant_changes.borrow_and_update().clone();
+                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants }));
+            }
             Ok(()) = attention_changes.changed() => {
                 let items = attention_changes.borrow_and_update().clone();
                 device.attention_changed(&items);
@@ -635,6 +651,7 @@ impl Device {
                     "projects": self.projects_json(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
+                    "assistants": *self.app.assistants.list(),
                     "cloudRecovery": &*self.recovery.borrow(),
                     "terminalNotice": *self.terminal_notice.borrow(),
                 });
@@ -720,6 +737,25 @@ impl Device {
                         Err(error) => eprintln!("cannot create a chat: {error}"),
                     }
                 });
+            }
+            Control::EnableAssistant { rig } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(None, async move { assistants.enable(&rig).await.map(|()| None) });
+            }
+            Control::RigAssistant { assistant_id, rig, revision } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(Some(assistant_id.clone()), async move { assistants.choose_rig(&assistant_id, &rig, revision).await.map(|()| None) });
+            }
+            Control::CreateThread { assistant_id, title } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(Some(assistant_id.clone()), async move {
+                    let thread_id = assistants.create_thread(&assistant_id, &title).await?;
+                    Ok(Some(json!({ "type": "thread.created", "assistantId": assistant_id, "threadId": thread_id })))
+                });
+            }
+            Control::OpenThread { thread_id } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(assistants.owner(&thread_id), async move { assistants.open(&thread_id).await.map(|_| None) });
             }
             Control::HandoffChat { chat_id, rig, focus } => {
                 let result = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned()
@@ -828,10 +864,15 @@ impl Device {
                 let sessions = self.sessions.clone();
                 let chats = self.chats.clone();
                 let outgoing = self.outgoing.clone();
+                let assistants = Arc::clone(&self.app.assistants);
                 let landing = (item.is_some() || query.is_some()).then_some(chats::Landing { item, query });
                 tokio::spawn(async move {
-                    let project_id = match &owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None };
-                    match sessions.open(key, owner, landing, chats).await {
+                    let project_id = match &owner { Owner::Project(id) => Some(id.clone()), _ => None };
+                    let opened = match assistants.thread_of(&key).filter(|_| owner == Owner::Drawer) {
+                        Some(thread) => assistants.open(&thread).await,
+                        None => sessions.open(key, owner, landing, chats).await,
+                    };
+                    match opened {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.open.error", "projectId": project_id, "error": error.to_string() })),
                     }
@@ -1231,6 +1272,18 @@ impl Device {
         }
     }
 
+    /// Answers this Device alone with the outcome of `action`.
+    fn assist(&self, assistant_id: Option<String>, action: impl Future<Output = std::io::Result<Option<Value>>> + Send + 'static) {
+        let outgoing = self.outgoing.clone();
+        tokio::spawn(async move {
+            match action.await {
+                Ok(Some(reply)) => send(&outgoing, reply),
+                Ok(None) => {}
+                Err(error) => send(&outgoing, json!({ "type": "assistant.error", "assistantId": assistant_id, "error": error.to_string() })),
+            }
+        });
+    }
+
     fn terminals_changed(&self, owner: &Owner) {
         let terminals = self.terminals.owned(owner);
         let changed = match owner {
@@ -1239,6 +1292,7 @@ impl Device {
                 "projectId": project_id,
                 "terminals": terminals,
             }),
+            Owner::Assistant(_) => return,
             Owner::Drawer => json!({
                 "type": "terminals.changed",
                 "drawer": true,
@@ -1331,6 +1385,7 @@ impl Device {
         let chats: Vec<_> = self.chats.owned(owner).into_iter().map(chats::Chat::for_device).collect();
         let changed = match owner {
             Owner::Project(project_id) => json!({ "type": "chats.changed", "projectId": project_id, "chats": chats }),
+            Owner::Assistant(id) => json!({ "type": "chats.changed", "assistantId": id, "chats": chats }),
             Owner::Drawer => json!({ "type": "chats.changed", "drawer": true, "chats": chats }),
         };
         send(&self.outgoing, changed);
