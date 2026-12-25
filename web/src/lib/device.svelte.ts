@@ -19,7 +19,7 @@ type Recorded<T> = { state: 'missing' } | { state: 'unreadable'; error: string }
 /** What this Host recorded about one former Cloud Host; none of it says what the Sprite holds now. */
 export type FormerHost = { sprite: string | null; address: string | null; parent: string | null; project: string | null; branch: string | null; path: string | null; tip: string | null; inSync: boolean | null };
 
-export type CloudRecovery = { acknowledged: boolean; organization: Recorded<string>; hosts: Recorded<FormerHost[]>; records: string; config: string };
+export type CloudRecovery = { acknowledged: boolean; organization: Recorded<string>; hosts: Recorded<FormerHost[]>; records: string; config: string; recoveryFile: string; recoveryError?: string };
 
 export type Worktree = { parent: string } & ({ epic: string; role: 'integration' | { ticket: number } | { reviewer: number } } | { branch: string } | { commit: string });
 

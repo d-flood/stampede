@@ -4,7 +4,7 @@
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { chatMarks } from '#lib/attention.ts';
-	import { clock, same, subagents, unfinished } from '#lib/chat/agents.ts';
+	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
 	import { landings } from '#lib/chat/landing.ts';
@@ -98,7 +98,6 @@
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import ListLabel from '#lib/ui/ListLabel.svelte';
-	import TabMarks from '#lib/ui/TabMarks.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Counted from '#lib/ui/Counted.svelte';
@@ -117,7 +116,6 @@
 	import SidebarSimple from '~icons/ph/sidebar-simple';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import Swatches from '~icons/ph/swatches';
-	import Warning from '~icons/ph/warning';
 	import Tray from '~icons/ph/tray';
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';

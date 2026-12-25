@@ -130,6 +130,8 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
         Some(NO_PROJECT)
     } else if name == super::project_search::TOOL && chat.owner == crate::holder::Owner::Drawer {
         Some(NO_SEARCH)
+    } else if chat.parent.is_some() && name == crate::compute::TOOL {
+        Some(crate::compute::DELEGATED)
     } else if name == crate::compute::TOOL && (chat.owner == crate::holder::Owner::Drawer || !crate::git::in_repository(&chat.cwd)) {
         Some(NO_REPOSITORY)
     } else {

@@ -79,15 +79,17 @@ pub enum Verdict {
     Refused(String),
 }
 
-/// Makes a fresh results folder for a job, first dropping the Chat's oldest beyond `KEEP`.
-pub fn create(chat_scratch: &Path, job_id: &str, min_free_gib: u64) -> io::Result<PathBuf> {
+/// Makes a fresh results folder for a job, first dropping the Chat's oldest beyond `KEEP`, but never those of its `live` jobs.
+pub fn create(chat_scratch: &Path, job_id: &str, live: &[String], min_free_gib: u64) -> io::Result<PathBuf> {
     let jobs = chat_scratch.join("compute");
     fs::create_dir_all(&jobs)?;
     let jobs = crate::paths::canonicalize(jobs)?;
-    let mut kept: Vec<_> = crate::storage::directories(&jobs)?.into_iter()
+    let folders = crate::storage::directories(&jobs)?;
+    let excess = (folders.len() + 1).saturating_sub(KEEP);
+    let mut ended: Vec<_> = folders.into_iter().filter(|path| !path.file_name().is_some_and(|name| live.iter().any(|id| name == id.as_str())))
         .map(|path| (fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(), path)).collect();
-    kept.sort();
-    for (_, path) in kept.iter().take((kept.len() + 1).saturating_sub(KEEP)) {
+    ended.sort();
+    for (_, path) in ended.iter().take(excess) {
         if let Err(error) = fs::remove_dir_all(path) && error.kind() != io::ErrorKind::NotFound {
             eprintln!("cannot remove old Compute results {}: {error}", path.display());
         }

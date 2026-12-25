@@ -7,7 +7,7 @@
 //!
 //! Reusable build output lives apart, in `stampede-compute-cache/<key>-<platform>-<slot>` there. A job leases one by creating its
 //! `lease` folder, naming itself in `lease/job`, and records the cache in its own `cache` file; a lease whose job folder is gone
-//! is stale. Each preparation first evicts idle caches, least recently leased first, beyond the byte and age limits.
+//! or whose command ended is stale. Each preparation first evicts idle caches, least recently leased first, beyond the byte and age limits.
 
 use std::{
     collections::VecDeque,
@@ -30,8 +30,8 @@ use super::{Reuse, results::{self, Limits, Returned, Verdict}};
 use crate::destinations::{self, Probed, Problem};
 
 const PREFIX: &str = "stampede-compute";
-pub const FOLDER: &str = "~/.cache/stampede-compute";
-const CACHES: &str = "~/.cache/stampede-compute-cache";
+const FOLDER: &str = "$XDG_CACHE_HOME/stampede-compute (~/.cache/stampede-compute by default)";
+const CACHES: &str = "$XDG_CACHE_HOME/stampede-compute-cache (~/.cache/stampede-compute-cache by default)";
 const REPLY: u64 = 64 * 1024;
 const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a finished command's connection may linger, such as for a background process still holding its output.
@@ -40,12 +40,12 @@ const DIAGNOSTICS: usize = 8;
 
 /// Checks the tools jobs need, unpacks the upload into a fresh private folder dated now and verifies it against the counts Stampede
 /// sent, then leases the slot's build cache unless space is low.
-const PREPARE: &str = r#"job=$1
+const PREPARE: &str = concat!(r#"job=$1
 root="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute"
 caches="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute-cache"
 dir="$root/$job"
 say() { printf "stampede-compute %s %s\n" "$job" "$*"; }
-held() { [ -d "$1/lease" ] && { owner=$(cat "$1/lease/job" 2>/dev/null); [ -z "$owner" ] || [ -d "$root/$owner" ]; }; }
+held() { [ -d "$1/lease" ] && { owner=$(cat "$1/lease/job" 2>/dev/null); [ -z "$owner" ] || { [ -d "$root/$owner" ] && [ ! -f "$root/$owner/claim/exit" ]; }; }; }
 take() {
   if ! mkdir "$1/lease" 2>/dev/null; then held "$1" && return 1; rm -rf "$1/lease"; mkdir "$1/lease" 2>/dev/null || return 1; fi
   printf "%s\n" "$job" >"$1/lease/job"
@@ -60,7 +60,7 @@ prune() {
   done
 }
 missing=
-for tool in tar find wc cat mkdir chmod rm mv ps tr sleep head dirname uname ls du df; do
+for tool in "#, destinations::tools!(), r#"; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then say missing$missing; exit 0; fi
@@ -92,7 +92,7 @@ else
 fi
 if : >"$dir/ready"; then say ready; [ -n "$cold" ] && say cold "$cold"
 else rm -rf "$dir"; [ -z "$cold" ] && rm -rf "$candidate/lease"; say scratch; fi
-"#;
+"#);
 
 /// Claims the job, records its evidence, then runs the command with its output on stdout and this protocol on stderr.
 const RUN: &str = r#"job=$1
@@ -254,6 +254,9 @@ pub fn archive(copy: &Path, target: &Path, command: &str, cwd: &Path, min_free_g
         for entry in fs::read_dir(copy.join(&relative))? {
             let entry = entry?;
             let path = relative.join(entry.file_name());
+            if entry.file_name().as_encoded_bytes().contains(&b'\n') {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{path:?} has a line break in its name, which Compute can't send to another computer.")));
+            }
             let metadata = entry.path().symlink_metadata()?;
             if metadata.is_dir() {
                 pending.push(path.clone());
@@ -533,7 +536,7 @@ pub struct Finished {
 /// Collects requested outputs into the results folder of `collect`, using its scratch folder, then removes the job's folder on the destination.
 pub async fn finish(alias: &str, name: &str, job: &str, requests: &[(String, PathBuf)], collect: Option<(&Path, &Path)>, limits: Limits, min_free_gib: u64) -> Finished {
     let requests = if collect.is_some() { requests } else { &[] };
-    let leftover = format!("Stampede couldn't remove this job's folder {FOLDER}/{job} on {name}; delete it there.");
+    let leftover = format!("Stampede couldn't remove this job's folder {job} in {FOLDER} on {name}; delete it there.");
     let mut command = ssh(alias, "finish", FINISH, &[job.to_owned(), limits.bytes.to_string(), limits.entries.to_string()]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match spawn(&mut command) {
@@ -591,7 +594,10 @@ pub async fn finish(alias: &str, name: &str, job: &str, requests: &[(String, Pat
             None => format!("Stampede lost the connection to {name} before copying it: {}", detail(&err)),
         },
     };
-    if reply.contains(&"incomplete") || saved.is_err() {
+    // A tar archive cut short between entries reads as whole, so only a reply from past tar proves it is.
+    let complete = code == Some(0) && reply.iter().any(|line| matches!(*line, "cleaned" | "uncleaned"));
+    let partial = !complete && verdicts.iter().any(|verdict| matches!(verdict, Verdict::Ok));
+    if reply.contains(&"incomplete") || saved.is_err() || partial {
         missing = format!("Copying from {name} stopped early.");
         for verdict in &mut verdicts {
             if matches!(verdict, Verdict::Ok) { *verdict = Verdict::Refused(missing.clone()); }

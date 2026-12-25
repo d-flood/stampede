@@ -50,6 +50,7 @@ const STRANDED: &str = "Nothing this job may run on matches it anymore after a c
 const RESTARTED: &str = "Stampede restarted before this job finished, and didn't rerun it.";
 const UNCONFIRMED: &str = "Stampede couldn't confirm the command stopped, so it holds this Host's Compute slot until it does.";
 const RESOLVED: &str = "You marked it stopped, which freed its slot. Stampede didn't rerun it.";
+pub const DELEGATED: &str = "Compute is unavailable in delegated chats. Return your result to the calling agent and let it run the command.";
 
 pub fn tool() -> Value {
     json!({
@@ -73,7 +74,7 @@ pub async fn tool_for(state: &AppState, chat_id: Option<&str>) -> Value {
     let mut tool = tool();
     if let Ok((_, repository, _)) = caller(state, chat_id).await {
         let shell = shell(state.config.borrow().shell.as_deref());
-        if let Some(choices) = state.compute.choices(&repository, shell) {
+        if let Some(choices) = state.compute.choices(&repository, shell).or_else(|| state.compute.unready(&repository)) {
             tool["description"] = json!(format!("{} {choices}", crate::templates::tools::RUN_COMPUTE));
         }
     }
@@ -112,13 +113,11 @@ struct Request {
     outputs: Option<Vec<String>>,
 }
 
-fn yes() -> bool { true }
-
 /// What one repository's Chats may run on: this Host, and each computer as it was when the user allowed it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Grant {
     repository: PathBuf,
-    #[serde(default = "yes")]
+    #[serde(default)]
     local: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     computers: Vec<Granted>,
@@ -351,17 +350,52 @@ impl Drop for Submitted {
 /// Removes a job's private files however it ends.
 struct Scratch(PathBuf);
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
+impl Scratch {
+    /// Removes the job's files, unlocking directories its command made unwritable if that's what stops it.
+    fn remove(&self) -> io::Result<()> {
         let _ = crate::ipc::remove_temp_alias(&self.0.join("tmp"));
-        if let Err(error) = fs::remove_dir_all(&self.0) && error.kind() != io::ErrorKind::NotFound {
-            eprintln!("cannot remove Compute scratch {}: {error}", self.0.display());
+        let removed = match fs::remove_dir_all(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                unlock(&self.0);
+                fs::remove_dir_all(&self.0)
+            }
+            removed => removed,
+        };
+        match removed {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
         }
     }
 }
 
-async fn discard(scratch: Scratch) {
-    drop(tokio::task::spawn_blocking(move || drop(scratch)).await);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(error) = self.remove() { eprintln!("cannot remove Compute scratch {}: {error}", self.0.display()); }
+    }
+}
+
+#[cfg(unix)]
+fn unlock(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut pending = vec![folder.to_owned()];
+    while let Some(directory) = pending.pop() {
+        if let Ok(metadata) = fs::symlink_metadata(&directory) {
+            let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(metadata.permissions().mode() | 0o700));
+        }
+        for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) { pending.push(entry.path()); }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn unlock(_: &Path) {}
+
+/// Removes a job's files off the async runtime, returning what to tell the Chat if some remain.
+async fn discard(scratch: Scratch) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        scratch.remove().err().map(|_| format!("Stampede couldn't remove this job's files at {}; delete them there.", scratch.0.display()))
+    }).await.ok().flatten()
 }
 
 #[derive(Serialize)]
@@ -403,6 +437,13 @@ impl Outcome {
 
     fn cancelled(job_id: &str, destination: &str, reason: String) -> Self {
         Self { error: Some(reason), ..Self::new(job_id, destination, JobState::Cancelled) }
+    }
+
+    /// Reports job files Stampede couldn't remove.
+    fn leftover(&mut self, left: Option<String>) {
+        let Some(left) = left else { return };
+        self.error = Some(self.error.take().into_iter().chain([left]).collect::<Vec<_>>().join(" "));
+        self.fault = self.fault.or(Some(Fault::Cleanup));
     }
 
     fn reply(self) -> Value {
@@ -524,9 +565,22 @@ impl Compute {
         })
     }
 
-    /// Allows or stops a repository's Chats running on this Host or one computer; stopping cancels its jobs there.
-    fn set(&self, repository: PathBuf, computer: Option<Granted>, name: &str, enabled: bool) -> io::Result<()> {
+    /// Allows or stops a repository's Chats running on this Host or computer `id`, which it may use only at the SSH alias the user
+    /// confirmed, if given; stopping cancels its jobs there.
+    fn set(&self, repository: PathBuf, computer: Option<(String, Option<String>)>, enabled: bool) -> Result<(), Failure> {
         let mut grants = self.grants.lock().unwrap();
+        // Reading the target under `grants` makes a retarget's `forget` wait for, then drop, this grant.
+        let (computer, name) = match computer {
+            None => (None, HOST.to_owned()),
+            Some((id, confirmed)) => match self.destinations.targets().into_iter().find(|(other, ..)| *other == id) {
+                Some((_, alias, name)) if enabled && confirmed.as_ref().is_some_and(|confirmed| *confirmed != alias) => {
+                    return Err((StatusCode::CONFLICT, format!("{name}'s SSH alias changed to {alias}. Review it, then allow it again.")));
+                }
+                Some((id, alias, name)) => (Some(Granted { id, alias }), name),
+                None if !enabled => (Some(Granted { id, alias: String::new() }), "that computer".to_owned()),
+                None => return Err((StatusCode::NOT_FOUND, "That computer was removed.".to_owned())),
+            },
+        };
         let mut changed = grants.clone();
         let at = changed.iter().position(|grant| grant.repository == repository).unwrap_or_else(|| {
             changed.push(Grant { repository: repository.clone(), local: false, computers: Vec::new() });
@@ -540,7 +594,7 @@ impl Compute {
             }
         }
         changed.retain(|grant| grant.local || !grant.computers.is_empty());
-        save(&self.file, &changed)?;
+        save(&self.file, &changed).map_err(crate::files::failure)?;
         *grants = changed;
         drop(grants);
         let reason = format!("The user turned off Compute on {name} for this repository.");
@@ -591,15 +645,17 @@ impl Compute {
         if held { self.confirm(id, RESOLVED); }
     }
 
-    /// Shows a job's latest state in its Chat, keeping only its most recent finished jobs.
+    /// Shows a job's latest state in its Chat, keeping only its most recent ended jobs.
     fn show(&self, chat: &str, job: &Job) {
         self.chats.compute(chat, |jobs| {
             match jobs.iter_mut().find(|shown| shown.id == job.id) {
                 Some(shown) => *shown = job.clone(),
                 None => jobs.push(job.clone()),
             }
-            let mut excess = jobs.iter().filter(|job| !job.phase.live()).count().saturating_sub(FINISHED);
-            jobs.retain(|job| job.phase.live() || excess == 0 || { excess -= 1; false });
+            // An uncertain job still holds its slot, and only its row can free it.
+            let ended = |job: &Job| !job.phase.live() && job.phase != Phase::Uncertain;
+            let mut excess = jobs.iter().filter(|job| ended(job)).count().saturating_sub(FINISHED);
+            jobs.retain(|job| !ended(job) || excess == 0 || { excess -= 1; false });
         });
     }
 
@@ -794,6 +850,11 @@ impl Compute {
         self.persist(&board);
     }
 
+    /// The jobs of `chat` that haven't ended.
+    fn live(&self, chat: &str) -> Vec<String> {
+        self.board.lock().unwrap().live.iter().filter(|live| live.entry.chat == chat).map(|live| live.entry.job.id.clone()).collect()
+    }
+
     fn holding(&self, id: &str) -> bool {
         self.board.lock().unwrap().held.iter().any(|held| matches!(&held.holder, Holder::Unconfirmed(entry) if entry.job.id == id))
     }
@@ -824,11 +885,18 @@ impl Compute {
     }
 }
 
-/// Checks a computer until its job's command is known to have ended, then removes the job's folder there, never rerunning it.
+/// Checks a computer until its job's command is known to have ended, or the user marks it stopped, then removes the job's folder there, never rerunning it.
 async fn reconcile(compute: Arc<Compute>, remote: Remote, id: String) -> Option<String> {
     let mut wait = RECHECK;
     loop {
-        if !compute.holding(&id) { return None; }
+        if !compute.holding(&id) {
+            // Its folder there leases that slot's build cache, and FINISH refuses while the command's wrapper lives.
+            while remote::finish(&remote.alias, &remote.name, &id, &[], None, results::Limits::default(), 0).await.fault == Some(Fault::Cleanup) {
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RECONCILE_MAX);
+            }
+            return None;
+        }
         let stopped = remote::stop(&remote.alias, &id).await;
         if stopped.confirmed() {
             let finished = remote::finish(&remote.alias, &remote.name, &id, &[], None, results::Limits::default(), 0).await;
@@ -845,6 +913,7 @@ async fn caller(state: &AppState, chat_id: Option<&str>) -> Result<(Chat, PathBu
     let chat_id = chat_id.ok_or("Compute requires a calling Stampede chat.")?;
     let chat = state.chats.session_chat(chat_id).ok_or("The calling chat is no longer open.")?;
     if chat.closing { return Err("The calling chat is closing.".to_owned()); }
+    if chat.parent.is_some() { return Err(DELEGATED.to_owned()); }
     if let Some(error) = chat.location_error.clone() { return Err(error); }
     let Owner::Project(project) = &chat.owner else { return Err("This Chat is in the Drawer, which has no repository to run commands in.".to_owned()) };
     let Some(project) = state.projects.list().iter().find(|open| open.id == *project).cloned() else {
@@ -881,10 +950,17 @@ impl Compute {
         Some(format!("Destinations this repository may use, in the order auto tries them: {}.", choices.join("; ")))
     }
 
+    /// Why no computer a repository may use is ready, when it may use computers but not this Host.
+    fn unready(&self, repository: &Path) -> Option<String> {
+        let reasons: Vec<String> = self.grants.lock().unwrap().iter().filter(|grant| grant.repository == repository)
+            .flat_map(|grant| grant.computers.iter().filter_map(|granted| self.destinations.ready(&granted.id).err())).collect();
+        (!reasons.is_empty()).then(|| format!("Compute is off on {HOST} for this repository, and no computer it may use is ready. {}", reasons.join(" ")))
+    }
+
     /// Why nothing can take a job, so the Agent can fix its request rather than wait forever.
     fn unmatched(&self, repository: &Path, want: &Want) -> String {
         let choices = self.choices(repository, want.shell);
-        let Some(choices) = choices else { return OFF.to_owned() };
+        let Some(choices) = choices else { return self.unready(repository).unwrap_or_else(|| OFF.to_owned()) };
         let requires = want.requires.iter().map(|label| format!("`{label}`")).collect::<Vec<_>>().join(" and ");
         let declare = "Ask the user to declare it in Settings › Compute if it's there, or leave it out of requires.";
         match &want.placement {
@@ -1037,8 +1113,8 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
         reason = &mut stopped => {
             halted.store(true, Ordering::Relaxed);
             drop(capturing.await);
-            let outcome = Outcome::cancelled(&job_id, requested, reason);
-            discard(scratch).await;
+            let mut outcome = Outcome::cancelled(&job_id, requested, reason);
+            outcome.leftover(discard(scratch).await);
             submitted.finish(&outcome);
             return outcome.reply();
         }
@@ -1058,7 +1134,8 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
         if let Err(reason) = allowed(state, &chat.id, &repository, remote.as_ref()).await {
             break finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &destination, reason)).await;
         }
-        if !copy.join(&directory).is_dir() {
+        let inside = fs::canonicalize(copy.join(&directory)).ok().zip(fs::canonicalize(&copy).ok()).is_some_and(|(cwd, base)| cwd.is_dir() && cwd.starts_with(base));
+        if !inside {
             let outcome = Outcome::failed(&job_id, &destination, format!("{} is not a directory in the submitted files.", directory.display()));
             break finished(submitted, scratch, Some(reservation), outcome).await;
         }
@@ -1128,7 +1205,7 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
             None
         }
     };
-    let folder = match results::create(&results, &job_id, minimum) {
+    let folder = match results::create(&results, &job_id, &compute.live(&submitted.chat), minimum) {
         Ok(folder) => folder,
         Err(cause) => return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, LOCAL, format!("Could not prepare this job's results folder: {cause}"))).await,
     };
@@ -1139,6 +1216,11 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
             return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, LOCAL, format!("Could not create this job's log: {cause}"))).await;
         }
     };
+    if let Some(reason) = futures_util::FutureExt::now_or_never(stopped.as_mut()) {
+        drop(log);
+        let _ = fs::remove_dir_all(&folder);
+        return finished(submitted, scratch, Some(reservation), Outcome::cancelled(&job_id, LOCAL, reason)).await;
+    }
     let (progress, mut received) = mpsc::unbounded_channel();
     let (stop, group) = match shell::start(command, 0, progress) {
         Ok(started) => started,
@@ -1179,7 +1261,7 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
         (false, ..) => (outcome.state, outcome.error) = (JobState::Uncertain, Some(UNCONFIRMED.to_owned())),
         (true, Some(reason), _) => (outcome.state, outcome.error) = (JobState::Cancelled, Some(reason.clone())),
         (true, None, Some(code)) => outcome.exit_code = Some(code),
-        (true, None, None) => problems.push("The command ended without an exit code, likely by a signal.".to_owned()),
+        (true, None, None) => (outcome.state, outcome.error) = (JobState::Error, Some("The command ended without an exit code, likely by a signal.".to_owned())),
     }
     match log.finish() {
         Ok(path) => outcome.log = Some(path),
@@ -1242,7 +1324,7 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
     if let Err(reason) = allowed(state, chat_id, repository, Some(&remote)).await {
         return Ok(finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, reason)).await);
     }
-    let folder = match results::create(&results, &job_id, minimum) {
+    let folder = match results::create(&results, &job_id, &compute.live(&submitted.chat), minimum) {
         Ok(folder) => folder,
         Err(cause) => return Ok(finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, &remote.id, format!("Could not prepare this job's results folder: {cause}"))).await),
     };
@@ -1346,7 +1428,7 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
             (entry.job.phase, entry.job.reason) = (Phase::Uncertain, outcome.error.clone());
             reservation.unconfirmed(entry, reconcile(Arc::clone(compute), remote, job_id.clone()));
         }
-        discard(scratch).await;
+        outcome.leftover(discard(scratch).await);
         submitted.finish(&outcome);
         return Ok(outcome.reply());
     }
@@ -1369,8 +1451,8 @@ fn unstarted(submitted: Submitted, scratch: Scratch, reservation: Reservation, o
 }
 
 /// Removes the job's files, then frees its slot, then reports its outcome.
-async fn finished(submitted: Submitted, scratch: Scratch, reservation: Option<Reservation>, outcome: Outcome) -> Value {
-    discard(scratch).await;
+async fn finished(submitted: Submitted, scratch: Scratch, reservation: Option<Reservation>, mut outcome: Outcome) -> Value {
+    outcome.leftover(discard(scratch).await);
     drop(reservation);
     submitted.finish(&outcome);
     outcome.reply()
@@ -1408,7 +1490,7 @@ struct Seen(Option<(fs::FileType, u64, u32, Option<SystemTime>)>);
 fn seen(path: &Path) -> io::Result<Seen> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Seen(Some((metadata.file_type(), metadata.len(), mode(&metadata), metadata.modified().ok())))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Seen(None)),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(Seen(None)),
         Err(error) => Err(error),
     }
 }
@@ -1484,8 +1566,9 @@ fn capture_once(root: &Path, copy: &Path, min_free_gib: u64, halted: &AtomicBool
         for parent in relative.ancestors().skip(1).filter(|parent| !verified.contains(*parent)).collect::<Vec<_>>().into_iter().rev() {
             match fs::symlink_metadata(root.join(parent)) {
                 Ok(metadata) if metadata.is_dir() => { verified.insert(parent.to_owned()); }
-                Ok(_) => return Err(unsupported(format!("{} is a link to a directory, which Compute can't follow.", parent.display()))),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Ok(metadata) if metadata.is_symlink() => return Err(unsupported(format!("{} is a link to a directory, which Compute can't follow.", parent.display()))),
+                Ok(_) => break,
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => break,
                 Err(error) => return Err(error),
             }
         }
@@ -1495,6 +1578,8 @@ fn capture_once(root: &Path, copy: &Path, min_free_gib: u64, halted: &AtomicBool
             None => return Err(changing()),
             Some((kind, size, ..)) if kind.is_file() => total = total.saturating_add(*size),
             Some((kind, ..)) if kind.is_symlink() => {}
+            // A tracked file replaced by a directory is deleted; the untracked listing supplies what it holds.
+            Some((kind, ..)) if kind.is_dir() && tracked => {}
             Some(_) => return Err(unsupported(format!("{path} is neither a file nor a link, which Compute can't copy."))),
         }
         observed.push((relative, state));
@@ -1505,7 +1590,7 @@ fn capture_once(root: &Path, copy: &Path, min_free_gib: u64, halted: &AtomicBool
     crate::storage::ensure_space(copy, total, min_free_gib)?;
     for (relative, state) in &observed {
         if halted.load(Ordering::Relaxed) { return Err(io::Error::other("The job was cancelled.")); }
-        let Some((kind, ..)) = &state.0 else { continue };
+        let Some((kind, ..)) = state.0.as_ref().filter(|(kind, ..)| !kind.is_dir()) else { continue };
         let (from, to) = (root.join(relative), copy.join(relative));
         if let Some(parent) = to.parent() { fs::create_dir_all(parent)?; }
         if kind.is_symlink() {
@@ -1515,6 +1600,13 @@ fn capture_once(root: &Path, copy: &Path, min_free_gib: u64, halted: &AtomicBool
             executable(&from, &to)?;
         }
         if seen(&from)? != *state { return Err(changing()); }
+    }
+    // Links that each stay inside can still chain outside, such as `alias -> .` with `out -> alias/..`.
+    let base = fs::canonicalize(copy)?;
+    for (relative, state) in &observed {
+        if state.0.as_ref().is_some_and(|(kind, ..)| kind.is_symlink()) && fs::canonicalize(copy.join(relative)).is_ok_and(|real| !real.starts_with(&base)) {
+            return Err(unsupported(format!("{} links outside the worktree.", relative.display())));
+        }
     }
     if listing(root)? != listed { return Err(changing()); }
     for (relative, state) in &observed {
@@ -1617,6 +1709,8 @@ pub struct Change {
     repository: PathBuf,
     /// A computer's id, or this Host when absent.
     destination: Option<String>,
+    /// The computer's SSH alias as the user saw it when allowing it.
+    alias: Option<String>,
     enabled: bool,
 }
 
@@ -1629,18 +1723,7 @@ pub async fn change(State(state): State<AppState>, Json(change): Json<Change>) -
         }
         if !open { return Err((StatusCode::NOT_FOUND, "Open the repository as a Project to turn on Compute.".to_owned())); }
     }
-    let (computer, name) = match change.destination {
-        None => (None, HOST.to_owned()),
-        Some(id) => {
-            let target = state.destinations.targets().into_iter().find(|(other, ..)| *other == id);
-            match target {
-                Some((id, alias, name)) => (Some(Granted { id, alias }), name),
-                None if !change.enabled => (Some(Granted { id, alias: String::new() }), "that computer".to_owned()),
-                None => return Err((StatusCode::NOT_FOUND, "That computer was removed.".to_owned())),
-            }
-        }
-    };
-    state.compute.set(change.repository, computer, &name, change.enabled).map_err(crate::files::failure)?;
+    state.compute.set(change.repository, change.destination.map(|id| (id, change.alias)), change.enabled)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

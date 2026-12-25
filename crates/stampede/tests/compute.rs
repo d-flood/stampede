@@ -310,7 +310,7 @@ async fn computer(server: &Server, alias: &str, capabilities: &[&str]) -> String
 fn steps(root: &Path) -> Vec<(String, String)> {
     fs::read_to_string(root.join("ssh/connections.log")).unwrap_or_default().lines().filter_map(|line| {
         let command = serde_json::from_str::<Value>(line).unwrap()["command"].to_string();
-        let (_, rest) = command.split_once("stampede-compute-")?;
+        let (_, rest) = command.rsplit_once("stampede-compute-")?;
         let mut words = rest.split([' ', '"']);
         Some((words.next()?.to_owned(), words.next()?.to_owned()))
     }).collect()

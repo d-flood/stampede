@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fs, io, path::{Path, PathBuf}, sync::Mutex};
 
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -56,8 +57,18 @@ fn organization(config: &Path) -> Recorded<String> {
             Some(toml::Value::String(slug)) => Recorded::Found { value: slug.clone() },
             Some(_) => Recorded::Unreadable { error: "fly_organization is not a string".to_owned() },
         },
-        Err(error) => Recorded::Unreadable { error: error.to_string() },
+        Err(error) => Recorded::Unreadable { error: parse_error(&text, &error) },
     }
+}
+
+/// Locates a syntax error without quoting the config, which may hold secrets.
+fn parse_error(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim_end();
+    let Some(span) = error.span() else { return format!("TOML parse error: {message}") };
+    let before = text.get(..span.start).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+    format!("TOML parse error at line {line}, column {column}: {message}")
 }
 
 fn hosts(file: &Path) -> Recorded<Vec<CloudHostRecord>> {
@@ -112,6 +123,9 @@ pub struct Recovery {
     /// Where earlier Releases kept these records, for a user who must read them by hand.
     pub records: String,
     pub config: String,
+    pub recovery_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_error: Option<String>,
 }
 
 /// Guides a returning user to work that may remain on former Cloud Hosts, without contacting Fly.io or any Sprite.
@@ -125,19 +139,23 @@ impl CloudRecovery {
     /// Reads the records and keeps what a later config save or a closed Project could lose; call before anything writes the config.
     pub fn load(data_dir: &Path, config: &Path, open: &[Project]) -> Self {
         let file = data_dir.join("cloud-recovery.json");
-        let (mut kept, readable) = match fs::read(&file) {
+        let (mut kept, existed, error) = match fs::read(&file) {
             Ok(bytes) => match serde_json::from_slice::<Kept>(&bytes) {
-                Ok(kept) => (kept, true),
-                Err(error) => {
-                    eprintln!("cannot read {}: {error}", file.display());
-                    (Kept::default(), false)
-                }
+                Ok(kept) => (kept, true, None),
+                Err(error) => (Kept::default(), true, Some(error.to_string())),
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (Kept::default(), true),
-            Err(error) => {
-                eprintln!("cannot read {}: {error}", file.display());
-                (Kept::default(), false)
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (Kept::default(), false, None),
+            Err(error) => (Kept::default(), true, Some(error.to_string())),
+        };
+        if let Some(error) = &error { eprintln!("cannot read {}: {error}", file.display()); }
+        let readable = error.is_none();
+        let aside = file.with_extension("json.unreadable");
+        let (shown, error) = match error {
+            None => match fs::read(&aside).ok().and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).err()) {
+                Some(error) => (aside, Some(error.to_string())),
+                None => (file.clone(), None),
+            },
+            error => (file.clone(), error),
         };
         let records = read(data_dir, config);
         let mut changed = false;
@@ -146,24 +164,31 @@ impl CloudRecovery {
             changed = true;
         }
         if let Recorded::Found { value: hosts } = &records.hosts {
+            let catalogue = Connection::open_with_flags(data_dir.join("sessions/archive.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
             for parent in hosts.iter().filter_map(|host| host.parent.as_ref()) {
-                if let Some(project) = open.iter().find(|project| &project.id == parent) && kept.parents.get(parent) != Some(&project.path) {
-                    kept.parents.insert(parent.clone(), project.path.clone());
+                let path = match open.iter().find(|project| &project.id == parent) {
+                    Some(project) => Some(project.path.clone()),
+                    None if !kept.parents.contains_key(parent) => catalogue.as_ref()
+                        .and_then(|catalogue| catalogue.query_row("SELECT path FROM projects WHERE id = ?", [parent], |row| row.get(0)).ok()),
+                    None => None,
+                };
+                if let Some(path) = path && kept.parents.get(parent) != Some(&path) {
+                    kept.parents.insert(parent.clone(), path);
                     changed = true;
                 }
             }
         }
-        let recovery = Self::recovery(&kept, records, data_dir, config);
+        let recovery = Self::recovery(&kept, records, data_dir, config, &shown, existed, error);
         if changed && readable && recovery.is_some() && let Err(error) = save(&file, &kept) {
             eprintln!("cannot save {}: {error}", file.display());
         }
         Self { file, kept: Mutex::new(kept), state: watch::Sender::new(recovery) }
     }
 
-    fn recovery(kept: &Kept, records: CloudRecords, data_dir: &Path, config: &Path) -> Option<Recovery> {
+    fn recovery(kept: &Kept, records: CloudRecords, data_dir: &Path, config: &Path, file: &Path, existed: bool, error: Option<String>) -> Option<Recovery> {
         let organization = match records.organization {
-            Recorded::Missing => kept.organization.clone().map_or(Recorded::Missing, |value| Recorded::Found { value }),
-            recorded => recorded,
+            Recorded::Found { value } => Recorded::Found { value },
+            recorded => kept.organization.clone().map_or(recorded, |value| Recorded::Found { value }),
         };
         let hosts = match records.hosts {
             Recorded::Found { value } => Recorded::Found { value: value.into_iter().map(|host| FormerHost {
@@ -177,10 +202,12 @@ impl CloudRecovery {
             Recorded::Missing => Recorded::Missing,
             Recorded::Unreadable { error } => Recorded::Unreadable { error },
         };
-        let affected = organization != Recorded::Missing || match &hosts { Recorded::Missing => false, Recorded::Found { value } => !value.is_empty(), Recorded::Unreadable { .. } => true };
+        let affected = existed || matches!(organization, Recorded::Found { .. })
+            || match &hosts { Recorded::Missing => false, Recorded::Found { value } => !value.is_empty(), Recorded::Unreadable { .. } => true };
         affected.then(|| Recovery {
             acknowledged: kept.acknowledged, organization, hosts,
             records: data_dir.join("cloud-hosts.json").display().to_string(), config: config.display().to_string(),
+            recovery_file: file.display().to_string(), recovery_error: error,
         })
     }
 
@@ -190,11 +217,22 @@ impl CloudRecovery {
 
     /// Hides the notice on every Device. Settings still shows the records, and nothing is deleted.
     pub fn acknowledge(&self) -> io::Result<()> {
-        if self.state.borrow().as_ref().is_none_or(|recovery| recovery.acknowledged) { return Ok(()) }
         let mut kept = self.kept.lock().unwrap();
+        let unreadable = match self.state.borrow().as_ref() {
+            Some(recovery) if !recovery.acknowledged => recovery.recovery_error.is_some(),
+            _ => return Ok(()),
+        };
+        let aside = self.file.with_extension("json.unreadable");
+        if unreadable && let Err(error) = fs::rename(&self.file, &aside)
+            && error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
         kept.acknowledged = true;
         save(&self.file, &kept)?;
-        self.state.send_modify(|recovery| if let Some(recovery) = recovery { recovery.acknowledged = true });
+        self.state.send_modify(|recovery| if let Some(recovery) = recovery {
+            recovery.acknowledged = true;
+            if unreadable { recovery.recovery_file = aside.display().to_string(); }
+        });
         Ok(())
     }
 }

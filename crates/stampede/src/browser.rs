@@ -207,7 +207,7 @@ pub async fn open(
     }
     let origin = device(&headers)?;
     if input.host.is_some() {
-        return Err(bad(crate::cloud_records::RETIRED));
+        return Err(bad("Cloud Hosts are retired; open the preview on this Host."));
     }
     let preview = state.browsers.open(&target, &origin).await?;
     let mut src = Url::parse(&preview).unwrap();

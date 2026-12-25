@@ -7,9 +7,9 @@
 </script>
 
 <span class="stepper" role="group" aria-label={label}>
-	<IconButton label="Fewer" disabled={disabled || value <= min} onclick={() => onchange(value - 1)}><Minus /></IconButton>
+	<IconButton type="button" label="Fewer" disabled={disabled || value <= min} onclick={() => onchange(value - 1)}><Minus /></IconButton>
 	<output>{value}</output>
-	<IconButton label="More" disabled={disabled || value >= max} onclick={() => onchange(value + 1)}><Plus /></IconButton>
+	<IconButton type="button" label="More" disabled={disabled || value >= max} onclick={() => onchange(value + 1)}><Plus /></IconButton>
 </span>
 
 <style>

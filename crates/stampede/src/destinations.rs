@@ -38,11 +38,17 @@ const KEPT: &[&str] = &[
     "STAMPEDE_TEST_ROOT",
 ];
 
-/// Reports the platform, the commands file transfer and jobs need beyond `sh`, and whether a private scratch folder works, then removes what it made.
-const PROBE: &str = r#"printf 'stampede-probe 1\n'
+/// The commands every Compute job needs on a computer beyond `sh`, as a literal for `concat!`.
+macro_rules! tools {
+    () => { "tar find wc cat mkdir chmod rm mv ps tr sleep head dirname uname ls du df" };
+}
+pub(crate) use tools;
+
+/// Reports the platform, the commands jobs and this check need beyond `sh`, and whether a private scratch folder works, then removes what it made.
+const PROBE: &str = concat!(r#"printf 'stampede-probe 1\n'
 printf 'os %s\n' "$(uname -s 2>/dev/null)"
 printf 'arch %s\n' "$(uname -m 2>/dev/null)"
-for tool in tar mkdir mktemp chmod rm; do command -v "$tool" >/dev/null 2>&1 || printf 'missing %s\n' "$tool"; done
+for tool in "#, tools!(), r#" mktemp; do command -v "$tool" >/dev/null 2>&1 || printf 'missing %s\n' "$tool"; done
 root="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute"
 printf 'scratch %s\n' "$root"
 [ -d "$root" ] || made=1
@@ -50,7 +56,7 @@ if mkdir -p "$root" 2>/dev/null && chmod 700 "$root" 2>/dev/null && probe=$(mkte
 [ -n "${probe:-}" ] && rm -rf "$probe"
 [ -n "${made:-}" ] && rmdir "$root" 2>/dev/null
 printf 'end\n'
-"#;
+"#);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

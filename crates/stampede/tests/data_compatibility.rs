@@ -48,7 +48,6 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
     let (mut record, mut parent) = (String::new(), String::new());
     let mut server = Server::with_prepared_root("direct-update-", vec![], |root| {
         fs::write(root.join("config.toml"), config).unwrap();
-        fs::write(root.join("sprite.json"), r#"{"organization":"legacy-org"}"#).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         fs::write(root.join("data/host-id"), HOST).unwrap();
         fs::write(root.join("data/cloud-logins.json"), r#"{"claude":"sk-ant-oat01-secret","gh":"gho_secret"}"#).unwrap();
@@ -158,6 +157,7 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
         ] },
         "records": root.join("data/cloud-hosts.json"),
         "config": root.join("config.toml"),
+        "recoveryFile": root.join("data/cloud-recovery.json"),
     }));
     control(&mut socket, json!({ "type": "cloud.recovery.acknowledge" })).await;
     assert_eq!(next_control(&mut socket, "cloud.recovery").await["recovery"]["acknowledged"], true);
@@ -171,7 +171,7 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
 
     assert_eq!(fs::read_to_string(root.join("data/cloud-hosts.json")).unwrap(), record);
     assert_eq!(refs(), local_refs);
-    assert!(!root.join("sprites").exists(), "nothing reached Fly.io");
+    assert!(!root.join("ssh/connections.log").exists(), "nothing reached Fly.io");
     assert_eq!(serde_json::to_value(stampede::cloud_records::read(&root.join("data"), &root.join("config.toml"))).unwrap()["hosts"]["value"][2], json!({
         "id": null, "service": null, "parent": null, "project": null, "branch": null, "path": null, "tip": null, "inSync": null,
     }));

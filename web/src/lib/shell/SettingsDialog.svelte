@@ -260,19 +260,21 @@
 		}
 	}
 
-	async function changeCompute(repository: Repository, enabled: boolean, destination?: string) {
+	async function changeCompute(repository: Repository, enabled: boolean, destination?: string, alias?: string) {
 		computeRefusal = null;
 		if (!destination) repository.enabled = enabled;
 		else repository.computers = enabled ? [...repository.computers, destination] : repository.computers.filter((id) => id !== destination);
+		let retargeted = false;
 		try {
 			const response = await fetch('/api/compute', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, destination, enabled })
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, destination, alias, enabled })
 			});
+			retargeted = response.status === 409;
 			if (!response.ok) throw new Error(await response.text());
 		} catch (error) {
 			computeRefusal = (error as Error).message;
 		}
-		await loadCompute();
+		await Promise.all([loadCompute(), retargeted && loadComputers()]);
 	}
 
 	type Check = { alias: string; at: number } & ({ state: 'ready'; platform: 'linux' | 'macos'; arch: string; shell: string; scratch: string } | { state: 'failed'; problem: string; message: string });
@@ -291,7 +293,7 @@
 	async function grantComputer() {
 		if (!granting) return;
 		grantingBusy = true;
-		await changeCompute(granting.repository, true, granting.computer.id);
+		await changeCompute(granting.repository, true, granting.computer.id, granting.computer.alias);
 		grantingBusy = false;
 		granting = undefined;
 	}
@@ -332,7 +334,7 @@
 		} finally {
 			savingComputer = false;
 		}
-		await loadComputers();
+		await Promise.all([loadComputers(), loadCompute()]);
 	}
 
 	async function removeComputer() {
@@ -348,7 +350,7 @@
 		} finally {
 			removingComputer = false;
 		}
-		await loadComputers();
+		await Promise.all([loadComputers(), loadCompute()]);
 	}
 
 	async function checkComputer(computer: Computer) {
@@ -1369,19 +1371,23 @@
 					{/each}
 				{:else if recovery && current === 'cloud-hosts'}
 					<p class="lede">Stampede no longer creates or connects to Cloud Hosts. This is what this Host last recorded. It has not contacted Fly.io since, so each Sprite may still hold work and keep billing until you delete it.</p>
-					{#if recovery.organization.state !== 'missing'}
-						<div class="group">
-							<section class="row" aria-labelledby="fly-organization-label">
-								<div class="text">
-									<span id="fly-organization-label" class="label">Fly.io organization</span>
-									{#if recovery.organization.state === 'found'}
-										<p><code>{recovery.organization.value}</code>. Other Hosts may also have created Sprites in it.</p>
-									{:else}
+					<div class="group">
+						<section class="row" aria-labelledby="fly-organization-label">
+							<div class="text">
+								<span id="fly-organization-label" class="label">Fly.io organization</span>
+								{#if recovery.organization.state === 'found'}
+									<p><code>{recovery.organization.value}</code>. Other Hosts may also have created Sprites in it.</p>
+								{:else}
+									{#if recovery.organization.state === 'unreadable'}
 										<InlineWarning role="alert">Cannot read it from <code>{recovery.config}</code>: {recovery.organization.error}</InlineWarning>
 									{/if}
-								</div>
-							</section>
-						</div>
+									<p>Unknown. <code>fly orgs list</code> or the Fly.io dashboard shows it.</p>
+								{/if}
+							</div>
+						</section>
+					</div>
+					{#if recovery.recoveryError}
+						<InlineWarning role="alert">Cannot read <code>{recovery.recoveryFile}</code>: {recovery.recoveryError}. Stampede left it as it was.</InlineWarning>
 					{/if}
 					<h4>Recorded Cloud Hosts</h4>
 					{#if recovery.hosts.state === 'unreadable'}
@@ -1396,7 +1402,7 @@
 										<p>{host.project ?? (host.parent ? `A closed Project, ${host.parent}` : 'Unknown Project')}</p>
 										<p>Sprite <code>{host.sprite ?? 'unknown'}</code>{#if host.path}, worktree at <code>{host.path}</code>{/if}</p>
 										{#if host.inSync === false}
-											<p class="waiting">Had commits this Host never received{host.tip ? `. Last mirrored at ${host.tip.slice(0, 7)}` : ''}.</p>
+											<p class="waiting">Mirroring stopped when this Host's branch moved{host.tip ? ` from ${host.tip.slice(0, 7)}` : ''}. Check the Sprite for commits this Host doesn't have.</p>
 										{:else if host.inSync}
 											<p>Last known in step at {host.tip?.slice(0, 7) ?? 'an unknown commit'}. Later work may never have arrived.</p>
 										{:else}
@@ -1476,7 +1482,7 @@
 					<TextField id="computer-name" bind:value={editingComputer.name} required maxlength={80} placeholder="e.g. GPU box" autocomplete="off" data-autofocus />
 					<label for="computer-alias">SSH alias</label>
 					<TextField id="computer-alias" mono bind:value={editingComputer.alias} required placeholder="e.g. gpu-box" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-alias-help" />
-					<p id="computer-alias-help">A Host from ~/.ssh/config, or user@host, that <code>ssh</code> reaches without a password prompt. Changing it clears the last check.</p>
+					<p id="computer-alias-help">A Host from ~/.ssh/config, or user@host, that <code>ssh</code> reaches without a password prompt. Changing it clears the last check, withdraws every repository's permission to use it, and stops its jobs there.</p>
 				{/if}
 				<label for="computer-capabilities">Capabilities</label>
 				<TextField id="computer-capabilities" bind:value={editingComputer.capabilities} placeholder="e.g. cuda, gpu-24gb" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-capabilities-help" data-autofocus={editingComputer.host || undefined} />

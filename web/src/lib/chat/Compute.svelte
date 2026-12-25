@@ -57,7 +57,7 @@
 				<span class="took">{duration(job.endedAt - (job.startedAt ?? job.submittedAt))}</span>
 			{/if}
 		</div>
-		<span class={['state', job.phase, { nonzero: !!job.exitCode }]}>{live(job) ? progress(job) : outcome(job)}</span>
+		<span class={['state', job.phase, { nonzero: !!job.exitCode, incomplete: job.phase === 'completed' && !!job.reason }]}>{live(job) ? progress(job) : outcome(job)}</span>
 	</li>
 {/snippet}
 
@@ -107,4 +107,5 @@
 	.state:is(.running, .preparing, .collecting) { color: var(--status-working); }
 	.state:is(.failed, .uncertain, .nonzero) { color: var(--ansi-1); }
 	.state.completed:not(.nonzero) { color: var(--status-done); }
+	.state.incomplete:not(.nonzero) { color: var(--status-waiting); }
 </style>

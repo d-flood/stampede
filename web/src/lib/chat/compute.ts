@@ -1,4 +1,3 @@
-import { duration } from '#lib/chat/agents.ts';
 import type { ComputeJob } from '#lib/device.svelte.ts';
 
 const STOPPING = 'Stopping';
@@ -19,7 +18,6 @@ export function progress(job: ComputeJob & { phase: keyof typeof LEADS }, subjec
 }
 
 export function outcome(job: ComputeJob): string {
-	const took = job.endedAt === undefined ? '' : ` after ${duration(job.endedAt - (job.startedAt ?? job.submittedAt))}`;
-	if (job.phase === 'completed') return `${job.exitCode ? `Exited ${job.exitCode}` : 'Succeeded'} on ${job.destination}${took}`;
+	if (job.phase === 'completed') return [`${job.exitCode ? `Exited ${job.exitCode}` : 'Succeeded'} on ${job.destination}`, job.reason].filter(Boolean).join(' · ');
 	return job.reason ?? (job.phase === 'cancelled' ? 'Cancelled' : 'Failed');
 }

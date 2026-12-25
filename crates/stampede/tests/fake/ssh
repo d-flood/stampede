@@ -72,12 +72,12 @@ def main(args):
         fail(f'ssh: Could not resolve hostname {alias}: Name or service not known')
     behaviors = (remote / 'behavior').read_text().split('\n') if (remote / 'behavior').exists() else []
     script = ' '.join(command)
-    step = re.search(r'stampede-compute-([a-z]+)', script)
+    step = (re.findall(r'stampede-compute-([a-z]+)', script) or [None])[-1]
     if 'unknown-host-key' in behaviors:
         fail(f'No ED25519 host key is known for {alias} and you have requested strict checking.\nHost key verification failed.')
     if 'cmd' in behaviors:
         fail("'sh' is not recognized as an internal or external command,\noperable program or batch file.", 1)
-    if step and f'refuse {step.group(1)}' in behaviors:
+    if step and f'refuse {step}' in behaviors:
         fail(f'ssh: connect to host {alias} port 22: Connection refused')
     hidden = {line.split()[1] for line in behaviors if line.startswith('hide ')}
     home = remote / 'home'
@@ -95,7 +95,7 @@ def main(args):
         pump(sys.stdin.buffer, shell.stdin)
         shell.stdin.close()
 
-    dropping = drop if step and step.group(1) == 'run' and 'drop-after-start' in behaviors else None
+    dropping = drop if step == 'run' and 'drop-after-start' in behaviors else None
     threads = [threading.Thread(target=send, daemon=True),
                threading.Thread(target=pump, args=(shell.stdout, sys.stdout.buffer), daemon=True),
                threading.Thread(target=pump, args=(shell.stderr, sys.stderr.buffer, dropping), daemon=True)]
