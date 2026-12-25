@@ -112,7 +112,6 @@ The LaunchAgent sets `AbandonProcessGroup` to `true` (analogous to `KillMode=pro
 - **File watching**: Uses macOS FSEvents instead of Linux `inotify`.
 - **Fonts**: Discovers `.ttf` and `.otf` font files in `~/Library/Fonts`, `/Library/Fonts`, `/System/Library/Fonts`, `$XDG_DATA_HOME/fonts` (`~/.local/share/fonts`), and `~/.fonts`. Hidden system fonts and `.ttc` collections are skipped.
 - **Language servers**: Pinned downloads for TypeScript, Node, `ty`, and `ruff` are built for both `macos-arm64` and `macos-x64`.
-- **Cloud Hosts**: A macOS Home Host can create and manage Linux Cloud Hosts normally.
 - **Orphaned background processes**: macOS has no Linux subreaper (`PR_SET_CHILD_SUBREAPER`), so double-forked processes reparented to PID 1 (`launchd`) are not automatically terminated when a Terminal closes; direct children and descendant trees are still terminated.
 - **Claude Code login check**: On macOS, Claude Code stores OAuth credentials in the macOS Keychain by default rather than `~/.claude/.credentials.json`, so `stampede install` and `stampede status` may print a Claude Code login reminder even when you are already signed in.
 

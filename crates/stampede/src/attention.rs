@@ -11,8 +11,6 @@ use crate::chats::Status;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attention {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
     /// None for a Chat in the Drawer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
@@ -55,8 +53,6 @@ pub enum Tab {
 pub enum Source {
     Chats,
     Epics,
-    Cloud(String),
-    CloudSetup(String),
 }
 
 #[derive(Clone)]

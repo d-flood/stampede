@@ -51,7 +51,8 @@ struct Settings {
     #[serde(deserialize_with = "addresses")]
     addresses: Vec<Address>,
     tailnet_users: Vec<String>,
-    fly_organization: Option<String>,
+    // Accept the key earlier Releases wrote; cloud_records reads it for recovery.
+    fly_organization: Option<serde::de::IgnoredAny>,
 }
 
 impl Default for Settings {
@@ -111,12 +112,13 @@ pub struct Storage {
     pub snapshot_history_max_mib: u64,
     pub cache_max_gib: u64,
     pub cache_max_age_days: u64,
+    pub compute_cache_max_gib: u64,
     pub keep_ended_days: Option<u64>,
 }
 
 impl Default for Storage {
     fn default() -> Self {
-        Self { min_free_gib: 2, snapshot_max_mib: 1024, snapshot_history_max_mib: 8192, cache_max_gib: 8, cache_max_age_days: 7, keep_ended_days: None }
+        Self { min_free_gib: 2, snapshot_max_mib: 1024, snapshot_history_max_mib: 8192, cache_max_gib: 8, cache_max_age_days: 7, compute_cache_max_gib: 16, keep_ended_days: None }
     }
 }
 
@@ -409,7 +411,6 @@ pub struct Config {
     pub update_check: bool,
     pub addresses: Vec<Address>,
     pub tailnet_users: Vec<String>,
-    pub fly_organization: Option<String>,
 }
 
 impl Default for Config {
@@ -443,7 +444,6 @@ impl Default for Config {
             update_check: Settings::default().update_check,
             addresses: Vec::new(),
             tailnet_users: Vec::new(),
-            fly_organization: None,
         }
     }
 }
@@ -527,13 +527,10 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
-            fly_organization,
+            fly_organization: _,
         } = toml::from_str(text)?;
         if shell.as_ref().is_some_and(|args| args.first().is_none_or(|program| program.trim().is_empty())) {
             return Err(toml::de::Error::custom("shell must name a program"));
-        }
-        if fly_organization.as_ref().is_some_and(|slug| !slug.starts_with(|ch: char| ch.is_ascii_alphanumeric()) || !slug.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')) {
-            return Err(toml::de::Error::custom("fly_organization must be a Fly.io organization slug, such as my-org"));
         }
         let mut unique = Vec::new();
         for root in roots.map_or_else(|| default_roots(edition), |roots| roots.into_iter().map(expand).collect()) {
@@ -570,7 +567,6 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
-            fly_organization,
         })
     }
 
@@ -628,14 +624,6 @@ impl Config {
         };
         Ok(Self::parse(&text)?)
     }
-
-    /// Reads the Home Host's config on a Cloud Host, whose disk may lack the theme and font files it names.
-    fn load_received(path: &Path) -> Result<Self, Error> {
-        let mut document: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
-        document.remove("theme");
-        document.remove("font");
-        Ok(Self::parse(&toml::to_string(&document)?)?)
-    }
 }
 
 #[derive(Serialize)]
@@ -648,11 +636,6 @@ pub fn check(text: &str) -> Option<Invalid> {
     let error = Config::parse(text).err()?;
     let line = error.span().map(|span| text[..span.start].matches('\n').count() + 1);
     Some(Invalid { line, message: error.message().to_owned() })
-}
-
-/// The config as a Cloud Host is sent it.
-pub fn shared(path: &Path) -> Result<String, Error> {
-    with_host_name(fs::read_to_string(path)?, None)
 }
 
 pub fn write_theme(path: &Path, name: &str) -> Result<Theme, Error> {
@@ -675,15 +658,6 @@ pub fn write_host_name(path: &Path, name: Option<&str>) -> Result<Option<String>
     let text = with_host_name(text, name)?;
     fs::write(path, text)?;
     Ok(name.map(str::to_owned))
-}
-
-pub fn write_fly_organization(path: &Path, slug: Option<&str>) -> Result<(), Error> {
-    let text = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        text => text?,
-    };
-    fs::write(path, with_top_level(text, "fly_organization", slug)?)?;
-    Ok(())
 }
 
 pub fn write_edition(path: &Path, edition: Edition) -> Result<Edition, Error> {
@@ -1193,11 +1167,9 @@ pub fn face(path: PathBuf, url: String) -> Result<Face, Error> {
     Ok(Face { path, url, weight, style, stretch })
 }
 
-pub fn watch(path: &Path, cloud: bool) -> io::Result<watch::Receiver<Arc<Config>>> {
+pub fn watch(path: &Path) -> io::Result<watch::Receiver<Arc<Config>>> {
     let path = std::path::absolute(path)?;
-    let load = if cloud { Config::load_received } else { Config::load };
-    let seeded = if cloud && path.exists() { Ok(()) } else { Config::seed_rigs(&path) };
-    let config = seeded.and_then(|()| load(&path)).unwrap_or_else(|error| {
+    let config = Config::seed_rigs(&path).and_then(|()| Config::load(&path)).unwrap_or_else(|error| {
         eprintln!("config {}: {error}", path.display());
         Config::default()
     });
@@ -1221,7 +1193,7 @@ pub fn watch(path: &Path, cloud: bool) -> io::Result<watch::Receiver<Arc<Config>
             // Editors save in several events; read once they settle.
             tokio::time::sleep(Duration::from_millis(50)).await;
             while pending.try_recv().is_ok() {}
-            match load(&path) {
+            match Config::load(&path) {
                 Ok(config) => {
                     sender.send_if_modified(|current| {
                         let changed = **current != config;
@@ -1303,7 +1275,7 @@ mod tests {
     fn storage_limits_have_defaults_and_can_be_configured() {
         assert_eq!(Config::parse("").unwrap().storage, Storage::default());
         let config = Config::parse("[storage]\nmin_free_gib = 4\nsnapshot_max_mib = 256\nsnapshot_history_max_mib = 512\ncache_max_gib = 12\ncache_max_age_days = 3\n").unwrap();
-        assert_eq!(config.storage, Storage { min_free_gib: 4, snapshot_max_mib: 256, snapshot_history_max_mib: 512, cache_max_gib: 12, cache_max_age_days: 3, keep_ended_days: None });
+        assert_eq!(config.storage, Storage { min_free_gib: 4, snapshot_max_mib: 256, snapshot_history_max_mib: 512, cache_max_gib: 12, cache_max_age_days: 3, compute_cache_max_gib: 16, keep_ended_days: None });
         assert!(check("[storage]\nmin_free_gib = -1\n").is_some());
     }
 

@@ -11,20 +11,8 @@ An operating system on a development computer that runs Stampede, its Projects, 
 _Avoid_: server, box, machine, computer
 
 **Cloud Host**:
-A Host that Stampede creates at a cloud service for one worktree and destroys with that worktree.
+A retired kind of Host that earlier Releases created at Fly.io for one worktree; Settings keeps what they recorded so its work can be rescued.
 _Avoid_: sprite, remote host, sandbox, VM
-
-**Home Host**:
-The Host a Cloud Host was created from, through which Devices reach it and to which its commits return.
-_Avoid_: this host, this machine, parent Host, local host
-
-**Asleep**:
-True of a Cloud Host frozen in place because nothing is using it; it resumes where it stopped when next used.
-_Avoid_: paused, suspended, warm, cold, stopped
-
-**Cloud Setup**:
-A Project's committed recipe for a fresh Cloud Host: the ignored files to carry from the Home Host and the commands to run there.
-_Avoid_: project setup command, Setup Command, bootstrap, provision script
 
 **Toolkit**:
 The programs a Host needs for Stampede to work: Stampede itself and the Agent CLIs, plus gh where a Project is a repository.
@@ -57,6 +45,18 @@ _Avoid_: lease, lock, desktop access
 **Website access**:
 The user's authorization for the Chats of one Project to read, or to read and act on, a named website; a Drawer Chat is granted its own. A website with no grant is blocked.
 _Avoid_: site allowlist, site permission, browser permission
+
+**Compute**:
+The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. One Host-wide scheduler gives each job a slot on a destination it matches, this Host first, up to each destination's limit; the rest wait, with the reason shown in the Chat's Tray. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
+_Avoid_: remote execution, job runner, sandbox
+
+**Compute destination**:
+Anywhere a Compute job runs: this Host (`local`) or a Compute computer. Each has a limit on jobs at a time and declared capabilities.
+_Avoid_: target
+
+**Compute computer**:
+A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it; the user allows each repository, covering its linked and Ticket Worktrees but not other clones, and changing the alias or removing the computer withdraws that. An Agent reaches it by pinning a job to its ID, or automatically when this Host isn't allowed, lacks a required capability or has no free slot, and the computer matches the job's required capabilities and shell.
+_Avoid_: remote, node, worker, Cloud Host
 
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
@@ -145,7 +145,7 @@ True of a Chat whose Agent has not started: it shows its Session's conversation,
 _Avoid_: preview, read-only, inactive, idle, asleep
 
 **Ended Session**:
-A Session whose native history is gone, such as when its Cloud Host was destroyed or its Agent deleted it for age, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
+A Session whose native history is gone, such as when its Agent deleted it for age or its Cloud Host was retired, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
 _Avoid_: archived session, orphaned session, dead session
 
 **Fork**:
@@ -195,7 +195,7 @@ A persistent identity with its own instructions, memories, skills and tools, sha
 _Avoid_: Agent, bot, Rig
 
 **Home**:
-The personal Assistant shared across the Projects and Devices of one Host. Each Host other than a Cloud Host has its own Home.
+The personal Assistant shared across the Projects and Devices of one Host. Each Host has its own Home.
 _Avoid_: global Agent, Home Host, Drawer Chat
 
 **Project assistant**:
@@ -455,7 +455,7 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; of the setup Terminal of a failed Cloud Setup; and of an Automation with a failure or blocker.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker.
 _Avoid_: unread, alert
 
 **Attention list**:

@@ -906,7 +906,6 @@ pub(crate) fn async_command() -> Command {
 /// Runs git in `dir`, giving its trimmed output, or what it printed when it failed.
 pub async fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     let output = async_command()
-        .envs(crate::cloud_logins::github_environment())
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -939,7 +938,6 @@ async fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
 
 async fn git_output(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
     let output = async_command()
-        .envs(crate::cloud_logins::github_environment())
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)

@@ -1,7 +1,7 @@
 import { afterPaint } from '#lib/paint.svelte.ts';
 import { notifications, type Notifications } from '#lib/push.ts';
 
-export type Page = 'general' | 'projects' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'browser' | 'cloud-hosts';
+export type Page = 'general' | 'projects' | 'compute' | 'appearance' | 'agents' | 'rigs' | 'clips' | 'browser' | 'cloud-hosts';
 
 const seenKey = 'stampede.update-seen';
 

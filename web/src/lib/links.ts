@@ -1,6 +1,5 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { isAbsolute, projectRelative, fromFileUri, type HostPath } from '#lib/paths.ts';
-import { projectUrl } from '#lib/host.ts';
 import type { Project } from '#lib/device.svelte.ts';
 import type { Cursor } from '#lib/files.svelte.ts';
 import { OSC8LinkProvider, type ILink, type Terminal } from 'ghostty-web';
@@ -19,7 +18,7 @@ function exists(projectId: string, path: string): Promise<boolean> {
 	const checked = checks.get(key);
 	if (checked && performance.now() - checked.at < FRESH_MS) return checked.exists;
 	const query = new URLSearchParams({ path });
-	const found = fetch(projectUrl(projectId, `file?${query}`), { method: 'HEAD' }).then(
+	const found = fetch(`/api/projects/${projectId}/file?${query}`, { method: 'HEAD' }).then(
 		(response) => response.ok,
 		() => false
 	);
@@ -90,7 +89,7 @@ export function linkify(view: Terminal, project: () => Project | undefined, onop
 		}
 		const current = project();
 		if (!current) return links;
-		const host = projectHost(current.id);
+		const host = hostInfo();
 		const paths = [...row.matchAll(host.os === 'windows' ? WINDOWS_PATHS : PATHS)].map(async ({ 0: match, 1: written, 2: number, 3: column, index }) => {
 			if (!plain(index) || urls.some(([start, end]) => index < end && index + match.length > start)) return;
 			const path = projectRelative(current.path, written, host);

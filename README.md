@@ -133,6 +133,25 @@ tail -f ~/Library/Logs/stampede.log
 - **Tailscale**: With Tailscale running, enable MagicDNS and HTTPS Certificates for your tailnet, then run `stampede install` (or the `tailscale serve` command the installer printed). Stampede is then served at `https://<machine>.<tailnet>.ts.net:8443`. Over the tailnet, a Host answers only its owner's Tailscale login plus any logins listed under `tailnet_users` in `~/.config/stampede/config.toml` (for example, `tailnet_users = ["user@example.com"]`). Tagged Tailscale nodes carry no login and are refused.
 - **Reverse proxy or other VPN**: A Host answers only requests addressed to its own names. To reach Stampede through a reverse proxy or another VPN, list its address (`host` or `host:port`) under `addresses` in `~/.config/stampede/config.toml` (for example, `addresses = ["stampede.example.com"]`). Serve it over HTTPS so that app install, push notifications, and clipboard access work on a Device.
 
+## Compute on other computers
+
+**Settings → Compute → Computers** lists computers Agents may later run Compute jobs on. Each needs:
+
+- An alias in `~/.ssh/config` (or `user@host`) that `ssh <alias>` reaches from this Host without a password or host-key prompt. Stampede uses your OpenSSH configuration, keys and `known_hosts` as they are, never prompts, and never forwards your SSH agent, X11, ports or Agent logins.
+- Linux or macOS with `sh`, `tar`, `find`, `wc`, `cat`, `mkdir`, `mktemp`, `chmod`, `rm`, `mv`, `ps`, `tr`, `sleep`, `head`, `dirname`, `uname`, `ls`, `du` and `df`, and a writable `~/.cache/stampede-compute` (or under `$XDG_CACHE_HOME`). Stampede installs nothing there; no Stampede, Agent or login is needed.
+
+**Check** connects once to confirm the platform, the commands and a private scratch folder, then removes what it created. It reports an unknown alias, an untrusted host key, a refused sign-in, an incompatible shell or platform, missing commands, an unwritable folder or a timeout. Changing the alias clears the last check.
+
+Under **Repositories**, turn a computer on for a repository to let its Chats, including its linked and Ticket Worktrees, run jobs there; another clone needs its own permission. Each job sends a copy of the worktree's submitted files (never ignored files or Git history) to a fresh folder under `~/.cache/stampede-compute`, runs the command with `sh` there, returns its log and requested outputs, then removes the folder. Changing a computer's alias or removing it withdraws every repository's permission and stops its jobs.
+
+Repeated jobs reuse build output. Each slot on a destination keeps its own cache, in `~/.cache/stampede-compute-cache` on a computer and in Stampede's data folder on this Host, separate for each Host, repository clone, destination and platform. A job's command gets its slot's cache as `CARGO_TARGET_DIR`, and no other job uses that cache until it ends or, if it may still run, until it's confirmed stopped. Submitted files are dated when the job starts, so Cargo rebuilds the repository's own crates and reuses compiled dependencies. Downloads reuse each tool's usual cache on that computer, such as `~/.cargo/registry` or the pnpm store. Source, temporary files, logs and outputs stay with the job, and Cargo's `target/tmp` is cleared between jobs. Before each job, Stampede removes idle caches unused for `cache_max_age_days` and, least recently used first, beyond `compute_cache_max_gib` (16 GiB by default), both under `[storage]` in `~/.config/stampede/config.toml`. When free space there is below `min_free_gib`, it removes every idle cache and the job builds without one. This Host's caches are also trimmed with Stampede's other temporary storage; delete the folder on a computer to remove them at once.
+
+If the connection drops after a command starts, Stampede reconnects to stop it, never reruns it and tells the Agent whether retrying is safe. When it can't confirm the command stopped, after a lost connection or a restart of this Host, the job shows as uncertain in the Chat's Tray and keeps one of that computer's slots while Stampede keeps checking. Once you've made sure it stopped, **Mark stopped** frees the slot.
+
+**Jobs at a time** limits how many Compute jobs, from every Project and Run, run at once on this Host and on each computer; it defaults to one. An Agent's job goes to the first allowed destination with a free slot, this Host first, then computers in the order you added them, skipping any that lack a capability it requires or run a different shell. An Agent can also pin a job to `local` or a computer, which then waits only for that one. A job nothing allowed matches fails at once rather than waiting; otherwise it waits in submission order, and a job waiting for a busy GPU doesn't hold up others. If a computer can't take an automatic job before its command starts, such as when it's unreachable, the job moves once to another match; a job that may have started is never rerun. Lowering a limit lets running jobs finish; raising it starts waiting jobs. Limits count only Compute jobs from this Host, not other load on the computer.
+
+Capabilities such as `cuda` or `gpu-24gb` are labels you declare for this Host or a computer so Agents can require suitable hardware; Agents can also require a platform such as `linux`. Stampede doesn't verify them. Commands run there with that account's privileges and its private folder isn't a sandbox, so use a dedicated account. Adding or checking a computer doesn't let any repository use it.
+
 ## Uninstalling
 
 ```sh
@@ -151,7 +170,7 @@ stampede uninstall --purge
 
 - Linux on `x86_64` and `aarch64` is supported.
 - macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported; see [docs/macos.md](docs/macos.md).
-- Windows 11 24H2 and later on x64 is supported natively; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Cloud Hosts, Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
+- Windows 11 24H2 and later on x64 is supported natively; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
 - For Linux Projects on a Windows computer, use a WSL2 Host; see [docs/wsl2.md](docs/wsl2.md).
 
 ## Privacy
@@ -162,6 +181,7 @@ The requests Stampede makes without being asked happen only while a Device is co
 
 - **Update check**: fetches `release.json` and its signature from GitHub Releases when a Device connects and every 30 minutes after that. Stampede Work also checks each installed Agent's version against its provider's release service (OpenAI, Anthropic or Google). Turn it off in **Settings → General → Check for Updates** or with `update_check = false` in `~/.config/stampede/config.toml`.
 - **Auto-fetch**: runs `git fetch --quiet origin` for each open Project with an `origin` remote when a Device connects and every 30 minutes after that (it never pulls). Turn it off in **Settings → General → Check origin** or with `auto_fetch = false` in `~/.config/stampede/config.toml`.
+- **Compute computers**: Stampede connects to a computer in **Settings → Compute** only when you press **Check**, or to run, stop and clean up a job sent there for a repository you allowed, including checking an uncertain job until it confirms it stopped.
 - **Agent Usage windows**: asks each Agent that has a configured Rig for its Usage windows through that Agent's CLI when a Device connects and every 5 minutes after that (no model call is made). Removing all Rigs for an Agent in **Settings → Rigs** (or setting `rig = []` in `~/.config/stampede/config.toml`) stops checking that Agent's Usage windows.
 
 ## Feedback

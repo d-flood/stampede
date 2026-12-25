@@ -91,12 +91,11 @@ pub fn spawn(
     mut devices: watch::Receiver<usize>,
     mut requested: watch::Receiver<Option<(String, release::State)>>,
     git: Git,
-    cloud: bool,
     data_dir: &Path,
 ) -> std::io::Result<(watch::Receiver<Origin>, mpsc::Sender<CheckRequest>)> {
     let (sender, receiver) = watch::channel(Origin::default());
     let (requests, mut checks) = mpsc::channel::<CheckRequest>(1);
-    let updating = release::released() && !cloud && !release::bundled();
+    let updating = release::released() && !release::bundled();
     let mut progress = if updating { release::watch_progress(data_dir)? } else { watch::channel(None).1 };
     tokio::spawn(async move {
         let mut changes = git.subscribe();
@@ -217,7 +216,6 @@ async fn fetch(list: &[Project], git: &Git) {
             continue;
         }
         let mut command = crate::git::async_command();
-        command.envs(crate::cloud_logins::github_environment());
         command
             .arg("-C")
             .arg(&dir)

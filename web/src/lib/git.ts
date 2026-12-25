@@ -1,4 +1,3 @@
-import { hostOf, projectId as hostedId, projectUrl } from '#lib/host.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 import type { Owner } from '#lib/owner.ts';
 
@@ -86,7 +85,7 @@ export const letters = Object.fromEntries(kinds.map(({ kind, letter }) => [kind,
 
 export async function status(projectId: string, signal: AbortSignal, count?: { repo?: string }): Promise<Git> {
 	const query = count ? `?${new URLSearchParams({ totals: 'true', ...(count.repo && { repo: count.repo }) })}` : '';
-	return json(await fetch(projectUrl(projectId, `git${query}`), { signal }));
+	return json(await fetch(`/api/projects/${projectId}/git${query}`, { signal }));
 }
 
 /** The commit `path` was last committed against: its submodule's HEAD when one holds it. */
@@ -101,7 +100,7 @@ function scoped(action: string, repo?: string, query: Record<string, string> = {
 }
 
 export function indexUrl(projectId: string, path: string): string {
-	return projectUrl(projectId, `git/index?${new URLSearchParams({ path })}`);
+	return `/api/projects/${projectId}/git/index?${new URLSearchParams({ path })}`;
 }
 
 export async function index(projectId: string, path: string): Promise<string> {
@@ -109,7 +108,7 @@ export async function index(projectId: string, path: string): Promise<string> {
 }
 
 export async function message(projectId: string, sha: string, repo?: string): Promise<string> {
-	return text(await fetch(projectUrl(projectId, scoped(`commit/${sha}/message`, repo))));
+	return text(await fetch(`/api/projects/${projectId}/${scoped(`commit/${sha}/message`, repo)}`));
 }
 
 export async function stage(projectId: string, paths: string[]): Promise<void> {
@@ -154,7 +153,7 @@ export async function squash(projectId: string, sha: string, head: string, messa
 }
 
 export async function regroupable(projectId: string, sha: string, repo?: string): Promise<Regroupable> {
-	return json(await fetch(projectUrl(projectId, scoped('regroup', repo, { sha }))));
+	return json(await fetch(`/api/projects/${projectId}/${scoped('regroup', repo, { sha })}`));
 }
 
 export async function regroup(projectId: string, head: string, oldest: string, groups: { newest: string; message?: string }[], force: boolean, repo?: string): Promise<void> {
@@ -183,7 +182,7 @@ export async function createBranch(projectId: string, branch: string): Promise<v
 }
 
 export async function stashes(projectId: string, repo?: string): Promise<Stash[]> {
-	return json(await fetch(projectUrl(projectId, scoped('stashes', repo))));
+	return json(await fetch(`/api/projects/${projectId}/${scoped('stashes', repo)}`));
 }
 
 export async function stash(projectId: string, repo?: string): Promise<void> {
@@ -196,21 +195,21 @@ export async function unstash(projectId: string, index: number, action: 'pop' | 
 
 async function post(projectId: string, action: string, body?: unknown, repo?: string): Promise<Response> {
 	const init = body === undefined ? { method: 'POST' } : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-	const response = await fetch(projectUrl(projectId, scoped(action, repo)), init);
+	const response = await fetch(`/api/projects/${projectId}/${scoped(action, repo)}`, init);
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 	return response;
 }
 
 export async function log(projectId: string, cursor?: string, repo?: string): Promise<Log> {
-	return json(await fetch(projectUrl(projectId, scoped('log', repo, cursor ? { cursor } : {}))));
+	return json(await fetch(`/api/projects/${projectId}/${scoped('log', repo, cursor ? { cursor } : {})}`));
 }
 
 export async function commitFiles(projectId: string, sha: string, repo?: string): Promise<Change[]> {
-	return json(await fetch(projectUrl(projectId, scoped(`commit/${sha}`, repo))));
+	return json(await fetch(`/api/projects/${projectId}/${scoped(`commit/${sha}`, repo)}`));
 }
 
 export function showUrl(projectId: string, sha: string, path: string): string {
-	return projectUrl(projectId, `git/show?${new URLSearchParams({ sha, path })}`);
+	return `/api/projects/${projectId}/git/show?${new URLSearchParams({ sha, path })}`;
 }
 
 export async function show(projectId: string, sha: string, path: string, required = false): Promise<string> {
@@ -218,38 +217,20 @@ export async function show(projectId: string, sha: string, path: string, require
 }
 
 export async function compare(projectId: string, target: string, source: string, totals: boolean): Promise<Comparison> {
-	return json(await fetch(projectUrl(projectId, `git/compare?${new URLSearchParams({ target, source, totals: String(totals) })}`)));
+	return json(await fetch(`/api/projects/${projectId}/git/compare?${new URLSearchParams({ target, source, totals: String(totals) })}`));
 }
 
 export async function refs(projectId: string): Promise<Refs> {
-	return json(await fetch(projectUrl(projectId, 'git/refs')));
+	return json(await fetch(`/api/projects/${projectId}/git/refs`));
 }
 
-export type CloudStep = 'create' | 'install' | 'repository' | 'carry' | 'toolkit';
-
-type CloudLine = { step: CloudStep } | { error: string } | { projectId: string; host: string };
-
-/** Resolves to the new Project's id; with `onstep`, creates it on a Cloud Host and reports each step. */
-export async function createWorktree(projectId: string, from: string, branch?: string, onstep?: (step: CloudStep) => void): Promise<string> {
-	const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ branch, from, cloud: onstep && 'sprite' }) };
-	const response = await fetch(projectUrl(projectId, 'worktrees'), init);
-	if (!onstep) return (await json<{ projectId: string }>(response)).projectId;
-	if (!response.ok || !response.body) throw new RequestError(response.status, await response.text());
-	let pending = '';
-	for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-		const lines = (pending + chunk).split('\n');
-		pending = lines.pop()!;
-		for (const line of lines.filter(Boolean).map((text) => JSON.parse(text) as CloudLine)) {
-			if ('step' in line) onstep(line.step);
-			else if ('error' in line) throw new Error(line.error);
-			else return hostedId(line.projectId, line.host);
-		}
-	}
-	throw new Error('Creating the Cloud Host stopped without an answer.');
+export async function createWorktree(projectId: string, from: string, branch?: string): Promise<string> {
+	const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ branch, from }) };
+	return (await json<{ projectId: string }>(await fetch(`/api/projects/${projectId}/worktrees`, init))).projectId;
 }
 
 export type Losses = { count: number; examples: string[] };
-export type DeletionWarning = { cloud: string } | {
+export type DeletionWarning = {
 	confirmation: string;
 	path: string;
 	branch: string | null;
@@ -259,11 +240,9 @@ export type DeletionWarning = { cloud: string } | {
 };
 
 export async function deleteWorktree(projectId: string, warning?: DeletionWarning): Promise<DeletionWarning | undefined> {
-	const host = hostOf(projectId);
-	const retry = warning && 'confirmation' in warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
-	const url = host ? `/api/cloud-hosts/${encodeURIComponent(host)}?force=${!!warning && 'cloud' in warning}` : projectUrl(projectId, `worktree${retry}`);
-	const response = await fetch(url, { method: 'DELETE' });
-	if (response.status === 409) return host ? { cloud: await response.text() } : response.json();
+	const retry = warning ? `?confirmation=${encodeURIComponent(warning.confirmation)}` : '';
+	const response = await fetch(`/api/projects/${projectId}/worktree${retry}`, { method: 'DELETE' });
+	if (response.status === 409) return response.json();
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 

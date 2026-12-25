@@ -1,7 +1,6 @@
 import type { ITheme } from 'ghostty-web';
 import { ready, toolkit } from '#lib/toolkit.svelte.ts';
-import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
-import { supports } from '#lib/host-features.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import type { Edition } from '#lib/paths.ts';
 import { isDark } from '#lib/scheme.svelte.ts';
 import { loadSidebarPreferences } from '#lib/sidebar.svelte.ts';
@@ -509,8 +508,7 @@ export function rigs(): Rig[] {
 	return configured;
 }
 
-export function runsOn(host: string | undefined, agent: Agent): boolean {
-	if (host) return agent === 'claude-code' || agent === 'codex';
+export function runsOn(agent: Agent): boolean {
 	if (hostInfo().edition !== 'work' || agent === 'copilot' || agent === 'opencode') return true;
 	return !!toolkit()?.some((entry) => entry.agent === agent && entry.work && ready(entry));
 }
@@ -557,8 +555,8 @@ export async function reorderRigs(order: string[]) {
 	}
 }
 
-export function templates(projectId: string): Template[] {
-	return supports(projectHost(projectId), 'cloud-hosts') ? offered : offered.filter(({ name }) => name !== 'cloud-setup');
+export function templates(): Template[] {
+	return offered;
 }
 
 export function clips(): Clip[] {

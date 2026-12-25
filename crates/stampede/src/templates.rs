@@ -13,7 +13,6 @@ pub struct Template {
 pub const TEMPLATES: &[Template] = &[
     Template { name: "grill", description: "interview me about a plan, keeping the glossary and ADRs", text: include_str!("templates/grill.md") },
     Template { name: "create-epic", description: "create an Epic with its Brief and Tickets", text: include_str!("templates/spec.md") },
-    Template { name: "cloud-setup", description: "draft this Project's Cloud Setup", text: include_str!("templates/cloud-setup.md") },
 ];
 
 pub const TICKETS: Template = Template { name: "tickets", description: "write the Epic's Tickets and its Setup Command", text: include_str!("templates/tickets.md") };
@@ -85,6 +84,7 @@ pub mod tools {
     pub const STAGE_COMMAND: &str = include_str!("templates/tools/stage_command.md").trim_ascii_end();
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
     pub const READ_TERMINAL: &str = include_str!("templates/tools/read_terminal.md").trim_ascii_end();
+    pub const RUN_COMPUTE: &str = include_str!("templates/tools/run_compute.md").trim_ascii_end();
     pub const LIST_RIGS: &str = include_str!("templates/tools/list_rigs.md").trim_ascii_end();
     pub const DELEGATE_TO_RIG: &str = include_str!("templates/tools/delegate_to_rig.md").trim_ascii_end();
     pub const PR_REVIEW: &str = include_str!("templates/tools/pr_review.md").trim_ascii_end();

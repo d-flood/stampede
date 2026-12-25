@@ -33,9 +33,7 @@ use crate::{
     artifacts::serve::ArtifactServer,
     attention::{Attention, Feed},
     chats::{self, Builtin, Chats, sessions::{SessionKey, Sessions}},
-    cloud::{self, Service},
-    cloud_hosts::CloudHosts,
-    cloud_setup::Run,
+    cloud_records::Recovery,
     config::{Agent, Config, Edition, Tool},
     epics::Epics,
     git,
@@ -83,6 +81,8 @@ enum Control {
     SetupInstall { agent: Agent, project_id: String },
     #[serde(rename = "setup.signin")]
     SetupSignIn { agent: Agent, project_id: String },
+    #[serde(rename = "cloud.recovery.acknowledge")]
+    AcknowledgeRecovery,
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "chat.handoff")]
@@ -144,6 +144,10 @@ enum Control {
     },
     #[serde(rename = "chat.close")]
     CloseChat { chat_id: String },
+    #[serde(rename = "compute.cancel")]
+    CancelCompute { chat_id: String, job_id: String },
+    #[serde(rename = "compute.resolve")]
+    ResolveCompute { chat_id: String, job_id: String },
     #[serde(rename = "chat.attach")]
     AttachChat { chat_id: String, #[serde(default)] from: usize },
     #[serde(rename = "chat.earlier")]
@@ -212,7 +216,7 @@ pub(crate) async fn apply_update(version: &str, ends_terminals: bool) {
 }
 
 pub async fn upgrade(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let local = state.cloud.is_none() && crate::addresses::loopback(&headers);
+    let local = crate::addresses::loopback(&headers);
     upgrade.on_upgrade(move |socket| connect(socket, state, local))
 }
 
@@ -260,7 +264,6 @@ impl Attached {
 
 struct Device {
     local: bool,
-    cloud: Option<Service>,
     id: String,
     browser: Option<String>,
     connection: Uuid,
@@ -275,8 +278,7 @@ struct Device {
     usage: Arc<Usage>,
     projects: Arc<Projects>,
     artifact_server: Arc<ArtifactServer>,
-    cloud_hosts: Arc<CloudHosts>,
-    cloud_setup: watch::Receiver<Option<Run>>,
+    recovery: watch::Receiver<Option<Recovery>>,
     config: watch::Receiver<Arc<Config>>,
     outgoing: Outgoing,
     resyncs: mpsc::UnboundedSender<u32>,
@@ -297,7 +299,7 @@ struct Device {
 }
 
 async fn connect(socket: WebSocket, app: AppState, local: bool) {
-    let AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, cloud_hosts, cloud_setup, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
+    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -313,12 +315,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut heartbeat = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
     let mut list = projects.subscribe();
-    let mut cloud_list = cloud_hosts.subscribe();
-    let mut cloud_chats = cloud_hosts.subscribe_chats();
-    let mut cloud_held = cloud_hosts.subscribe_held();
-    let mut cloud_failures = cloud_hosts.subscribe_failures();
-    let mut setup = cloud_setup.subscribe();
-    setup.mark_unchanged();
+    let mut recovered = recovery.subscribe();
     let mut changes = terminals.subscribe();
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
@@ -333,7 +330,6 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut toolkit_changes = toolkit.subscribe();
     let mut device = Device {
         local,
-        cloud,
         id: Uuid::new_v4().to_string(),
         browser: None,
         connection: Uuid::new_v4(),
@@ -348,8 +344,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
         usage,
         projects,
         artifact_server,
-        cloud_hosts,
-        cloud_setup: setup.clone(),
+        recovery: recovered.clone(),
         config: config.clone(),
         outgoing,
         resyncs,
@@ -414,13 +409,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 device.epic_projects.retain(|project_id, _| projects.iter().any(|project| project.id == *project_id));
                 device.review_projects.retain(|project_id, _| projects.iter().any(|project| project.id == *project_id));
             }
-            Ok(()) = cloud_list.changed() => device.projects_changed(),
-            Ok(()) = cloud_chats.changed() => send(&device.outgoing, json!({ "type": "cloud.chats", "hosts": &*cloud_chats.borrow_and_update() })),
-            Ok(()) = cloud_held.changed() => device.projects_changed(),
-            Ok(()) = cloud_failures.changed() => device.projects_changed(),
-            Ok(()) = setup.changed() => {
-                setup.mark_unchanged();
-                device.setup_changed();
+            Ok(()) = recovered.changed() => {
+                send(&device.outgoing, json!({ "type": "cloud.recovery", "recovery": &*recovered.borrow_and_update() }));
             }
             changed = changes.recv() => match changed {
                 Ok(owner) => device.terminals_changed(&owner),
@@ -467,6 +457,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 }
                 Ok(chats::Change::Background(chat_id, running)) => {
                     send(&device.outgoing, json!({ "type": "chat.background", "chatId": chat_id, "background": !running.is_empty(), "running": running }));
+                }
+                Ok(chats::Change::Compute(chat_id, jobs)) => {
+                    send(&device.outgoing, json!({ "type": "chat.compute", "chatId": chat_id, "jobs": jobs }));
                 }
                 Ok(chats::Change::Activity(chat_id, activity)) => {
                     send(&device.outgoing, json!({ "type": "chat.activity", "chatId": chat_id, "activity": activity }));
@@ -590,19 +583,8 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
 }
 
 impl Device {
-    fn setup_changed(&self) {
-        if let Some(run) = self.cloud_setup.borrow().as_ref() {
-            let mut message = json!(run);
-            message["type"] = json!("cloud.setup");
-            send(&self.outgoing, message);
-        }
-    }
-
     fn projects_json(&self) -> Vec<Value> {
-        let list = self.projects.list();
-        let mut projects: Vec<Value> = list.iter().map(|project| json!(project)).collect();
-        projects.extend(self.cloud_hosts.projects(&list));
-        projects
+        self.projects.list().iter().map(|project| json!(project)).collect()
     }
 
     fn projects_changed(&self) {
@@ -639,16 +621,15 @@ impl Device {
                     "projects": self.projects_json(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
+                    "cloudRecovery": &*self.recovery.borrow(),
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
-                send(&self.outgoing, json!({ "type": "cloud.chats", "hosts": &*self.cloud_hosts.subscribe_chats().borrow() }));
                 self.usage_changed(&self.usage.snapshot());
                 send(&self.outgoing, json!(*self.origin.borrow()));
                 if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
                 }
-                self.setup_changed();
             }
             Control::Create { project_id, owner } if !self.config.borrow().edition.has(Tool::Terminals) => {
                 let mut error = json!({
@@ -680,6 +661,11 @@ impl Device {
                         send(&self.outgoing, json!({ "type": "terminal.created", "terminal": terminal }))
                     }
                     Err(error) => eprintln!("cannot create a terminal: {error}"),
+                }
+            }
+            Control::AcknowledgeRecovery => {
+                if let Err(error) = self.app.recovery.acknowledge() {
+                    eprintln!("cannot acknowledge the Cloud Host recovery notice: {error}");
                 }
             }
             Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,
@@ -752,9 +738,6 @@ impl Device {
                 });
             }
             Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
-            Control::MoveChat { chat_id, .. } if self.cloud.is_some() => {
-                send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": cloud::HOLDS_ONE_WORKTREE }));
-            }
             Control::MoveChat { chat_id, branch, move_changes } => {
                 let runs = Arc::clone(&self.runs);
                 let outgoing = self.outgoing.clone();
@@ -872,6 +855,8 @@ impl Device {
             Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
             Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
             Control::CloseChat { chat_id } => self.chats.close(&chat_id),
+            Control::CancelCompute { chat_id, job_id } => self.app.compute.cancel(&chat_id, &job_id, "Cancelled by the user."),
+            Control::ResolveCompute { chat_id, job_id } => self.app.compute.resolve(&chat_id, &job_id),
             Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),
             Control::EarlierChat { chat_id, before } => self.send_earlier(chat_id, before),
             Control::DetachChat { chat_id } => {
@@ -929,7 +914,7 @@ impl Device {
                 }
             }
             Control::ApplyUpdate { version, ends_terminals, interrupts } => {
-                if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
+                if self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
                     toolkit::work::update_stampede(&self.app, version, ends_terminals, interrupts);
                 }
             }
@@ -1211,7 +1196,7 @@ impl Device {
                 let (terminals, app) = (Arc::clone(&self.terminals), self.app.clone());
                 tokio::spawn(async move {
                     terminals.exited(&terminal.id).await;
-                    toolkit::refresh(&app).await;
+                    toolkit::work::report(&app, false).await;
                 });
             }
             Err(error) => send(&self.outgoing, json!({

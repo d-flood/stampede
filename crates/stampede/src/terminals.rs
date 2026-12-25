@@ -85,7 +85,6 @@ type Frames = FramedRead<OwnedReadHalf, LengthDelimitedCodec>;
 
 pub struct Terminals {
     data_dir: PathBuf,
-    cloud: bool,
     config: watch::Receiver<Arc<crate::config::Config>>,
     terminals: Mutex<Vec<(String, Slot)>>,
     changed: broadcast::Sender<Owner>,
@@ -178,10 +177,9 @@ impl Output {
 }
 
 impl Terminals {
-    pub fn new(data_dir: PathBuf, cloud: bool, config: watch::Receiver<Arc<crate::config::Config>>) -> Self {
+    pub fn new(data_dir: PathBuf, config: watch::Receiver<Arc<crate::config::Config>>) -> Self {
         Self {
             data_dir,
-            cloud,
             config,
             terminals: Mutex::default(),
             changed: broadcast::Sender::new(64),
@@ -315,7 +313,6 @@ impl Terminals {
         for key in ["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"] {
             command.env_remove(key);
         }
-        if self.cloud { command.envs(crate::cloud_logins::Logins::read(&self.data_dir)?.environment()); }
         let (program, staged, label) = match launch {
             Launch::Shell(staged) => {
                 let shell = self.config.borrow().shell.as_ref().map(|args| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>());

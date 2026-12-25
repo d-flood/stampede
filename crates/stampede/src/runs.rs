@@ -19,7 +19,6 @@ use uuid::Uuid;
 use crate::{
     attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Chats, Duty, Lifecycle},
-    cloud_hosts::CloudHosts,
     config::{Agent, Config, Rig},
     epics::{Author, Call, Continuation, Epic, Epics, Event, Keep, Pause, Review, Run, Schedule, Status},
     git,
@@ -38,9 +37,6 @@ mod loss;
 mod submodules;
 mod worktrees;
 pub(crate) use submodules::checked_out;
-pub(crate) use worktrees::{branch_spec, discard_warning};
-
-pub use worktrees::Refusal;
 
 const TAIL: usize = 40;
 
@@ -54,7 +50,6 @@ pub struct Runs {
     chats: Arc<Chats>,
     terminals: Arc<Terminals>,
     projects: Arc<Projects>,
-    cloud_hosts: Arc<CloudHosts>,
     config: watch::Receiver<Arc<Config>>,
     attention: Arc<Feed>,
     usage: Arc<Usage>,
@@ -78,7 +73,6 @@ impl Runs {
         chats: Arc<Chats>,
         terminals: Arc<Terminals>,
         projects: Arc<Projects>,
-        cloud_hosts: Arc<CloudHosts>,
         config: watch::Receiver<Arc<Config>>,
         attention: Arc<Feed>,
         usage: Arc<Usage>,
@@ -97,7 +91,6 @@ impl Runs {
             chats,
             terminals,
             projects,
-            cloud_hosts,
             config,
             attention,
             usage,
@@ -664,7 +657,7 @@ impl Runs {
     async fn item(&self, slug: &str, status: chats::Status) -> Result<Attention, String> {
         let project = self.project(&self.epics.get(slug)?).await?;
         let (tab, label) = (Tab::Epic { epic: slug.to_owned() }, format!("Epic {slug}"));
-        Ok(Attention { host: None, project_id: Some(project.id), tab, label, status, since: None, why: None, failed: false })
+        Ok(Attention { project_id: Some(project.id), tab, label, status, since: None, why: None, failed: false })
     }
 
     /// The open Project that checks out the Epic's repository, its main checkout before any other worktree,

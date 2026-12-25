@@ -42,7 +42,7 @@ fn chat_html_tool_speaks_mcp_and_validates_snippets() {
     assert!(discovery.contains("render_html") && discovery.contains("ask_questions"), "{discovery}");
     assert!(instructions.contains("render_media"));
     let names: Vec<_> = responses[1]["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review"]);
+    assert_eq!(names, ["list_rigs", "delegate_to_rig", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "render_html", "render_media", "pr_review"]);
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(responses[3]["result"]["isError"], true);
     assert_eq!(responses[4]["result"]["isError"], true);
@@ -58,13 +58,12 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (agent, cwd, owner, plain, cloud, disabled) in [
-        ("codex", root.path(), json!({ "project": "docs" }), true, false, vec![]),
-        ("antigravity", nested.as_path(), json!({ "project": "docs" }), false, false, vec!["render_html"]),
-        ("claude-code", nested.as_path(), json!("drawer"), false, false, vec!["ask_questions"]),
-        ("claude-code", nested.as_path(), json!({ "project": "docs" }), false, true, vec![]),
+    for (agent, cwd, owner, plain, disabled) in [
+        ("codex", root.path(), json!({ "project": "docs" }), true, vec![]),
+        ("antigravity", nested.as_path(), json!({ "project": "docs" }), false, vec!["render_html"]),
+        ("claude-code", nested.as_path(), json!("drawer"), false, vec!["ask_questions"]),
+        ("claude-code", nested.as_path(), json!({ "project": "docs" }), false, vec![]),
     ] {
-        if cloud { fs::write(root.path().join("port"), "1").unwrap(); }
         let chat = json!({
             "id": "0123abcd", "owner": owner, "rig": "agent", "agent": agent,
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd, "disabledTools": disabled

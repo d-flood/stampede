@@ -48,8 +48,8 @@ fn record(args: &ChatToolsArgs) -> Option<super::Chat> {
     args.chat_id.as_deref().and_then(|id| super::read_record(&super::record_path(&args.data_dir, id)).ok())
 }
 
-const TOGGLEABLE: [&str; 9] = [
-    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, super::project_search::TOOL, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL, crate::stampede_browser::TOOL,
+const TOGGLEABLE: [&str; 10] = [
+    super::delegation::TOOL, super::questions::TOOL, super::terminal_tools::STAGE, super::terminal_tools::READ, crate::compute::TOOL, super::project_search::TOOL, TOOL, crate::media::TOOL, crate::pr_reviews::TOOL, crate::stampede_browser::TOOL,
 ];
 
 fn off(disabled: &[String], name: &str) -> bool {
@@ -116,6 +116,7 @@ const OFF: &str = "This tool is turned off for this Rig.";
 const DELEGATED: &str = "Delegation tools are unavailable in delegated chats. Return your result to the calling agent.";
 const NO_PROJECT: &str = "This Chat is in the Drawer, which has no Project to review pull requests in.";
 const NO_SEARCH: &str = "This Chat is in the Drawer, which has no Project to search.";
+const NO_REPOSITORY: &str = "Compute runs commands only for Chats in a repository Project.";
 
 /// Why `chat` may not call `name` at all, if it may not.
 fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
@@ -129,6 +130,10 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
         Some(NO_PROJECT)
     } else if name == super::project_search::TOOL && chat.owner == crate::holder::Owner::Drawer {
         Some(NO_SEARCH)
+    } else if chat.parent.is_some() && name == crate::compute::TOOL {
+        Some(crate::compute::DELEGATED)
+    } else if name == crate::compute::TOOL && (chat.owner == crate::holder::Owner::Drawer || !crate::git::in_repository(&chat.cwd)) {
+        Some(NO_REPOSITORY)
     } else {
         None
     }
@@ -140,7 +145,7 @@ pub fn denied(chat: &super::Chat) -> Vec<&'static str> {
 }
 
 pub(super) fn location_error(chat: &super::Chat, name: &str) -> Option<String> {
-    if matches!(name, super::delegation::TOOL | super::terminal_tools::STAGE | super::project_search::TOOL | crate::pr_reviews::TOOL)
+    if matches!(name, super::delegation::TOOL | super::terminal_tools::STAGE | crate::compute::TOOL | super::project_search::TOOL | crate::pr_reviews::TOOL)
         || name.starts_with(crate::stampede_browser::PREFIX) { chat.location_error.clone() } else { None }
 }
 
@@ -155,7 +160,7 @@ pub fn refusal(chat: &super::Chat, name: &str, arguments: &Value) -> Option<Stri
 
 /// Every Stampede chat tool but `epic`, whose actions depend on the Chat.
 pub fn tools() -> Vec<Value> {
-    vec![super::delegation::list_tool(), super::delegation::tool(), super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), super::project_search::tool(), json!({
+    vec![super::delegation::list_tool(), super::delegation::tool(), super::questions::tool(), super::terminal_tools::stage_tool(), super::terminal_tools::read_tool(), crate::compute::tool(), super::project_search::tool(), json!({
         "name": TOOL,
         "description": crate::templates::tools::RENDER_HTML,
         "inputSchema": {
@@ -211,6 +216,9 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             if let Some(chat) = &chat {
                 tools.retain(|tool| unavailable(chat, tool["name"].as_str().unwrap_or_default()).is_none());
             }
+            if let Some(tool) = tools.iter_mut().find(|tool| tool["name"] == crate::compute::TOOL) && let Some(described) = super::delegation::compute_tool(args) {
+                *tool = described;
+            }
             if !chat.as_ref().is_some_and(|chat| off(&chat.disabled_tools, crate::stampede_browser::TOOL)) {
                 tools.extend(super::delegation::browser_tools(data_dir));
             }
@@ -220,7 +228,7 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
         Some("tools/call") if let Some(reason) = record(args).and_then(|chat| refusal(&chat, name, &request["params"]["arguments"])) => {
             json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
         }
-        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ | super::project_search::TOOL)
+        Some("tools/call") if matches!(name, super::delegation::LIST | super::delegation::TOOL | super::questions::TOOL | super::terminal_tools::STAGE | super::terminal_tools::READ | crate::compute::TOOL | super::project_search::TOOL)
             || name.starts_with(crate::stampede_browser::PREFIX) => {
             super::delegation::call(args, request["params"].clone())
         }

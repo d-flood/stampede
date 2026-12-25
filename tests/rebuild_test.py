@@ -57,8 +57,8 @@ class Deployment(unittest.TestCase):
         self.calls.append(command)
         if command[0] == "cargo":
             self.environment = kwargs["env"]
-            temporary = Path(self.environment["TMPDIR"])
-            (temporary / "compiler-temporary").write_text("temporary build output")
+            self.temporary = Path(self.environment["TMPDIR"]).resolve()
+            (self.temporary / "compiler-temporary").write_text("temporary build output")
             if self.fail_build:
                 raise subprocess.CalledProcessError(1, command)
             self.build = kwargs["env"]["STAMPEDE_BUILD_ID"]
@@ -108,9 +108,8 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.binary.read_text(), "old-build")
         self.assertEqual(self.unit.read_text(), old_unit)
         self.assertFalse(any("restart" in call for call in self.calls))
-        temporary = Path(self.environment.get("TMPDIR", "/tmp"))
-        self.assertTrue(temporary.is_relative_to(self.root / "target"), str(temporary))
-        self.assertFalse(temporary.exists())
+        self.assertTrue(self.temporary.is_relative_to(self.root / "target"), str(self.temporary))
+        self.assertFalse(self.temporary.exists())
 
     def test_worktree_rebuild_reuses_the_repository_target(self):
         def git(*args):

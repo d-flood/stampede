@@ -232,16 +232,8 @@ test('a Launchpad lists Chats waiting in its worktrees and opens the chosen one'
 	await expect(rail.getByRole('group', { name: 'Worktrees of alpha' }).getByRole('button', { name: /^waits/ })).toHaveAttribute('aria-current', 'true');
 });
 
-test('Windows Hosts hide deferred Cloud Hosts and language servers', { tag: ['@desktop', '@windows'] }, async ({ page }) => {
+test('Windows Hosts hide language servers', { tag: ['@desktop', '@windows'] }, async ({ page }) => {
 	await openProject(page, 'alpha');
-	const rail = page.getByRole('navigation', { name: 'Projects' });
-	await rail.getByRole('button', { name: 'alpha', exact: true }).click({ button: 'right' });
-	await page.getByRole('menuitem', { name: 'New worktree…' }).click();
-	const dialog = page.getByRole('dialog', { name: 'New worktree' });
-	await expect(dialog).toBeVisible();
-	await expect(dialog.getByRole('radio', { name: 'Cloud Host' })).toHaveCount(0);
-	await page.keyboard.press('Escape');
-	await expect(dialog).toBeHidden();
 	await (await showSidebar(page)).getByRole('button', { name: 'greeting.ts', exact: true }).click();
 	await expect(page.locator('.editor:not([hidden]) .cm-content')).toContainText('greeting');
 	await expect(page.getByRole('switch', { name: 'Language server' })).toHaveCount(0);

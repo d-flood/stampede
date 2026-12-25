@@ -30,7 +30,6 @@
 		onreorder(order: string[]): void;
 		onclose(id: string): void;
 		ondelete(id: string): void;
-		onsetup(id: string): void;
 		onworktree(project: Project): void;
 		onmenu(id: string): void;
 		onpick(): void;
@@ -49,7 +48,7 @@
 		adjacent?: boolean;
 	};
 
-	let { open = $bindable(false), folded = $bindable([]), phone = false, adjacent = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onsetup, onworktree, onmenu, onpick, onicon, actions, tabList, meters, attention, list }: Props = $props();
+	let { open = $bindable(false), folded = $bindable([]), phone = false, adjacent = false, projects, labels, worktrees, epics, roots, working, background, needs, trunks, focused, onfocus, onreorder, onclose, ondelete, onworktree, onmenu, onpick, onicon, actions, tabList, meters, attention, list }: Props = $props();
 
 	const waiting = $derived([...needs.values()].reduce((sum, count) => sum + count, 0));
 
@@ -86,7 +85,6 @@
 		{onfocus}
 		{onclose}
 		{ondelete}
-		{onsetup}
 		{onworktree}
 		{onmenu}
 		{onicon}

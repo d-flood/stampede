@@ -29,7 +29,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    AppState, cloud, cloud_hosts::{self, CloudHosts},
+    AppState,
     device::{PING_EVERY, SILENT_FOR},
 };
 
@@ -46,12 +46,7 @@ type Failure = (StatusCode, String);
 pub struct Browsers {
     port: u16,
     client: Client,
-    previews: Mutex<HashMap<(String, String, Option<String>), Preview>>,
-}
-
-struct Preview {
-    endpoint: Endpoint,
-    forward: Option<cloud::Forward>,
+    previews: Mutex<HashMap<(String, String), Endpoint>>,
 }
 
 /// A server on a fresh loopback port, at an origin of its own that a Device can reach: the loopback port itself for a
@@ -122,8 +117,6 @@ impl Drop for Endpoint {
 #[derive(Clone)]
 struct Proxy {
     target: Url,
-    // Differs from `target` for Cloud Hosts, whose dev servers Home reaches through a local forward.
-    logical: Url,
     origin: String,
     parent_origin: String,
     client: Client,
@@ -134,7 +127,8 @@ const CONSOLE_PATH: &str = "/__stampede/console.js";
 #[derive(Deserialize)]
 pub struct Open {
     url: String,
-    host: Option<String>,
+    #[serde(default)]
+    host: Option<serde::de::IgnoredAny>,
 }
 
 impl Browsers {
@@ -155,14 +149,10 @@ impl Browsers {
         &self,
         target: &Url,
         device: &Url,
-        host: Option<String>,
-        cloud_hosts: &CloudHosts,
     ) -> Result<String, Failure> {
         let mut previews = self.previews.lock().await;
         let target_port = target.port_or_known_default().unwrap();
-        if host.is_none()
-            && (target_port == self.port || previews.values().any(|preview| preview.endpoint.port == target_port))
-        {
+        if target_port == self.port || previews.values().any(|endpoint| endpoint.port == target_port) {
             return Err(bad(
                 "Choose a development server port, rather than a Stampede port.",
             ));
@@ -170,50 +160,27 @@ impl Browsers {
         let key = (
             device.origin().ascii_serialization(),
             target.origin().ascii_serialization(),
-            host,
         );
-        if let Some(preview) = previews.get_mut(&key)
-            && preview.forward.as_mut().is_none_or(cloud::Forward::running)
-            && preview.endpoint.alive()
+        if let Some(endpoint) = previews.get_mut(&key)
+            && endpoint.alive()
         {
-            return Ok(preview.endpoint.origin.clone());
+            return Ok(endpoint.origin.clone());
         }
         previews.remove(&key);
-        let cloud_forward = if let Some(host) = &key.2 {
-            let sprite = cloud_hosts.sprite(host).map_err(upstream)?;
-            if cloud_hosts::remote_port(&sprite).await.map_err(upstream)? == target_port {
-                return Err(bad("Choose a development server port, rather than a Stampede port."));
-            }
-            Some(sprite.forward(target_port).await.map_err(upstream)?)
-        } else {
-            None
-        };
-        let mut logical = target.clone();
-        logical.set_path("/");
-        logical.set_query(None);
-        logical.set_fragment(None);
-        let mut base = logical.clone();
-        if let Some(forward) = &cloud_forward {
-            base.set_host(Some("127.0.0.1")).unwrap();
-            base.set_port(Some(forward.port)).unwrap();
-        }
+        let mut base = target.clone();
+        base.set_path("/");
+        base.set_query(None);
+        base.set_fragment(None);
         let parent_origin = device.origin().ascii_serialization();
         let client = self.client.clone();
         let endpoint = Endpoint::serve(device, |origin| {
-            let proxy = Proxy { target: base, logical, origin: origin.to_owned(), parent_origin, client };
+            let proxy = Proxy { target: base, origin: origin.to_owned(), parent_origin, client };
             Router::new().fallback(forward).with_state(Arc::new(proxy))
         })
         .await?;
         let origin = endpoint.origin.clone();
-        previews.insert(key, Preview { endpoint, forward: cloud_forward });
+        previews.insert(key, endpoint);
         Ok(origin)
-    }
-
-    pub async fn release(&self, host: &str) {
-        self.previews
-            .lock()
-            .await
-            .retain(|(_, _, key), _| key.as_deref() != Some(host));
     }
 }
 
@@ -239,10 +206,10 @@ pub async fn open(
         ));
     }
     let origin = device(&headers)?;
-    if input.host.as_ref().is_some_and(|host| !state.cloud_hosts.contains(host)) {
-        return Err(bad("Cloud Host not found."));
+    if input.host.is_some() {
+        return Err(bad("Cloud Hosts are retired; open the preview on this Host."));
     }
-    let preview = state.browsers.open(&target, &origin, input.host, &state.cloud_hosts).await?;
+    let preview = state.browsers.open(&target, &origin).await?;
     let mut src = Url::parse(&preview).unwrap();
     src.set_path(target.path());
     src.set_query(target.query());
@@ -349,11 +316,11 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
         }
         request.headers_mut().insert(
             header::ORIGIN,
-            HeaderValue::from_str(&proxy.logical.origin().ascii_serialization()).unwrap(),
+            HeaderValue::from_str(&proxy.target.origin().ascii_serialization()).unwrap(),
         );
         request.headers_mut().insert(
             header::HOST,
-            HeaderValue::from_str(proxy.logical.authority()).unwrap(),
+            HeaderValue::from_str(proxy.target.authority()).unwrap(),
         );
         let (upstream, response) = timeout(Duration::from_secs(5), connect_async(request))
             .await
@@ -370,7 +337,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
     clean(&mut headers);
     headers.insert(
         header::HOST,
-        HeaderValue::from_str(proxy.logical.authority()).unwrap(),
+        HeaderValue::from_str(proxy.target.authority()).unwrap(),
     );
     headers.insert(
         header::ACCEPT_ENCODING,
@@ -382,7 +349,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
                 .strip_prefix(&proxy.origin)
                 .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
             {
-                let value = format!("{}{suffix}", proxy.logical.origin().ascii_serialization());
+                let value = format!("{}{suffix}", proxy.target.origin().ascii_serialization());
                 headers.insert(name, HeaderValue::from_str(&value).map_err(upstream)?);
             }
         }
@@ -404,7 +371,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
         .and_then(|value| value.to_str().ok())
     {
         if let Ok(url) = Url::parse(value) {
-            if loopback(&url) && url.port_or_known_default() == proxy.logical.port_or_known_default()
+            if loopback(&url) && url.port_or_known_default() == proxy.target.port_or_known_default()
             {
                 let mut location = Url::parse(&proxy.origin).unwrap();
                 location.set_path(url.path());
@@ -591,7 +558,7 @@ pub(crate) async fn bridge(
         let _ = upstream_write.close().await;
     };
     let receive = async {
-        // Ping the browser so `send` hears from it; Home's upstream client answers the Cloud Host's pings itself.
+        // Ping the browser so `send` hears from it.
         let mut heartbeat = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         loop {
             let message = tokio::select! {

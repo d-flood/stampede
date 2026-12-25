@@ -6,11 +6,9 @@ mod canvas;
 mod chats;
 mod cli;
 mod clips;
-pub mod cloud;
-mod cloud_hosts;
-mod cloud_link;
-mod cloud_logins;
-mod cloud_setup;
+pub mod cloud_records;
+mod compute;
+mod destinations;
 mod config;
 mod device;
 mod dirs;
@@ -22,7 +20,6 @@ mod github;
 mod holder;
 mod install;
 pub mod ipc;
-mod keep_awake;
 mod language_servers;
 mod converter;
 mod layouts;
@@ -106,8 +103,6 @@ pub struct ServeArgs {
     pub login_task: bool,
     #[arg(long, default_value_t = 4580)]
     pub port: u16,
-    #[arg(long, value_enum)]
-    pub cloud: Option<cloud::Service>,
     #[arg(long, value_name = "DIR", default_value_os_t = data_dir())]
     pub data_dir: PathBuf,
     #[arg(long, value_name = "FILE", default_value_os_t = dirs::config_file())]
@@ -118,19 +113,15 @@ pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
-    cloud: Option<cloud::Service>,
     media_dir: PathBuf,
     snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
     sessions: Arc<chats::sessions::Sessions>,
     attention: Arc<Feed>,
-    home_link: Option<Arc<cloud_link::HomeLink>>,
+    recovery: Arc<cloud_records::CloudRecovery>,
     usage: Arc<Usage>,
     projects: Arc<Projects>,
-    cloud_hosts: Arc<cloud_hosts::CloudHosts>,
-    logins: Arc<cloud_logins::Store>,
-    cloud_setup: Arc<cloud_setup::CloudSetup>,
     config: watch::Receiver<Arc<Config>>,
     config_path: PathBuf,
     disk: broadcast::Sender<watcher::Changed>,
@@ -143,6 +134,8 @@ struct AppState {
     layouts: Arc<Layouts>,
     browsers: Arc<browser::Browsers>,
     stampede_browser: Arc<stampede_browser::StampedeBrowser>,
+    compute: Arc<compute::Compute>,
+    destinations: Arc<destinations::Destinations>,
     artifact_server: Arc<artifacts::serve::ArtifactServer>,
     artifacts: Arc<artifacts::Artifacts>,
     epics: Arc<Epics>,
@@ -155,14 +148,10 @@ struct AppState {
     work: Arc<toolkit::work::Setup>,
 }
 
-fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
+fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
     let compression = CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("font/woff")).and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")));
-    let mut home_only = Router::new()
-        .route("/api/cloud-hosts", get(cloud_hosts::list))
-        .route("/api/cloud-hosts/{id}", delete(cloud_hosts::destroy))
-        .route("/api/cloud-hosts/{id}/retry", post(cloud_hosts::retry))
+    let router = Router::new()
         .route("/api/projects/{id}/worktrees", post(create_worktree))
-        .route("/api/projects/{id}/cloud-setup", get(cloud_setup::check))
         .route("/api/projects/{id}/prs", get(pr_reviews::prs))
         .route("/api/projects/{id}/pr-reviews", get(pr_reviews::list).post(pr_reviews::open))
         .route("/api/projects/{id}/pr-reviews/{number}", delete(pr_reviews::discard))
@@ -172,8 +161,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/pr-reviews/{number}/hunks", get(pr_reviews::commentable))
         .route("/api/projects/{id}/pr-reviews/{number}/send", post(pr_reviews::send))
         .route("/api/projects/{id}/pr-reviews/{number}/drafts", post(pr_reviews::create_draft))
-        .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft));
-    let mut settings = Router::new()
+        .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft))
         .route("/api/host-name", get(host_name).put(set_host_name))
         .route("/api/edition", get(edition).put(set_edition))
         .route("/api/project-locations", get(project_locations).put(set_project_locations))
@@ -189,20 +177,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/modes", get(modes).put(set_modes))
         .route("/api/clips", get(clips::list).put(clips::save).delete(clips::delete))
         .route("/api/clips/order", put(clips::reorder))
-        .route("/api/config/file", get(files::read_config).put(files::write_config));
-    let mut cloud_only = Router::new();
-    if state.cloud.is_some() {
-        home_only = home_only.route_layer(middleware::from_fn(refuse));
-        settings = settings.route_layer(middleware::from_fn(refuse_writes));
-        cloud_only = cloud_only
-            .route("/api/sessions-export", get(chats::sessions::export))
-            .route("/api/cloud-setup", post(cloud_setup::start))
-            .route("/api/cloud-setup/again", post(cloud_setup::again));
-    }
-    let router = Router::new()
-        .merge(home_only)
-        .merge(settings)
-        .merge(cloud_only)
+        .route("/api/config/file", get(files::read_config).put(files::write_config))
         .route("/api/browser", post(browser::open).layer(middleware::from_fn_with_state((state.config.clone(), Tool::DevBrowser), require_tool)))
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/config", get(config_bundle))
@@ -222,10 +197,12 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/stampede-browser/remote/{name}", delete(stampede_browser::remove_remote))
         .route("/api/stampede-browser/default", put(stampede_browser::choose_default))
         .route("/api/website-access", get(website_access::list).put(website_access::change))
+        .route("/api/compute", get(compute::list).put(compute::change))
+        .route("/api/compute/host", put(destinations::host))
+        .route("/api/compute/destinations", get(destinations::list).post(destinations::create))
+        .route("/api/compute/destinations/{id}", put(destinations::update).delete(destinations::remove))
+        .route("/api/compute/destinations/{id}/check", post(destinations::check))
         .route("/api/projects/{id}/export", post(converter::export))
-        .route("/api/cloud", get(cloud::status))
-        .route("/api/cloud/organization", axum::routing::put(cloud::set_organization))
-        .route("/api/cloud/claude-token", axum::routing::put(cloud_logins::set_claude))
         .route("/api/themes", get(theme_names))
         .route("/api/themes/{name}", get(preview_theme))
         .route("/api/font", get(font))
@@ -303,17 +280,11 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/fonts/system/{family}/{index}", get(system_font).layer(compression))
         .route("/manifest.webmanifest", get(manifest))
         .route("/ws", get(device::upgrade))
-        .route("/api/home-link", get(cloud_link::upgrade))
         .route("/mcp/opencode", axum::routing::any(chats::opencode::mcp::serve))
-        .route("/cloud/{id}/", axum::routing::any(cloud_hosts::proxy))
-        .route("/cloud/{id}/{*rest}", axum::routing::any(cloud_hosts::proxy))
         .fallback(spa)
         .with_state(state)
         .layer(middleware::map_response(frame_ancestors));
-    match addresses {
-        Some(addresses) => router.layer(middleware::from_fn_with_state(addresses, addresses::guard)),
-        None => router,
-    }
+    router.layer(middleware::from_fn_with_state(addresses, addresses::guard))
 }
 
 pub fn program_path() -> &'static FsPath {
@@ -321,26 +292,39 @@ pub fn program_path() -> &'static FsPath {
     &PROGRAM
 }
 
+/// This Host's stable identity, created on first start and kept across Updates.
+fn host_id(data_dir: &FsPath) -> std::io::Result<String> {
+    let path = data_dir.join("host-id");
+    match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(data_dir)?;
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let mut temporary = tempfile::NamedTempFile::new_in(data_dir)?;
+            std::io::Write::write_all(&mut temporary, id.as_bytes())?;
+            temporary.persist_noclobber(&path).map_err(|error| error.error)?;
+            Ok(id)
+        }
+        read => read.map_err(|error| std::io::Error::new(error.kind(), format!("cannot read {}: {error}", path.display()))),
+    }
+}
+
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     #[cfg(windows)]
     if args.login_task { install::prepare_login_task()?; }
-    #[cfg(windows)]
-    if args.cloud.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Cloud Hosts are not available on this Host")); }
     program_path();
-    if args.cloud.is_some() { cloud_logins::set_cloud_data(&args.data_dir); }
-    let config = config::watch(&args.config, args.cloud.is_some())?;
-    let attention = Arc::new(Feed::default());
     let projects = Arc::new(Projects::load(&args.data_dir)?);
-    let cloud_hosts = Arc::new(cloud_hosts::CloudHosts::load(&args.data_dir, Arc::clone(&attention), Arc::clone(&projects), config.clone())?);
-    let cloud_setup = Arc::new(cloud_setup::CloudSetup::load(&args.data_dir)?);
+    let recovery = Arc::new(cloud_records::CloudRecovery::load(&args.data_dir, &args.config, &projects.list()));
+    let config = config::watch(&args.config)?;
+    let attention = Arc::new(Feed::default());
+    let host_id = host_id(&args.data_dir)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
-    let test_root = std::env::var_os("STAMPEDE_TEST_ROOT").filter(|_| args.cloud.is_none()).map(PathBuf::from);
+    let test_root = std::env::var_os("STAMPEDE_TEST_ROOT").map(PathBuf::from);
     // The Tailscale fixture needs the bound port during initialization.
     if let Some(root) = &test_root {
         std::fs::write(root.join("test-port"), format!("{port}\n"))?;
     }
-    let epics = Arc::new(Epics::load(&args.data_dir, args.cloud)?);
+    let epics = Arc::new(Epics::load(&args.data_dir)?);
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
     let requests = cli::bind(&args.data_dir)?;
     let delegations = chats::bind_delegations(&args.data_dir)?;
@@ -352,16 +336,12 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let addresses = addresses::Addresses::new(port, config.clone());
     let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
     let artifacts = Arc::new(artifacts::Artifacts::load(&args.data_dir)?);
-    let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &cloud_hosts.home_id, config.clone(), Arc::clone(&addresses))?);
+    let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &host_id, config.clone(), Arc::clone(&addresses))?);
     artifact_server.follow(projects.subscribe());
-    let busy = watch::Sender::new(false);
-    let home_link = args.cloud.map(|_| Arc::new(cloud_link::HomeLink::new(&attention, busy.subscribe())));
-    if home_link.is_none() {
-        push::spawn(Arc::clone(&push), &attention);
-    }
+    push::spawn(Arc::clone(&push), &attention);
     let usage = Arc::new(Usage::default());
     let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects), config.clone()));
-    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
+    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&attention), Arc::clone(&usage), config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
     stampede_browser.grants.follow(&chats);
     if stampede_browser.has_remotes() {
@@ -373,34 +353,29 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         });
     }
     let rigs = config.borrow().rigs.clone();
-    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
+    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), config.clone()));
     terminals.restore().await?;
-    cloud_setup.interrupted(&terminals)?;
-    let sessions = chats::sessions::Sessions::new(&args.data_dir, cloud_hosts.home_id.clone(), projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
+    let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id.clone(), projects.clone(), epics.clone(), config.clone()).await?;
     chats.restore(&rigs, &sessions).await?;
+    let destinations = Arc::new(destinations::Destinations::load(&args.data_dir));
+    let compute = compute::Compute::load(&args.data_dir, &host_id, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
-    if let Some(cloud::Service::Sprite) = args.cloud {
-        keep_awake::spawn(busy, chats.busy(), cloud_setup.subscribe(), terminals.printed());
-    }
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),
         Arc::clone(&chats),
         Arc::clone(&terminals),
         Arc::clone(&projects),
-        Arc::clone(&cloud_hosts),
         config.clone(),
         Arc::clone(&attention),
         Arc::clone(&usage),
         Arc::clone(&snapshots),
         Arc::clone(&stampede_browser.grants),
     )?;
-    cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews), Arc::clone(&cloud_setup));
+    cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews));
     let devices = device::Devices::default();
     memory::trim_periodically(devices.subscribe(), chats.busy(), terminals.printed());
-    if args.cloud.is_none() {
-        usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));
-    }
+    usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));
     terminals.scrollback(config.borrow().scrollback);
     let mut settings = config.clone();
     let configured_terminals = Arc::clone(&terminals);
@@ -414,16 +389,11 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
     let work = Arc::<toolkit::work::Setup>::default();
-    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    if args.cloud.is_some() {
-        std::fs::write(args.data_dir.join("port"), port.to_string())?;
-    }
-    let state = AppState { cloud: args.cloud, logins: Arc::new(cloud_logins::Store::new(args.data_dir.clone())), cloud_hosts, cloud_setup, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, home_link, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
-    if state.cloud.is_none() { toolkit::work::schedule(&state); }
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
-    cloud_link::spawn(state.clone());
-    let addresses = args.cloud.is_none().then_some(addresses);
     let listener = listener.tap_io(|stream| {
         let _ = stream.set_nodelay(true);
     });
@@ -453,17 +423,6 @@ async fn require_tool(State((config, tool)): State<(watch::Receiver<Arc<Config>>
         return (StatusCode::FORBIDDEN, "Tool is not available in Stampede Work.").into_response();
     }
     next.run(request).await
-}
-
-async fn refuse(_: Request, _: Next) -> files::Failure {
-    (StatusCode::FORBIDDEN, cloud::HOLDS_ONE_WORKTREE.to_owned())
-}
-
-async fn refuse_writes(request: Request, next: Next) -> Response {
-    if request.method().is_safe() {
-        return next.run(request).await;
-    }
-    (StatusCode::FORBIDDEN, cloud::SETTINGS_FROM_HOME).into_response()
 }
 
 pub use release::released;
@@ -518,7 +477,7 @@ async fn version() -> Json<Value> {
 }
 
 async fn toolkit_report(State(state): State<AppState>) -> Json<Vec<toolkit::Entry>> {
-    Json(toolkit::refresh(&state).await)
+    Json(toolkit::work::report(&state, false).await)
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {
@@ -686,21 +645,15 @@ async fn land_epic(State(state): State<AppState>, Path(slug): Path<String>) -> R
 struct Creation {
     branch: Option<String>,
     from: String,
-    cloud: Option<cloud::Service>,
+    cloud: Option<serde::de::IgnoredAny>,
 }
 
 async fn create_worktree(State(state): State<AppState>, Path(id): Path<String>, Json(creation): Json<Creation>) -> Result<Response, files::Failure> {
-    if let Some(service) = creation.cloud {
-        return cloud_hosts::create(state, id, creation, service).await;
+    if creation.cloud.is_some() {
+        return Err((StatusCode::GONE, cloud_records::RETIRED.to_owned()));
     }
     let project_id = state.runs.create_worktree(&id, creation.branch.as_deref(), &creation.from).await.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     Ok(Json(json!({ "projectId": project_id })).into_response())
-}
-
-#[derive(Deserialize)]
-struct Deletion {
-    #[serde(default)]
-    force: bool,
 }
 
 #[derive(Deserialize)]

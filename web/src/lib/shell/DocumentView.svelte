@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { projectUrl } from '#lib/host.ts';
-	import type { Device } from '#lib/device.svelte.ts';
+		import type { Device } from '#lib/device.svelte.ts';
 	import { documentKind, download, openWithDefaultApp, RequestError, type OpenFile } from '#lib/files.svelte.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { painted } from '#lib/paint.svelte.ts';
 	import PdfPreview from '#lib/shell/PdfPreview.svelte';
 	import SheetPreview from '#lib/shell/SheetPreview.svelte';
@@ -51,7 +50,7 @@
 	async function load(path: string, signal: AbortSignal) {
 		if (!data) status = 'loading';
 		try {
-			const response = await fetch(projectUrl(file.projectId, `document?${new URLSearchParams({ path })}`), { signal });
+			const response = await fetch(`/api/projects/${file.projectId}/document?${new URLSearchParams({ path })}`, { signal });
 			if (!response.ok) throw new RequestError(response.status, await response.text());
 			file.deleted = false;
 			let bytes: ArrayBuffer | undefined;
@@ -90,7 +89,7 @@
 <div class="document" role="tabpanel" aria-label={kind && labels[kind]} hidden={!active}>
 	<Toolbar projectId={file.projectId} path={file.path} deleted={file.deleted}>
 		{#if openError}<span class="failed" role="alert" title={openError}>{openError}</span>{/if}
-		{#if projectHost(file.projectId).local}
+		{#if hostInfo().local}
 			<IconButton label="Open with default app" title="Open with default app" onclick={openOutside}><ArrowSquareOut /></IconButton>
 		{/if}
 	</Toolbar>

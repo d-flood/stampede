@@ -1,6 +1,5 @@
 import '#lib/config.svelte.ts';
 import { preconnect, prefetchChat } from '#lib/device.svelte.ts';
-import { hostOf } from '#lib/host.ts';
 
 export const ssr = false;
 
@@ -10,11 +9,10 @@ type SavedLayout = {
 	projects?: Record<string, { active?: SavedTab | null; split?: { left?: { active?: SavedTab | null }; right?: { active?: SavedTab | null } } | null }>;
 };
 
-// Prefetch the active local Chat's transcript as soon as deviceId is confirmed, so chat.attach fires right after hello.
+// Prefetch the active Chat's transcript as soon as deviceId is confirmed, so chat.attach fires right after hello.
 preconnect((raw) => {
 	const saved = raw as SavedLayout | null;
 	const projectId = saved?.focusedProject ?? null;
-	if (projectId && hostOf(projectId)) return;
 	const project = projectId ? saved?.projects?.[projectId] : undefined;
 	if (!project) return;
 	const tabs: SavedTab[] = [];

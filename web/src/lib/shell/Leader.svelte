@@ -6,14 +6,14 @@
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
 
-	type Props = { host?: string; ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
+	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
 
-	let { host, ontab, onnew, onterminal, onfiles, onsearch, onclose, onpalette, onrig, onsplit, onnext }: Props = $props();
+	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, onpalette, onrig, onsplit, onnext }: Props = $props();
 
 	const modifiers = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'];
 	let pending = $state<'leader' | 'rig'>();
 
-	const shortcuts = $derived(rigs().filter((rig) => rig.shortcut && runsOn(host, rig.agent)));
+	const shortcuts = $derived(rigs().filter((rig) => rig.shortcut && runsOn(rig.agent)));
 	const chord = $derived.by(() => {
 		const parts = leader().toLowerCase().split('+');
 		const key = parts.pop();
@@ -37,13 +37,13 @@
 			event.stopPropagation();
 			if (event.repeat || (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))) return;
 			if (key === 't') {
-				if (supports(hostInfo(host), 'terminals')) onterminal();
+				if (supports(hostInfo(), 'terminals')) onterminal();
 			} else if (key === 'o') onfiles();
 			else if (key === 'f') onsearch();
 			else if (key === 'k') onpalette();
 			else {
 				const rig = rigs()[Number(event.code.slice(-1)) - 1];
-				if (rig && runsOn(host, rig.agent)) onrig(rig);
+				if (rig && runsOn(rig.agent)) onrig(rig);
 			}
 			return;
 		}

@@ -2,14 +2,12 @@
 	import Activity from '#lib/chat/Activity.svelte';
 	import { subagents } from '#lib/chat/agents.ts';
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
-	import { setChatHost } from '#lib/chat/host-context.ts';
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import { agentNames, logos } from '#lib/chat/sessions.ts';
 	import Text from '#lib/chat/Text.svelte';
-	import { ownerKey, type ChatSummary, type Device, type Item } from '#lib/device.svelte.ts';
+	import type { ChatSummary, Device, Item } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
-	import { hostOf } from '#lib/host.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { fileLink } from '#lib/links.ts';
 	import Composer from '#lib/shell/Composer.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -38,7 +36,6 @@
 
 	let { device, chat, items, status, failed, project, age, lead, onopen, onclose, onfile }: Props = $props();
 
-	setChatHost(() => ownerKey(chat));
 	const id = untrack(() => chat.id);
 	const heldDevice = untrack(() => device);
 	const attachment = attach(heldDevice, id);
@@ -80,7 +77,7 @@
 		const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
 		if (!anchor) return;
 		event.preventDefault();
-		const file = fileLink(anchor.getAttribute('href')!, projectHost(ownerKey(chat)));
+		const file = fileLink(anchor.getAttribute('href')!, hostInfo());
 		if (file) onfile(file.path, file.cursor);
 	}
 </script>
@@ -105,7 +102,7 @@
 		{#if notice}<p class="notice" class:failed={notice.notice === 'error'}>{notice.text}</p>{/if}
 		{#if request}
 			{#key request.id}
-				<RequestCard host={hostOf(ownerKey(chat))} {request} {agent} {asker} disabled={!live} onanswer={(answer) => heldDevice.send({ type: 'chat.answer', chatId: id, requestId: request.id, answer })} />
+				<RequestCard {request} {agent} {asker} disabled={!live} onanswer={(answer) => heldDevice.send({ type: 'chat.answer', chatId: id, requestId: request.id, answer })} />
 			{/key}
 		{:else if chat.status !== 'done'}
 			<Activity status={chat.status} activity={chat.activity} />

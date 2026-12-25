@@ -130,17 +130,11 @@ Use a throwaway Project and repeat with each available real Agent, Claude Code a
 
 Run results, observations and unavailable checks: `epic/loop/16-manual-checklist.md`.
 
-## 7. Cloud Hosts on a real Sprite
+## 7. Former Cloud Hosts
 
-- [ ] Turn on Sprites 2 for a Fly.io organization and enter its slug in Settings › Cloud Hosts. It names the `ssh` command that approves this Host's key; after running it, reopening Settings shows Ready.
-- [ ] Paste a token from `claude setup-token` there and save it.
-- [ ] From a branch with a Cloud Setup, create a worktree on a Cloud Host. The dialog names each step, then the new Project opens on its Cloud Setup Tab.
-- [ ] Run a Claude Code turn and a Codex turn there.
-- [ ] Leave it. Its tile shows Asleep within a minute; reopening it finds its Terminal where it was.
-- [ ] Commit there. The commit appears in the parent's Git section.
-- [ ] Regroup there. The Home Host's copy of the branch follows.
-- [ ] Rebuild and reinstall the Home Host. The Cloud Host takes the new build with its Terminal alive.
-- [ ] Delete the worktree. `ssh ORG@sprites.dev sprite list` is empty.
+- [ ] Update a Host that recorded Cloud Hosts. A notice names them; Settings › Cloud Hosts lists each Sprite, Project and branch as historical.
+- [ ] Dismiss the notice. It stays dismissed after a restart, and Settings still lists the records.
+- [ ] Follow the rescue steps against a real Sprite. Its commits land under `refs/cloud-hosts/<sprite>/` and no local branch changes.
 
 ## 8. Windows Host
 

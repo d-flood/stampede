@@ -4,6 +4,7 @@
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
 	import { builtins, matchChoice, recognize, sideQuestion } from '#lib/chat/commands.ts';
+	import { live as computing } from '#lib/chat/compute.ts';
 	import ContextBar from '#lib/chat/ContextBar.svelte';
 	import { count } from '#lib/chat/count.ts';
 	import FileMenu from '#lib/chat/FileMenu.svelte';
@@ -12,9 +13,8 @@
 	import RigPicker from '#lib/chat/RigPicker.svelte';
 	import { ago } from '#lib/chat/sessions.ts';
 	import SlashMenu from '#lib/chat/SlashMenu.svelte';
-	import { ownerKey, type Builtin, type Capabilities, type Chat, type Choice, type Device, type Image, type Request, type Setting, type Settings } from '#lib/device.svelte.ts';
+	import type { Builtin, Capabilities, Chat, Choice, Device, Image, Request, Setting, Settings } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { attachmentUrl, hostOf } from '#lib/host.ts';
 	import Composer from '#lib/shell/Composer.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -89,7 +89,7 @@
 		reading = true;
 		try {
 			const restored = await Promise.all(urls.map(async (url, index) => {
-				const blob = await (await fetch(attachmentUrl(hostOf(ownerKey(chat)), url))).blob();
+				const blob = await (await fetch(url)).blob();
 				const data = await new Promise<string>((resolve, reject) => {
 					const reader = new FileReader();
 					reader.onload = () => resolve(String(reader.result).split(',')[1]);
@@ -140,7 +140,7 @@
 	const stoppable = $derived(working || shelling);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	const drawer = $derived(chat.owner === 'drawer');
-	const command = (text: string) => recognize(text, ownerKey(chat), capabilities, choices);
+	const command = (text: string) => recognize(text, capabilities, choices);
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (chat.locationError || !live || reading || (!text.trim() && !images.length)) return false;
@@ -290,7 +290,7 @@
 	{/if}
 {/snippet}
 
-<Activity status={chat.status} activity={chat.activity} {shell} composer />
+<Activity status={chat.status} activity={chat.activity} {shell} compute={chat.compute?.findLast(computing)} composer />
 <Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}
@@ -306,7 +306,7 @@
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
 		{#if !chat.locationError}
-			<SlashMenu bind:this={slash} {text} projectId={ownerKey(chat)} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
+			<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} {drawer} {replace} {onrun} />
 			{#if !slash?.isOpen() && chat.owner !== 'drawer'}
 				<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
 			{/if}
