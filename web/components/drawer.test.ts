@@ -140,4 +140,11 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	hear({ type: 'chat.handoff.drafted', chatId: 'one', text: 'Friday needs a caterer.' });
 	await expect.element(dialog.getByRole('textbox', { name: 'Handoff' })).toHaveValue('Friday needs a caterer.');
 	await expect.element(start).toBeEnabled();
+
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ ...thread, copied: [{ id: 'beta', path: '/home/me/beta', current: true }] }] }]);
+	view.component.newSession();
+	await expect.element(dialog.getByRole('radio', { name: 'Clean start' })).toBeChecked();
+	await dialog.getByRole('radio', { name: 'Handoff' }).click();
+	await expect.element(dialog.getByText('A Handoff can repeat what this Session read from beta, which you excluded from Home.')).toBeVisible();
 });

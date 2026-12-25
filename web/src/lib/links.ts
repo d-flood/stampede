@@ -45,6 +45,11 @@ export function fileLink(href: string, host: HostPath = { os: 'linux', home: '' 
 	return { path, cursor: line ? { line: Number(line), column: Number(column ?? 1) } : undefined };
 }
 
+/** The conversation Home cites with this link, by its id. */
+export function sourceLink(href?: string | null): string | undefined {
+	return href?.match(/^\/\?source=([0-9a-f]{16})$/)?.[1];
+}
+
 export function linkify(view: Terminal, project: () => Project | undefined, onopen: (path: string, cursor?: Cursor) => void, onbrowse?: (url: string) => void) {
 	function browse(value: string) {
 		const url = URL.parse(value);

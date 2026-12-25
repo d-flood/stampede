@@ -206,6 +206,7 @@ pub fn shown(tool: &str, result: &Value) -> Option<Item> {
     match tool {
         crate::media::TOOL => crate::media::item(result),
         crate::automations::TOOL => crate::automations::item(result),
+        crate::assistants::home::TOOL => crate::assistants::drafts::item(result),
         _ => None,
     }
 }

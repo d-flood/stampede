@@ -78,16 +78,17 @@ test('inline code follows the chat size and code blocks use four-column tabs', a
 	}
 });
 
-test('file:// links render as file links without linkify hijacking filenames or allowing unsafe schemes', async () => {
+test('file:// links render as file links, and source links don’t, without linkify hijacking filenames or allowing unsafe schemes', async () => {
 	const view = await render(Text, {
 		item: item(
-			'See [README.md](file:///repo/README.md#L10-L20), [local](file://localhost/repo/app.ts#L5C3-L9C1), [remote](file://other/etc/passwd), and [bad](javascript:alert(1)).'
+			'See [README.md](file:///repo/README.md#L10-L20), [local](file://localhost/repo/app.ts#L5C3-L9C1), [remote](file://other/etc/passwd), [Trace the bug](/?source=0123456789abcdef), and [bad](javascript:alert(1)).'
 		)
 	});
 	const links = [...view.container.querySelectorAll<HTMLAnchorElement>('a')];
 	expect(links.map((link) => ({ text: link.textContent, href: link.getAttribute('href'), file: link.classList.contains('file'), icon: !!link.querySelector('svg') }))).toEqual([
 		{ text: 'README.md', href: 'file:///repo/README.md#L10-L20', file: true, icon: true },
-		{ text: 'local', href: 'file://localhost/repo/app.ts#L5C3-L9C1', file: true, icon: true }
+		{ text: 'local', href: 'file://localhost/repo/app.ts#L5C3-L9C1', file: true, icon: true },
+		{ text: 'Trace the bug', href: '/?source=0123456789abcdef', file: false, icon: false }
 	]);
 	expect(fileLink('file:///repo/README.md#L10-L20')).toEqual({ path: '/repo/README.md', cursor: { line: 10, column: 1 } });
 	expect(fileLink('file://localhost/repo/app.ts#L5C3-L9C1')).toEqual({ path: '/repo/app.ts', cursor: { line: 5, column: 3 } });

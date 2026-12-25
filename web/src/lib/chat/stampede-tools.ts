@@ -13,6 +13,7 @@ const tools: Record<string, Labels> = {
 	run_compute: ['Running a command with Compute', 'Ran a command with Compute'],
 	search_project: ['Searching Project files', 'Searched Project files'],
 	project_automation: ['Preparing an Automation', 'Prepared an Automation'],
+	home_projects: ['Looking across your Projects', 'Looked across your Projects'],
 	render_html: ['Preparing a preview', 'Prepared a preview'],
 	render_media: ['Showing an image or recording', 'Showed an image or recording'],
 	pr_review: ['Reviewing a pull request', 'Reviewed a pull request'],

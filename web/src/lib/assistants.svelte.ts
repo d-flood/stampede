@@ -1,8 +1,11 @@
-import type { Chat, SessionKey } from '#lib/device.svelte.ts';
+import type { Chat, Session, SessionKey } from '#lib/device.svelte.ts';
+import { json } from '#lib/files.svelte.ts';
 
 /** What a Session was given of its Thread's earlier messages. */
 export type Began = 'clean' | 'handoff';
 export type Link = { key: SessionKey; began?: Began };
+/** An excluded Project whose material a Thread was given before. */
+export type Copied = { id: string; path: string; /** Whether its present Session holds it, not only earlier ones. */ current: boolean };
 export type Thread = {
 	id: string;
 	title: string;
@@ -13,8 +16,31 @@ export type Thread = {
 	sessions: Link[];
 	/** How its Chat's Session begins, until that is among `sessions`. */
 	began?: Began;
+	copied?: Copied[];
 };
-export type Assistant = { id: string; scope: string; defaultRig: string; revision: number; threads: Thread[] };
+export type Assistant = {
+	id: string;
+	scope: string;
+	defaultRig: string;
+	revision: number;
+	threads: Thread[];
+	/** Rises when the Projects it may read change. */
+	scopeRevision?: number;
+	/** Rises when any of its Chat drafts change. */
+	drafted?: number;
+};
+/** A Project Home may read, unless it or the Project `within` which it lies is excluded. */
+export type Readable = { id: string; path: string; open: boolean; excluded: boolean; within?: string };
+export type ChatDraft = {
+	id: string;
+	project: string;
+	path: string;
+	title: string;
+	text: string;
+	status: 'open' | 'opened' | 'cancelled' | 'withdrawn';
+	/** The Chat it was opened in. */
+	chatId?: string;
+};
 
 let listed = $state.raw<Assistant[]>([]);
 let chosen = $state.raw<Record<string, string>>({});
@@ -60,4 +86,28 @@ export function currentThread({ id, threads }: Assistant): Thread | undefined {
 export function chooseThread(assistantId: string, threadId: string) {
 	remember(assistantId, threadId);
 	localStorage.setItem(key(assistantId), threadId);
+}
+
+const send = (method: 'PUT' | 'POST', body: object): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+export async function readableProjects(): Promise<Readable[]> {
+	return json(await fetch('/api/home/projects'));
+}
+
+export async function excludeProject(id: string, excluded: boolean) {
+	const response = await fetch(`/api/home/projects/${id}`, send('PUT', { excluded }));
+	if (!response.ok) throw new Error(await response.text());
+}
+
+export async function chatDraft(id: string): Promise<ChatDraft> {
+	return json(await fetch(`/api/home/drafts/${id}`));
+}
+
+export async function settleDraft(id: string, action: { action: 'open'; rig: string; text: string } | { action: 'cancel' }): Promise<ChatDraft> {
+	return json(await fetch(`/api/home/drafts/${id}`, send('POST', action)));
+}
+
+/** Finds the conversation behind a source link: its open Chat, or else its Session. */
+export async function sourceOf(id: string): Promise<{ chatId: string } | { session: Session }> {
+	return json(await fetch(`/api/home/sources/${id}`));
 }

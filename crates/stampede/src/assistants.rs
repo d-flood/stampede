@@ -7,6 +7,13 @@ use uuid::Uuid;
 
 use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner};
 
+pub mod briefing;
+pub mod drafts;
+pub mod home;
+pub mod scope;
+
+use scope::{Copied, Excluded};
+
 pub const DIR: &str = "assistants";
 const HOME: &str = "home";
 const DEFAULT_THREAD: &str = "General";
@@ -21,6 +28,12 @@ pub struct Assistant {
     pub default_rig: String,
     pub revision: i64,
     pub threads: Vec<Thread>,
+    /// The Projects the user keeps from it.
+    pub excluded: Vec<Excluded>,
+    /// Moves on with every change to `excluded`, so whatever was read before one can be told apart.
+    pub scope_revision: i64,
+    /// Moves on with every change to a Chat draft.
+    pub drafted: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -37,6 +50,9 @@ pub struct Thread {
     /// How its Chat's Session begins, until the Agent gives that an identity to list it by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub began: Option<Began>,
+    /// The excluded Projects whose material its messages may still hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copied: Vec<Copied>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -103,6 +119,21 @@ impl Assistants {
     /// The Assistant whose Thread this is.
     pub fn owner(&self, thread_id: &str) -> Option<String> {
         self.thread(thread_id).map(|(assistant, _)| assistant.id)
+    }
+
+    pub fn home(&self) -> Option<Assistant> {
+        self.list().iter().find(|assistant| assistant.scope == HOME).cloned()
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Home, and the Thread of its whose conversation a Chat holds.
+    pub fn holding(&self, chat_id: &str) -> Option<(Assistant, Thread)> {
+        let home = self.home()?;
+        let thread = home.threads.iter().find(|thread| thread.chat_id.as_deref() == Some(chat_id))?.clone();
+        Some((home, thread))
     }
 
     fn thread(&self, thread_id: &str) -> Option<(Assistant, Thread)> {
@@ -236,7 +267,16 @@ impl Assistants {
 
     async fn bind(&self, thread: &str, chat: &str, began: Option<Began>) -> io::Result<()> {
         let (thread, chat) = (thread.to_owned(), chat.to_owned());
-        self.write(move |db| db.execute("UPDATE threads SET chat = ?, began = ? WHERE id = ?", params![chat, began.map(Began::name), thread]).map(|_| ())).await
+        self.write(move |db| {
+            if let Some(began) = began {
+                // A Handoff can repeat what the Session that wrote it was supplied.
+                if began == Began::Handoff {
+                    db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT e.thread, t.epoch + 1, e.project, e.path FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE t.id = ?", [&thread])?;
+                }
+                db.execute("UPDATE threads SET epoch = epoch + 1 WHERE id = ?", [&thread])?;
+            }
+            db.execute("UPDATE threads SET chat = ?, began = ? WHERE id = ?", params![chat, began.map(Began::name), thread]).map(|_| ())
+        }).await
     }
 
     /// Puts the Session a Thread's Chat is on last among those the Thread has held.
@@ -282,7 +322,10 @@ impl Assistants {
         tokio::spawn(async move {
             loop {
                 let linked = match lifecycle.recv().await {
-                    Ok(Lifecycle::Session(id, _) | Lifecycle::Status(id, _)) => assistants.link_open(&id).await,
+                    Ok(Lifecycle::Session(id, _) | Lifecycle::Status(id, _)) => match assistants.link_open(&id).await {
+                        Ok(()) => assistants.follow_source(&id).await,
+                        failed => failed,
+                    },
                     Ok(_) => Ok(()),
                     Err(RecvError::Lagged(_)) => {
                         let _opening = assistants.opening.lock().await;
@@ -349,6 +392,30 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 2;")?;
         transaction.commit()?;
     }
+    if version < 3 {
+        let transaction = db.transaction()?;
+        // A Thread's `epoch` counts the Sessions the user started in it, and `evidence` what each was supplied.
+        transaction.execute_batch("
+            ALTER TABLE assistants ADD COLUMN scope_revision INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE assistants ADD COLUMN drafted INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE threads ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE exclusions (
+                assistant TEXT NOT NULL REFERENCES assistants(id), project TEXT NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY (assistant, project)
+            );
+            CREATE TABLE evidence (
+                thread TEXT NOT NULL REFERENCES threads(id), epoch INTEGER NOT NULL, project TEXT NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY (thread, epoch, project, path)
+            ) WITHOUT ROWID;
+            CREATE TABLE sources (id TEXT PRIMARY KEY, chat TEXT, agent TEXT, store TEXT, session_id TEXT);
+            CREATE INDEX unnamed_sources ON sources(chat) WHERE session_id IS NULL;
+            CREATE TABLE drafts (
+                id TEXT PRIMARY KEY, thread TEXT NOT NULL REFERENCES threads(id), project TEXT NOT NULL, path TEXT NOT NULL,
+                title TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, chat TEXT, created INTEGER NOT NULL
+            );
+            PRAGMA user_version = 3;")?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -363,16 +430,17 @@ fn links(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Link>> {
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision FROM assistants WHERE enabled = 1 ORDER BY created")?;
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, threads: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
+        let excluded = scope::excluded(db, &assistant.id)?;
         let threads = threads.query_map([&assistant.id], |row| {
             let id: String = row.get(0)?;
-            Ok(Thread { sessions: links(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
+            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
         })?.collect::<rusqlite::Result<_>>()?;
-        Ok(Assistant { threads, ..assistant })
+        Ok(Assistant { threads, excluded, ..assistant })
     }).collect()
 }
 

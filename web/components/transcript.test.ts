@@ -1,6 +1,8 @@
+import { updateAssistants } from '#lib/assistants.svelte.ts';
 import MessageNav from '#lib/chat/MessageNav.svelte';
 import Transcript from '#lib/chat/Transcript.svelte';
-import type { Item } from '#lib/device.svelte.ts';
+import { saveRig } from '#lib/config.svelte.ts';
+import type { Chat, Item } from '#lib/device.svelte.ts';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -398,4 +400,42 @@ test('a turn cut off by a page keeps its elements when the rest loads, and a rev
 	expect(view.getByText('Three', { exact: true }).element()).toBe(three);
 	await expect.poll(() => land.mock.calls[0]?.[0].textContent).toContain('One');
 	await expect.element(view.getByText('Loading earlier messages…')).not.toBeInTheDocument();
+});
+
+test('a Chat draft keeps the user’s edit through changes elsewhere, and leads to its Chat once that opens', async () => {
+	const draft = { id: 'draft', project: 'beta', path: '/home/me/beta', title: 'Fix the bug', text: 'Fix it.', status: 'open' };
+	const requests: unknown[] = [];
+	const host = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }]));
+	await saveRig({ name: 'Claude', agent: 'claude-code', mode: 'default', disabled_tools: [] });
+	host.mockImplementation(async (url, init) => {
+		if (init?.method !== 'POST') return Response.json(draft);
+		requests.push([url, JSON.parse(String(init.body))]);
+		return requests.length === 1 ? new Response('beta is no longer a directory on this Host.', { status: 409 }) : Response.json({ ...draft, status: 'opened', chatId: 'new' });
+	});
+	const home = (drafted: number) => updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, drafted, threads: [] }]);
+	home(1);
+	onTestFinished(() => updateAssistants([]));
+	const onchat = vi.fn();
+	const items: Item[] = [{ kind: 'draft', id: 'draft', title: 'Fix the bug' }];
+	const view = await render(Transcript, { items, chats: [], onchat, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const message = view.getByRole('textbox', { name: 'Message' });
+	await expect.element(message).toHaveValue('Fix it.');
+	await message.fill('Fix it, please.');
+	const asked = host.mock.calls.length;
+	home(2);
+	await expect.poll(() => host.mock.calls.length).toBeGreaterThan(asked);
+	const open = view.getByRole('button', { name: 'Open in beta' });
+	await open.click();
+	await expect.element(view.getByRole('alert')).toMatchTextContent('no longer a directory');
+	await expect.element(message).toHaveValue('Fix it, please.');
+	await open.click();
+	await expect.element(view.getByText('Opened', { exact: true })).toBeVisible();
+	expect(requests.at(-1)).toEqual(['/api/home/drafts/draft', { action: 'open', rig: 'Claude', text: 'Fix it, please.' }]);
+	expect(onchat).not.toHaveBeenCalled();
+	const chat: Chat = {
+		id: 'new', owner: { project: 'beta' }, rig: 'Claude', agent: 'claude-code', status: 'done', created: 0,
+		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
+	};
+	await view.rerender({ chats: [chat] });
+	await expect.poll(() => onchat.mock.calls).toEqual([[chat]]);
 });

@@ -22,7 +22,9 @@ const DRAWER: &str = "drawer";
 #[cfg_attr(windows, path = "sessions/windows.rs")]
 mod platform;
 mod checkout;
+mod evidence;
 pub(super) use checkout::Recovery;
+pub use evidence::{Admitted, Known, Past, Place};
 use platform::fingerprint;
 
 const VERSION: i32 = 3;
@@ -1549,7 +1551,32 @@ struct Hit {
     best: Option<(i64, usize)>,
 }
 
-fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
+/// Reads agent, store, session_id, project, title, updated_at, ended and directory, naming the checkout the Session ran in as its Project.
+fn listed(row: &rusqlite::Row, known: &[KnownProject]) -> rusqlite::Result<Session> {
+    let name: String = row.get(0)?;
+    let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut project: String = row.get(3)?;
+    let directory: String = row.get(7)?;
+    if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
+        project.clone_from(&checkout.id);
+    }
+    Ok(Session {
+        key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
+        project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
+        title: row.get(4)?, updated_at: row.get(5)?, chat_id: None, ended: row.get(6)?,
+    })
+}
+
+/// The message `message` with each match of `query` marked, and who wrote it.
+fn highlighted(db: &Connection, query: &str, message: i64) -> io::Result<(String, String)> {
+    db.query_row(
+        "SELECT messages.role, highlight(messages_fts, 0, ?, ?) FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid
+         WHERE messages_fts MATCH ? AND messages_fts.rowid=?",
+        params![OPEN_MARK.to_string(), CLOSE_MARK.to_string(), query, message], |row| Ok((row.get(0)?, row.get(1)?))).map_err(io::Error::other)
+}
+
+/// Scores the Sessions that match `query` among those `admits` allows.
+fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool, admits: impl Fn(&SessionKey) -> bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
     let mut hits = HashMap::<i64, Hit>::new();
     let mut titles = db.prepare("SELECT rowid, bm25(titles_fts) FROM titles_fts WHERE titles_fts MATCH ?").map_err(io::Error::other)?;
     let rows = titles.query_map([query], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))).map_err(io::Error::other)?;
@@ -1573,20 +1600,8 @@ fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: boo
     let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended}, directory FROM sessions WHERE id=?")).map_err(io::Error::other)?;
     let mut found = Vec::new();
     for (id, hit) in hits {
-        let row = session.query_row([id], |row| {
-            let name: String = row.get(0)?;
-            let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
-            let mut project: String = row.get(3)?;
-            let directory: String = row.get(7)?;
-            if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
-                project.clone_from(&checkout.id);
-            }
-            Ok(Session {
-                key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
-                title: row.get(4)?, updated_at: row.get(5)?, chat_id: None, ended: row.get(6)?,
-            })
-        }).map_err(io::Error::other)?;
+        let row = session.query_row([id], |row| listed(row, known)).map_err(io::Error::other)?;
+        if !admits(&row.key) { continue; }
         let age = (super::now() as i64 - row.updated_at).max(0) as f64 / 86_400_000.0;
         let score = (TITLE_WEIGHT * hit.title + MESSAGE_WEIGHT * hit.message) / (1.0 + age.ln_1p());
         let (message, item) = hit.best.map_or((None, None), |(message, item)| (Some(message), Some(item)));
@@ -1611,10 +1626,10 @@ impl Sessions {
             index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
             archive.execute_batch("BEGIN").map_err(io::Error::other)?;
             let known = known_projects(&archive)?;
-            let mut found = search_db(&index, &known, &query, false)?;
+            let mut found = search_db(&index, &known, &query, false, |_| true)?;
             // Prefer the native Session if an archive-first move was interrupted.
             let native: HashSet<_> = found.iter().map(|(found, _, _)| found.session.key.clone()).collect();
-            found.extend(search_db(&archive, &known, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
+            found.extend(search_db(&archive, &known, &query, true, |_| true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
             let live = chats.session_keys();
             let top: HashMap<_, _> = chats.list().into_iter().filter_map(|chat| Some((chat.session_key()?, chat.id))).collect();
             found.retain_mut(|(found, _, _)| {
@@ -1630,10 +1645,7 @@ impl Sessions {
             for (mut found, _, message) in found.into_iter().take(50) {
                 if let Some(message) = message {
                     let db = if found.session.ended.is_some() { &archive } else { &index };
-                    let (who, highlighted): (String, String) = db.query_row(
-                        "SELECT messages.role, highlight(messages_fts, 0, ?, ?) FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid
-                         WHERE messages_fts MATCH ? AND messages_fts.rowid=?",
-                        params![OPEN_MARK.to_string(), CLOSE_MARK.to_string(), query, message], |row| Ok((row.get(0)?, row.get(1)?))).map_err(io::Error::other)?;
+                    let (who, highlighted) = highlighted(db, &query, message)?;
                     found.excerpt = Some(excerpt(who, &highlighted));
                 }
                 results.push(found);

@@ -3,7 +3,7 @@ import { codeLines, fenceParser } from '#lib/chat/highlight.ts';
 import { registerMarkdownClearer } from '#lib/chat/markdown-cache.ts';
 import { highlight } from '#lib/editor/theme.ts';
 import { fileIcon } from '#lib/editor/file-icon.ts';
-import { fileLink } from '#lib/links.ts';
+import { fileLink, sourceLink } from '#lib/links.ts';
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import { StyleModule } from 'style-mod';
@@ -39,7 +39,7 @@ rules.link_open = (tokens, index, options, env, self) => {
 	token.attrSet('target', '_blank');
 	token.attrSet('rel', 'noreferrer');
 	const href = token.attrGet('href');
-	const file = env?.files && typeof href === 'string' ? fileLink(href, renderingHost) : undefined;
+	const file = env?.files && typeof href === 'string' && !sourceLink(href) ? fileLink(href, renderingHost) : undefined;
 	if (!file) return self.renderToken(tokens, index, options);
 	token.attrJoin('class', 'file');
 	return `${self.renderToken(tokens, index, options)}<span>${fileIcon(file.path)}</span>`;

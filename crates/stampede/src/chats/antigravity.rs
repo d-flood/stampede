@@ -1307,7 +1307,7 @@ fn swarm_call(call: &Value) -> Option<ToolCall> {
 fn stampede(call: &Value) -> Option<&'static str> {
     if matches!(call["kind"].as_str(), Some("read" | "edit" | "delete" | "move" | "search" | "execute")) { return None; }
     let title = call["title"].as_str()?;
-    [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, delegation::TOOL, terminal_tools::STAGE, terminal_tools::READ].into_iter().find(|tool| title.contains(tool))
+    [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, delegation::TOOL, terminal_tools::STAGE, terminal_tools::READ].into_iter().find(|tool| title.contains(tool))
 }
 
 #[derive(Clone, Copy, PartialEq)]

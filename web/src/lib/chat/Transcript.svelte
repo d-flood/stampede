@@ -2,6 +2,7 @@
 	import AutomationItem from '#lib/automations/AutomationItem.svelte';
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
+	import ChatDraft from '#lib/chat/ChatDraft.svelte';
 	import { copyFromClick, setCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import Made from '#lib/chat/Made.svelte';
@@ -14,7 +15,7 @@
 	import Questions from '#lib/chat/Questions.svelte';
 	import Shell from '#lib/chat/Shell.svelte';
 	import type { Agent } from '#lib/config.svelte.ts';
-	import type { AnsweredQuestions, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
+	import type { AnsweredQuestions, Chat, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
 	import { whenIdle } from '#lib/paint.svelte.ts';
 	import type { Made as Artifact } from '#lib/snapshots.ts';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -25,7 +26,7 @@
 	setCopyDelegate();
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange };
-	let { onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen?(path: string[]): void; onattend?(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, chats, onchat, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; chats?: Chat[]; onchat?(chat: Chat): void; onartifact?(path: string): void; onhandoff?(): void; onopen?(path: string[]): void; onattend?(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const annotations = $derived.by(() => {
 		const byIndex = new Map<number, Entry[]>();
@@ -50,7 +51,7 @@
 	}
 
 	function interim(item: Entry) {
-		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
+		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'draft', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
@@ -362,15 +363,20 @@
 	}
 
 	function attachRoot(node: HTMLElement) {
-		const offClick = on(node, 'click', (event) => {
-			copyFromClick(event);
-			const turn = (event.target as Element).closest('[aria-expanded], summary')?.closest('.turn');
+		const keep = (element: Element | null) => {
+			const turn = element?.closest('.turn');
 			const key = turn && observed.get(turn);
 			if (key != null) interacted.add(key);
+		};
+		const offClick = on(node, 'click', (event) => {
+			copyFromClick(event);
+			keep((event.target as Element).closest('[aria-expanded], summary'));
 		});
+		const offInput = on(node, 'input', (event) => keep(event.target as Element));
 		const offObserver = setupObserver(node);
 		return () => {
 			offClick();
+			offInput();
 			offObserver?.();
 		};
 	}
@@ -389,6 +395,8 @@
 		<Media {item} />
 	{:else if item.kind === 'automation'}
 		<AutomationItem id={item.id} message={item.message} {active} inChat />
+	{:else if item.kind === 'draft'}
+		<ChatDraft draftId={item.id} title={item.title} {active} {chats} {onchat} />
 	{:else if item.kind === 'canvas'}
 		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}

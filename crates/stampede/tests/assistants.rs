@@ -1,10 +1,10 @@
 use crate::common;
 
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, process::Stdio, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use common::{Server, close_chat, control, leftovers, next, next_control};
 use serde_json::{Value, json};
-use tokio::{net::TcpStream, time::{sleep, timeout}};
+use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -291,6 +291,178 @@ async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
     let shown = attach(&mut socket, codex.as_str().unwrap()).await;
     assert!(!shown.iter().any(|item| item["text"].as_str().is_some_and(|text| text.starts_with("Prompt"))), "{shown:?}");
     assert_eq!(earlier(&mut socket, &general, &key).await, whole);
+}
+
+#[tokio::test]
+async fn home_briefs_from_permitted_projects_and_only_drafts_work_in_them() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture = |name: &str| scratch.path().join(format!("{name}.jsonl"));
+    let stdout = |message: Value| json!({ "stdout": message });
+    let mut asking = said("asking", &[("Clean up", "On it.")]);
+    asking.retain(|entry| entry["session"].is_null() && entry["stdout"]["type"] != "result");
+    asking.push(stdout(json!({ "type": "control_request", "request_id": "ask", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "rm", "input": { "command": "rm -r build" } } })));
+    asking.push(json!({ "stdin": { "type": "control_response" } }));
+    write_fixture(&fixture("asking"), &asking);
+    write_fixture(&fixture("listed"), &said("listed", &[("Sort the seeds", "Sorted.")]));
+    write_fixture(&fixture("home"), &[]);
+    let rig = |name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}' }}\n", fixture(name).display());
+    let config = format!("{}{}{}[[rig]]\nname = \"unreadable\"\nagent = \"codex\"\nenv = {{ PATH = \"\" }}\n", rig("home"), rig("asking"), rig("listed"));
+
+    // The Host's clock runs three days ahead, so what waits now has waited long.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + 72 * HOUR;
+    let server = Server::with_prepared_root("home-projects", Vec::new(), |root| {
+        fs::write(root.join("config.toml"), &config).unwrap();
+        fs::write(root.join("clock"), now.to_string()).unwrap();
+        for (project, text) in [("alpha", "heliotrope"), ("beta", "the heliotrope bug"), ("beta-private", "heliotrope secret")] {
+            fs::create_dir_all(root.join("home").join(project)).unwrap();
+            fs::write(root.join("home").join(project).join("notes.txt"), text).unwrap();
+        }
+    }).await;
+    let root = stampede::paths::canonicalize(server.root.path()).unwrap();
+    let (mut socket, _) = connect(server.port, "device").await;
+    let mut ids = Vec::new();
+    for project in ["home/alpha", "home/beta", "home"] {
+        control(&mut socket, json!({ "type": "project.open", "path": root.join(project) })).await;
+        ids.push(next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned());
+    }
+    let [alpha, beta, around] = &ids[..] else { unreachable!() };
+    for closed in [beta, around] { control(&mut socket, json!({ "type": "project.close", "projectId": closed })).await; }
+    let mut chats = Vec::new();
+    for rig in ["asking", "listed"] {
+        control(&mut socket, json!({ "type": "chat.create", "projectId": alpha, "rig": rig })).await;
+        chats.push(next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned());
+    }
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chats[0], "text": "Clean up" })).await;
+    while { let message = next(&mut socket).await; message["type"] != "chat.status" || message["status"] != "waiting" } {}
+    turn(&mut socket, &chats[1], "Sort the seeds").await;
+    let record = |directory: &Path, id: &str, title: &str, at: i64| {
+        let slug: String = directory.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let file = root.join("home/.claude/projects").join(slug).join(format!("{id}.jsonl"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let entry = |role: &str, content: Value| json!({ "type": role, "uuid": role, "parentUuid": (role == "assistant").then_some("user"), "sessionId": id, "cwd": directory, "message": { "role": role, "id": role, "content": content } });
+        write_fixture(&file, &[entry("user", json!(title)), entry("assistant", json!([{ "type": "text", "text": "It fails on heliotrope." }]))]);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)).unwrap();
+    };
+    record(&root.join("home/alpha"), "listed", "Sort the seeds", now - HOUR);
+    record(&root.join("home/beta"), "recent", "Trace the bug", now - 2 * HOUR);
+    record(&root.join("home/beta"), "older", "Plan the beds", now - 240 * HOUR);
+    record(&root.join("data/drawer/scratch"), "oneoff", "Convert a recipe", now - 3 * HOUR);
+    record(&root.join("home/beta-private"), "private", "Keep this quiet", now - HOUR);
+
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "home" })).await;
+    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let home = bound(&mut socket, &general).await;
+    let refused = |result: Value| { assert_eq!(result["isError"], true, "{result}"); result["content"][0]["text"].as_str().unwrap().to_owned() };
+    let answered = |result: Value| { assert_eq!(result["isError"], false, "{result}"); result["content"][0]["text"].as_str().unwrap().to_owned() };
+    let day = |hours: i64| json!(jiff::Timestamp::from_millisecond(now - hours * HOUR).unwrap().to_string());
+
+    let briefing = answered(look(&server, &home, json!({ "action": "briefing" })).await);
+    for title in ["Clean up", "Sort the seeds", "Trace the bug", "Convert a recipe"] { assert_eq!(briefing.matches(&format!("[{title}](/?source=")).count(), 1, "{title}: {briefing}"); }
+    for title in ["Plan the beds", "Keep this quiet"] { assert!(!briefing.contains(title), "{briefing}"); }
+    let order: Vec<_> = ["Needs the user's decision", "[Clean up]", "Other activity", "[Sort the seeds]", "[Trace the bug]", "[Convert a recipe]", "Not covered", "Some Sessions of codex"].iter().map(|part| briefing.find(part).unwrap_or_else(|| panic!("{part}: {briefing}"))).collect();
+    assert!(order.is_sorted(), "{briefing}");
+    assert!(briefing.contains("Wants to run rm -r build") && !briefing.contains("completed"), "{briefing}");
+    let narrowed = answered(look(&server, &home, json!({ "action": "briefing", "since": day(250), "until": day(230) })).await);
+    assert!(narrowed.contains("[Plan the beds]") && !narrowed.contains("[Trace the bug]") && !narrowed.contains("[Clean up]"), "{narrowed}");
+    assert!(narrowed.contains("1 Chat is working or waiting now, from outside this range."), "{narrowed}");
+
+    let source = briefing.split("[Trace the bug](/?source=").nth(1).unwrap()[..16].to_owned();
+    let read = json!({ "action": "read", "source": source });
+    let file = json!({ "action": "file", "project": beta, "path": "notes.txt" });
+    let search = json!({ "action": "search", "project": beta, "query": "heliotrope" });
+    let find = json!({ "action": "find", "query": "heliotrope" });
+    assert!(answered(look(&server, &home, read.clone()).await).contains("It fails on heliotrope."));
+    assert!(answered(look(&server, &home, file.clone()).await).contains("the heliotrope bug"));
+    assert!(answered(look(&server, &home, search.clone()).await).contains("notes.txt:1: the heliotrope bug"));
+    assert!(answered(look(&server, &home, find.clone()).await).contains("[Trace the bug]"));
+    refused(look(&server, &home, json!({ "action": "file", "project": beta, "path": "../beta-private/notes.txt" })).await);
+    for other in [&chats[1], "absent"] { refused(look(&server, other, file.clone()).await); }
+    let (_, hello) = connect(server.port, "observer").await;
+    assert_eq!(hello["projects"].as_array().unwrap().iter().map(|project| project["id"].as_str().unwrap()).collect::<Vec<_>>(), [alpha], "reading a closed Project opened it");
+
+    // Home drafts work, then keeps working until something stops it.
+    let mut drafting = said("home", &[("Fix it", "I drafted the fix.")]);
+    drafting.retain(|entry| entry["stdout"]["type"] != "result");
+    let draft = json!({ "action": "draft", "project": beta, "title": "Fix the heliotrope bug", "text": "Fix notes.txt." });
+    drafting.extend([
+        stdout(json!({ "type": "assistant", "message": { "id": "draft", "content": [{ "type": "tool_use", "id": "home", "name": "mcp__stampede_chat__home_projects", "input": draft }] } })),
+        json!({ "home": draft }),
+        json!({ "stdin": { "type": "control_request", "request_id": "stop", "request": { "subtype": "interrupt", "cancel_queued": true } } }),
+        stdout(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "stop", "response": { "still_queued": [], "cancelled": [] } } })),
+        stdout(json!({ "type": "result", "subtype": "error_during_execution" })),
+    ]);
+    write_fixture(&fixture("home"), &drafting);
+    control(&mut socket, json!({ "type": "chat.attach", "chatId": home })).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": home, "text": "Fix it" })).await;
+    let shown = timeout(Duration::from_secs(20), async {
+        loop {
+            let item = next_control(&mut socket, "chat.item").await["item"].clone();
+            if item["kind"] == "draft" { break item; }
+        }
+    }).await.expect("the draft never showed");
+    assert_eq!(shown["title"], "Fix the heliotrope bug");
+    let pending = shown["id"].as_str().unwrap().to_owned();
+    let accepted = look(&server, &home, draft.clone()).await["structuredContent"]["draft"].as_str().unwrap().to_owned();
+    let cancelled = look(&server, &home, draft.clone()).await["structuredContent"]["draft"].as_str().unwrap().to_owned();
+    let (_, hello) = connect(server.port, "observer").await;
+    assert_eq!((hello["projects"].as_array().unwrap().len(), hello["chats"].as_array().unwrap().len()), (1, 3), "a draft started something: {hello}");
+
+    assert_eq!(ask(&server, "POST", &format!("drafts/{cancelled}"), json!({ "action": "cancel" })).await["status"], "cancelled");
+    let open = json!({ "action": "open", "rig": "listed", "text": "Fix notes.txt, please." });
+    assert_eq!(ask(&server, "POST", &format!("drafts/{cancelled}"), open.clone()).await["chatId"], Value::Null);
+    let path = format!("drafts/{accepted}");
+    let (one, two) = tokio::join!(ask(&server, "POST", &path, open.clone()), ask(&server, "POST", &path, open));
+    assert_eq!((&one["status"], &one["chatId"]), (&json!("opened"), &two["chatId"]), "two Devices opened two Chats");
+    let (_, hello) = connect(server.port, "observer").await;
+    let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == one["chatId"]).unwrap();
+    assert_eq!((&chat["owner"], &chat["draft"], &chat["status"], &chat["title"]), (&json!({ "project": beta }), &json!("Fix notes.txt, please."), &json!("done"), &Value::Null));
+
+    ask(&server, "PUT", &format!("projects/{beta}"), json!({ "excluded": true })).await;
+    let copied = changed(&mut socket, |home| home["excluded"] != json!([])).await["threads"][0]["copied"].clone();
+    assert_eq!((&copied[0]["id"], &copied[0]["current"]), (&json!(beta), &json!(true)));
+    timeout(Duration::from_secs(20), async {
+        while { let message = next(&mut socket).await; message["type"] != "chat.status" || message["chatId"] != home || message["status"] != "done" } {}
+    }).await.expect("Home kept working on an excluded Project");
+    let briefing = answered(look(&server, &home, json!({ "action": "briefing" })).await);
+    assert!(!briefing.contains("Trace the bug") && briefing.contains("[Sort the seeds]"), "{briefing}");
+    assert!(!answered(look(&server, &home, find).await).contains("Trace the bug"));
+    for stale in [read, file, search, draft] { refused(look(&server, &home, stale).await); }
+    let nested = answered(look(&server, &home, json!({ "action": "search", "project": around, "query": "heliotrope" })).await);
+    assert!(nested.contains("alpha/notes.txt") && nested.contains("beta-private/notes.txt") && !nested.contains("beta/notes.txt"), "{nested}");
+    refused(look(&server, &home, json!({ "action": "file", "project": around, "path": "beta/notes.txt" })).await);
+    assert_eq!(ask(&server, "GET", &format!("drafts/{pending}"), Value::Null).await["status"], "withdrawn");
+
+    // The user's own History, source links and Chats in the Project carry on.
+    assert_eq!(ask(&server, "GET", &format!("sources/{source}"), Value::Null).await["session"]["title"], "Trace the bug");
+    control(&mut socket, json!({ "type": "sessions.search", "searchId": "history", "projectId": alpha, "query": "heliotrope" })).await;
+    let found = next_control(&mut socket, "sessions.found").await;
+    assert!(found["results"].as_array().unwrap().iter().any(|found| found["title"] == "Trace the bug"), "{found}");
+    turn(&mut socket, one["chatId"].as_str().unwrap(), "Sort the seeds").await;
+
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": home, "rig": "home" })).await;
+    let copied = changed(&mut socket, |home| home["threads"][0]["began"] == "clean").await["threads"][0]["copied"].clone();
+    assert_eq!((&copied[0]["id"], &copied[0]["current"]), (&json!(beta), &json!(false)));
+}
+
+/// Calls Home's tool as the Agent of `chat` would.
+async fn look(server: &Server, chat: &str, arguments: Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
+        .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data")).arg("--chat-id").arg(chat)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+    let request = json!({ "id": 1, "method": "tools/call", "params": { "name": "home_projects", "arguments": arguments } });
+    child.stdin.take().unwrap().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+    let output = timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+/// What the Host answers a Device about Home, or null for no content.
+async fn ask(server: &Server, method: &str, path: &str, body: Value) -> Value {
+    let request = reqwest::Client::new().request(method.parse().unwrap(), format!("http://127.0.0.1:{}/api/home/{path}", server.port));
+    let response = request.header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
+    assert!(response.status().is_success(), "{path}: {}", response.text().await.unwrap());
+    serde_json::from_str(&response.text().await.unwrap()).unwrap_or_default()
 }
 
 async fn connect(port: u16, device: &str) -> (Socket, Value) {

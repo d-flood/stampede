@@ -5,7 +5,7 @@ use std::pin::Pin;
 use serde_json::{Value, json};
 
 use super::{Chat, html, project_search};
-use crate::{AppState, automations, holder::Owner};
+use crate::{AppState, assistants::home, automations, holder::Owner};
 
 type Answer<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 
@@ -14,16 +14,16 @@ pub struct Scoped {
     pub tool: fn() -> Value,
     /// Why a Chat may not call it, if it may not.
     pub refusal: fn(&Chat) -> Option<&'static str>,
-    /// Answers for the Project of a Chat the Host has checked.
-    call: for<'a> fn(&'a AppState, Chat, String, Value) -> Answer<'a>,
+    /// Answers a Chat the Host has checked.
+    call: for<'a> fn(&'a AppState, Chat, Value) -> Answer<'a>,
 }
 
-pub const SCOPED: [Scoped; 2] = [
+pub const SCOPED: [Scoped; 3] = [
     Scoped {
         name: project_search::TOOL,
         tool: project_search::tool,
         refusal: |chat| project(chat).is_none().then_some("This Chat has no Project to search."),
-        call: |state, _, project, arguments| Box::pin(project_search::call(state, project, arguments)),
+        call: |state, chat, arguments| Box::pin(project_search::call(state, chat, arguments)),
     },
     Scoped {
         name: automations::TOOL,
@@ -33,11 +33,17 @@ pub const SCOPED: [Scoped; 2] = [
         } else {
             project(chat).is_none().then_some("This Chat has no Project for an Automation to belong to.")
         },
-        call: |state, chat, project, arguments| Box::pin(automations::call(state, chat, project, arguments)),
+        call: |state, chat, arguments| Box::pin(automations::call(state, chat, arguments)),
+    },
+    Scoped {
+        name: home::TOOL,
+        tool: home::tool,
+        refusal: |chat| (chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only Home can look across Projects."),
+        call: |state, chat, arguments| Box::pin(home::call(state, chat, arguments)),
     },
 ];
 
-fn project(chat: &Chat) -> Option<&str> {
+pub fn project(chat: &Chat) -> Option<&str> {
     match &chat.owner {
         Owner::Project(id) => Some(id),
         _ => None,
@@ -64,7 +70,6 @@ impl Scoped {
             return reply("This tool requires an open Stampede Chat.", true);
         };
         if let Some(reason) = html::refusal(&chat, self.name, &arguments) { return reply(reason, true); }
-        let Some(project) = project(&chat).map(str::to_owned) else { return reply("This Chat has no Project.", true) };
-        (self.call)(state, chat, project, arguments).await
+        (self.call)(state, chat, arguments).await
     }
 }

@@ -18,7 +18,7 @@ mod websites;
 pub(crate) mod sessions;
 
 pub use html::structured;
-pub use scoped::reply as tool_reply;
+pub use scoped::{project, reply as tool_reply};
 pub use spill::Stored;
 
 use std::{
@@ -92,6 +92,8 @@ pub enum Item {
     Media { title: String, asset: String },
     /// A proposed Automation, shown live from the Host's record of it.
     Automation { id: String, message: String },
+    /// A Chat Home drafted, shown live from the Host's record of it.
+    Draft { id: String, title: String },
     Edit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -251,7 +253,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1485,6 +1487,11 @@ impl Driver for Inert {
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
 }
 
+/// The newest turns of `items` before `before` as Markdown within `budget` characters, and where they start.
+pub fn rendered(agent: Agent, items: &[Item], data_dir: &Path, before: Option<usize>, budget: usize) -> (String, usize) {
+    render_newest(agent, &items[..before.unwrap_or(usize::MAX).min(items.len())], data_dir, budget)
+}
+
 /// The page of a closed Session's `items` that ends at `before`, or its latest, and where that page starts.
 pub fn session_page(items: Vec<Item>, before: Option<usize>) -> (usize, Vec<Item>) {
     let mut transcript = Transcript::new(Status::Done);
@@ -1740,6 +1747,15 @@ impl Chats {
         self.get(id).map(|entry| entry.chat.lock().unwrap().clone())
     }
 
+    /// An open Chat and its transcript so far, with the newest turns before `before` rendered within `budget` characters and where those start.
+    pub fn excerpt(&self, id: &str, before: Option<usize>, budget: usize) -> Option<(Chat, String, usize)> {
+        let entry = self.get(id)?;
+        let items = entry.transcript.lock().unwrap().full_items();
+        let chat = entry.chat.lock().unwrap().clone();
+        let (text, start) = rendered(chat.agent, &items, &self.data_dir, before, budget);
+        Some((chat, text, start))
+    }
+
     /// A Dormant Chat and the transcript it shows.
     pub(crate) fn dormant(&self, id: &str) -> Option<(Chat, Vec<Item>)> {
         let entry = self.get(id)?;
@@ -1913,6 +1929,11 @@ impl Chats {
         let chat = entry.chat.lock().unwrap();
         !transcript.starting && transcript.reported == Status::Done && transcript.requests.is_empty()
             && !working(chat.status, chat.background) && chat.queued.is_empty() && chat.unread.is_empty()
+    }
+
+    /// Starts a Chat with `text` waiting in its Composer for the user to send.
+    pub async fn create_drafted(self: &Arc<Self>, project: String, cwd: &Path, rig: &Rig, text: String) -> io::Result<Chat> {
+        self.start(Owner::Project(project), Some(cwd), rig, None, Seed { draft: Some(text), ..Seed::default() }, None, None).await
     }
 
     /// Starts a Chat beside `source`, with its owner and working directory, from a brief of it.
@@ -4270,6 +4291,15 @@ impl Chat {
         Some(sessions::SessionKey { agent: self.agent, store: self.session_store.clone(), session_id: self.agent_session.clone()? })
     }
 
+    /// What it's waiting on, or why its last turn failed.
+    pub fn why(&self) -> Option<String> {
+        self.attention_why.as_ref().map(|why| why.code.as_ref().map_or_else(|| why.text.clone(), |code| format!("{} {code}", why.text)))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.attention_failed
+    }
+
     fn needs_attention(&self) -> bool {
         !self.closing && !self.dormant && match self.status {
             Status::Waiting => true,
@@ -4392,13 +4422,13 @@ fn context(title: &str, agent: Agent, items: &[Item], data_dir: &Path) -> String
 fn render_context(title: &str, agent: Agent, items: &[Item], data_dir: &Path, budget: Option<usize>) -> String {
     let heading = format!("# {title}\n");
     match budget {
-        Some(budget) => { let rest = budget.saturating_sub(heading.chars().count()); heading + &render_newest(agent, items, data_dir, rest) }
+        Some(budget) => { let rest = budget.saturating_sub(heading.chars().count()); heading + &render_newest(agent, items, data_dir, rest).0 }
         None => heading + &render_items(agent, items, data_dir, false),
     }
 }
 
-/// `items` rendered with tool output, keeping the newest turns within `budget` characters.
-fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -> String {
+/// `items` rendered with tool output, keeping the newest turns within `budget` characters, and the index of the first kept.
+fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -> (String, usize) {
     let mut remaining = budget;
     let mut turns = Vec::new();
     let mut end = items.len();
@@ -4409,6 +4439,7 @@ fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -
         if size > remaining {
             if turns.is_empty() {
                 turns.push(turn.chars().skip(size - remaining).collect());
+                end = start;
             }
             break;
         }
@@ -4417,7 +4448,7 @@ fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -
         end = start;
     }
     turns.reverse();
-    turns.concat()
+    (turns.concat(), end)
 }
 
 fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool) -> String {
@@ -4453,6 +4484,7 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             Item::Media { title, asset } => (false, vec![format!("- Showed {title}: {}", media.join(asset).display())]),
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
             Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
+            Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
             Item::Notice { text, .. } => (false, vec![format!("- {text}")]),
             Item::Thinking { .. } => continue,
