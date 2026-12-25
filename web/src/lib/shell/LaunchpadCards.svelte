@@ -58,9 +58,11 @@
 				{/snippet}
 			</Menu>
 		</div>
-		{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
-			<Button size="lg" variant="outline" onclick={onselect} tip={shortcut}>{#if Icon}<Icon />{/if}{label}</Button>
-		{/each}
+		<div class="others">
+			{#each items.tools as { label, icon: Icon, shortcut, onselect } (label)}
+				<Button size="lg" variant="outline" onclick={onselect} tip={shortcut}>{#if Icon}<Icon />{/if}{label}</Button>
+			{/each}
+		</div>
 	</div>
 	{#if adding}
 		<div class="add"><Button variant="link" onclick={() => openSettings('agents')}><Plus />Add another Agent</Button></div>
@@ -133,6 +135,7 @@
 	}
 
 	.actions,
+	.others,
 	.start {
 		display: flex;
 		align-items: center;
@@ -140,16 +143,17 @@
 		min-width: 0;
 	}
 
-	.actions {
+	.actions,
+	.others {
 		flex-wrap: wrap;
 		gap: var(--space-3);
 	}
 
-	.actions.phone .start {
+	.actions.phone > div {
 		flex-basis: 100%;
 	}
 
-	.actions.phone > :global(button) {
+	.phone .others > :global(button) {
 		flex: auto;
 	}
 

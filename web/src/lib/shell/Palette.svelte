@@ -147,6 +147,7 @@
 				value: `command:${action.label}`,
 				label: action.label,
 				icon: action.icon ?? CommandIcon,
+				shortcut: action.shortcut,
 				onselect: action.run
 			}))
 		}

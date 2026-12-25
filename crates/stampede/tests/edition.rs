@@ -42,35 +42,46 @@ async fn next_text(socket: &mut Socket) -> Value {
 }
 
 #[tokio::test]
-async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands() {
+async fn work_edition_opens_and_stages_terminals_while_refusing_other_developer_tools() {
     let config = format!(
         "edition = \"work\"\n[[rig]]\nname = \"source\"\nagent = \"{}\"\n",
         shell_command("claude-code", "antigravity"),
     );
-    let server = Server::with_env("edition-work-", &config, vec![
+    // An installation that served Devices before Work offered Terminals.
+    let mut server = Server::with_prepared_root("edition-work-", vec![
         ("STAMPEDE_FAKE_FIXTURE", "simple-turn".into()),
-    ]).await;
+    ], |root| {
+        fs::write(root.join("config.toml"), config).unwrap();
+        fs::create_dir_all(root.join("data/devices")).unwrap();
+    }).await;
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", server.port);
 
-    // Hello reports Work Edition with no developer tools.
+    // Hello offers Terminals without promoting them, and announces them.
     let (mut socket, hello) = connect(server.port).await;
     assert_eq!(hello["host"]["edition"], "work");
-    assert_eq!(hello["host"]["tools"], json!([]));
+    assert_eq!(hello["host"]["tools"], json!(["terminals"]));
+    assert_eq!(hello["host"]["launchers"], json!([]));
+    assert_eq!(hello["terminalNotice"], true);
+    assert_eq!(hello["terminals"], json!([]));
 
     control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
     let project_id = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
 
-    // Device terminal.create is refused for both a Project and the Drawer.
-    control(&mut socket, json!({ "type": "terminal.create", "projectId": project_id })).await;
-    let refusal = next_control(&mut socket, "terminal.create.error").await;
-    assert_eq!(refusal["projectId"], project_id);
-    assert!(!refusal["error"].as_str().unwrap().is_empty());
-
-    control(&mut socket, json!({ "type": "terminal.create", "owner": "drawer" })).await;
-    let drawer_refusal = next_control(&mut socket, "terminal.create.error").await;
-    assert_eq!(drawer_refusal["drawer"], true);
-    assert!(!drawer_refusal["error"].as_str().unwrap().is_empty());
+    // A user can open and type in a Terminal in both a Project and the Drawer.
+    let mut opened = Vec::new();
+    for owner in [json!({ "projectId": project_id }), json!({ "owner": "drawer" })] {
+        let mut request = owner.clone();
+        request["type"] = json!("terminal.create");
+        control(&mut socket, request).await;
+        let terminal = next_control(&mut socket, "terminal.created").await["terminal"].clone();
+        assert_eq!(terminal["owner"], if owner["owner"] == "drawer" { json!("drawer") } else { json!({ "project": project_id }) });
+        let mut view = View::open(server.port, "observer", terminal["id"].as_str()).await;
+        view.settle(shell_prompt).await;
+        view.send("echo typed-$(echo here)\r").await;
+        view.settle(|text| text.contains("typed-here")).await;
+        opened.push(terminal["id"].as_str().unwrap().to_owned());
+    }
 
     // Dev-browser and LSP routes and messages are refused.
     let browser = client.post(format!("{base}/api/browser"))
@@ -105,23 +116,8 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
     let staged = call_tool(&server, &chat, "stage_command", json!({ "command": command })).await;
     assert_eq!(staged["isError"], false, "{staged}");
     let terminal_id = staged["structuredContent"]["terminal_id"].as_str().unwrap().to_owned();
-    let changed = next_control(&mut socket, "terminals.changed").await;
-    assert_eq!(changed["projectId"], project_id);
-    assert_eq!(changed["terminals"][0]["id"], terminal_id);
-    assert_eq!(changed["terminals"][0]["pending"], command);
-    assert_eq!(changed["terminals"][0]["onOffer"], false);
-
-    let mut view = View::open(server.port, "observer", Some(&terminal_id)).await;
-    view.settle(shell_prompt).await;
-    drop(view);
-    let reviewed = shell_command("printf 'ok\\n' > result\r", "Set-Content -LiteralPath result -Value ok\r");
-    control(&mut socket, json!({ "type": "terminal.submit", "terminalId": terminal_id, "text": reviewed })).await;
-    timeout(Duration::from_secs(5), async {
-        while !server.root.path().join("home/result").exists() {
-            sleep(Duration::from_millis(20)).await;
-        }
-    }).await.unwrap();
-    control(&mut socket, json!({ "type": "terminal.close", "terminalId": terminal_id })).await;
+    let refused = call_tool(&server, &chat, "read_terminal", json!({ "terminal_id": opened[0] })).await;
+    assert_eq!(refused["isError"], true, "{refused}");
 
     // Edition changes apply to the running Host.
     let current = client.get(format!("{base}/api/edition")).send().await.unwrap();
@@ -134,7 +130,13 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
         .send().await.unwrap();
     assert_eq!(bad.status(), 422);
 
+    // Dismissing the announcement on one Device hides it on every Device.
     let (mut observer, _) = connect(server.port).await;
+    control(&mut observer, json!({ "type": "terminal.notice.acknowledge" })).await;
+    for device in [&mut socket, &mut observer] {
+        assert_eq!(next_control(device, "terminal.notice").await["due"], false);
+    }
+
     let updated = client.put(format!("{base}/api/edition"))
         .header("content-type", "application/json")
         .body(json!("stampede").to_string())
@@ -147,10 +149,8 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
         let changed = next_control(device, "host.changed").await;
         assert_eq!(changed["host"]["edition"], "stampede");
         assert_eq!(changed["host"]["tools"], json!(["terminals", "language-servers", "dev-browser"]));
+        assert_eq!(changed["host"]["launchers"], json!(["terminals"]));
     }
-    control(&mut socket, json!({ "type": "terminal.create", "projectId": project_id })).await;
-    let created = next_control(&mut socket, "terminal.created").await;
-    assert_eq!(created["terminal"]["onOffer"], true);
     let (mut fresh, hello) = connect(server.port).await;
     assert_eq!(hello["host"]["edition"], "stampede");
     assert_eq!(hello["host"]["tools"], json!(["terminals", "language-servers", "dev-browser"]));
@@ -162,16 +162,34 @@ async fn work_edition_refuses_host_developer_tools_while_keeping_staged_commands
         .body(json!("work").to_string())
         .send().await.unwrap();
     assert_eq!(updated.status(), 200);
-    control(&mut socket, json!({ "type": "terminal.create", "projectId": project_id })).await;
-    for device in [&mut observer, &mut fresh] {
+    for device in [&mut socket, &mut observer, &mut fresh] {
         let changed = next_control(device, "host.changed").await;
         assert_eq!(changed["host"]["edition"], "work");
-        assert_eq!(changed["host"]["tools"], json!([]));
+        assert_eq!(changed["host"]["tools"], json!(["terminals"]));
+        assert_eq!(changed["host"]["launchers"], json!([]));
     }
-    next_control(&mut socket, "terminal.create.error").await;
-    let (_, hello) = connect(server.port).await;
-    assert!(hello["terminals"].as_array().unwrap().iter().any(|terminal| {
-        terminal["id"] == created["terminal"]["id"] && terminal["state"] == "live"
-    }));
-    control(&mut socket, json!({ "type": "terminal.close", "terminalId": created["terminal"]["id"] })).await;
+
+    // Neither switching Edition nor restarting submits the staged command, ends a Terminal or repeats the announcement.
+    server.restart().await;
+    let (mut socket, hello) = connect(server.port).await;
+    assert_eq!(hello["terminalNotice"], false);
+    let listed = |id: &str| hello["terminals"].as_array().unwrap().iter().find(|terminal| terminal["id"] == id).unwrap();
+    for id in &opened { assert_eq!(listed(id)["state"], "live"); }
+    assert_eq!(listed(&terminal_id)["pending"], command);
+    let result = server.root.path().join("home/result");
+    assert!(!result.exists());
+
+    let mut view = View::open(server.port, "observer", Some(&terminal_id)).await;
+    view.settle(shell_prompt).await;
+    drop(view);
+    let reviewed = shell_command("printf 'ok\\n' > result\r", "Set-Content -LiteralPath result -Value ok\r");
+    control(&mut socket, json!({ "type": "terminal.submit", "terminalId": terminal_id, "text": reviewed })).await;
+    timeout(Duration::from_secs(5), async {
+        while fs::read_to_string(&result).unwrap_or_default().trim_end() != "ok" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    for id in opened.iter().chain([&terminal_id]) {
+        control(&mut socket, json!({ "type": "terminal.close", "terminalId": id })).await;
+    }
 }

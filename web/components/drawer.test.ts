@@ -7,8 +7,9 @@ import Drawer from '#lib/shell/Drawer.svelte';
 import { createRawSnippet } from 'svelte';
 import { expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import { page } from 'vitest/browser';
 
-test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers Terminals', async () => {
+test('an empty Drawer offers its Rigs, and a Terminal beside them or under Advanced', async () => {
 	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }, { name: 'Codex', agent: 'codex' }]));
 	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
 	const send = vi.fn();
@@ -22,7 +23,7 @@ test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers
 	await drawer.getByRole('button', { name: 'Codex', exact: true }).click();
 	expect(send).toHaveBeenLastCalledWith({ type: 'chat.create', owner: 'drawer', rig: 'Codex' });
 
-	rememberHost({ os: 'linux', home: '/home/user', edition: 'work', tools: [] });
+	rememberHost({ os: 'linux', home: '/home/user', edition: 'work', tools: ['terminals'], launchers: [] });
 	const work = { version: '1.0.0', update: null, required: false, configured: true, phase: null, error: null, unchecked: false };
 	updateToolkit([
 		{ agent: 'claude-code', name: 'Claude Code', installed: true, signedIn: true, featured: true, work },
@@ -30,6 +31,10 @@ test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers
 	]);
 	await expect.element(drawer.getByText('Chats that belong to no Project, for quick one-offs.')).toBeVisible();
 	await expect.element(drawer.getByRole('button', { name: 'Terminal', exact: true })).not.toBeInTheDocument();
+	send.mockClear();
+	await drawer.getByRole('button', { name: 'New Drawer Tab' }).click();
+	await page.getByRole('group', { name: 'Advanced' }).getByRole('menuitem', { name: 'New Terminal' }).click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'terminal.create', owner: 'drawer' });
 	await expect.element(drawer.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
 	await expect.element(drawer.getByRole('button', { name: 'Codex', exact: true })).not.toBeInTheDocument();
 

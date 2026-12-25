@@ -32,7 +32,6 @@ export type Terminal = {
 	state: 'live' | 'closing' | 'ended';
 	running?: string[];
 	pending?: string;
-	onOffer?: boolean;
 };
 
 export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'approval' | 'swarm' | 'other'; name: string; detail: string; rationale?: string; status?: 'running' | 'ok' | 'failed' };
@@ -279,9 +278,9 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; cloudRecovery?: CloudRecovery | null }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
-	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
+	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
@@ -326,6 +325,7 @@ export type ServerMessage =
 	| { type: 'pong' }
 	| { type: 'projects.changed'; projects: Project[] }
 	| { type: 'cloud.recovery'; recovery: CloudRecovery | null }
+	| { type: 'terminal.notice'; due: boolean }
 	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
@@ -350,6 +350,7 @@ export type ServerMessage =
 export type ClientMessage =
 	| { type: 'hello'; deviceId: string; browserId: string }
 	| { type: 'cloud.recovery.acknowledge' }
+	| { type: 'terminal.notice.acknowledge' }
 	| { type: 'terminal.create'; projectId: string }
 	| { type: 'terminal.create'; owner: 'drawer' }
 	| { type: 'setup.install' | 'setup.signin'; agent: Agent; projectId: string }

@@ -83,6 +83,8 @@ enum Control {
     SetupSignIn { agent: Agent, project_id: String },
     #[serde(rename = "cloud.recovery.acknowledge")]
     AcknowledgeRecovery,
+    #[serde(rename = "terminal.notice.acknowledge")]
+    AcknowledgeTerminalNotice,
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "chat.handoff")]
@@ -281,6 +283,7 @@ struct Device {
     projects: Arc<Projects>,
     artifact_server: Arc<ArtifactServer>,
     recovery: watch::Receiver<Option<Recovery>>,
+    terminal_notice: watch::Receiver<bool>,
     config: watch::Receiver<Arc<Config>>,
     outgoing: Outgoing,
     resyncs: mpsc::UnboundedSender<u32>,
@@ -301,7 +304,7 @@ struct Device {
 }
 
 async fn connect(socket: WebSocket, app: AppState, local: bool) {
-    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
+    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, terminal_notice, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -318,6 +321,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut heard = Instant::now();
     let mut list = projects.subscribe();
     let mut recovered = recovery.subscribe();
+    let mut noticed = terminal_notice.subscribe();
     let mut changes = terminals.subscribe();
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
@@ -347,6 +351,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
         projects,
         artifact_server,
         recovery: recovered.clone(),
+        terminal_notice: noticed.clone(),
         config: config.clone(),
         outgoing,
         resyncs,
@@ -413,6 +418,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
             }
             Ok(()) = recovered.changed() => {
                 send(&device.outgoing, json!({ "type": "cloud.recovery", "recovery": &*recovered.borrow_and_update() }));
+            }
+            Ok(()) = noticed.changed() => {
+                send(&device.outgoing, json!({ "type": "terminal.notice", "due": *noticed.borrow_and_update() }));
             }
             changed = changes.recv() => match changed {
                 Ok(owner) => device.terminals_changed(&owner),
@@ -607,6 +615,7 @@ impl Device {
             "home": crate::home(),
             "edition": edition,
             "tools": edition.tools(),
+            "launchers": edition.launchers(),
             "local": self.local,
         })
     }
@@ -627,6 +636,7 @@ impl Device {
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "cloudRecovery": &*self.recovery.borrow(),
+                    "terminalNotice": *self.terminal_notice.borrow(),
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
@@ -635,18 +645,6 @@ impl Device {
                 if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
                 }
-            }
-            Control::Create { project_id, owner } if !self.config.borrow().edition.has(Tool::Terminals) => {
-                let mut error = json!({
-                    "type": "terminal.create.error",
-                    "error": "Terminals are not available in Stampede Work.",
-                });
-                if let Some(project_id) = project_id {
-                    error["projectId"] = json!(project_id);
-                } else if owner == Some(Owner::Drawer) {
-                    error["drawer"] = json!(true);
-                }
-                send(&self.outgoing, error);
             }
             Control::Create { project_id, owner } => {
                 let projects = self.projects.list();
@@ -671,6 +669,11 @@ impl Device {
             Control::AcknowledgeRecovery => {
                 if let Err(error) = self.app.recovery.acknowledge() {
                     eprintln!("cannot acknowledge the Cloud Host recovery notice: {error}");
+                }
+            }
+            Control::AcknowledgeTerminalNotice => {
+                if let Err(error) = self.app.terminal_notice.acknowledge() {
+                    eprintln!("cannot acknowledge the Terminal notice: {error}");
                 }
             }
             Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,

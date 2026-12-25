@@ -7,6 +7,7 @@
 	import { form } from '#lib/form.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
 	import { loadChatView, loadCloseTerminal, loadTerminalView } from '#lib/shell/lazy.ts';
@@ -70,9 +71,8 @@
 	}
 
 	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
-	const stranded = $derived(canTerminal && !onsetup && toolkit()?.some(ready) === false);
-	const visibleTerminals = $derived(canTerminal ? terminals : terminals.filter((terminal) => terminal.onOffer === false));
-	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...visibleTerminals.map((terminal) => ({ id: terminal.id, terminal }))]);
+	const stranded = $derived(hostInfo().edition !== 'work' && !onsetup && toolkit()?.some(ready) === false);
+	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...terminals.map((terminal) => ({ id: terminal.id, terminal }))]);
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
 	const active = $derived(tabs.find((tab) => tab.id === chosen && selectable(tab)) ?? tabs.findLast(selectable));
 	const items = $derived(drawerItems(rigs(), { launch, terminal: newTerminal }));
@@ -268,7 +268,7 @@
 			<div class="start" {@attach enter}>
 				<div class="pad">
 					<h2>Drawer</h2>
-					<p>{canTerminal ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.{#if stranded} Open a Project on this Host to set up an Agent.{/if}</p>
+					<p>{terminalPromoted() ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.{#if stranded} Open a Project on this Host to set up an Agent.{/if}</p>
 					<LaunchpadCards {items} shown={4} agents={toolkit()} {onrigs} {onsetup} />
 				</div>
 			</div>
@@ -277,7 +277,7 @@
 			{@render chatView(chat, onscreen && chat.id === active?.id, open && chat.id === active?.id)}
 		{/each}
 		{#if open || visited}
-			{#each visibleTerminals as terminal (terminal.id)}
+			{#each terminals as terminal (terminal.id)}
 				{#await loadTerminalView() then { default: TerminalView }}
 					<TerminalView
 						bind:this={views[terminal.id]}
