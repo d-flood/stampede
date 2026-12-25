@@ -47,11 +47,11 @@ The user's authorization for the Chats of one Project to read, or to read and ac
 _Avoid_: site allowlist, site permission, browser permission
 
 **Compute**:
-The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. Jobs wait in one queue for this Host's slot, which the Chat's Tray shows. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
+The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. One Host-wide scheduler gives each job a slot on a destination it matches, this Host first, up to each destination's limit; the rest wait, with the reason shown in the Chat's Tray. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
 _Avoid_: remote execution, job runner, sandbox
 
 **Compute destination**:
-A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it; the user allows each repository, covering its linked and Ticket Worktrees but not other clones, and changing the alias or removing the computer withdraws that. An Agent reaches it only by pinning a job to its ID.
+A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it; the user allows each repository, covering its linked and Ticket Worktrees but not other clones, and changing the alias or removing the computer withdraws that. An Agent reaches it by pinning a job to its ID, or automatically when this Host is busy and the computer matches the job's required capabilities and shell.
 _Avoid_: remote, node, worker, Cloud Host
 
 **Project**:

@@ -8,12 +8,14 @@ export function live(job: ComputeJob): job is ComputeJob & { phase: keyof typeof
 	return job.phase in LEADS;
 }
 
-/** Where a live job is and, while it waits, why before where, so a long destination truncates first; `subject` starts the sentence. */
+/** Where a live job is and why: while it waits, before where, so a long list of destinations truncates first; `subject` starts the sentence. */
 export function progress(job: ComputeJob & { phase: keyof typeof LEADS }, subject?: string): string {
-	const lead = job.phase === 'running' && job.reason === STOPPING ? 'Stopping on' : LEADS[job.phase];
-	const [verb, preposition] = lead.split(' ');
+	const stopping = job.phase === 'running' && job.reason === STOPPING;
+	const [verb, preposition] = (stopping ? 'Stopping on' : LEADS[job.phase]).split(' ');
 	const start = subject ? `${subject} ${verb.toLowerCase()}` : verb;
-	return job.phase === 'queued' && job.reason ? `${start} · ${job.reason} · ${preposition} ${job.destination}` : `${start} ${preposition} ${job.destination}`;
+	if (job.phase === 'queued' && job.reason) return `${start} · ${job.reason} · ${preposition} ${job.destination}`;
+	const where = `${start} ${preposition} ${job.destination}`;
+	return job.reason && !stopping ? `${where} · ${job.reason}` : where;
 }
 
 export function outcome(job: ComputeJob): string {

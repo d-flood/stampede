@@ -32,6 +32,7 @@
 	import ProgressLine from '#lib/ui/ProgressLine.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Select from '#lib/ui/Select.svelte';
+	import Stepper from '#lib/ui/Stepper.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -276,8 +277,8 @@
 
 	type Check = { alias: string; at: number } & ({ state: 'ready'; platform: 'linux' | 'macos'; arch: string; shell: string; scratch: string } | { state: 'failed'; problem: string; message: string });
 	type Computer = { id: string; name: string; alias: string; capabilities: string[]; capacity: number; check?: Check; checking: boolean };
-	type Editing = { id?: string; host?: boolean; name: string; alias: string; capabilities: string; removing?: boolean };
-	let computers = $state<{ host: { capabilities: string[] }; destinations: Computer[] }>();
+	type Editing = { id?: string; host?: boolean; name: string; alias: string; capabilities: string; capacity: number; removing?: boolean };
+	let computers = $state<{ host: { capabilities: string[]; capacity: number }; destinations: Computer[] }>();
 	let computersRefusal = $state<string | null>(null);
 	let editingComputer = $state<Editing>();
 	let editRefusal = $state<string | null>(null);
@@ -309,7 +310,7 @@
 
 	function editComputer(computer?: Computer) {
 		editRefusal = null;
-		editingComputer = computer ? { id: computer.id, name: computer.name, alias: computer.alias, capabilities: computer.capabilities.join(', ') } : { name: '', alias: '', capabilities: '' };
+		editingComputer = computer ? { id: computer.id, name: computer.name, alias: computer.alias, capabilities: computer.capabilities.join(', '), capacity: computer.capacity } : { name: '', alias: '', capabilities: '', capacity: 1 };
 	}
 
 	async function saveComputer() {
@@ -320,9 +321,9 @@
 		const capabilities = editing.capabilities.split(/[\s,]+/).filter(Boolean);
 		try {
 			const response = editing.host
-				? await fetch('/api/compute/host', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ capabilities }) })
+				? await fetch('/api/compute/host', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ capabilities, capacity: editing.capacity }) })
 				: await fetch(editing.id ? `/api/compute/destinations/${editing.id}` : '/api/compute/destinations', {
-						method: editing.id ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: editing.name, alias: editing.alias, capabilities })
+						method: editing.id ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: editing.name, alias: editing.alias, capabilities, capacity: editing.capacity })
 					});
 			if (!response.ok) throw new Error(await response.text());
 			editingComputer = undefined;
@@ -759,6 +760,8 @@
 	</div>
 {/snippet}
 
+{#snippet capacity(count: number)}{count === 1 ? '1 job at a time' : `${count} jobs at a time`}{/snippet}
+
 {#snippet capabilities(labels: string[])}
 	<p class="capabilities">
 		{#if labels.length}Declares{#each labels as label (label)}<Badge tone="outline" small>{label}</Badge>{/each}{:else}No capabilities declared{/if}
@@ -1036,10 +1039,11 @@
 							<section class="row computer" aria-labelledby="computer-host">
 								<div class="text">
 									<span class="label" id="computer-host">This Host</span>
+									<p>{@render capacity(computers.host.capacity)}</p>
 									{@render capabilities(computers.host.capabilities)}
 								</div>
 								<div class="control">
-									<Button onclick={() => (editRefusal = null, editingComputer = { host: true, name: 'This Host', alias: '', capabilities: computers!.host.capabilities.join(', ') })}>Edit</Button>
+									<Button onclick={() => (editRefusal = null, editingComputer = { host: true, name: 'This Host', alias: '', capabilities: computers!.host.capabilities.join(', '), capacity: computers!.host.capacity })}>Edit</Button>
 								</div>
 							</section>
 						{/if}
@@ -1056,6 +1060,7 @@
 										{/if}
 									</div>
 									<p class="alias"><code>{computer.alias}</code>{[computer.check?.state === 'ready' && `${platforms[computer.check.platform]} ${computer.check.arch}`, !checking && (computer.check ? `Checked ${ago(computer.check.at)}` : 'Not checked')].filter(Boolean).map((part) => ` · ${part}`).join('')}</p>
+									<p>{@render capacity(computer.capacity)}</p>
 									{@render capabilities(computer.capabilities)}
 									{#if computer.check?.state === 'failed' && !checking}<InlineWarning role="alert">{computer.check.message}</InlineWarning>{/if}
 								</div>
@@ -1476,6 +1481,9 @@
 				<label for="computer-capabilities">Capabilities</label>
 				<TextField id="computer-capabilities" bind:value={editingComputer.capabilities} placeholder="e.g. cuda, gpu-24gb" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-capabilities-help" data-autofocus={editingComputer.host || undefined} />
 				<p id="computer-capabilities-help">Labels Agents can ask for, separated by commas. Stampede doesn't verify them, so declare only what {editingComputer.host ? 'this Host' : 'the computer'} has.</p>
+				<span class="field" aria-hidden="true">Jobs at a time</span>
+				<Stepper label="Jobs at a time" value={editingComputer.capacity} max={64} disabled={savingComputer} onchange={(value) => (editingComputer!.capacity = value)} />
+				<p>How many Compute jobs from all Projects may run on {editingComputer.host ? 'this Host' : 'it'} at once; more wait in a queue. Lowering it lets running jobs finish.</p>
 			</fieldset>
 			{#if editRefusal}<p role="alert">{editRefusal}</p>{/if}
 		</form>
@@ -1548,12 +1556,12 @@
 		padding: 0;
 		border: 0;
 	}
-	.computer-form label {
+	.computer-form :is(label, .field) {
 		margin-top: var(--space-2);
 		font-size: var(--font-size-sm);
 		font-weight: 600;
 	}
-	.computer-form label:first-child {
+	.computer-form :is(label, .field):first-child {
 		margin-top: 0;
 	}
 	.removal {

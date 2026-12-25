@@ -357,8 +357,8 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     terminals.restore().await?;
     let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id, projects.clone(), epics.clone(), config.clone()).await?;
     chats.restore(&rigs, &sessions).await?;
-    let compute = compute::Compute::load(&args.data_dir, Arc::clone(&chats)).await;
     let destinations = Arc::new(destinations::Destinations::load(&args.data_dir));
+    let compute = compute::Compute::load(&args.data_dir, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
     let runs = Runs::new(
         &args.data_dir,
