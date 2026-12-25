@@ -28,6 +28,10 @@ export type Assistant = {
 	scopeRevision?: number;
 	/** Rises when any of its Chat drafts change. */
 	drafted?: number;
+	/** Rises when any of its integrations change. */
+	integrated?: number;
+	/** How many integration proposals wait for the user's decision. */
+	proposals?: number;
 };
 /** A Project Home may read, unless it or the Project `within` which it lies is excluded. */
 export type Readable = { id: string; path: string; open: boolean; excluded: boolean; within?: string };

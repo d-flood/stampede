@@ -4,6 +4,7 @@
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { home, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { integrationsView } from '#lib/integrations.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
 	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
@@ -76,6 +77,7 @@
 		loadMoveToProject,
 		loadNewWorktree,
 		loadAutomations,
+		loadIntegrations,
 		loadPalette,
 		loadPicker,
 		loadProjectIconPicker,
@@ -2380,6 +2382,10 @@
 
 <Dialog bind:open={automationsView.open} full={phone} wide title="Automations">
 	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
+</Dialog>
+
+<Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s skills and scripts">
+	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
 </Dialog>
 
 <Dialog bind:open={picking} full={phone} title="Open Project">

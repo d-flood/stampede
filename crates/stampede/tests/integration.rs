@@ -43,6 +43,7 @@ mod fonts;
 mod git;
 mod host_name;
 mod install;
+mod integrations;
 mod language_servers;
 mod loop_cli;
 mod loop_epics;

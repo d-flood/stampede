@@ -70,6 +70,7 @@ export type Item =
 	| { kind: 'media'; title: string; asset: string }
 	| { kind: 'automation'; id: string; message: string }
 	| { kind: 'draft'; id: string; title: string }
+	| { kind: 'integration'; id: string; name: string }
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }

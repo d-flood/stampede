@@ -1,0 +1,5 @@
+Propose a skill or a reusable script for Home, this Host's personal Assistant. A skill is Markdown instructions Home reads when a task calls for them. A script is one executable file that only the user can run. The user reviews the exact text at Home, and nothing is installed or run until they approve it there.
+
+`propose` submits one, only when the user asked for it. Write down the procedure as it actually worked, and state honestly everything it needs, touches and could break. Leave out secrets and personal details the task doesn't need. A new version needs a new approval; the approved one stays in use until then. From any Chat but Home's own you get only a reference back: tell the user it is waiting for them at Home.
+
+In Home, `list` names its skills and scripts, `read` gives the approved text of one, and `offer` shows the user a script's card to run it from. Check `list` before a task the user may have taught you, and `read` a skill before following it. Never say a proposal is installed until `list` says it is approved, and never run a script's text yourself.

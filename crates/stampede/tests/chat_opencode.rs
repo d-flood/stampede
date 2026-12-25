@@ -368,7 +368,7 @@ async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
         "timeout": { "execution": 86_400_000 },
     }));
     let tools: Vec<&str> = registered[0]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "project_automation", "home_projects", "render_html", "render_media", "pr_review", "epic"]);
+    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "project_automation", "home_projects", "assistant_integrations", "render_html", "render_media", "pr_review", "epic"]);
     let client = reqwest::Client::new();
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
     for authorization in [None, Some("Bearer wrong".to_owned()), Some(format!("Basic {token}"))] {
@@ -423,7 +423,7 @@ async fn an_opencode_ticket_chat_takes_only_its_dutys_epic_actions() {
     assert_eq!(refusal(compute), ("This Agent can't check a submitted command the way it checks its own, so Compute runs only in full access mode. Ask the user to switch modes.", true));
     let ticket = cli.ok(&repo, &["ticket", "work/1"], "");
     assert!(ticket.contains("Status: skipped") && ticket.contains("Chose the shorter path."), "{ticket}");
-    assert_eq!(rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect::<Vec<_>>(), ["question", "stampede_chat_home_projects"]);
+    assert_eq!(rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect::<Vec<_>>(), ["question", "stampede_chat_home_projects", "stampede_chat_assistant_integrations"]);
     let instructions = instructions(&server, epic[0]["session"].as_str().unwrap());
     assert!(instructions.ends_with(&format!("Your `epic` tool's actions: {}", include_str!("../src/templates/tools/epic_ticket.md").trim_end())), "{instructions}");
 }

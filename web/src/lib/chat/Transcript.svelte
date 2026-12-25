@@ -3,6 +3,7 @@
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
 	import ChatDraft from '#lib/chat/ChatDraft.svelte';
+	import IntegrationItem from '#lib/integrations/IntegrationItem.svelte';
 	import { copyFromClick, setCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import Html from '#lib/chat/Html.svelte';
 	import Made from '#lib/chat/Made.svelte';
@@ -51,7 +52,7 @@
 	}
 
 	function interim(item: Entry) {
-		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'draft', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
+		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'draft', 'integration', 'notice', 'questions', 'setting'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
@@ -397,6 +398,8 @@
 		<AutomationItem id={item.id} message={item.message} {active} inChat />
 	{:else if item.kind === 'draft'}
 		<ChatDraft draftId={item.id} title={item.title} {active} {chats} {onchat} />
+	{:else if item.kind === 'integration'}
+		<IntegrationItem integrationId={item.id} name={item.name} {active} />
 	{:else if item.kind === 'canvas'}
 		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}

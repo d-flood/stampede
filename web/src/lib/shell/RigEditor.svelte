@@ -28,6 +28,7 @@
 		['search_project', 'Search Project'],
 		['project_automation', 'Propose Automations'],
 		['home_projects', 'Read Projects from Home'],
+		['assistant_integrations', 'Propose skills and scripts'],
 		['render_html', 'Render HTML'],
 		['render_media', 'Render media'],
 		['pr_review', 'PR review comments'],

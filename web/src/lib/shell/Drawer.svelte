@@ -3,6 +3,7 @@
 	import { hostName, rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage, Terminal } from '#lib/device.svelte.ts';
 	import { chooseThread, currentThread, home, threadOf } from '#lib/assistants.svelte.ts';
+	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import { assistantKey, DRAWER } from '#lib/owner.ts';
 	import { tabKey } from '#lib/tabs.ts';
 	import { form } from '#lib/form.ts';
@@ -16,6 +17,7 @@
 	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
+	import Counted from '#lib/ui/Counted.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -29,9 +31,11 @@
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
+	import DotsThree from '~icons/ph/dots-three';
 	import Eye from '~icons/ph/eye';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
+	import PuzzlePiece from '~icons/ph/puzzle-piece';
 	import X from '~icons/ph/x';
 
 	type Props = {
@@ -394,7 +398,21 @@
 		{/if}
 		<span class="fill"></span>
 		{#if place === 'home' && assistant}
-			<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
+			{@const waiting = assistant.proposals ?? 0}
+			{#if form() === 'phone'}
+				<Counted count={waiting} title="{waiting} to review">
+					<Menu items={[{ label: 'Skills and scripts', hint: waiting ? `${waiting} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
+						{#snippet trigger(props)}
+							<IconButton {...props} label={waiting ? `More for Home, ${waiting} to review` : 'More for Home'}><DotsThree /></IconButton>
+						{/snippet}
+					</Menu>
+				</Counted>
+			{:else}
+				<Counted count={waiting} title="{waiting} to review">
+					<IconButton label={waiting ? `Skills and scripts, ${waiting} to review` : 'Skills and scripts'} title="Skills and scripts" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
+				</Counted>
+				<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
+			{/if}
 		{/if}
 		{#if form() === 'desktop' && place === 'tabs' && active && 'terminal' in active && views[active.id]}
 			{@const controls = views[active.id].controls()}
