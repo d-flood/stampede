@@ -11,24 +11,33 @@ use crate::{chats::sessions::Known, mcp_client::{Endpoint, Fault, Stage, Turn, f
 const ARGUMENTS_BYTES: usize = 4 * 1024;
 const EVIDENCE_BYTES: usize = 4 * 1024;
 
-/// A program as it was when the user reviewed what it would run.
+/// A program or file as it was when the user reviewed what would run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Executable {
-    path: PathBuf,
-    digest: String,
+pub struct Pinned {
+    pub(super) path: PathBuf,
+    pub(super) digest: String,
 }
 
-/// A Project a call concerns.
+impl Pinned {
+    pub(super) fn read(path: PathBuf) -> Result<Self, String> {
+        let digest = digest(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        Ok(Self { path, digest })
+    }
+}
+
+/// A Project a call or program concerns.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Concern {
-    id: String,
+    pub(super) id: String,
     path: String,
 }
 
-/// What a call does in a warning, and so what its server must show for it.
+/// What a call does for the steps after it, and so what its server must show for it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// Reads what an Automation's logic decides on.
+    Read,
     /// Finds who is signed in.
     Find,
     /// Shows that sign-in a warning.
@@ -65,7 +74,7 @@ pub struct Call {
     definition: String,
     /// What runs a local server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    program: Option<Executable>,
+    program: Option<Pinned>,
     /// Where a remote one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     url: Option<String>,
@@ -99,17 +108,17 @@ pub struct Barred {
     pub stale: bool,
 }
 
-fn stale(reason: impl Into<String>) -> Barred {
+pub(super) fn stale(reason: impl Into<String>) -> Barred {
     Barred { reason: reason.into(), stale: true }
 }
 
-fn held(reason: impl Into<String>) -> Barred {
+pub(super) fn held(reason: impl Into<String>) -> Barred {
     Barred { reason: reason.into(), stale: false }
 }
 
 /// What came of a call that was made.
 pub enum Answer {
-    /// What it said, and the data it gave with that.
+    /// What it said, and the data it gave with that, or all of its text without any.
     Done(String, Value),
     /// The server says it failed.
     Failed(String),
@@ -123,7 +132,7 @@ pub struct Line {
     assistants: Arc<Assistants>,
     integration: Integration,
     active: Revision,
-    program: Option<Executable>,
+    program: Option<Pinned>,
     turn: Turn,
 }
 
@@ -155,13 +164,33 @@ fn texts(value: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// The known Projects a call's arguments name, by id or by a path in them, innermost first.
-fn named<'a>(arguments: &Map<String, Value>, known: &'a [Known]) -> Vec<&'a Known> {
+/// The known Projects that arguments name, by id or by a path in them, innermost first.
+fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Known]) -> Vec<&'a Known> {
     let mut found = Vec::new();
-    arguments.values().for_each(|value| texts(value, &mut found));
+    arguments.into_iter().for_each(|value| texts(value, &mut found));
     let mut named: Vec<_> = known.iter().filter(|project| found.iter().any(|text| *text == project.id || names(text, &project.path))).collect();
     named.sort_by_key(|project| std::cmp::Reverse(project.path.len()));
     named
+}
+
+/// The Project something concerns: the one it was said to, or else the innermost its arguments name.
+pub(super) fn concern<'v>(project: Option<String>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<Option<Concern>, String> {
+    let project = match project {
+        Some(id) => Some(known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")?),
+        None => named(arguments, known).first().copied(),
+    };
+    Ok(project.map(|project| Concern { id: project.id.clone(), path: project.path.clone() }))
+}
+
+/// Refuses what concerns a Project the user excluded.
+pub(super) fn permitted<'v>(db: &rusqlite::Connection, assistant: &str, project: Option<&Concern>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(), Barred> {
+    let excluded = scope::excluded(db, assistant).map_err(|error| held(error.to_string()))?;
+    let concern = project.map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
+    let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known).into_iter().cloned()).collect();
+    match concerned.iter().find(|project| excluded.iter().any(|excluded| excluded.covers(project))) {
+        Some(project) => Err(held(format!("You excluded {} from Home.", Path::new(&project.path).file_name().map_or(project.path.as_str().into(), |name| name.to_string_lossy())))),
+        None => Ok(()),
+    }
 }
 
 impl Assistants {
@@ -185,6 +214,7 @@ impl Assistants {
             offered(&db, &integration.id, active.revision).map_err(|error| error.to_string())?.into_iter().find(|offered| offered.tool.name == tool && offered.offered).map(|offered| offered.tool)
         }.ok_or_else(|| format!("{} offers no tool called {tool}.", active.name))?;
         match role {
+            Some(Role::Read) if !definition.read_only => return Err(format!("{tool} doesn't declare itself read-only, so it can't be an input. Stampede may read an input again after a restart.")),
             Some(Role::Find) if !definition.read_only => return Err(format!("{tool} doesn't declare itself read-only, so Stampede can't use it to check who is signed in.")),
             Some(Role::Find) if !target.as_ref().is_some_and(|name| arguments[name].is_string()) => return Err("`target` must name the argument of `find` that holds the name of who to warn.".to_owned()),
             Some(Role::Warn | Role::SignOut) if arguments.contains_key(LOGIN) => return Err(format!("Leave `{LOGIN}` out of the arguments. Stampede fills it in with the sign-in it finds.")),
@@ -200,12 +230,9 @@ impl Assistants {
         let program = if url.is_some() { None } else {
             let (program, _) = self.ready(&integration, &active, &content).await.map_err(|fault| fault.reason)?;
             let path = program.ok_or("This Host doesn't have the program that starts it.")?;
-            Some(executable(path).await?)
+            Some(pinned(path).await?)
         };
-        let project = match project {
-            Some(id) => Some(known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")?),
-            None => named(&arguments, known).first().copied(),
-        }.map(|project| Concern { id: project.id.clone(), path: project.path.clone() });
+        let project = concern(project, arguments.values(), known)?;
         let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project };
         self.standing(assistant, &call, known).map_err(|barred| barred.reason)?;
         Ok(call)
@@ -227,13 +254,7 @@ impl Assistants {
         if tool.tool.digest != call.definition { return Err(stale(format!("{name} changed what {} does.", call.tool))); }
         if integration.disabled { return Err(held(format!("{name} is turned off."))); }
         if !tool.enabled { return Err(held(format!("{} is turned off for Home.", call.tool))); }
-        let excluded = scope::excluded(&db, assistant).map_err(read)?;
-        let concern = call.project.iter().map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
-        let concerned: Vec<Known> = concern.chain(named(&call.arguments, known).into_iter().cloned()).collect();
-        match concerned.iter().find(|project| excluded.iter().any(|excluded| excluded.covers(project))) {
-            Some(project) => Err(held(format!("You excluded {} from Home.", Path::new(&project.path).file_name().map_or(project.path.as_str().into(), |name| name.to_string_lossy())))),
-            None => Ok(()),
-        }
+        permitted(&db, assistant, call.project.as_ref(), call.arguments.values(), known)
     }
 
     /// Waits for the server a call is for, without starting or contacting it.
@@ -245,10 +266,8 @@ impl Assistants {
     }
 }
 
-async fn executable(path: PathBuf) -> Result<Executable, String> {
-    let named = path.clone();
-    let digest = tokio::task::spawn_blocking(move || digest(&named)).await.map_err(|error| error.to_string())?.map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
-    Ok(Executable { path, digest })
+async fn pinned(path: PathBuf) -> Result<Pinned, String> {
+    tokio::task::spawn_blocking(move || Pinned::read(path)).await.map_err(|error| error.to_string())?
 }
 
 impl Line {
@@ -259,7 +278,7 @@ impl Line {
         let endpoint = async {
             let (endpoint, credentials) = assistants.endpoint(integration, active).await?;
             if let Endpoint::Local { program, .. } = &endpoint {
-                let found = executable(program.clone()).await.map_err(|reason| fault(Stage::Installation, reason))?;
+                let found = pinned(program.clone()).await.map_err(|reason| fault(Stage::Installation, reason))?;
                 if approved.as_ref() != Some(&found) {
                     let reason = format!("{} changed since this was approved.", found.path.display());
                     swapped = Some(reason.clone());
@@ -279,13 +298,16 @@ impl Line {
         let mut arguments = call.arguments.clone();
         if let Some(login) = login { arguments.insert(LOGIN.to_owned(), login.into()); }
         match self.turn.call(&call.tool, Value::Object(arguments)).await {
-            Ok(Err(reason)) => Answer::Failed(cut(&reason)),
+            Ok(Err(reason)) => Answer::Failed(cut(&reason, EVIDENCE_BYTES)),
             Ok(Ok(mut result)) => {
                 let empty = result["content"].as_array().is_none_or(Vec::is_empty) && result["structuredContent"].is_null();
                 let failed = result["isError"] == true;
                 if empty && !failed { return Answer::Silent; }
                 let evidence = evidence(&bounded(&result));
-                if failed { Answer::Failed(evidence) } else if evidence.is_empty() { Answer::Silent } else { Answer::Done(evidence, result["structuredContent"].take()) }
+                if failed { return Answer::Failed(evidence); }
+                if evidence.is_empty() { return Answer::Silent; }
+                let data = result["structuredContent"].take();
+                Answer::Done(evidence, if data.is_null() { said(&result).into() } else { data })
             }
             Err(failed) => {
                 if let Err(error) = self.assistants.record(&self.integration, self.active.revision, Some(&failed), None).await { eprintln!("cannot record an MCP server's failure: {error}"); }
@@ -295,15 +317,21 @@ impl Line {
     }
 }
 
-fn cut(text: &str) -> String {
-    let kept = &text[..text.floor_char_boundary(EVIDENCE_BYTES)];
+/// The start of what something outside Stampede said, safe to show.
+pub fn cut(text: &str, bytes: usize) -> String {
+    let kept = &text[..text.floor_char_boundary(bytes)];
     let mut shown: String = kept.chars().filter(|ch| !deceptive(*ch)).collect();
-    if kept.len() < text.len() { let _ = write!(shown, "\n[Stampede kept only the first 4 KiB.]"); }
+    if kept.len() < text.len() { let _ = write!(shown, "\n[Stampede left out the rest.]"); }
     shown.trim().to_owned()
+}
+
+fn said(result: &Value) -> String {
+    let blocks = result["content"].as_array().map_or(&[][..], Vec::as_slice);
+    blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
 }
 
 /// The part of a server's answer worth keeping as proof of what it did.
 fn evidence(result: &Value) -> String {
     let blocks = result["content"].as_array().map_or(&[][..], Vec::as_slice);
-    cut(&blocks.iter().map(|block| block["text"].as_str().unwrap_or("[An image, which Stampede didn’t keep.]")).collect::<Vec<_>>().join("\n"))
+    cut(&blocks.iter().map(|block| block["text"].as_str().unwrap_or("[An image, which Stampede didn’t keep.]")).collect::<Vec<_>>().join("\n"), EVIDENCE_BYTES)
 }

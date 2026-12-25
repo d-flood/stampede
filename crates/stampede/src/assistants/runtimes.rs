@@ -83,7 +83,7 @@ impl Requirement {
 }
 
 /// Whether a script asks for administrator rights itself.
-fn elevates(script: &str) -> bool {
+pub(super) fn elevates(script: &str) -> bool {
     script.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|word| ["sudo", "gsudo", "doas", "pkexec", "runas"].iter().any(|other| word.eq_ignore_ascii_case(other)))
 }
 

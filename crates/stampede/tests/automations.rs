@@ -703,6 +703,146 @@ async fn a_warning_that_goes_wrong_never_signs_anyone_out_and_says_why() {
     assert_eq!((&missed["steps"][2]["error"], effects("tardy")), (&json!("The warning appeared too late to leave five full minutes before this expired."), warn("tardy")));
 }
 
+/// Keeps who of two people is home, and tells the porch and the user when that changes.
+const CENSUS: &str = r#"
+here = sorted(seen['login']['name'] for seen in (ann, ben) if seen['login'])
+if here != state:
+    save(here)
+    porch()
+    notify('Now home: ' + (', '.join(here) or 'nobody'))
+"#;
+
+fn census(den: &str, code: &str) -> Value {
+    let who = |name: &str| json!({ "name": name, "integration": den, "tool": "who", "arguments": { "person": name } });
+    let porch = json!({ "name": "porch", "integration": den, "tool": "warn", "arguments": { "login": "porch", "text": "Someone came or went." } });
+    json!({ "action": "propose", "logic": { "name": "Who is home", "code": code, "inputs": [who("ann"), who("ben")], "actions": [porch] }, "at": "2030-01-07T09:00", "time_zone": "America/New_York" })
+}
+
+/// Restarts the Host where every interpreter on its PATH only leaves a trace of having been started.
+async fn strip(server: &mut Server) -> PathBuf {
+    let (bin, trace) = (server.root.path().join("bare"), server.root.path().join("started"));
+    fs::create_dir(&bin).unwrap();
+    for name in ["python3", "python", "node", "uv"] {
+        let program = bin.join(format!("{name}{}", shell_command("", ".cmd")));
+        fs::write(&program, shell_command("#!/bin/sh\necho started >> \"TRACE\"\n", "@echo started>>\"TRACE\"\r\n").replace("TRACE", trace.to_str().unwrap())).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    server.env = vec![("PATH", bin.into())];
+    server.restart().await;
+    trace
+}
+
+async fn run(server: &Server, id: &str) {
+    act(server, id, json!({ "action": "run", "revision": 1 })).await.unwrap();
+}
+
+/// The Automation's `count`th occurrence, once it ends as `outcome`.
+async fn ran(server: &Server, id: &str, count: usize, outcome: &str) -> Value {
+    history(server, id, |items| items.len() == count && items[0]["outcome"] == outcome).await.remove(0)
+}
+
+#[tokio::test]
+async fn logic_acts_only_on_change_and_only_through_what_was_approved() {
+    let mut server = start("logic", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (_, home, id, den) = staffed(&server).await;
+    den.lock().unwrap().sign_in("ann", "ann-1", "");
+    den.lock().unwrap().desks.insert("ben", Desk { login: Value::Null, fault: "" });
+    let mut unsafe_input = census(&id, CENSUS);
+    unsafe_input["logic"]["inputs"][0]["tool"] = json!("sign_out_anyone");
+    assert!(call(&server, &home, unsafe_input).await["content"][0]["text"].as_str().unwrap().contains("doesn't declare itself read-only"));
+    assert_eq!(call(&server, &home, census(&id, "if")).await["content"][0]["text"], "The `code` can't be used. Line 1: SyntaxError: Expected an expression");
+    let followed = arrange(&server, &home, census(&id, CENSUS)).await;
+    let mut broken = Vec::new();
+    for (code, error) in [
+        ("try:\n    sign_out()\nexcept BaseException:\n    porch()", "It asked for sign_out, which wasn't approved."),
+        ("try:\n    import subprocess\nexcept BaseException:\n    porch()", "Line 2: ModuleNotFoundError: subprocess isn't available to an Automation's logic. Use a Host program for that."),
+        ("porch('attic')", "Line 1: TypeError: porch() takes no arguments. It always uses the ones the user approved."),
+        ("while True: pass", "It ran for longer than it may."),
+        ("rows = []\nwhile True: rows.append(str(len(rows)) * 100000)", "It used more than the 64 MiB of memory it may have."),
+        ("def deeper(n): return deeper(n + 1)\ndeeper(0)", "Line 1: RecursionError: maximum recursion depth exceeded"),
+        ("save('x' * 20000)", "It tried to keep more than 16 KiB for next time."),
+        ("while True: save(1)", "It asked for more than 100 things."),
+    ] { broken.push((arrange(&server, &home, census(&id, code)).await, error)); }
+    let effects = || den.lock().unwrap().effects("porch").len();
+
+    let trace = strip(&mut server).await;
+    for (id, _) in &broken { run(&server, id).await; }
+    assert!(timeout(Duration::from_secs(1), get(&server, &followed)).await.is_ok(), "logic held the Host up");
+    for (id, error) in &broken { assert_eq!(ran(&server, id, 1, "failed").await["steps"][0]["error"], *error); }
+    assert_eq!(effects(), 0);
+
+    run(&server, &followed).await;
+    let changed = ran(&server, &followed, 1, "succeeded").await;
+    assert_eq!((&changed["steps"][0]["evidence"], changed["steps"].as_array().unwrap().len(), effects()), (&json!("Now home: ann"), 4, 1));
+    assert_eq!(get(&server, &followed).await["state"], json!(["ann"]));
+    let (mut phone, _) = connect(&server, "phone").await;
+    assert!(attention(&mut phone, |_| true).await.as_array().unwrap().iter().any(|item| item["label"] == "Now home: ann"));
+    act(&server, &followed, json!({ "action": "seen" })).await.unwrap();
+    run(&server, &followed).await;
+    let same = ran(&server, &followed, 2, "succeeded").await;
+    assert_eq!((same["steps"][0].get("evidence"), &same["unseen"], effects()), (None, &json!(false), 1));
+
+    // A sandbox that dies while the Host makes a call for it takes nothing down with it, and keeps nothing.
+    den.lock().unwrap().sign_in("ben", "ben-1", "");
+    den.lock().unwrap().mute = Some("warn");
+    let children = || stampede::processes::parents().into_iter().filter(|(_, parent)| *parent == server.pid()).map(|(pid, _)| pid).collect::<Vec<_>>();
+    let before = children();
+    run(&server, &followed).await;
+    timeout(Duration::from_secs(10), async { while effects() < 2 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+    let sandbox = children().into_iter().find(|pid| !before.contains(pid)).unwrap().to_string();
+    let killed = if cfg!(windows) { Command::new("taskkill").args(["/F", "/PID", &sandbox]).output().await } else { Command::new("kill").args(["-9", &sandbox]).output().await };
+    assert!(killed.unwrap().status.success());
+    den.lock().unwrap().mute = None;
+    let died = ran(&server, &followed, 3, "failed").await;
+    assert!(died["steps"][0]["error"].as_str().unwrap().starts_with("The sandbox stopped unexpectedly"), "{died}");
+    assert_eq!((&died["steps"].as_array().unwrap().last().unwrap()["outcome"], get(&server, &followed).await["state"].clone()), (&json!("succeeded"), json!(["ann"])));
+
+    // A Host that stops before it hears back never makes that call again.
+    den.lock().unwrap().mute = Some("warn");
+    set_clock(&root, NINE);
+    timeout(Duration::from_secs(10), async { while effects() < 3 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+    server.stop().await;
+    den.lock().unwrap().mute = None;
+    server.restart().await;
+    ran(&server, &followed, 4, "uncertain").await;
+    assert_eq!((effects(), get(&server, &followed).await["state"].clone()), (3, json!(["ann"])));
+    assert!(!trace.exists(), "something started an interpreter");
+}
+
+#[tokio::test]
+async fn a_host_program_runs_only_as_it_was_approved() {
+    let server = start("program", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (_socket, home) = servers::thread(&server).await;
+    let program = root.join(shell_command("sweep", "sweep.cmd"));
+    let script = shell_command("#!/bin/sh\necho swept $1\necho broom >&2\nexit $2\n", "@echo swept %1\r\n@echo broom>&2\r\n@exit %2\r\n");
+    let install = |text: &str| {
+        fs::write(&program, text).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    install(script);
+    let sweep = |code: &str, requires: &str| json!({ "action": "propose", "program": { "path": program, "arguments": ["porch", code], "requires": [requires] }, "at": "2030-01-07T09:00", "time_zone": "America/New_York" });
+    assert_eq!(call(&server, &home, sweep("0", "stampede-no-such-tool")).await["content"][0]["text"], "This Host doesn't have stampede-no-such-tool. Ask the user to install it first.");
+    let (swept, broken) = (arrange(&server, &home, sweep("0", "claude")).await, arrange(&server, &home, sweep("3", "claude")).await);
+    run(&server, &swept).await;
+    assert_eq!(ran(&server, &swept, 1, "succeeded").await["steps"][0]["evidence"], "swept porch\nbroom");
+    run(&server, &broken).await;
+    let failed = ran(&server, &broken, 1, "failed").await;
+    assert!(failed["steps"][0]["error"].as_str().unwrap().contains("3)."), "{failed}");
+
+    fs::remove_file(&program).unwrap();
+    run(&server, &swept).await;
+    assert_eq!(ran(&server, &swept, 2, "failed").await["steps"][0]["error"], format!("{} is no longer on this Host.", program.display()));
+    install(&script.replace("swept", "burned"));
+    run(&server, &swept).await;
+    let substituted = ran(&server, &swept, 3, "blocked").await;
+    assert_eq!((&substituted["steps"][0]["error"], substituted["steps"][0].get("evidence")), (&json!(format!("{} changed since this was approved.", program.display())), None));
+    assert_eq!(get(&server, &swept).await["status"], "proposed");
+}
+
 async fn start(prefix: &str, now: i64) -> Server {
     Server::with_prepared_root(prefix, Vec::new(), |root| {
         fs::write(root.join("config.toml"), CONFIG).unwrap();

@@ -23,6 +23,8 @@ ignore = "0.4.35"
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb" }
 lol_html = "3.0.3"
 mime_guess = "2.0.5"
+monty = "=1.7.0"
+monty-types = "=1.7.0"
 notify = "9.0.0"
 pdf-extract = "0.12.1"
 portable-pty = "0.9.0"

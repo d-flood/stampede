@@ -365,7 +365,7 @@ pub fn use_refusal(chat: &Chat) -> Option<&'static str> {
 }
 
 /// Characters that could make a reviewer see something other than what would be used.
-pub(super) fn deceptive(ch: char) -> bool {
+pub(crate) fn deceptive(ch: char) -> bool {
     ch.is_control() && !matches!(ch, '\n' | '\t')
         || matches!(ch, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
 }

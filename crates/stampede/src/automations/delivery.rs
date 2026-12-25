@@ -380,7 +380,7 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
     let mut reports = state.automations.read(move |db| {
         let mut reports = db.prepare_cached("
             SELECT o.automation, o.id AS occurrence, r.steps, d.finished, d.session, d.after,
-                (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL ORDER BY step DESC LIMIT 1) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
+                (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL ORDER BY step = 0 AND json_extract(r.steps, '$[0].kind') = 'logic' DESC, step DESC LIMIT 1) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
             JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision
             WHERE d.target IS NOT NULL AND d.outcome = 'succeeded' AND (d.destination = ?1 AND (?2 OR d.session IS NULL) OR d.session = ?3 AND d.destination LIKE 'chat:%')
             ORDER BY d.finished DESC, d.id DESC LIMIT ?4")?;

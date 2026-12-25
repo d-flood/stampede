@@ -31,6 +31,8 @@ enum Command {
     GetUv(GetUvArgs),
     #[command(hide = true)]
     ExtractPdf { path: std::path::PathBuf },
+    #[command(hide = true)]
+    RunLogic,
     Install(InstallArgs),
     /// Show the desktop tray for the installed service
     Tray {
@@ -99,6 +101,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Command::RunScript(args) => Ok(stampede::run_script(args)?),
         Command::GetUv(args) => Ok(stampede::get_uv(args)?),
         Command::ExtractPdf { path } => std::process::exit(stampede::print_pdf_text(&path)),
+        Command::RunLogic => std::process::exit(stampede::run_logic()),
         Command::Tray { login, open } => stampede::tray(login, open),
         #[cfg(not(target_os = "linux"))]
         Command::Desktop { login, uninstall } => stampede::desktop(login, uninstall),

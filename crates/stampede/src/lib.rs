@@ -93,6 +93,7 @@ use runs::Runs;
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
+pub use automations::logic::run_logic;
 pub use search::extract::print_pdf_text;
 pub use toolkit::{SetupStepArgs, setup_step};
 pub use update::{UpdateArgs, update};
