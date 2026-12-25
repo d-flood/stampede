@@ -28,7 +28,7 @@ async fn a_reminder_approved_twice_fires_once_after_its_chat_closes_and_the_host
     let mut pushes = subscribe(&server, &["away"]).await;
     let (mut laptop, hello) = connect(&server, "laptop").await;
     let (mut phone, _) = connect(&server, "phone").await;
-    assert_eq!((&hello["assistants"], &hello["automations"]), (&json!([]), &json!({ "paused": false, "automations": [] })));
+    assert_eq!((&hello["assistants"], &hello["automations"]), (&json!([]), &json!({ "paused": false, "automations": [], "reported": 0 })));
     let (project, chat) = open_chat(&mut laptop).await;
 
     control(&mut laptop, json!({ "type": "chat.send", "chatId": chat, "text": "Remind me to water the ferns." })).await;
@@ -138,6 +138,107 @@ async fn devices_control_reminders_and_a_restart_never_repeats_one_in_flight() {
     assert!(timeout(Duration::from_millis(300), pushes.recv()).await.is_err(), "an uncertain reminder was repeated");
 }
 
+#[tokio::test]
+async fn a_report_held_up_by_its_destination_waits_once_and_arrives_without_repeating_what_produced_it() {
+    let mut server = start("reports", NINE - 60 * MINUTE).await;
+    let mut pushes = subscribe(&server, &["away"]).await;
+    let (mut laptop, _) = connect(&server, "laptop").await;
+    let (mut phone, _) = connect(&server, "phone").await;
+    let (project, chat) = open_chat(&mut laptop).await;
+    control(&mut laptop, json!({ "type": "chat.send", "chatId": chat, "text": "Remind me to water the ferns." })).await;
+    assert_eq!(pushed(&mut pushes).await.1["chatId"], json!(chat));
+    let report = json!({ "action": "propose", "message": "The ferns are dry", "at": "2030-01-07T09:00", "time_zone": "America/New_York", "deliver_to": "this_chat" });
+    let id = call(&server, &chat, report).await["structuredContent"]["automation"].as_str().unwrap().to_owned();
+    act(&server, &id, json!({ "action": "approve", "revision": 1 })).await.unwrap();
+    let (_, hello) = connect(&server, "tablet").await;
+    let key = write_session(&server, &hello["chats"][0]);
+    close_chat(&mut laptop, server.root.path(), &chat).await;
+
+    let run = |revision: i64| json!({ "action": "run", "revision": revision });
+    act(&server, &id, run(1)).await.unwrap();
+    let held = attention(&mut laptop, |items| items[0]["why"]["text"] == "Not delivered: That Chat is closed.").await;
+    let first = held[0]["occurrence"].clone();
+    act(&server, &id, run(1)).await.unwrap();
+    for socket in [&mut laptop, &mut phone] {
+        let items = attention(socket, |items| items[0]["why"]["text"] == "2 reports not delivered: That Chat is closed.").await;
+        assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+        assert_eq!((&items[0]["automationId"], &items[0]["occurrence"], &items[0]["projectId"], &items[0]["status"], items[0].get("chatId")), (&json!(id), &first, &project, &json!("waiting"), None));
+    }
+    act(&server, &id, json!({ "action": "deliver", "occurrence": first })).await.unwrap();
+    let tried = history(&server, &id, |items| items.len() == 2 && items.iter().all(|item| item["deliveries"][0]["outcome"] == "failed")).await;
+    assert!(tried.iter().all(|occurrence| occurrence["deliveries"][0]["attempt"] == 2), "{tried:?}");
+
+    server.stop().await;
+    // As if the Host had stopped before one of them was placed.
+    let saved = rusqlite::Connection::open(server.root.path().join("data/automations/automations.sqlite")).unwrap();
+    assert_eq!(saved.execute("UPDATE deliveries SET outcome = 'running', finished = NULL WHERE occurrence = ?", [first.as_i64()]).unwrap(), 1);
+    drop(saved);
+    server.restart().await;
+    history(&server, &id, |items| items.iter().all(|item| item["deliveries"][0]["outcome"] == "failed")).await;
+    let (mut laptop, _) = connect(&server, "laptop").await;
+    let items = attention(&mut laptop, |items| items != &json!([])).await;
+    assert_eq!((items.as_array().unwrap().len(), &items[0]["occurrence"]), (1, &first));
+    control(&mut laptop, json!({ "type": "chat.open", "projectId": project, "key": key })).await;
+    let reopened = next_control(&mut laptop, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(reopened, chat);
+    let deliver = json!({ "action": "deliver", "occurrence": first });
+    assert_eq!(tokio::join!(act(&server, &id, deliver.clone()), act(&server, &id, deliver)), (Ok(()), Ok(())));
+    attention(&mut laptop, |items| items == &json!([])).await;
+    for occurrence in history(&server, &id, |items| items.iter().all(|item| item["deliveries"][0]["outcome"] == "succeeded")).await {
+        assert_eq!(occurrence["steps"], json!([{ "step": { "kind": "notify", "message": "The ferns are dry" }, "attempt": 1, "outcome": "succeeded" }]));
+        assert_eq!((&occurrence["outcome"], occurrence["deliveries"].as_array().unwrap().len(), &occurrence["deliveries"][0]["attempt"]), (&json!("succeeded"), 1, &json!(3)));
+    }
+    let shown = get(&server, &format!("reports/{reopened}")).await;
+    let shown: Vec<_> = shown.as_array().unwrap().iter().map(|report| (&report["text"], &report["after"], &report["session"])).collect();
+    assert_eq!(shown, vec![(&json!("The ferns are dry"), &json!(2), &key); 2]);
+    let (_, hello) = connect(&server, "tablet").await;
+    assert_eq!((&hello["chats"][0]["id"], &hello["chats"][0]["dormant"]), (&json!(reopened), &json!(true)));
+
+    control(&mut laptop, json!({ "type": "assistant.enable", "rig": "claude" })).await;
+    let thread = next_control(&mut laptop, "assistants.changed").await["assistants"][0]["threads"][0]["id"].clone();
+    let places = get(&server, &format!("{id}/destinations")).await;
+    assert_eq!(places.as_array().unwrap().iter().map(|place| (&place["kind"], &place["id"])).collect::<Vec<_>>(), [(&json!("chat"), &json!(reopened)), (&json!("thread"), &thread)]);
+    let edit = json!({ "action": "edit", "revision": 1, "message": "Pruning is due", "delivery": { "to": { "kind": "thread", "id": thread }, "push": true } });
+    exclude(&server, &project, true).await;
+    assert_eq!(act(&server, &id, edit.clone()).await, Err("You excluded this Project from Home. Choose where to deliver.".into()));
+    exclude(&server, &project, false).await;
+    act(&server, &id, edit).await.unwrap();
+    assert!(pushes.try_recv().is_err(), "a report without notifications pushed one");
+
+    // The same obstacle stays one incident even once dismissed, until a report gets past it.
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        exclude(&server, &project, true).await;
+        act(&server, &id, run(2)).await.unwrap();
+        let item = attention(&mut laptop, |items| items != &json!([]) && items[0]["occurrence"] != last).await[0].clone();
+        last = item["occurrence"].clone();
+        let (_, notice) = pushed(&mut pushes).await;
+        assert_eq!((&notice["automationId"], &notice["occurrence"], &notice["label"]), (&json!(id), &last, &json!("An Automation couldn’t deliver its report")));
+        assert!(!notice.to_string().contains("Pruning"), "{notice}");
+        act(&server, &id, json!({ "action": "dismiss", "occurrence": last })).await.unwrap();
+        attention(&mut laptop, |items| items == &json!([])).await;
+        act(&server, &id, run(2)).await.unwrap();
+        history(&server, &id, |items| items[0]["id"] != last && items[0]["deliveries"][0]["outcome"] == "failed").await;
+        let held = get(&server, &id).await["undelivered"].clone();
+        assert_eq!((held.as_array().unwrap().len(), &held[0]["reports"], &held[0]["dismissed"]), (1, &json!(2), &json!(true)));
+        exclude(&server, &project, false).await;
+        act(&server, &id, json!({ "action": "deliver", "occurrence": last })).await.unwrap();
+        assert_eq!(get(&server, &id).await.get("undelivered"), None);
+    }
+    let (mut phone, hello) = connect(&server, "phone").await;
+    assert_eq!(hello["assistants"][0]["threads"][0].get("chatId"), None, "delivering opened the Thread's Chat");
+    control(&mut phone, json!({ "type": "thread.open", "threadId": thread })).await;
+    let opened = timeout(Duration::from_secs(10), async {
+        loop {
+            let home = next_control(&mut phone, "assistants.changed").await["assistants"][0].clone();
+            if let Some(chat) = home["threads"][0]["chatId"].as_str() { break chat.to_owned(); }
+        }
+    }).await.unwrap();
+    let shown = get(&server, &format!("reports/{opened}")).await;
+    assert_eq!(shown.as_array().unwrap().iter().map(|report| &report["text"]).collect::<Vec<_>>(), [&json!("Pruning is due"); 4]);
+    assert!(timeout(Duration::from_millis(300), pushes.recv()).await.is_err(), "a repeated or repaired report pushed again");
+}
+
 async fn start(prefix: &str, now: i64) -> Server {
     Server::with_prepared_root(prefix, Vec::new(), |root| {
         fs::write(root.join("config.toml"), CONFIG).unwrap();
@@ -214,6 +315,41 @@ async fn act(server: &Server, id: &str, action: Value) -> Result<(), String> {
 
 async fn put(server: &Server, paused: bool) {
     answered(reqwest::Client::new().put(format!("http://127.0.0.1:{}/api/automations/paused", server.port)), json!(paused)).await.unwrap();
+}
+
+async fn get(server: &Server, path: &str) -> Value {
+    serde_json::from_str(&reqwest::get(format!("http://127.0.0.1:{}/api/automations/{path}", server.port)).await.unwrap().text().await.unwrap()).unwrap()
+}
+
+/// The Automation's occurrences, latest first, once they are as expected.
+async fn history(server: &Server, id: &str, expected: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let page = get(server, &format!("{id}/history")).await;
+            let items = page["items"].as_array().unwrap();
+            if expected(items) { break items.clone(); }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the occurrences never came out as expected")
+}
+
+async fn exclude(server: &Server, project: &Value, excluded: bool) {
+    let url = format!("http://127.0.0.1:{}/api/home/projects/{}", server.port, project.as_str().unwrap());
+    answered(reqwest::Client::new().put(url), json!({ "excluded": excluded })).await.unwrap();
+}
+
+/// Gives a Chat's Session the history its fake Agent never writes, and returns the key that finds it.
+fn write_session(server: &Server, chat: &Value) -> Value {
+    let (session, cwd) = (chat["agentSession"].as_str().unwrap(), chat["cwd"].as_str().unwrap());
+    let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let directory = server.root.path().join("home/.claude/projects").join(slug);
+    fs::create_dir_all(&directory).unwrap();
+    let entries = [
+        json!({ "type": "user", "uuid": "prompt", "parentUuid": null, "sessionId": session, "cwd": cwd, "message": { "role": "user", "content": "Remind me to water the ferns." } }),
+        json!({ "type": "assistant", "uuid": "reply", "parentUuid": "prompt", "sessionId": session, "cwd": cwd, "message": { "role": "assistant", "id": "reply", "content": [{ "type": "text", "text": "Approve it on the card." }] } }),
+    ];
+    fs::write(directory.join(format!("{session}.jsonl")), entries.map(|entry| entry.to_string()).join("\n") + "\n").unwrap();
+    json!({ "agent": "claude-code", "store": chat["sessionStore"], "sessionId": session })
 }
 
 /// The Automation's only occurrence, once it ends as `outcome`.

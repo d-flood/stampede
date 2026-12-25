@@ -1769,6 +1769,11 @@ impl Chats {
         Some((chat, text, start))
     }
 
+    /// How many items an open Chat's transcript has so far.
+    pub fn length(&self, id: &str) -> Option<usize> {
+        self.get(id).map(|entry| entry.transcript.lock().unwrap().items.len())
+    }
+
     /// What the user of an open Chat asked last.
     pub fn asked(&self, id: &str) -> Option<String> {
         let entry = self.get(id)?;

@@ -52,6 +52,7 @@ pub enum Tab {
     Automation {
         #[serde(rename = "automationId")]
         automation_id: String,
+        occurrence: i64,
     },
 }
 

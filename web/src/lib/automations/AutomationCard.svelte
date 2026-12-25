@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { act, automations, history, messageOf, openAutomations, running, wall, when, type Action, type Automation, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import { act, automations, history, messageOf, openAutomations, placeName, running, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import Destination from '#lib/automations/Destination.svelte';
+	import Held from '#lib/automations/Held.svelte';
 	import Occurrence from '#lib/automations/Occurrence.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename } from '#lib/paths.ts';
@@ -10,11 +12,12 @@
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
+	import Toggle from '#lib/ui/Toggle.svelte';
 	import { untrack } from 'svelte';
 	import Bell from '~icons/ph/bell';
 
 	/** `inChat` links to the Automations view, which `viewing` says is what the user is looking at. */
-	let { automation, inChat = false, viewing = false }: { automation: Automation; inChat?: boolean; viewing?: boolean } = $props();
+	let { automation, inChat = false, viewing = false, occurrence }: { automation: Automation; inChat?: boolean; viewing?: boolean; /** The Occurrence the user came for. */ occurrence?: number } = $props();
 
 	const id = $props.id();
 	const statuses = { proposed: 'Needs approval', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished', cancelled: 'Cancelled' } as const;
@@ -22,10 +25,15 @@
 	const message = $derived(messageOf(automation));
 	const settled = $derived(automation.status === 'finished' || automation.status === 'cancelled');
 	const held = $derived(automations().paused);
+	const report = $derived(automation.delivery.kind === 'report' ? automation.delivery : undefined);
+	const undelivered = $derived(automation.undelivered ?? []);
+	const stuck = $derived(new Set(undelivered.map(({ occurrence }) => occurrence.id)));
+	/** The Occurrence that stands for the reports held up already says what became of the latest. */
+	const covered = $derived(!!undelivered.length && !!automation.latest?.deliveries.some(({ to, outcome }) => to && outcome === 'failed'));
 
 	let pending = $state<Action['action']>();
 	let error = $state<string>();
-	let draft = $state<{ revision: number; message: string; at: string; from: string }>();
+	let draft = $state<{ revision: number; message: string; at: string; from: string; to?: Place; push: boolean; aimed: boolean }>();
 	const outdated = $derived(!!draft && pending !== 'edit' && draft.revision !== automation.revision);
 
 	async function perform(action: Action) {
@@ -47,23 +55,25 @@
 	function edit() {
 		const from = wall(at, zone);
 		error = undefined;
-		draft = { revision: automation.revision, message, at: from, from };
+		draft = { revision: automation.revision, message, at: from, from, to: report?.to, push: report?.push ?? false, aimed: false };
 	}
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		if (!draft || outdated) return;
-		void perform({ action: 'edit', revision: draft.revision, message: draft.message, at: draft.at === draft.from ? undefined : draft.at });
+		void perform({ action: 'edit', revision: draft.revision, message: draft.message, at: draft.at === draft.from ? undefined : draft.at, delivery: draft.aimed ? { to: draft.to, push: !!draft.to && draft.push } : undefined });
 	}
 
 	$effect(() => {
 		// Work in flight stays unseen, so an outcome that needs the user still asks for attention.
-		if (viewing && automation.latest?.unseen && !running(automation)) act(automation.id, { action: 'seen' }).catch(() => {});
+		if (viewing && automation.unseen && !running(automation)) act(automation.id, { action: 'seen' }).catch(() => {});
 	});
 
-	let expanded = $state(false);
+	const reveal = (node: HTMLElement) => node.scrollIntoView({ block: 'nearest' });
+
+	let expanded = $state(untrack(() => occurrence !== undefined && !!automation.latest && occurrence !== automation.latest.id && !stuck.has(occurrence)));
 	let past = $state.raw<{ items: Past[]; next?: string }>();
-	const older = $derived(past?.items.filter((occurrence) => occurrence.id < automation.latest!.id) ?? []);
+	const older = $derived(past?.items.filter(({ id }) => id < automation.latest!.id && !stuck.has(id)) ?? []);
 
 	async function load(cursor?: string) {
 		try {
@@ -93,6 +103,13 @@
 				<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
 				<label for="{id}-at">Time in {zone}</label>
 				<TextField id="{id}-at" type="datetime-local" style="color-scheme: {isDark() ? 'dark' : 'light'}" bind:value={draft.at} required />
+				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
+				{#if draft.to}
+					<div class="push">
+						<label for="{id}-push">Also notify my Devices</label>
+						<Toggle id="{id}-push" bind:checked={() => draft!.push, (push) => ((draft!.push = push), (draft!.aimed = true))} />
+					</div>
+				{/if}
 				{#if outdated}<InlineWarning role="alert">This Automation changed while you were editing. Discard your edit to review the new version.</InlineWarning>
 				{:else if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 				<div class="actions">
@@ -105,7 +122,7 @@
 				<dt>When</dt>
 				<dd><time datetime={new Date(at).toISOString()}>{when(at, zone)}</time> <span class="zone">{zone}</span></dd>
 				<dt>Does</dt>
-				<dd>Notifies you on your Devices</dd>
+				<dd>{#if report}Leaves this in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}. No Agent is prompted.{:else}Notifies you on your Devices{/if}</dd>
 				<dt>Project</dt>
 				<dd title={automation.project.path}>{basename(automation.project.path, hostInfo())}</dd>
 				{#if !settled}
@@ -119,12 +136,15 @@
 					{:else}Nothing is sent until you approve{automation.revision > 1 ? ' this change' : ''}{/if}
 				</dd>
 			</dl>
-			{#if automation.latest}
+			{#each undelivered as incident (incident.occurrence.id)}
+				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} /></div>
+			{/each}
+			{#if automation.latest && !stuck.has(automation.latest.id) && (expanded || !covered)}
 				<Occurrence occurrence={automation.latest} {zone} current={automation.revision} />
 			{/if}
 			{#if expanded && older.length}
 				<ol aria-label="Earlier occurrences">
-					{#each older as occurrence (occurrence.id)}<li><Occurrence {occurrence} {zone} current={automation.revision} /></li>{/each}
+					{#each older as past (past.id)}<li {@attach past.id === occurrence && reveal}><Occurrence occurrence={past} {zone} current={automation.revision} /></li>{/each}
 				</ol>
 			{/if}
 			{#if held && !settled}<InlineWarning>All Automations are paused on this Host.</InlineWarning>{/if}
@@ -229,6 +249,13 @@
 		padding: var(--space-3) 0 0;
 		border-top: var(--border-width) solid var(--border);
 		list-style: none;
+	}
+
+	.push {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
 	}
 
 	.actions {

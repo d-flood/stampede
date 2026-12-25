@@ -45,7 +45,7 @@ impl Scope {
                 let (assistant, thread) = state.assistants.holding(&chat.id).ok_or("This Chat holds none of Home's Threads.")?;
                 let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
                 let known = state.sessions.known().await.map_err(|error| error.to_string())?;
-                let projects = known.into_iter().filter(|project| !assistant.excluded.iter().any(|excluded| excluded.covers(project))).collect();
+                let projects = known.into_iter().filter(|project| !assistant.excludes(project)).collect();
                 Ok(Self { caller: Caller::Home { thread: thread.id, revision: assistant.scope_revision, temporary: thread.temporary }, projects, drawer: true, excluded: barred.len(), barred })
             }
             _ => Err("This Chat may not look at Projects.".to_owned()),
@@ -131,6 +131,12 @@ impl Excluded {
     /// Whether a Project is this one, a worktree of it, or inside it.
     fn covers(&self, project: &Known) -> bool {
         project.id == self.id || project.owner() == self.id || Path::new(&project.path).starts_with(&self.path)
+    }
+}
+
+impl Assistant {
+    pub fn excludes(&self, project: &Known) -> bool {
+        self.excluded.iter().any(|excluded| excluded.covers(project))
     }
 }
 

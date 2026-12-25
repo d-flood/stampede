@@ -4,7 +4,7 @@
 	import Loading from '#lib/ui/Loading.svelte';
 
 	/** Shows one Automation by id, fetching it once its latest state is no longer listed. */
-	let { id, message, active = true, inChat = false, viewing = false }: { id: string; message?: string; active?: boolean; inChat?: boolean; viewing?: boolean } = $props();
+	let { id, message, active = true, inChat = false, viewing = false, occurrence }: { id: string; message?: string; active?: boolean; inChat?: boolean; viewing?: boolean; occurrence?: number } = $props();
 
 	const listed = $derived(automations().automations.find((automation) => automation.id === id));
 	let fetched = $state.raw<Automation>();
@@ -20,7 +20,7 @@
 </script>
 
 {#if automation}
-	<AutomationCard {automation} {inChat} {viewing} />
+	<AutomationCard {automation} {inChat} {viewing} {occurrence} />
 {:else if failed}
 	<p>{#if message}{message} · {/if}{failed}</p>
 {:else}

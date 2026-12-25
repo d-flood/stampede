@@ -274,6 +274,10 @@ _Avoid_: Run, Workflow, cron job
 One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain.
 _Avoid_: Run, execution, job
 
+**Report**:
+What an Automation leaves in the Thread or Chat its user chose, shown there to the user and never sent to its Agent. Its delivery is recorded apart from what the Automation did, so a failed one can be retried alone.
+_Avoid_: message, prompt, result
+
 **Automation approval**:
 The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
 _Avoid_: Desktop access, Rig permission
@@ -491,7 +495,7 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker, or an Occurrence no Device has shown.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker, or a notification no Device has shown. Reports held up for one reason need it once, until they are delivered or dismissed.
 _Avoid_: unread, alert
 
 **Attention list**:

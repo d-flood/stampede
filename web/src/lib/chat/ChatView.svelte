@@ -10,6 +10,8 @@
 </script>
 
 <script lang="ts">
+	import { automations, reports as readReports, type Report } from '#lib/automations.svelte.ts';
+	import { sessionKey } from '#lib/shell/session-search.svelte.ts';
 	import { earlierSessions, threadOf } from '#lib/assistants.svelte.ts';
 	import ChatComposer from '#lib/chat/ChatComposer.svelte';
 	import EarlierSessions from '#lib/chat/EarlierSessions.svelte';
@@ -80,6 +82,27 @@
 	const thread = $derived(threadOf(chat.id));
 	const copied = $derived(thread?.copied?.filter(({ current }) => current) ?? []);
 	const earlier = $derived(thread && earlierSessions(thread, chat));
+	const session = $derived(chat.agentSession && chat.sessionStore ? sessionKey({ key: { agent: chat.agent, store: chat.sessionStore, sessionId: chat.agentSession } }) : '');
+	const reported = $derived(automations().reported);
+	let reports = $state.raw<Report[]>([]);
+	$effect(() => {
+		void session;
+		if (!active || !reported) return;
+		let stale = false;
+		readReports(chat.id).then((found) => !stale && (reports = found), () => {});
+		return () => (stale = true);
+	});
+	/** Reports by the Session they arrived in. One that arrived before any goes above the first. */
+	const placed = $derived.by(() => {
+		const before = earlier?.sessions.map((link) => sessionKey(link)) ?? [];
+		const placed = new Map<string, (Report & { after: number })[]>();
+		for (const report of reports) {
+			const own = report.session ? sessionKey({ key: report.session }) : before[0];
+			const at = own && before.includes(own) ? own : session;
+			placed.set(at, [...(placed.get(at) ?? []), { ...report, after: report.after ?? Infinity }]);
+		}
+		return placed;
+	});
 	const lasting = $derived(thread?.temporary ? `Temporary Thread. Home brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
@@ -165,7 +188,7 @@
 	const saved = untrack(() => savedScrolls.get(chat.id));
 	const attachment = untrack(() => attach(device, chat.id, saved?.item ?? (landings.has(chat.id) ? chat.landing?.item : undefined)));
 	const attached = $derived(attachment.attached);
-	const empty = $derived(attached && !items.length && !earlier?.sessions.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length);
+	const empty = $derived(attached && !items.length && !earlier?.sessions.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length && !reports.length);
 	const capabilities = $derived(attachment.capabilities);
 	let attending = $state<string>();
 	const request = $derived(attachment.requests.find(({ subagent }) => subagent && subagent === attending) ?? attachment.requests[0]);
@@ -651,9 +674,9 @@
 				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} note={lasting} files={!!ownProject} />
 				{:else if lasting}<p class="lasting">{lasting}</p>{/if}
 				{#if thread && earlier?.sessions.length}
-					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} active={active && !selected} />
+					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} reports={placed} active={active && !selected} />
 				{/if}
-				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {chats} {onchat} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} reports={attached ? placed.get(session) : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {chats} {onchat} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>

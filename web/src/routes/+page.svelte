@@ -976,7 +976,8 @@
 	function attend(projectId: string, tabId: string) {
 		if (tabId.startsWith('automation:')) {
 			closePanel();
-			openAutomations(tabId.slice('automation:'.length));
+			const [, id, occurrence] = tabId.split(':');
+			openAutomations(id, Number(occurrence));
 			return;
 		}
 		if (drawerPlace(projectId)) {
@@ -2356,7 +2357,7 @@
 					{projects}
 					labels={projectLabels}
 					{focused}
-					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Automations', icon: Alarm, run: () => ((afterPalette = openAutomations), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
+					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Automations', icon: Alarm, run: () => ((afterPalette = () => openAutomations()), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
 					{marks}

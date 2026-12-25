@@ -165,7 +165,7 @@ impl Assistants {
         Some((home, thread))
     }
 
-    fn thread(&self, thread_id: &str) -> Option<(Assistant, Thread)> {
+    pub fn thread(&self, thread_id: &str) -> Option<(Assistant, Thread)> {
         self.list().iter().find_map(|assistant| {
             let thread = assistant.threads.iter().find(|thread| thread.id == thread_id)?;
             Some((assistant.clone(), thread.clone()))
