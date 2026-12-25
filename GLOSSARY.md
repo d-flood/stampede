@@ -206,6 +206,10 @@ _Avoid_: Project Agent, Main, lead Chat
 One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent
 
+**Temporary Thread**:
+A Thread that uses the Assistant's identity but neither draws on nor contributes to personal memory. It is excluded from Assistant searches, not necessarily from the Agent's native history.
+_Avoid_: private Chat, incognito Session
+
 **Linked Chat**:
 A Project Chat an Assistant starts from a Thread, with a lasting link back to that Thread. It is a full Chat the user can direct, not a Subagent.
 _Avoid_: child Agent, Subagent, Thread
@@ -447,11 +451,11 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of the setup Terminal of a failed Cloud Setup.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; of the setup Terminal of a failed Cloud Setup; and of an Automation with a failure or blocker.
 _Avoid_: unread, alert
 
 **Attention list**:
-The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, at the top of the expanded Project rail; collapsing a Project never hides its rows here. With the rail collapsed, its toggle carries the count of Tabs needing attention.
+The list of Tabs and Automations that need attention, grouped under Home or by Project and worktree, longest-waiting first, at the top of the expanded Project rail. Collapsing a Project never hides its rows here; with the rail collapsed, its toggle carries the count.
 _Avoid_: notification center, inbox
 
 **Peek**:
