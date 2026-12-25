@@ -79,7 +79,7 @@ A record of a Project's files as they were before or after an Agent's turn, from
 _Avoid_: version, checkpoint, backup, commit
 
 **Terminal**:
-A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts. In Stampede Work, only Stampede or an Agent opens one.
+A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts. In Stampede Work, only Stampede or an Agent opens one, but the user can type commands in it.
 _Avoid_: session, pty, pane
 
 **Ended Terminal**:
@@ -87,7 +87,7 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel over any Project with direct access to Home and the Project assistant, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project; Stampede Work's Drawer has no Terminals.
+A slide-in panel over any Project with direct access to Home and the Project assistant, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
 _Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
