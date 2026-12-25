@@ -155,6 +155,8 @@ export type Chat = {
 	activity?: string | null;
 	background?: boolean;
 	running?: Running[];
+	/** The Chat's Compute jobs: those still live, then its latest finished. */
+	compute?: ComputeJob[];
 	context: Context | null;
 	tokens: Tokens | null;
 	queued: string[];
@@ -179,6 +181,10 @@ export type Chat = {
 	draft?: string;
 	draftImages?: string[];
 };
+
+export type ComputePhase = 'queued' | 'preparing' | 'running' | 'collecting' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'uncertain';
+/** Times are milliseconds since the epoch on the Host. */
+export type ComputeJob = { id: string; command: string; destination: string; phase: ComputePhase; reason?: string; submittedAt: number; startedAt?: number; endedAt?: number; exitCode?: number };
 
 export type ChatSummary = Pick<Chat, 'id' | 'created' | 'owner' | 'rig' | 'agent' | 'title' | 'status' | 'statusSince' | 'activity' | 'background' | 'dormant' | 'closing' | 'locationError'>;
 
@@ -292,6 +298,7 @@ export type ServerMessage =
 	| { type: 'chat.status'; chatId: string; status: Status; since?: number }
 	| { type: 'chat.background'; chatId: string; background: boolean; running?: Running[] }
 	| { type: 'chat.activity'; chatId: string; activity: string | null }
+	| { type: 'chat.compute'; chatId: string; jobs: ComputeJob[] }
 	| { type: 'chat.meters'; chatId: string; context: Context | null; tokens: Tokens | null }
 	| { type: 'sessions.listed'; projectId: string; requestId?: string | null; next?: string | null; sessions: Session[]; coverage: Coverage }
 	| { type: 'sessions.found'; searchId: string; results: FoundSession[]; coverage: Coverage }
@@ -362,6 +369,7 @@ export type ClientMessage =
 	| { type: 'chat.unqueue'; chatId: string; index: number; revision: number }
 	| { type: 'chat.shell'; chatId: string; command: string }
 	| { type: 'chat.close' | 'chat.detach' | 'chat.interrupt'; chatId: string }
+	| { type: 'compute.cancel'; chatId: string; jobId: string }
 	/** `from` is an item the first page must reach back to. */
 	| { type: 'chat.attach'; chatId: string; from: number }
 	| { type: 'chat.earlier'; chatId: string; before: number }

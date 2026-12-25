@@ -47,7 +47,7 @@ The user's authorization for the Chats of one Project to read, or to read and ac
 _Avoid_: site allowlist, site permission, browser permission
 
 **Compute**:
-The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
+The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. Jobs wait in one queue for this Host's slot, which the Chat's Tray shows. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
 _Avoid_: remote execution, job runner, sandbox
 
 **Project**:

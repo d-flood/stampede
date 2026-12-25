@@ -252,6 +252,9 @@ pub fn call(args: &ChatToolsArgs, params: Value) -> Value {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset if params["name"] == super::questions::TOOL => {
             error("Stampede stopped before the user answered. Ask again.")
         }
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset if params["name"] == crate::compute::TOOL => {
+            error("Stampede stopped before this Compute job finished, and won't rerun it. The Chat's Tray shows what became of it.")
+        }
         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => error("Stampede stopped before this call finished."),
         _ => error(format!("Could not reach Stampede chat tools: {cause}")),
     })

@@ -328,7 +328,6 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
     let addresses = addresses::Addresses::new(port, config.clone());
-    let compute = Arc::new(compute::Compute::load(&args.data_dir));
     let stampede_browser = Arc::new(stampede_browser::StampedeBrowser::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&addresses)));
     let artifacts = Arc::new(artifacts::Artifacts::load(&args.data_dir)?);
     let artifact_server = Arc::new(artifacts::serve::ArtifactServer::load(&args.data_dir, &host_id, config.clone(), Arc::clone(&addresses))?);
@@ -352,6 +351,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     terminals.restore().await?;
     let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id, projects.clone(), epics.clone(), config.clone()).await?;
     chats.restore(&rigs, &sessions).await?;
+    let compute = compute::Compute::load(&args.data_dir, Arc::clone(&chats)).await;
     sessions.follow(chats.clone());
     let runs = Runs::new(
         &args.data_dir,

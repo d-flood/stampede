@@ -20,11 +20,11 @@ pub enum Progress {
 pub fn spawn(index: usize, command: &str, setting: Option<&[String]>, cwd: &Path, env: &BTreeMap<String, String>, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
     let mut command_builder = crate::terminals::shell_command(setting, command, true)?;
     command_builder.current_dir(cwd).envs(env);
-    start(command_builder, index, progress)
+    start(command_builder, index, progress).map(|(stop, _)| stop)
 }
 
-/// Runs a prepared shell command without input, as `spawn` does.
-pub fn start(mut command_builder: tokio::process::Command, index: usize, progress: UnboundedSender<Progress>) -> io::Result<oneshot::Sender<()>> {
+/// Runs a prepared shell command without input, as `spawn` does, also returning its process group.
+pub fn start(mut command_builder: tokio::process::Command, index: usize, progress: UnboundedSender<Progress>) -> io::Result<(oneshot::Sender<()>, Option<u32>)> {
     command_builder.envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -49,7 +49,7 @@ pub fn start(mut command_builder: tokio::process::Command, index: usize, progres
         }
         let _ = progress.send(Progress::Exit { index, code });
     });
-    Ok(stop)
+    Ok((stop, group))
 }
 
 async fn read(pipe: Option<impl AsyncRead + Unpin>, index: usize, error: bool, progress: UnboundedSender<Progress>) {

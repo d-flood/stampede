@@ -657,7 +657,7 @@
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if current}<Activity status={current.status} activity={current.activity} />{/if}
-		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} onopen={open} onattend={attend} />
+		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} compute={selected ? [] : chat.compute} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} {onchanges} oncancel={(jobId) => device.send({ type: 'compute.cancel', chatId: chat.id, jobId })} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}

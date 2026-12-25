@@ -635,6 +635,11 @@
 					chat.running = message.running;
 				}
 				break;
+			case 'chat.compute':
+				for (const chat of Object.values(chats).flat()) {
+					if (chat.id === message.chatId) chat.compute = message.jobs;
+				}
+				break;
 			case 'chat.activity':
 				for (const chat of Object.values(chats).flat()) {
 					if (chat.id === message.chatId) chat.activity = message.activity;

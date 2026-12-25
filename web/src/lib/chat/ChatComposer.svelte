@@ -4,6 +4,7 @@
 	import { cold, warmth } from '#lib/chat/cache.ts';
 	import Chips from '#lib/chat/Chips.svelte';
 	import { builtins, matchChoice, recognize, sideQuestion } from '#lib/chat/commands.ts';
+	import { live as computing } from '#lib/chat/compute.ts';
 	import ContextBar from '#lib/chat/ContextBar.svelte';
 	import { count } from '#lib/chat/count.ts';
 	import FileMenu from '#lib/chat/FileMenu.svelte';
@@ -289,7 +290,7 @@
 	{/if}
 {/snippet}
 
-<Activity status={chat.status} activity={chat.activity} {shell} composer />
+<Activity status={chat.status} activity={chat.activity} {shell} compute={chat.compute?.findLast(computing)} composer />
 <Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}

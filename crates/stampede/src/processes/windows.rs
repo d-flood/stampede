@@ -398,6 +398,12 @@ pub(crate) async fn end_group(child: &mut Grouped<tokio::process::Child>, pid: O
     let _ = child.wait().await;
 }
 
+/// Ending or dropping a group's Job object already ended all of it.
+pub(crate) async fn end_remaining(_: u32, _: Duration) -> bool { true }
+
+/// A Host that stops closes its Job objects, which ends their processes.
+pub(crate) fn owned_group(_: u32, _: &str) -> bool { false }
+
 pub(crate) enum DescendantKind { Terminal, Agent }
 #[derive(Default)]
 pub(crate) struct DescendantShutdown {
