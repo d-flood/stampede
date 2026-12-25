@@ -57,7 +57,7 @@ if Path(sys.argv[0]).name == "cargo":
     artifact = target / "fixture-artifact"
     scratch_repository = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=os.environ["TMPDIR"], capture_output=True).returncode == 0
     with (root / "builds.jsonl").open("a") as log:
-        log.write(json.dumps(dict(target=str(target), source=os.environ.get("STAMPEDE_BUILD_ROOT"), reused=artifact.exists(), temporary=os.environ.get("TMPDIR", "/tmp"), node_cache=os.environ.get("NODE_COMPILE_CACHE"), binary=os.environ.get("STAMPEDE_E2E_BINARY"), scratch_repository=scratch_repository)) + "\\n")
+        log.write(json.dumps(dict(target=str(target), source=os.environ.get("STAMPEDE_BUILD_ROOT"), reused=artifact.exists(), temporary=os.path.realpath(os.environ.get("TMPDIR", "/tmp")), node_cache=os.path.realpath(os.environ.get("NODE_COMPILE_CACHE")), binary=os.environ.get("STAMPEDE_E2E_BINARY"), scratch_repository=scratch_repository)) + "\\n")
     artifact.touch()
     scratch = Path(os.environ["TMPDIR"])
     (scratch / "compiler-temporary").write_text("temporary build output")

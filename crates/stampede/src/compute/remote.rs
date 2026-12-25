@@ -4,6 +4,10 @@
 //! upload that matched what Stampede sent. Creating `claim` is the only step that allows a start, so whoever creates it first decides:
 //! the job's run, or a stop that guarantees it never runs. Before the command starts, `claim/pid` records the wrapper and its process
 //! group, the evidence a later stop needs to end only this job's processes; `claim/exit` holds the command's exit status.
+//!
+//! Reusable build output lives apart, in `stampede-compute-cache/<key>-<platform>-<slot>` there. A job leases one by creating its
+//! `lease` folder, naming itself in `lease/job`, and records the cache in its own `cache` file; a lease whose job folder is gone
+//! is stale. Each preparation first evicts idle caches, least recently leased first, beyond the byte and age limits.
 
 use std::{
     collections::VecDeque,
@@ -22,36 +26,72 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
-use super::results::{self, Limits, Returned, Verdict};
+use super::{Reuse, results::{self, Limits, Returned, Verdict}};
 use crate::destinations::{self, Probed, Problem};
 
 const PREFIX: &str = "stampede-compute";
 pub const FOLDER: &str = "~/.cache/stampede-compute";
+const CACHES: &str = "~/.cache/stampede-compute-cache";
 const REPLY: u64 = 64 * 1024;
 const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a finished command's connection may linger, such as for a background process still holding its output.
 const LINGER: Duration = Duration::from_secs(5);
 const DIAGNOSTICS: usize = 8;
 
-/// Checks the tools jobs need, then unpacks the upload into a fresh private folder and verifies it against the counts Stampede sent.
+/// Checks the tools jobs need, unpacks the upload into a fresh private folder dated now and verifies it against the counts Stampede
+/// sent, then leases the slot's build cache unless space is low.
 const PREPARE: &str = r#"job=$1
 root="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute"
+caches="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute-cache"
 dir="$root/$job"
 say() { printf "stampede-compute %s %s\n" "$job" "$*"; }
+held() { [ -d "$1/lease" ] && { owner=$(cat "$1/lease/job" 2>/dev/null); [ -z "$owner" ] || [ -d "$root/$owner" ]; }; }
+take() {
+  if ! mkdir "$1/lease" 2>/dev/null; then held "$1" && return 1; rm -rf "$1/lease"; mkdir "$1/lease" 2>/dev/null || return 1; fi
+  printf "%s\n" "$job" >"$1/lease/job"
+}
+prune() {
+  total=0
+  for name in $(cd "$caches" 2>/dev/null && ls -t); do
+    cache="$caches/$name"
+    size=$(du -sk "$cache" 2>/dev/null | { read -r kib rest; echo "${kib:-0}"; })
+    if held "$cache" || { [ $((total + size)) -le "$1" ] && [ -z "$(find "$cache" -prune -mtime +"$2")" ]; } || ! take "$cache"; then total=$((total + size))
+    else rm -rf "$cache"; fi
+  done
+}
 missing=
-for tool in tar find wc cat mkdir chmod rm mv ps tr sleep head dirname; do
+for tool in tar find wc cat mkdir chmod rm mv ps tr sleep head dirname uname ls du df; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then say missing$missing; exit 0; fi
 umask 077
 if ! { mkdir -p "$root" && chmod 700 "$root" && mkdir "$dir" && mkdir "$dir/tmp"; } 2>/dev/null; then say scratch; exit 0; fi
-if ! (cd "$dir" && tar -xf -) 2>/dev/null; then rm -rf "$dir"; say extract; exit 0; fi
+if ! (cd "$dir" && tar -xmf -) 2>/dev/null; then rm -rf "$dir"; say extract; exit 0; fi
 files=$(( $(find "$dir/source" -type f | wc -l) ))
 links=$(( $(find "$dir/source" -type l | wc -l) ))
 runnable=$(( $(find "$dir/source" -type f -perm -u+x | wc -l) ))
 bytes=$(( $(find "$dir/source" -type f -exec cat {} + | wc -c) ))
-if [ "$files $links $runnable $bytes" = "$2 $3 $4 $5" ] && [ -f "$dir/command" ] && [ -f "$dir/cwd" ] && : >"$dir/ready"; then say ready
-else rm -rf "$dir"; say mismatch "$files $links $runnable $bytes"; fi
+if [ "$files $links $runnable $bytes" != "$2 $3 $4 $5" ] || [ ! -f "$dir/command" ] || [ ! -f "$dir/cwd" ]; then
+  rm -rf "$dir"; say mismatch "$files $links $runnable $bytes"; exit 0
+fi
+cold=
+candidate="$caches/$6-$(uname -sm | tr -c "A-Za-z0-9\n" "-")-$7"
+if ! { mkdir -p "$caches" && chmod 700 "$caches"; } 2>/dev/null; then cold=unavailable
+else
+  free=$(df -Pk "$caches" 2>/dev/null | { read -r header; read -r device blocks used free rest; echo "$free"; })
+  case $free in ""|*[!0-9]*) free=${10};; esac
+  if [ "$free" -lt "${10}" ]; then prune 0 "$9"; cold=space
+  else
+    prune "$8" "$9"
+    if ! mkdir -p "$candidate" 2>/dev/null; then cold=unavailable
+    elif ! take "$candidate"; then cold=busy
+    elif ! rm -rf "$candidate/target/tmp" 2>/dev/null || [ -e "$candidate/target/tmp" ] || ! printf "%s\n" "$candidate" >"$dir/cache"; then
+      rm -rf "$candidate/lease" "$dir/cache"; cold=unavailable
+    fi
+  fi
+fi
+if : >"$dir/ready"; then say ready; [ -n "$cold" ] && say cold "$cold"
+else rm -rf "$dir"; [ -z "$cold" ] && rm -rf "$candidate/lease"; say scratch; fi
 "#;
 
 /// Claims the job, records its evidence, then runs the command with its output on stdout and this protocol on stderr.
@@ -63,6 +103,7 @@ if [ ! -f "$dir/ready" ] || ! cd "$dir/source/$(cat "$dir/cwd")" 2>/dev/null || 
 group=$(ps -o pgid= -p $$ | tr -d " ")
 if ! { printf "%s %s\n" "$$" "$group" >"$dir/claim/pid.tmp" && mv "$dir/claim/pid.tmp" "$dir/claim/pid"; } 2>/dev/null; then rm -rf "$dir/claim"; say refused; exit 0; fi
 trap ":" HUP INT PIPE TERM
+if [ -f "$dir/cache" ]; then CARGO_TARGET_DIR="$(cat "$dir/cache")/target"; export CARGO_TARGET_DIR; else unset CARGO_TARGET_DIR; fi
 say started
 TMPDIR="$dir/tmp" TMP="$dir/tmp" TEMP="$dir/tmp" sh -c "$(cat "$dir/command")" 3>&- </dev/null
 code=$?
@@ -96,7 +137,8 @@ if ! ended; then kill -s KILL -- "-$group" 2>/dev/null; sleep 1; fi
 if ended || ! kill -s 0 -- "-$group" 2>/dev/null; then say stopped; else say unknown; fi
 "#;
 
-/// Reports each requested path, sends the acceptable ones as one archive on stdout, then removes the job's folder unless it still runs.
+/// Reports each requested path, sends the acceptable ones as one archive on stdout, then removes the job's folder and releases its
+/// build cache, without its temporary files, unless it still runs.
 const FINISH: &str = r#"job=$1
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/stampede-compute/$job"
 say() { printf "stampede-compute %s %s\n" "$job" "$*" >&2; }
@@ -128,8 +170,12 @@ if base=$(cd -P "$dir/source" 2>/dev/null && pwd -P); then
 fi
 say end
 if [ "$#" -gt 0 ]; then (cd "$base" && tar -cf - "$@") 2>/dev/null || say incomplete; fi
+cache=$(cat "$dir/cache" 2>/dev/null)
 chmod -R u+rwx "$dir" 2>/dev/null
 if rm -rf "$dir" 2>/dev/null && [ ! -e "$dir" ]; then say cleaned; else say uncleaned; fi
+if [ -n "$cache" ] && [ "$(cat "$cache/lease/job" 2>/dev/null)" = "$job" ]; then
+  if rm -rf "$cache/target/tmp" 2>/dev/null && [ ! -e "$cache/target/tmp" ]; then rm -rf "$cache/lease"; else say residue; fi
+fi
 "#;
 
 /// Why a remote job didn't produce a result, so its caller knows whether trying again is safe.
@@ -260,11 +306,13 @@ async fn bounded(stream: Option<impl AsyncRead + Unpin>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Sends the job's files to a fresh private folder on the destination and confirms they arrived whole.
-pub async fn upload(alias: &str, name: &str, job: &str, archive: &Path, manifest: &Manifest) -> Result<(), Failed> {
+/// Sends the job's files to a fresh private folder on the destination and confirms they arrived whole, then leases its slot's build
+/// cache there. Returns why the job builds without one, if it does.
+pub async fn upload(alias: &str, name: &str, job: &str, archive: &Path, manifest: &Manifest, reuse: &Reuse, min_free_gib: u64) -> Result<Option<String>, Failed> {
     let counts = [manifest.files, manifest.links, manifest.runnable, manifest.bytes].map(|count| count.to_string());
     let mut args = vec![job.to_owned()];
     args.extend(counts);
+    args.extend([reuse.key.clone(), reuse.slot.to_string(), reuse.limit_gib.saturating_mul(1 << 20).to_string(), reuse.age_days.to_string(), min_free_gib.saturating_mul(1 << 20).to_string()]);
     let mut command = ssh(alias, "prepare", PREPARE, &args);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let never = |fault, message| Failed { fault, message, reached: false };
@@ -281,7 +329,11 @@ pub async fn upload(alias: &str, name: &str, job: &str, archive: &Path, manifest
     let reply = protocol(&out, job);
     let setup = |message: String| Err(Failed { fault: Fault::Setup, message: format!("{message} The command never started."), reached: true });
     match reply.first().map(|line| line.split_once(' ').unwrap_or((line, ""))) {
-        Some(("ready", _)) => Ok(()),
+        Some(("ready", _)) => Ok(reply.get(1).and_then(|line| line.strip_prefix("cold ")).map(|why| match why {
+            "space" => format!("{name} has less free space than the {min_free_gib} GiB Stampede keeps free, so this job built without its reusable build cache."),
+            "busy" => format!("Another job still held this slot's build cache on {name}, so this job built without it."),
+            _ => format!("Stampede couldn't prepare a build cache in {CACHES} on {name}, so this job built without one."),
+        })),
         Some(("missing", tools)) => setup(format!("{name} is missing {}, which Compute needs there. Install them, then check it again in Settings › Compute.", tools.split(' ').collect::<Vec<_>>().join(", "))),
         Some(("scratch", _)) => setup(format!("Stampede can't create a private folder in {FOLDER} on {name}. Make it writable for that account.")),
         Some(("extract", _)) => setup(format!("{name} couldn't unpack the submitted files, possibly for lack of space.")),
@@ -565,6 +617,7 @@ pub async fn finish(alias: &str, name: &str, job: &str, requests: &[(String, Pat
         problems.push(leftover);
         fault = fault.or(Some(Fault::Cleanup));
     }
+    if reply.contains(&"residue") { problems.push(format!("Stampede couldn't clear this job's temporary files from its build cache in {CACHES} on {name}; the next job there builds without it.")); }
     Finished { outputs, problems, fault }
 }
 

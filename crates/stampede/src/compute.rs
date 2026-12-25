@@ -15,6 +15,7 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 use crate::{
@@ -218,6 +219,12 @@ struct Journaled {
     /// Whether Stampede asked the computer to start the command, after which it may run there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     launched: bool,
+    /// Which of its destination's slots the job holds, which picks the build cache only it may write.
+    #[serde(default)]
+    slot: usize,
+    /// The build cache on this Host the job's command may write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<String>,
 }
 
 struct Live {
@@ -247,6 +254,7 @@ enum Holder {
 
 struct Held {
     on: Option<Remote>,
+    slot: usize,
     holder: Holder,
 }
 
@@ -263,9 +271,17 @@ impl Board {
         let held: Vec<_> = self.held.iter().filter(|held| same(held.on.as_ref(), on)).collect();
         (held.len(), held.iter().filter(|held| matches!(held.holder, Holder::Unconfirmed(_))).count())
     }
+
+    /// The lowest slot on a destination that no job holds.
+    fn free_slot(&self, on: Option<&Remote>) -> usize {
+        let taken: HashSet<usize> = self.held.iter().filter(|held| same(held.on.as_ref(), on)).map(|held| held.slot).collect();
+        (0..).find(|slot| !taken.contains(slot)).unwrap()
+    }
 }
 
 pub struct Compute {
+    host: String,
+    caches: PathBuf,
     file: PathBuf,
     journal: PathBuf,
     scratch: PathBuf,
@@ -443,12 +459,12 @@ fn save(file: &Path, grants: &[Grant]) -> io::Result<()> {
 
 impl Compute {
     /// Loads grants and reconciles what jobs a previous run of this Host left behind, never rerunning one.
-    pub async fn load(data_dir: &Path, chats: Arc<Chats>, destinations: Arc<Destinations>) -> Arc<Self> {
+    pub async fn load(data_dir: &Path, host: &str, chats: Arc<Chats>, destinations: Arc<Destinations>) -> Arc<Self> {
         let file = data_dir.join("compute.json");
         let grants = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let journal = data_dir.join("compute-jobs.json");
         let left: Vec<Journaled> = fs::read(&journal).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let compute = Arc::new(Self { file, journal, scratch: data_dir.join("storage").join("compute"), results: data_dir.join("storage").join("scratch"), grants: Mutex::new(grants), board: Mutex::default(), freed: Notify::new(), chats, destinations });
+        let compute = Arc::new(Self { host: host.to_owned(), caches: data_dir.join("storage").join(crate::storage::BUILD_CACHES), file, journal, scratch: data_dir.join("storage").join("compute"), results: data_dir.join("storage").join("scratch"), grants: Mutex::new(grants), board: Mutex::default(), freed: Notify::new(), chats, destinations });
         let mut kept = Vec::new();
         for mut entry in left {
             entry.job.ended_at = Some(now());
@@ -457,7 +473,7 @@ impl Compute {
                 Some(remote) if entry.launched => {
                     (entry.job.phase, entry.job.reason) = (Phase::Uncertain, Some(format!("Stampede restarted while this job ran on {}, and is checking that it stopped there. It won't rerun it.", remote.name)));
                     compute.show(&entry.chat, &entry.job);
-                    compute.board.lock().unwrap().held.push(Held { on: Some(remote.clone()), holder: Holder::Unconfirmed(Box::new(entry)) });
+                    compute.board.lock().unwrap().held.push(Held { on: Some(remote.clone()), slot: entry.slot, holder: Holder::Unconfirmed(Box::new(entry)) });
                     let waiting = Arc::clone(&compute);
                     tokio::spawn(async move {
                         if let Some(reason) = reconcile(Arc::clone(&waiting), remote, id.clone()).await { waiting.confirm(&id, &reason); }
@@ -478,11 +494,13 @@ impl Compute {
                     if stopped { continue; }
                     let group = entry.group.as_ref().map(|(leader, _)| *leader);
                     let scratch = Scratch(compute.scratch.join(&id));
+                    let cache = entry.cache.as_ref().and_then(|name| crate::storage::BuildCache::hold(&compute.caches, name).ok());
                     kept.push(id.clone());
-                    compute.board.lock().unwrap().held.push(Held { on: None, holder: Holder::Unconfirmed(Box::new(entry)) });
+                    compute.board.lock().unwrap().held.push(Held { on: None, slot: entry.slot, holder: Holder::Unconfirmed(Box::new(entry)) });
                     let waiting = Arc::clone(&compute);
                     tokio::spawn(async move {
                         while let Some(group) = group && !processes::end_remaining(group, GRACE).await { tokio::time::sleep(RECHECK).await; }
+                        drop(cache);
                         discard(scratch).await;
                         waiting.confirm(&id, "Its processes have stopped. Stampede didn't rerun it.");
                     });
@@ -607,6 +625,16 @@ impl Compute {
         places
     }
 
+    /// Names the build caches a repository's jobs reuse on a destination, apart from other Hosts, clones, destinations and platforms.
+    fn cache_key(&self, repository: &Path, on: Option<&Remote>) -> String {
+        let destination = match on {
+            None => format!("{LOCAL}\0{}\0{}", std::env::consts::OS, std::env::consts::ARCH),
+            Some(remote) => format!("{}\0{}", remote.id, remote.alias),
+        };
+        let identity = [self.host.as_bytes(), b"\0", repository.as_os_str().as_encoded_bytes(), b"\0", destination.as_bytes()].concat();
+        Sha256::digest(identity)[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     fn limit(&self, on: Option<&Remote>) -> usize {
         self.destinations.capacity(on.map(|remote| (remote.id.as_str(), remote.alias.as_str())))
     }
@@ -631,9 +659,10 @@ impl Compute {
             }
             if !live.captured { continue; }
             let Some(on) = places.iter().find(|on| board.taken(on.as_ref()).0 < self.limit(on.as_ref())) else { continue };
-            board.held.push(Held { on: on.clone(), holder: Holder::Job(live.entry.job.id.clone()) });
+            let slot = board.free_slot(on.as_ref());
+            board.held.push(Held { on: on.clone(), slot, holder: Holder::Job(live.entry.job.id.clone()) });
             let live = &mut board.live[index];
-            live.entry.job.destination = named(on.as_ref()).to_owned();
+            (live.entry.slot, live.entry.job.destination) = (slot, named(on.as_ref()).to_owned());
             (live.entry.remote, live.entry.job.phase, live.entry.job.reason) = (on.clone(), Phase::Preparing, live.note.clone());
             dispatched = true;
         }
@@ -699,7 +728,7 @@ impl Compute {
         let (cancel, cancelled) = watch::channel(None);
         let job = Job { id: id.clone(), command: label(command), destination: String::new(), phase: Phase::Queued, reason: None, submitted_at: now(), started_at: None, ended_at: None, exit_code: None };
         let mut board = self.board.lock().unwrap();
-        board.live.push(Live { entry: Journaled { chat: chat.to_owned(), job, group: None, remote: None, launched: false }, repository: repository.to_owned(), want, excluded: None, note: None, captured: false, cancel, shown: None });
+        board.live.push(Live { entry: Journaled { chat: chat.to_owned(), job, group: None, remote: None, launched: false, slot: 0, cache: None }, repository: repository.to_owned(), want, excluded: None, note: None, captured: false, cancel, shown: None });
         self.sync(&mut board);
         (Submitted { compute: Arc::clone(self), id, chat: chat.to_owned(), done: false }, cancelled)
     }
@@ -710,14 +739,14 @@ impl Compute {
         self.sync(&mut board);
     }
 
-    /// Waits until the scheduler gives the job a slot, then returns it with where the job runs.
-    async fn dispatched(self: &Arc<Self>, id: &str) -> (Reservation, Option<Remote>) {
+    /// Waits until the scheduler gives the job a slot, then returns it with where the job runs and which slot it holds there.
+    async fn dispatched(self: &Arc<Self>, id: &str) -> (Reservation, Option<Remote>, usize) {
         loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
-            let placed = self.board.lock().unwrap().live.iter().find(|live| live.entry.job.id == id && live.entry.job.phase != Phase::Queued).map(|live| live.entry.remote.clone());
-            if let Some(on) = placed { return (Reservation { compute: Arc::clone(self), id: id.to_owned() }, on); }
+            let placed = self.board.lock().unwrap().live.iter().find(|live| live.entry.job.id == id && live.entry.job.phase != Phase::Queued).map(|live| (live.entry.remote.clone(), live.entry.slot));
+            if let Some((on, slot)) = placed { return (Reservation { compute: Arc::clone(self), id: id.to_owned() }, on, slot); }
             freed.await;
         }
     }
@@ -760,7 +789,7 @@ impl Compute {
         let id = entry.job.id.clone();
         match board.held.iter_mut().find(|held| matches!(&held.holder, Holder::Job(held) if *held == id)) {
             Some(held) => held.holder = Holder::Unconfirmed(Box::new(entry)),
-            None => board.held.push(Held { on: entry.remote.clone(), holder: Holder::Unconfirmed(Box::new(entry)) }),
+            None => board.held.push(Held { on: entry.remote.clone(), slot: entry.slot, holder: Holder::Unconfirmed(Box::new(entry)) }),
         }
         self.persist(&board);
     }
@@ -928,6 +957,15 @@ struct Prepared {
     requests: Vec<(String, PathBuf)>,
     minimum: u64,
     results: PathBuf,
+    reuse: Reuse,
+}
+
+/// The build cache a job may reuse, one per slot so no two jobs write it at once, and how much such caches may keep.
+struct Reuse {
+    key: String,
+    slot: usize,
+    limit_gib: u64,
+    age_days: u64,
 }
 
 pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, disconnected: impl Future<Output = ()>) -> Value {
@@ -985,9 +1023,9 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     };
     tokio::pin!(stopped);
     let mut scratch = Scratch(compute.scratch.join(&job_id));
-    let (minimum, setting) = {
+    let (minimum, setting, limit_gib, age_days) = {
         let config = state.config.borrow();
-        (config.storage.min_free_gib, config.shell.clone())
+        (config.storage.min_free_gib, config.shell.clone(), config.storage.compute_cache_max_gib, config.storage.cache_max_age_days)
     };
     let halted = Arc::new(AtomicBool::new(false));
     let mut capturing = tokio::task::spawn_blocking({
@@ -1012,7 +1050,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     compute.captured(&job_id);
     let mut moved = None;
     let reply = loop {
-        let (reservation, remote) = tokio::select! {
+        let (reservation, remote, slot) = tokio::select! {
             dispatched = compute.dispatched(&job_id) => dispatched,
             reason = &mut stopped => break finished(submitted, scratch, None, Outcome::cancelled(&job_id, requested, reason)).await,
         };
@@ -1024,7 +1062,8 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
             let outcome = Outcome::failed(&job_id, &destination, format!("{} is not a directory in the submitted files.", directory.display()));
             break finished(submitted, scratch, Some(reservation), outcome).await;
         }
-        let job = Prepared { submitted, scratch, reservation, copy: copy.clone(), directory: directory.clone(), requests: requests.clone(), minimum, results: compute.results.join(&chat.id) };
+        let reuse = Reuse { key: compute.cache_key(&repository, remote.as_ref()), slot, limit_gib, age_days };
+        let job = Prepared { submitted, scratch, reservation, copy: copy.clone(), directory: directory.clone(), requests: requests.clone(), minimum, results: compute.results.join(&chat.id), reuse };
         let Some(remote) = remote else { break local(compute, job, &request.command, setting.as_deref(), stopped.as_mut()).await };
         let movable = compute.may_move(&job_id, &remote);
         match elsewhere(state, &chat.id, &repository, remote.clone(), job, &request.command, movable, stopped.as_mut()).await {
@@ -1057,7 +1096,7 @@ struct Unstarted {
 
 /// Runs a dispatched job on this Host.
 async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Option<&[String]>, mut stopped: Pin<&mut impl Future<Output = String>>) -> Value {
-    let Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results } = job;
+    let Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results, reuse } = job;
     let job_id = submitted.id.clone();
     let temporary = scratch.0.join("tmp");
     if let Err(cause) = fs::create_dir_all(&temporary) { return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, LOCAL, cause)).await; }
@@ -1069,6 +1108,26 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
     command.current_dir(copy.join(&directory));
     for name in crate::storage::ENVIRONMENT.into_iter().chain(["STAMPEDE_HOOK_URL", "STAMPEDE_TERMINAL_ID", "STAMPEDE_DATA_DIR"]) { command.env_remove(name); }
     command.envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, temporary.as_str())));
+    let leased = tokio::task::spawn_blocking({
+        let (root, name, copy) = (compute.caches.clone(), format!("{}-{}", reuse.key, reuse.slot), copy.clone());
+        move || {
+            let cache = crate::storage::BuildCache::lease(&root, &name, reuse.limit_gib.saturating_mul(1 << 30), Duration::from_secs(reuse.age_days.saturating_mul(86400)), minimum)?;
+            refresh(&copy)?;
+            Ok::<_, io::Error>((name, cache))
+        }
+    }).await.unwrap_or_else(|cause| Err(io::Error::other(cause)));
+    let mut problems = Vec::new();
+    let cache = match leased {
+        Ok((name, cache)) => {
+            command.env("CARGO_TARGET_DIR", cache.target());
+            compute.update(&job_id, |entry| entry.cache = Some(name));
+            Some(cache)
+        }
+        Err(cause) => {
+            problems.push(format!("This job built without its reusable build cache: {cause}."));
+            None
+        }
+    };
     let folder = match results::create(&results, &job_id, minimum) {
         Ok(folder) => folder,
         Err(cause) => return finished(submitted, scratch, Some(reservation), Outcome::failed(&job_id, LOCAL, format!("Could not prepare this job's results folder: {cause}"))).await,
@@ -1116,7 +1175,6 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
     };
     let (output_tail, truncated) = tail.finish();
     let mut outcome = Outcome { output_tail, truncated, ..Outcome::new(&job_id, LOCAL, JobState::Completed) };
-    let mut problems = Vec::new();
     match (confirmed, &cancelled, code) {
         (false, ..) => (outcome.state, outcome.error) = (JobState::Uncertain, Some(UNCONFIRMED.to_owned())),
         (true, Some(reason), _) => (outcome.state, outcome.error) = (JobState::Cancelled, Some(reason.clone())),
@@ -1137,6 +1195,16 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
         let failed = outcome.outputs.iter().filter(|returned| returned.failed()).count();
         if failed > 0 { problems.push(format!("Could not return {failed} of the requested outputs; see each output's error.")); }
     }
+    let cache = match cache {
+        Some(cache) if confirmed => {
+            match tokio::task::spawn_blocking(move || cache.release()).await.unwrap_or_else(|cause| Err(io::Error::other(cause))) {
+                Ok(()) => {}
+                Err(cause) => problems.push(format!("Stampede couldn't clear temporary files from this job's build cache: {cause}.")),
+            }
+            None
+        }
+        cache => cache,
+    };
     if !problems.is_empty() { outcome.error = Some(outcome.error.take().into_iter().chain(problems).collect::<Vec<_>>().join(" ")); }
     if let (false, Some(group)) = (confirmed, group) {
         let entry = compute.board.lock().unwrap().live.iter().find(|live| live.entry.job.id == job_id).map(|live| live.entry.clone());
@@ -1144,6 +1212,7 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
             (entry.job.phase, entry.job.reason) = (Phase::Uncertain, Some(UNCONFIRMED.to_owned()));
             reservation.unconfirmed(entry, async move {
                 while !processes::end_remaining(group, GRACE).await { tokio::time::sleep(RECHECK).await; }
+                drop(cache);
                 discard(scratch).await;
                 Some("Its processes have stopped. Stampede didn't rerun it.".to_owned())
             });
@@ -1157,7 +1226,7 @@ async fn local(compute: &Arc<Compute>, job: Prepared, command: &str, setting: Op
 /// Runs a dispatched job on a computer over SSH, holding its slot until the command is known to have ended and its folder there is gone.
 /// When `movable`, a job the computer couldn't take comes back unstarted, with its slot and files there released.
 async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: Remote, job: Prepared, command: &str, movable: bool, mut stopped: Pin<&mut impl Future<Output = String>>) -> Result<Value, Unstarted> {
-    let Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results } = job;
+    let Prepared { submitted, scratch, reservation, copy, directory, requests, minimum, results, reuse } = job;
     let compute = &state.compute;
     let (job_id, alias, name) = (submitted.id.clone(), remote.alias.clone(), remote.name.clone());
     let failed = |fault, message: String| Outcome { fault: Some(fault), ..Outcome::failed(&job_id, &remote.id, message) };
@@ -1193,17 +1262,20 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
         outcome
     };
     let uploaded = tokio::select! {
-        uploaded = remote::upload(&alias, &name, &job_id, &archive, &manifest) => uploaded,
+        uploaded = remote::upload(&alias, &name, &job_id, &archive, &manifest, &reuse, minimum) => uploaded,
         reason = &mut stopped => {
             let outcome = abandon(Outcome::cancelled(&job_id, &remote.id, reason), true).await;
             return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
         }
     };
-    if let Err(problem) = uploaded {
-        let outcome = abandon(failed(problem.fault, problem.message), problem.reached).await;
-        if movable { return Err(unstarted(submitted, scratch, reservation, &outcome)); }
-        return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
-    }
+    let cold = match uploaded {
+        Ok(cold) => cold,
+        Err(problem) => {
+            let outcome = abandon(failed(problem.fault, problem.message), problem.reached).await;
+            if movable { return Err(unstarted(submitted, scratch, reservation, &outcome)); }
+            return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
+        }
+    };
     if let Err(reason) = allowed(state, chat_id, repository, Some(&remote)).await {
         let outcome = abandon(Outcome::failed(&job_id, &remote.id, reason), true).await;
         return Ok(finished(submitted, scratch, Some(reservation), outcome).await);
@@ -1219,7 +1291,7 @@ async fn elsewhere(state: &AppState, chat_id: &str, repository: &Path, remote: R
     let run = remote::run(&alias, &name, &job_id, |text| { tail.push(text); log.push(text); }, cancelling).await;
     let (output_tail, truncated) = tail.finish();
     let mut outcome = Outcome { output_tail, truncated, ..Outcome::new(&job_id, &remote.id, JobState::Completed) };
-    let mut problems = Vec::new();
+    let mut problems: Vec<String> = cold.into_iter().collect();
     let mut collect = false;
     let mut unresolved = None;
     let mut never = false;
@@ -1460,6 +1532,24 @@ fn executable(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(not(unix))]
 fn executable(_: &Path, _: &Path) -> io::Result<()> { Ok(()) }
+
+/// Dates every submitted file now, so outputs a build cache kept from a job captured later can't look newer than this job's files.
+fn refresh(folder: &Path) -> io::Result<()> {
+    let now = SystemTime::now();
+    let mut pending = vec![folder.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                fs::OpenOptions::new().write(true).open(entry.path())?.set_modified(now)?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Recreates a link whose target stays inside the worktree.
 fn link(relative: &Path, from: &Path, to: &Path) -> io::Result<()> {
