@@ -14,6 +14,7 @@ const reminder: Automation = {
 	trigger: { kind: 'once', at: NINE, zone: 'America/New_York' },
 	steps: [{ kind: 'notify', message: 'Water the ferns' }],
 	delivery: { kind: 'devices' },
+	grace: 86_400_000,
 	expiresAt: NINE + 86_400_000,
 	updatedAt: NINE - 86_400_000,
 	occurrences: 0
@@ -52,7 +53,7 @@ test('a change from another Device ends an edit, and approval names the revision
 	await view.getByRole('button', { name: 'Edit' }).click();
 	await expect.element(view.getByLabelText('Time in America/New_York')).toHaveValue('2030-01-07T09:00');
 	await view.getByLabelText('Message').fill('Water the ferns twice');
-	const moved: Automation = { ...reminder, revision: 2, trigger: { ...reminder.trigger, at: NINE + 3_600_000 }, steps: [{ kind: 'notify', message: 'Mist the ferns' }] };
+	const moved: Automation = { ...reminder, revision: 2, trigger: { kind: 'once', at: NINE + 3_600_000, zone: 'America/New_York' }, steps: [{ kind: 'notify', message: 'Mist the ferns' }] };
 	updateAutomations({ paused: false, automations: [moved] });
 	await expect.element(view.getByRole('alert')).toMatchTextContent('changed while you were editing');
 	await expect.element(view.getByRole('button', { name: 'Save and approve' })).toBeDisabled();
@@ -213,5 +214,54 @@ test('sandboxed logic and a Host program each show all that was approved, and hi
 	for (const shown of ['/usr/bin/python3', '--deep', '/usr/bin/git', 'Host program']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
 	await expect.element(view.getByText(/outside Stampede’s sandbox/)).toBeVisible();
 	await expect.element(view.getByRole('region', { name: 'What it printed' })).toHaveTextContent('tidied 3 files');
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('a reminder becomes a rule whose next times, zone and late policy are shown before it is approved', async () => {
+	const host = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+		if (!String(url).endsWith('/preview')) return String(url).endsWith('/destinations') ? Response.json([open]) : new Response(null, { status: 204 });
+		const { repeat } = JSON.parse(String(init!.body));
+		return repeat?.days?.length === 0 ? new Response('Choose at least one day.', { status: 409 }) : Response.json([NINE, NINE + 86_400_000]);
+	});
+	updateAutomations({ paused: false, automations: [{ ...reminder, status: 'scheduled', nextDue: NINE, approvedAt: NINE - 60_000 }] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	await view.getByRole('button', { name: 'Edit' }).click();
+	await expect.element(view.getByLabelText('If late')).toHaveDisplayValue('Still start up to 24 hours late');
+	await view.getByRole('radio', { name: 'On days' }).click();
+	await expect.element(view.getByLabelText('Time in America/New_York')).toHaveValue('09:00');
+	await expect.element(view.getByLabelText('If late')).toHaveDisplayValue('Still start up to 4 hours late');
+	await expect.element(view.getByText(/Mon, Jan 7, 2030.*9:00.*EST/)).toBeVisible();
+	const days = view.getByRole('group', { name: 'Days' });
+	for (const day of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) await days.getByRole('button', { name: day }).click();
+	await expect.element(view.getByRole('alert')).toMatchTextContent('Choose at least one day.');
+	await days.getByRole('button', { name: 'Sun' }).click();
+	await expect.element(view.getByRole('alert')).not.toBeInTheDocument();
+	await view.getByLabelText('If late').selectOptions('Skip it');
+	await view.getByRole('button', { name: 'Save and approve' }).click();
+	await expect.poll(() => sent(host).at(-1)).toEqual(['/api/automations/ferns', { action: 'edit', revision: 1, message: 'Water the ferns', repeat: { time: '09:00', days: ['sun'] }, late_minutes: 0 }]);
+
+	const often: Automation = { ...reminder, trigger: { kind: 'interval', from: NINE, every: 90, zone: 'America/New_York' }, grace: 5_400_000, expiresAt: undefined };
+	updateAutomations({ paused: false, automations: [often] });
+	await expect.element(view.getByText('Every 90 minutes America/New_York')).toBeVisible();
+	await expect.element(view.getByText(/Tue, Jan 8, 2030.*9:00.*EST/)).toBeVisible();
+	await expect.element(view.getByText('Still sends up to 90 minutes late, once for the latest it missed')).toBeVisible();
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('a rule that waits for events says what set it off, what it passed over and what it may have missed', async () => {
+	answering();
+	const event = '“Plants” finished a turn';
+	const ran: Occurrence = { ...occurrence, cause: 'event', event, skipped: 2, startedAt: NINE + 120_000, outcome: 'succeeded', unseen: false, deliveries: [] };
+	const watching: Automation = { ...reminder, status: 'scheduled', approvedAt: NINE, trigger: { kind: 'event', on: 'turn_finished', zone: 'America/New_York', chat: { ...open, title: 'Plants' } }, grace: 14_400_000, expiresAt: undefined, occurrences: 1, latest: ran };
+	updateAutomations({ paused: false, automations: [watching] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	for (const shown of ['Watching', 'When “Plants” finishes a turn, whether or not its task is done', 'On an event', event, '2 other events started nothing of their own.']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+	await expect.element(view.getByText(/^Happened .*9:00/)).toBeVisible();
+	const lost = 'Stampede lost track of some Chats for a moment, so this may have missed one.';
+	updateAutomations({ paused: false, automations: [{ ...watching, latest: { ...ran, id: 2, event: lost, gap: true, skipped: undefined, outcome: 'missed' } }] });
+	await expect.element(view.getByText('May have missed one', { exact: true })).toBeVisible();
+	await expect.element(view.getByText(lost)).toBeVisible();
+	await view.getByRole('button', { name: 'Edit' }).click();
+	expect(view.getByRole('radiogroup').elements()).toEqual([]);
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
 });

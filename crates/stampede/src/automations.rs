@@ -1,13 +1,15 @@
 //! Automations: standing instructions the Host carries out once the user approves them, whether or not the Chat that proposed them is still open.
 
 pub mod delivery;
+mod events;
 mod evidence;
 pub mod logic;
+pub mod schedule;
 
 use std::{collections::BTreeSet, io, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 
 use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
-use jiff::{Timestamp, civil::DateTime, tz::{AmbiguousOffset, TimeZone}};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -18,6 +20,7 @@ use crate::{
     assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked}, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
     attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Item, sessions::Known, tool_reply},
+    epics::Epics,
     files::Failure,
     holder::Owner,
     push::{Push, Undelivered},
@@ -25,15 +28,20 @@ use crate::{
 use evidence::{Found, found, proof, receipt};
 use delivery::{Conversations, Delivery, News, Place, Receipt, Target, Wanted};
 use logic::{Job, Logic, Next, Worker};
+use events::{Happened, LOOPING, When, arm, disarm};
+use schedule::{Repeat, Trigger, offset, zone};
 
 pub const TOOL: &str = "project_automation";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__project_automation";
 const MESSAGE_CHARS: usize = 500;
+const MINUTE: i64 = 60 * 1000;
 const MAX_MINUTES: i64 = 5 * 366 * 24 * 60;
 /// How long past its time a notification is still worth sending, once the Host is back or the user resumes it.
 const LATE: i64 = 24 * 60 * 60 * 1000;
 /// An action the user meant for one moment can surprise them long after it, so a call waits far less.
 const CALL_LATE: i64 = 15 * 60 * 1000;
+/// A rule that starts again anyway has less reason to catch up than one that never will.
+const REPEAT_LATE: i64 = 4 * 60 * 60 * 1000;
 /// How long someone who was warned keeps their sign-in, counted from when the warning was known to be on their screen.
 const WARNING: i64 = 5 * 60 * 1000;
 const PAGE: i64 = 20;
@@ -72,13 +80,6 @@ impl Clock {
             tokio::time::sleep(recheck.min(Duration::from_millis(left as u64))).await;
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum Trigger {
-    /// Once, at an instant chosen as wall-clock time in `zone`.
-    Once { at: i64, zone: String },
 }
 
 /// Everything an approval can authorize; a new kind of action is a new variant with its own review.
@@ -145,6 +146,7 @@ enum Status {
 enum Cause {
     Scheduled,
     Manual,
+    Event,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,7 +165,7 @@ pub enum Outcome {
     Redirected,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     id: String,
     path: String,
@@ -210,7 +212,11 @@ pub struct Automation {
     /// What its logic kept for next time.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<Value>,
-    expires_at: i64,
+    /// How many milliseconds past its time it may still start.
+    grace: i64,
+    /// When what it is due to do, or is doing, can no longer happen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_due: Option<i64>,
     /// The earliest it signs anyone out, which moves with the warning.
@@ -242,6 +248,14 @@ pub struct Occurrence {
     cause: Cause,
     #[serde(skip_serializing_if = "Option::is_none")]
     due_at: Option<i64>,
+    /// What it was started by, or, with `gap`, what Stampede can't account for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gap: bool,
+    /// How many other times or events it stands for, which started nothing of their own.
+    #[serde(skip_serializing_if = "none")]
+    skipped: i64,
     started_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     finished_at: Option<i64>,
@@ -269,6 +283,10 @@ struct Attempt {
     /// When a step of a warning was proven to have happened.
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmed_at: Option<i64>,
+}
+
+fn none(count: &i64) -> bool {
+    *count == 0
 }
 
 /// An unfinished Automation that would call an integration.
@@ -335,7 +353,7 @@ fn refuse<T>(reason: impl Into<String>) -> Result<T, Error> {
 pub enum Action {
     Approve { revision: i64 },
     /// Replaces the revision with one the user wrote, which approves it. `later` puts it off by so many minutes instead of naming a time.
-    Edit { revision: i64, message: Option<String>, at: Option<String>, later: Option<i64>, delivery: Option<Wanted> },
+    Edit { revision: i64, message: Option<String>, at: Option<String>, repeat: Option<Repeat>, late_minutes: Option<i64>, later: Option<i64>, delivery: Option<Wanted> },
     Pause { revision: i64 },
     Resume { revision: i64 },
     Cancel { revision: i64 },
@@ -361,12 +379,13 @@ pub struct Automations {
     push: Arc<Push>,
     conversations: Conversations,
     deciding: Semaphore,
+    epics: Arc<Epics>,
 }
 
 impl Automations {
     /// Opens the saved Automations, settles what an earlier run of this Host left unfinished, and starts what is due.
-    pub fn load(data_dir: &Path, clock: Clock, attention: Arc<Feed>, push: Arc<Push>, conversations: Conversations) -> io::Result<Arc<Self>> {
-        let dir = data_dir.join("automations");
+    pub fn load(data_dir: &Path, clock: Clock, attention: Arc<Feed>, push: Arc<Push>, conversations: Conversations, epics: Arc<Epics>) -> io::Result<Arc<Self>> {
+        let (dir, lifecycle) = (data_dir.join("automations"), conversations.chats.lifecycle());
         private_dir(&dir)?;
         let mut db = connect(&dir.join("automations.sqlite")).map_err(io::Error::other)?;
         interrupt(&mut db, clock.now()).map_err(io::Error::other)?;
@@ -374,11 +393,12 @@ impl Automations {
         let listed = list(&db).map_err(io::Error::other)?;
         attention.publish(Source::Automations, needing(&db).map_err(io::Error::other)?);
         let unfinished = delivery::unfinished(&db).map_err(io::Error::other)?;
-        let automations = Arc::new(Self { db: Arc::new(Mutex::new(db)), listed: watch::Sender::new(Arc::new(listed)), clock, attention, push, conversations, deciding: Semaphore::new(DECIDING) });
+        let automations = Arc::new(Self { db: Arc::new(Mutex::new(db)), listed: watch::Sender::new(Arc::new(listed)), clock, attention, push, conversations, deciding: Semaphore::new(DECIDING), epics });
         for report in unfinished { automations.perform(Claimed::Report(report)); }
         for occurrence in unheard { automations.perform(Claimed::Step(occurrence)); }
         automations.follow();
         automations.watch();
+        automations.listen(lifecycle);
         Ok(automations)
     }
 
@@ -432,7 +452,7 @@ impl Automations {
     }
 
     async fn audit(&self) -> Result<(), Failure> {
-        if !self.list().automations.iter().any(|automation| automation.works() && !automation.settled()) { return Ok(()); }
+        if !self.list().automations.iter().any(|automation| (automation.works() || matches!(automation.trigger, Trigger::Event(_))) && !automation.settled()) { return Ok(()); }
         let (known, assistants) = (self.conversations.known().await.map_err(broken)?, Arc::clone(&self.conversations.assistants));
         self.write(move |db| {
             for automation in select(db, "a.status IN ('scheduled', 'paused') ORDER BY a.created", [])? {
@@ -440,7 +460,7 @@ impl Automations {
                 if automation.running() { continue; }
                 match automation.standing(&assistants, &known) {
                     Err(barred) if barred.stale || automation.status == Status::Scheduled || automation.held.is_some() => hold(db, &automation, &barred)?,
-                    Ok(()) if automation.held.is_some() => { db.execute("UPDATE automations SET held = NULL, held_unseen = 0 WHERE id = ?", [&automation.id])?; }
+                    Ok(()) if automation.held.as_ref().is_some_and(|held| held != LOOPING && *held != automation.trigger.lost()) => { db.execute("UPDATE automations SET held = NULL, held_unseen = 0 WHERE id = ?", [&automation.id])?; }
                     _ => {}
                 }
             }
@@ -461,7 +481,10 @@ impl Automations {
     async fn start_due(self: &Arc<Self>) -> Result<Option<i64>, Failure> {
         let listed = self.list();
         let waiting = listed.automations.iter().any(|automation| automation.latest.as_ref().is_some_and(|latest| latest.next_at.is_some()));
-        if !waiting && (listed.paused || listed.automations.iter().all(|automation| automation.next_due.is_none())) { return Ok(None); }
+        let listening = self.listening();
+        if !waiting && (listed.paused || !listening && listed.automations.iter().all(|automation| automation.next_due.is_none())) { return Ok(None); }
+        let known = if listening { self.conversations.known().await.map_err(broken)? } else { Vec::new() };
+        let (assistants, push) = (Arc::clone(&self.conversations.assistants), Arc::clone(&self.push));
         let (now, browsers) = (self.clock.now(), self.push.browsers());
         let (claimed, next) = self.write(move |db| {
             // A step due while everything is paused is refused there and then, not left to surprise anyone later.
@@ -471,14 +494,19 @@ impl Automations {
             for automation in select(db, "a.status = 'scheduled' AND a.next_due <= ? AND a.revision = a.approved_revision ORDER BY a.next_due", [now])? {
                 // Recording the end of the occurrence in flight wakes this again.
                 if automation.running() { continue; }
-                let at = automation.next_due;
-                let key = format!("{}:at:{}", automation.revision, at.unwrap_or_default());
-                let outcome = if now > automation.latest_start() { Outcome::Missed } else { Outcome::Running };
-                claimed.extend(claim(db, &automation, &key, Cause::Scheduled, at, outcome, &browsers, now)?);
+                let Some(first) = automation.next_due else { continue };
+                // However many times passed, only the latest can still start.
+                let (at, skipped) = automation.trigger.latest(first, now);
+                let outcome = if now > at + automation.grace { Outcome::Missed } else { Outcome::Running };
+                let key = format!("{}:at:{at}", automation.revision);
+                claimed.extend(claim(db, &automation, Start { key: &key, cause: Cause::Scheduled, due: Some(at), outcome, event: None, skipped }, &browsers, now)?);
                 // A call can still be cancelled until it is sent, so it isn't finished until it settles.
-                let status = if automation.works() && outcome == Outcome::Running { Status::Scheduled } else { Status::Finished };
-                db.execute("UPDATE automations SET status = ?, next_due = NULL, updated = ? WHERE id = ?", params![text(&status), now, automation.id])?;
+                let status = if !automation.trigger.once() || automation.works() && outcome == Outcome::Running { Status::Scheduled } else { Status::Finished };
+                let next = automation.trigger.next(now);
+                db.execute("UPDATE automations SET status = ?, next_due = ?, updated = ? WHERE id = ?", params![text(&status), next, now, automation.id])?;
+                if automation.trigger.repeats() && next.is_none() { hold(db, &automation, &Barred { reason: automation.trigger.lost(), stale: false })?; }
             }
+            claimed.extend(events::start(db, &assistants, &known, &push, now)?);
             let next: Option<i64> = db.query_row("SELECT MIN(next_due) FROM automations WHERE status = 'scheduled' AND next_due > ?", [now], |row| row.get(0))?;
             Ok((claimed, next.into_iter().chain(waking).min()))
         }).await?;
@@ -620,7 +648,7 @@ impl Automations {
                 |row| Ok((row.get::<_, Option<String>>("state")?, stored::<Trigger>(row, "trigger")?)))?;
             let made = db.prepare("SELECT step FROM attempts WHERE occurrence = ? AND step >= ? AND outcome = 'succeeded'")?.query_map(params![occurrence, first as i64], |row| Ok(row.get::<_, u32>(0)? as usize))?.collect::<rusqlite::Result<BTreeSet<_>>>()?;
             Ok((state.and_then(|state| serde_json::from_str(&state).ok()).unwrap_or_default(), trigger, made))
-        }).await.map(|(state, Trigger::Once { zone, .. }, made)| (state, offset(&zone, self.clock.now()), made))?;
+        }).await.map(|(state, trigger, made)| (state, offset(trigger.zone(), self.clock.now()), made))?;
         let job = Job { code: logic.code.clone(), inputs, state, actions: logic.actions.clone(), now: self.clock.now().div_euclid(1000), offset };
         let mut worker = match Worker::start(&job).await {
             Ok(worker) => worker,
@@ -746,6 +774,11 @@ impl Automations {
         };
         let reviewed = current.as_ref().map(|automation| automation.revision);
         let work = self.asked(&belongs, current.as_ref().map_or(&[], |automation| &automation.steps), &mut request).await?;
+        let watch = match request.when.take() {
+            Some(_) if request.at.is_some() || request.in_minutes.is_some() || request.repeat.is_some() => return Err((StatusCode::CONFLICT, "Provide either `when` or a time, not both.".to_owned())),
+            Some(when) => Some(self.watch_for(&belongs, &origin.chat_id, when, request.time_zone.as_deref()).await?),
+            None => None,
+        };
         self.write(move |db| {
             let current = match &request.automation {
                 Some(id) => match find(db, id)?.filter(|automation| automation.same(&belongs)) {
@@ -762,15 +795,22 @@ impl Automations {
                 (None, None, Some(automation)) => automation.steps.clone(),
                 (None, None, None) => return refuse("Provide the reminder's `message`."),
             };
-            let trigger = match (&request.at, request.in_minutes, &current) {
-                (Some(at), None, _) => resolve(at, request.time_zone.as_deref())?,
-                (None, Some(minutes @ 1..=MAX_MINUTES), _) => {
+            let trigger = match (watch, request.in_minutes) {
+                (Some(watch), _) => Trigger::Event(watch),
+                (None, Some(minutes @ 1..=MAX_MINUTES)) if request.at.is_none() && request.repeat.is_none() => {
                     let (_, zone) = zone(request.time_zone.as_deref())?;
                     Trigger::Once { at: (now / 1000 + minutes * 60) * 1000, zone }
                 }
-                (None, None, Some(automation)) => automation.trigger.clone(),
-                _ => return refuse("Provide either `at` or `in_minutes` from 1 to five years."),
+                (None, Some(_)) => return refuse("Provide `in_minutes` from 1 to five years, without another time."),
+                (None, None) => {
+                    let kept = current.as_ref().map(|automation| &automation.trigger);
+                    match Trigger::draft(kept, request.at.as_deref(), request.repeat, request.time_zone.as_deref(), now)?.or_else(|| kept.cloned()) {
+                        Some(trigger) => trigger,
+                        None => return refuse("Provide when to act: `at`, `in_minutes`, `repeat` or `when`."),
+                    }
+                }
             };
+            let grace = grace(&trigger, &steps, request.late_minutes, current.as_ref())?;
             let quiet = matches!(steps[0], Step::Call(_) | Step::Program(_));
             let delivery = match (request.deliver_to, &current) {
                 (Some(DeliverTo::ThisChat), _) => Delivery::Report { to: here, push: false },
@@ -786,7 +826,7 @@ impl Automations {
                 db.execute("INSERT INTO automations(id, revision, status, project, project_path, assistant, chat, chat_title, created, updated) VALUES (?, 0, 'proposed', ?, ?, ?, ?, ?, ?, ?)",
                     params![id, project, path, assistant, origin.chat_id, origin.title, now, now])?;
             }
-            revise(db, &id, &trigger, &steps, &delivery, now)?;
+            revise(db, &id, &trigger, &steps, &delivery, grace, now)?;
             db.execute("UPDATE automations SET status = 'proposed', next_due = NULL WHERE id = ?", [&id])?;
             find(db, &id)?.ok_or(Error::Broken(rusqlite::Error::QueryReturnedNoRows))
         }).await
@@ -873,7 +913,7 @@ impl Automations {
         self.write(move |db| {
             let Some(automation) = find(db, &id)? else { return refuse(GONE) };
             if automation.revision != revision || automation.settled() { return refuse(CHANGED); }
-            revise(db, &id, &automation.trigger, &steps, &automation.delivery, now)?;
+            revise(db, &id, &automation.trigger, &steps, &automation.delivery, automation.grace, now)?;
             db.execute("UPDATE automations SET status = 'proposed', next_due = NULL WHERE id = ?", [&id])?;
             Ok(())
         }).await
@@ -890,7 +930,7 @@ impl Automations {
             Action::Approve { .. } | Action::Edit { .. } | Action::Resume { .. } | Action::Run { .. } | Action::Warn { .. } => self.conversations.known().await,
             _ => Ok(Vec::new()),
         };
-        let assistants = Arc::clone(&self.conversations.assistants);
+        let (assistants, epics) = (Arc::clone(&self.conversations.assistants), Arc::clone(&self.epics));
         let (action, aimed) = self.aim(&id, action).await?;
         let claimed = self.write(move |db| {
             let Some(automation) = find(db, &id)? else { return refuse(GONE) };
@@ -909,8 +949,7 @@ impl Automations {
             };
             if revision != automation.revision { return refuse(CHANGED); }
             let become_ = |status: Status, due: Option<i64>| db.execute("UPDATE automations SET status = ?, next_due = ?, updated = ? WHERE id = ?", params![text(&status), due, now, id]);
-            let Trigger::Once { at, zone } = &automation.trigger;
-            let standing = |automation: &Automation| match (automation.works(), &known) {
+            let standing = |automation: &Automation| match (automation.works() || matches!(automation.trigger, Trigger::Event(_)), &known) {
                 (true, Err(error)) => refuse(error.clone()),
                 (_, known) => automation.standing(&assistants, known.as_deref().unwrap_or_default()).or_else(|barred| refuse(barred.reason)),
             };
@@ -924,22 +963,23 @@ impl Automations {
                 (_, Status::Finished) => return refuse("This Automation has finished."),
                 (_, Status::Cancelled) => return refuse("This Automation was cancelled."),
                 (Action::Approve { .. }, Status::Proposed) => {
-                    if *at <= now { return refuse(PASSED); }
+                    let due = automation.trigger.due(now)?;
                     if let Some(aimed) = aimed { delivery::verified(aimed)?; }
                     standing(&automation)?;
                     approve(db, &id, revision, now)?;
-                    become_(Status::Scheduled, Some(*at))?;
+                    arm(db, &id, &automation.trigger, &epics)?;
+                    become_(Status::Scheduled, due)?;
                 }
-                (Action::Edit { message, at: wall, later, .. }, status) => {
+                (Action::Edit { message, at, repeat, late_minutes, later, .. }, status) => {
                     if signing_out(db, &id)? { return refuse("The sign-out was already sent, so it can't be put off."); }
-                    let trigger = match (wall, later) {
-                        (Some(wall), None) => resolve(&wall, Some(zone))?,
-                        (None, Some(minutes @ 1..=MAX_MINUTES)) => Trigger::Once { at: automation.shown().unwrap_or(*at).max(*at) + minutes * 60_000, zone: zone.clone() },
-                        (None, None) => automation.trigger.clone(),
-                        _ => return refuse("Provide either `at` or `later` from 1 minute to five years."),
+                    let trigger = match (later, &automation.trigger) {
+                        (None, current) => Trigger::draft(Some(current), at.as_deref(), repeat, None, now)?.unwrap_or_else(|| current.clone()),
+                        (Some(_), _) if at.is_some() || repeat.is_some() => return refuse("Provide either a time or `later`."),
+                        (Some(minutes @ 1..=MAX_MINUTES), Trigger::Once { at, zone }) => Trigger::Once { at: automation.shown().unwrap_or(*at).max(*at) + minutes * MINUTE, zone: zone.clone() },
+                        (Some(_), Trigger::Once { .. }) => return refuse("Provide `later` from 1 minute to five years."),
+                        (Some(_), _) => return refuse("Only an Automation that happens once can be put off. Pause this one or change its schedule."),
                     };
-                    let Trigger::Once { at, .. } = trigger;
-                    if at <= now { return refuse(PASSED); }
+                    let due = trigger.due(now)?;
                     let delivery = aimed.map(delivery::verified).transpose()?.unwrap_or_else(|| automation.delivery.clone());
                     let steps = match (automation.works(), message) {
                         (false, Some(message)) => vec![Step::Notify { message: valid(&message)? }],
@@ -948,9 +988,11 @@ impl Automations {
                     };
                     if !automation.works() && delivery == Delivery::Quiet { return refuse("A reminder has to go somewhere."); }
                     standing(&automation)?;
-                    let revision = revise(db, &id, &trigger, &steps, &delivery, now)?;
+                    let grace = grace(&trigger, &steps, late_minutes, Some(&automation))?;
+                    let revision = revise(db, &id, &trigger, &steps, &delivery, grace, now)?;
                     approve(db, &id, revision, now)?;
-                    become_(if status == Status::Paused { status } else { Status::Scheduled }, Some(at))?;
+                    arm(db, &id, &trigger, &epics)?;
+                    become_(if status == Status::Paused { status } else { Status::Scheduled }, due)?;
                 }
                 (Action::Cancel { .. }, _) => {
                     become_(Status::Cancelled, None)?;
@@ -961,28 +1003,32 @@ impl Automations {
                     release(db, &id, now)?;
                     db.execute("UPDATE automations SET approved_revision = NULL, held = NULL, held_unseen = 0 WHERE id = ?", [&id])?;
                 }
-                (Action::Warn { .. }, Status::Proposed) if automation.held.is_some() && signs_out(&automation.steps) => {
+                (Action::Warn { .. }, Status::Proposed) if automation.held.is_some() && signs_out(&automation.steps) && automation.trigger.once() => {
                     let warning = Automation { steps: automation.steps.iter().filter(|step| step.role() != Some(Role::SignOut)).cloned().collect(), ..automation.clone() };
                     let delivery = aimed.map(delivery::verified).transpose()?.unwrap_or_else(|| automation.delivery.clone());
                     standing(&warning)?;
-                    let revision = revise(db, &id, &Trigger::Once { at: now, zone: zone.clone() }, &warning.steps, &delivery, now)?;
+                    let revision = revise(db, &id, &Trigger::Once { at: now, zone: automation.trigger.zone().to_owned() }, &warning.steps, &delivery, CALL_LATE, now)?;
                     approve(db, &id, revision, now)?;
                     become_(Status::Scheduled, Some(now))?;
                 }
                 (Action::Warn { .. }, _) => return refuse("Only a sign-out that Stampede stopped can be left out."),
                 (_, Status::Proposed) => return refuse("Approve this Automation first."),
-                (Action::Pause { .. }, Status::Scheduled) if automation.next_due.is_none() => return refuse("This is already under way. Cancel it to stop it if it hasn't been sent."),
-                (Action::Pause { .. }, Status::Scheduled) => { become_(Status::Paused, automation.next_due)?; }
+                (Action::Pause { .. }, Status::Scheduled) if automation.trigger.once() && automation.next_due.is_none() => return refuse("This is already under way. Cancel it to stop it if it hasn't been sent."),
+                (Action::Pause { .. }, Status::Scheduled) => {
+                    become_(Status::Paused, automation.next_due)?;
+                    release(db, &id, now)?;
+                }
                 (Action::Resume { .. }, Status::Paused) => {
                     standing(&automation)?;
-                    become_(Status::Scheduled, automation.next_due)?;
+                    become_(Status::Scheduled, automation.resumed(now)?)?;
+                    arm(db, &id, &automation.trigger, &epics)?;
                     db.execute("UPDATE automations SET held = NULL, held_unseen = 0 WHERE id = ?", [&id])?;
                 }
                 (Action::Run { .. }, _) => {
                     if paused(db)? { return refuse("Automations are paused on this Host. Resume them first."); }
                     if automation.running() { return refuse("This Automation is already running."); }
                     standing(&automation)?;
-                    return claim(db, &automation, &format!("{revision}:manual:{}", new_id()), Cause::Manual, None, Outcome::Running, &browsers, now);
+                    return claim(db, &automation, Start { key: &format!("{revision}:manual:{}", new_id()), cause: Cause::Manual, due: None, outcome: Outcome::Running, event: None, skipped: 0 }, &browsers, now);
                 }
                 (Action::Seen | Action::Deliver { .. } | Action::Rebind { .. } | Action::Dismiss { .. }, _) => {}
             }
@@ -1025,7 +1071,26 @@ impl Automations {
     }
 
     async fn pause_all(&self, on: bool) -> Result<(), Failure> {
-        self.write(move |db| Ok(db.execute("UPDATE host SET paused = ?", [on]).map(|_| ())?)).await
+        let (now, epics) = (self.clock.now(), Arc::clone(&self.epics));
+        self.write(move |db| {
+            if paused(db)? == on { return Ok(()); }
+            db.execute("UPDATE host SET paused = ?", [on])?;
+            for automation in select(db, "a.status = 'scheduled'", [])? {
+                if on { disarm(db, &automation.id)?; continue; }
+                arm(db, &automation.id, &automation.trigger, &epics)?;
+                if automation.trigger.repeats() { db.execute("UPDATE automations SET next_due = ? WHERE id = ?", params![automation.resumed(now)?, automation.id])?; }
+            }
+            Ok(())
+        }).await
+    }
+
+    /// The next times a schedule would come due, before anyone approves it.
+    async fn preview(&self, id: String, Draft { at, repeat }: Draft) -> Result<Vec<i64>, Failure> {
+        let now = self.clock.now();
+        let automation = self.read(move |db| find(db, &id)).await?.ok_or_else(|| (StatusCode::NOT_FOUND, GONE.to_owned()))?;
+        let trigger = Trigger::draft(Some(&automation.trigger), at.as_deref(), repeat, None, now)?.unwrap_or(automation.trigger);
+        trigger.due(now)?;
+        Ok(trigger.upcoming(now))
     }
 
     /// Commits `change`, then tells every Device and the scheduler.
@@ -1092,9 +1157,13 @@ impl Automation {
         label(&self.steps)
     }
 
-    /// The last moment it may start, with room left for all it does before it expires.
-    fn latest_start(&self) -> i64 {
-        self.expires_at - if signs_out(&self.steps) { WARNING } else { 0 }
+    /// When it is next due once resumed. Times that passed too long ago to catch up on were paused on purpose, so they aren't missed.
+    fn resumed(&self, now: i64) -> Result<Option<i64>, Error> {
+        match self.next_due.filter(|_| self.trigger.repeats()) {
+            Some(due) if due > now || self.trigger.latest(due, now).0 + self.grace >= now => Ok(Some(due)),
+            Some(_) => self.trigger.due(now),
+            None => Ok(self.next_due),
+        }
     }
 
     /// When a warning that its current revision still has to act on was proven to be on screen.
@@ -1109,6 +1178,7 @@ impl Automation {
 
     /// Whether everything its approval names is still as the user approved it.
     fn standing(&self, assistants: &Assistants, known: &[Known]) -> Result<(), Barred> {
+        if let Trigger::Event(watch) = &self.trigger { watch.standing(&self.belongs, assistants, known)?; }
         if !self.works() { return Ok(()); }
         let Belongs::Assistant(assistant) = &self.belongs else { return Err(Barred { reason: UNCONNECTED.to_owned(), stale: true }) };
         self.steps.iter().try_for_each(|step| match step {
@@ -1156,47 +1226,29 @@ fn valid(message: &str) -> Result<String, Error> {
     Ok(message.to_owned())
 }
 
-/// A named time zone, this Host's unless one is asked for.
-fn zone(name: Option<&str>) -> Result<(TimeZone, String), Error> {
-    let zone = match name {
-        Some(name) => TimeZone::get(name).or_else(|_| refuse(format!("{name} is not an IANA time zone, such as America/New_York.")))?,
-        None => TimeZone::system(),
+/// How long past its time a rule may start: as asked, as before, or as usual, but never so late that its next time comes first or a call surprises anyone.
+fn grace(trigger: &Trigger, steps: &[Step], minutes: Option<i64>, current: Option<&Automation>) -> Result<i64, Error> {
+    let works = !matches!(steps[0], Step::Notify { .. });
+    let most = if works { CALL_LATE } else { LATE };
+    let wanted = match (minutes, current) {
+        (Some(minutes @ 0..=MAX_MINUTES), _) => minutes * MINUTE,
+        (Some(_), _) => return refuse("Provide how late it may start as minutes, from 0."),
+        (None, Some(current)) if current.trigger.once() == trigger.once() => current.grace,
+        _ if trigger.once() || works => most,
+        _ => REPEAT_LATE,
     };
-    match zone.iana_name().map(str::to_owned) {
-        Some(name) if name != "Etc/Unknown" => Ok((zone, name)),
-        _ => Ok((TimeZone::UTC, "UTC".to_owned())),
-    }
-}
-
-/// How far a zone is from UTC at a time, in seconds.
-fn offset(zone: &str, at: i64) -> i32 {
-    TimeZone::get(zone).ok().zip(Timestamp::from_millisecond(at).ok()).map_or(0, |(zone, at)| zone.to_offset(at).seconds())
-}
-
-/// The instant a wall-clock time in a zone names, or one with its own offset.
-fn resolve(at: &str, name: Option<&str>) -> Result<Trigger, Error> {
-    let (tz, zone) = zone(name)?;
-    let instant = match at.parse::<Timestamp>() {
-        Ok(instant) => instant,
-        Err(_) => {
-            let Ok(wall) = at.parse::<DateTime>() else { return refuse("Provide the time as YYYY-MM-DDTHH:MM.") };
-            let resolved = tz.to_ambiguous_timestamp(wall);
-            if matches!(resolved.offset(), AmbiguousOffset::Gap { .. }) { return refuse(format!("The clocks in {zone} skip that time. Choose another.")); }
-            match resolved.compatible() {
-                Ok(instant) => instant,
-                Err(_) => return refuse("That time is out of range."),
-            }
-        }
-    };
-    Ok(Trigger::Once { at: instant.as_millisecond(), zone })
+    let most = if let Trigger::Interval { every, .. } = trigger { most.min(every * MINUTE) } else { most };
+    // A Host that wakes from sleep needs a moment to notice the time.
+    Ok(wanted.clamp(MINUTE, most))
 }
 
 fn paused(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row("SELECT paused FROM host", [], |row| row.get(0))
 }
 
-/// Has an occurrence that waits for its next step look again now, and find that it may not go on.
+/// Has an occurrence that waits for its next step look again now, and find that it may not go on, and drops the events that wait to start one.
 fn release(db: &Transaction, id: &str, now: i64) -> rusqlite::Result<()> {
+    disarm(db, id)?;
     db.execute("UPDATE occurrences SET wake = ? WHERE automation = ? AND wake IS NOT NULL", params![now, id]).map(|_| ())
 }
 
@@ -1206,14 +1258,12 @@ fn signing_out(db: &Connection, id: &str) -> rusqlite::Result<bool> {
 }
 
 /// Adds the next revision, which nothing has approved, and stops what the last one still had to do.
-fn revise(db: &Transaction, id: &str, trigger: &Trigger, steps: &[Step], delivery: &Delivery, now: i64) -> rusqlite::Result<i64> {
-    let Trigger::Once { at, .. } = trigger;
+fn revise(db: &Transaction, id: &str, trigger: &Trigger, steps: &[Step], delivery: &Delivery, grace: i64, now: i64) -> rusqlite::Result<i64> {
     let revision: i64 = db.query_row("UPDATE automations SET revision = revision + 1, approved_revision = NULL, held = NULL, held_unseen = 0, updated = ? WHERE id = ? RETURNING revision", params![now, id], |row| row.get(0))?;
     // What it remembers was meant for the logic that kept it.
     db.execute("UPDATE automations SET state = NULL WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM revisions WHERE automation = ?1 AND revision = ?2 AND json_extract(steps, '$[0]') = json_extract(?3, '$[0]'))", params![id, revision - 1, text(&steps)])?;
-    let late = if matches!(steps[0], Step::Notify { .. }) { LATE } else if signs_out(steps) { WARNING + CALL_LATE } else { CALL_LATE };
-    db.execute("INSERT INTO revisions(automation, revision, trigger, steps, delivery, expires, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params![id, revision, text(trigger), text(&steps), text(delivery), at + late, now])?;
+    db.execute("INSERT INTO revisions(automation, revision, trigger, steps, delivery, grace, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![id, revision, text(trigger), text(&steps), text(delivery), grace, now])?;
     release(db, id, now)?;
     Ok(revision)
 }
@@ -1358,16 +1408,18 @@ impl Settled {
 
 /// Why an occurrence's call may not be made now, by everything its approval was for.
 fn refusal(db: &Transaction, occurrence: i64, assistants: &Assistants, known: &[Known], now: i64) -> Result<Option<Settled>, Error> {
-    let (id, revision, cause, started): (String, i64, Cause, i64) = db.query_row("SELECT automation, revision, cause, started FROM occurrences WHERE id = ?", [occurrence],
-        |row| Ok((row.get("automation")?, row.get("revision")?, stored(row, "cause")?, row.get("started")?)))?;
+    let (id, revision, cause, due, started): (String, i64, Cause, Option<i64>, i64) = db.query_row("SELECT automation, revision, cause, due, started FROM occurrences WHERE id = ?", [occurrence],
+        |row| Ok((row.get("automation")?, row.get("revision")?, stored(row, "cause")?, row.get("due")?, row.get("started")?)))?;
     let Some(automation) = find(db, &id)? else { return refuse(GONE) };
     let blocked = |reason: &str| Ok(Some(Settled::Blocked { reason: reason.to_owned(), ended: false }));
     if automation.status == Status::Cancelled { return blocked("You cancelled this before it was sent."); }
     if automation.revision != revision { return blocked("This Automation changed before it was sent."); }
     if automation.approved_at.is_none() { return blocked("Its approval ended before it was sent."); }
-    let scheduled = cause == Cause::Scheduled;
+    if automation.status == Status::Paused && cause != Cause::Manual { return blocked("You paused this before it was sent."); }
+    // What stops one of many leaves the rest approved.
+    let only = cause == Cause::Scheduled && automation.trigger.once();
     let steps: Vec<Step> = db.query_row("SELECT steps FROM revisions WHERE automation = ? AND revision = ?", params![id, revision], |row| stored(row, "steps"))?;
-    let deadline = if scheduled { automation.expires_at } else { started + CALL_LATE + if signs_out(&steps) { WARNING } else { 0 } };
+    let deadline = due.map_or(started + CALL_LATE, |due| due + automation.grace) + if signs_out(&steps) { WARNING } else { 0 };
     let shown: Option<i64> = db.query_row("SELECT MAX(confirmed) FROM attempts WHERE occurrence = ?", [occurrence], |row| row.get(0))?;
     if let Some(due) = shown.map(|shown| shown + WARNING) {
         if due > deadline { return Ok(Some(Settled::Missed(Some("The warning appeared too late to leave five full minutes before this expired.".to_owned())))); }
@@ -1376,10 +1428,10 @@ fn refusal(db: &Transaction, occurrence: i64, assistants: &Assistants, known: &[
             return Ok(Some(Settled::Early));
         }
     }
-    if paused(db)? { return Ok(Some(Settled::Blocked { reason: "You paused all Automations before it was sent.".to_owned(), ended: scheduled })); }
+    if paused(db)? { return Ok(Some(Settled::Blocked { reason: "You paused all Automations before it was sent.".to_owned(), ended: only })); }
     let leaves = if signs_out(&steps) && shown.is_none() { WARNING } else { 0 };
     if now > deadline - leaves { return Ok(Some(Settled::Missed(None))); }
-    Ok(automation.standing(assistants, known).err().map(|barred| Settled::Blocked { reason: barred.reason, ended: barred.stale || scheduled }))
+    Ok(automation.standing(assistants, known).err().map(|barred| Settled::Blocked { reason: barred.reason, ended: barred.stale || only }))
 }
 
 /// Records what became of a call before anything is told of it. Unless that leads to another step, claims the delivery the user asked for.
@@ -1426,7 +1478,7 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     if automation.revision == revision {
         if ended && !automation.settled() {
             db.execute("UPDATE automations SET status = 'proposed', approved_revision = NULL, next_due = NULL, held = ?, updated = ? WHERE id = ?", params![error, now, id])?;
-        } else if cause == Cause::Scheduled && automation.status == Status::Scheduled {
+        } else if cause == Cause::Scheduled && automation.status == Status::Scheduled && automation.trigger.once() {
             db.execute("UPDATE automations SET status = 'finished', updated = ? WHERE id = ?", params![now, id])?;
         }
     }
@@ -1445,9 +1497,24 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     Ok(Some(Claimed::Push { occurrence, item: Attention { label, ..item }, browsers: browsers.to_vec() }))
 }
 
+/// What an occurrence starts for.
+struct Start<'a> {
+    key: &'a str,
+    cause: Cause,
+    due: Option<i64>,
+    outcome: Outcome,
+    event: Option<&'a Happened>,
+    skipped: i64,
+}
+
+impl<'a> Start<'a> {
+    fn on(key: &'a str, event: &'a Happened, outcome: Outcome) -> Self {
+        Self { key, cause: Cause::Event, due: Some(event.at), outcome, event: Some(event), skipped: 0 }
+    }
+}
+
 /// Records one occurrence of the current revision before anything it does, or nothing if its key was already claimed.
-#[allow(clippy::too_many_arguments)]
-fn claim(db: &Transaction, automation: &Automation, key: &str, cause: Cause, due: Option<i64>, outcome: Outcome, browsers: &[String], now: i64) -> Result<Option<Claimed>, Error> {
+fn claim(db: &Transaction, automation: &Automation, Start { key, cause, due, outcome, event, skipped }: Start, browsers: &[String], now: i64) -> Result<Option<Claimed>, Error> {
     let starting = outcome == Outcome::Running;
     let works = starting && automation.works();
     let to = match &automation.delivery {
@@ -1457,15 +1524,17 @@ fn claim(db: &Transaction, automation: &Automation, key: &str, cause: Cause, due
     // A report's message is all its step makes, so the step ends here and only its delivery is left to fail.
     let outcome = if to.is_some() { Outcome::Succeeded } else { outcome };
     let finished = (outcome != Outcome::Running).then_some(now);
-    let claimed = db.execute("INSERT INTO occurrences(automation, revision, key, cause, due, started, finished, outcome, unseen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(automation, key) DO NOTHING",
-        params![automation.id, automation.revision, key, text(&cause), due, now, finished, text(&outcome), to.is_none() && !works])?;
+    let claimed = db.execute("INSERT INTO occurrences(automation, revision, key, cause, due, started, finished, outcome, unseen, event, skipped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(automation, key) DO NOTHING",
+        params![automation.id, automation.revision, key, text(&cause), due, now, finished, text(&outcome), to.is_none() && !works, event.map(text), skipped])?;
     if claimed == 0 || !starting { return Ok(None); }
     let occurrence = db.last_insert_rowid();
     db.execute("INSERT INTO attempts(occurrence, step, attempt, started, finished, outcome, sent) VALUES (?, ?, 1, ?, ?, ?, ?)", params![occurrence, warned(&automation.steps).is_some(), now, finished, text(&outcome), works.then_some(false)])?;
     if works { return Ok(Some(Claimed::Step(occurrence))); }
     if let Some(to) = to { return Ok(Some(Claimed::Report(delivery::begin(db, occurrence, to, None, now)?))); }
     claim_pushes(db, occurrence, browsers, now)?;
-    Ok(Some(Claimed::Push { occurrence, item: automation.attention(occurrence, now, None), browsers: browsers.to_vec() }))
+    let mut item = automation.attention(occurrence, now, None);
+    if let Some(event) = event { item.label = format!("{}: {}", item.label, event.told()); }
+    Ok(Some(Claimed::Push { occurrence, item, browsers: browsers.to_vec() }))
 }
 
 fn claim_pushes(db: &Transaction, occurrence: i64, browsers: &[String], now: i64) -> rusqlite::Result<()> {
@@ -1483,7 +1552,8 @@ fn interrupt(db: &mut Connection, now: i64) -> rusqlite::Result<()> {
     }
     transaction.execute("UPDATE attempts SET outcome = 'uncertain', error = ?, finished = ? WHERE outcome = 'running' AND sent = 1 AND step = 0", params![UNHEARD, now])?;
     transaction.execute("UPDATE occurrences SET outcome = 'uncertain', finished = ?, unseen = 1 WHERE outcome = 'running' AND NOT EXISTS (SELECT 1 FROM attempts WHERE occurrence = occurrences.id AND outcome = 'running')", [now])?;
-    transaction.execute("UPDATE automations SET status = 'finished' WHERE status = 'scheduled' AND next_due IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences WHERE automation = automations.id AND outcome = 'running')", [])?;
+    transaction.execute("UPDATE automations SET status = 'finished' WHERE status = 'scheduled' AND next_due IS NULL AND NOT EXISTS (SELECT 1 FROM occurrences WHERE automation = automations.id AND outcome = 'running')
+        AND (SELECT r.trigger->>'kind' FROM revisions r WHERE r.automation = automations.id AND r.revision = automations.revision) = 'once'", [])?;
     transaction.commit()
 }
 
@@ -1563,13 +1633,29 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     if version < 5 {
         db.execute_batch("BEGIN; ALTER TABLE automations ADD COLUMN state TEXT; PRAGMA user_version = 5; COMMIT;")?;
     }
+    if version < 6 {
+        let transaction = db.transaction()?;
+        // An event a rule acted on or passed over is null, so that only its key is left.
+        transaction.execute_batch("
+            ALTER TABLE revisions ADD COLUMN grace INTEGER NOT NULL DEFAULT 0;
+            UPDATE revisions SET grace = expires - (trigger->>'at') - CASE WHEN EXISTS (SELECT 1 FROM json_each(steps) WHERE value->>'role' = 'sign_out') THEN 300000 ELSE 0 END;
+            ALTER TABLE revisions DROP COLUMN expires;
+            ALTER TABLE occurrences ADD COLUMN event TEXT;
+            ALTER TABLE occurrences ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE automations ADD COLUMN armed INTEGER;
+            ALTER TABLE automations ADD COLUMN marks TEXT;
+            CREATE TABLE events (automation TEXT NOT NULL REFERENCES automations(id), key TEXT NOT NULL, event TEXT, PRIMARY KEY (automation, key));
+            CREATE INDEX waiting ON events(automation) WHERE event IS NOT NULL;
+            PRAGMA user_version = 6;")?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
 /// Automations matching `condition`, which may also order and limit them.
 fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> rusqlite::Result<Vec<Automation>> {
     let mut query = db.prepare(&format!("
-        SELECT a.*, r.trigger, r.steps, r.delivery, r.expires, CASE WHEN a.approved_revision = a.revision THEN r.approved END AS approved,
+        SELECT a.*, r.trigger, r.steps, r.delivery, r.grace, CASE WHEN a.approved_revision = a.revision THEN r.approved END AS approved,
             (SELECT COUNT(*) FROM occurrences WHERE automation = a.id) AS occurrences,
             a.held_unseen OR EXISTS (SELECT 1 FROM occurrences WHERE automation = a.id AND unseen = 1) AS unseen
         FROM automations a JOIN revisions r ON r.automation = a.id AND r.revision = a.revision WHERE {condition}"))?;
@@ -1586,7 +1672,8 @@ fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> ru
         steps: stored(row, "steps")?,
         delivery: stored(row, "delivery")?,
         state: row.get::<_, Option<String>>("state")?.map(|_| stored(row, "state")).transpose()?,
-        expires_at: row.get("expires")?,
+        grace: row.get("grace")?,
+        expires_at: None,
         next_due: row.get("next_due")?,
         sign_out_at: None,
         approved_at: row.get("approved")?,
@@ -1600,8 +1687,10 @@ fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> ru
     for automation in &mut automations {
         automation.latest = history(db, &automation.id, i64::MAX, 1)?.pop();
         automation.undelivered = delivery::undelivered(db, &automation.id)?;
-        let Trigger::Once { at, .. } = automation.trigger;
-        automation.sign_out_at = (signs_out(&automation.steps) && !automation.settled()).then(|| automation.shown().unwrap_or(at) + WARNING);
+        let due = if let Trigger::Once { at, .. } = automation.trigger { Some(at) } else { automation.latest.as_ref().filter(|_| automation.running()).and_then(|latest| latest.due_at).or(automation.next_due) };
+        let wait = if signs_out(&automation.steps) { WARNING } else { 0 };
+        automation.expires_at = due.map(|due| due + automation.grace + wait);
+        automation.sign_out_at = automation.shown().or(due).filter(|_| wait > 0 && !automation.settled()).map(|warned| warned + WARNING);
     }
     Ok(automations)
 }
@@ -1634,11 +1723,15 @@ fn history(db: &Connection, automation: &str, before: i64, limit: i64) -> rusqli
     query.query_map(params![automation, before, limit], |row| {
         let id: i64 = row.get("id")?;
         let steps: Vec<Step> = stored(row, "steps")?;
+        let event: Option<Happened> = row.get::<_, Option<String>>("event")?.map(|_| stored(row, "event")).transpose()?;
         Ok(Occurrence {
             id,
             revision: row.get("revision")?,
             cause: stored(row, "cause")?,
             due_at: row.get("due")?,
+            event: event.as_ref().map(Happened::told),
+            gap: event.is_some_and(|event| event.gap),
+            skipped: row.get("skipped")?,
             started_at: row.get("started")?,
             finished_at: row.get("finished")?,
             next_at: row.get("wake")?,
@@ -1662,6 +1755,7 @@ fn needing(db: &Connection) -> rusqlite::Result<Vec<Attention>> {
         if let Some(id) = unseen && let Some(occurrence) = history(db, &automation.id, id + 1, 1)?.pop() {
             let error = occurrence.steps.iter().find_map(|attempt| attempt.error.clone());
             let why = match occurrence.outcome {
+                Outcome::Missed if occurrence.gap => occurrence.event.clone(),
                 Outcome::Missed if !automation.works() => Some("Not sent: the Host was off or paused".to_owned()),
                 Outcome::Uncertain if !automation.works() => Some("May not have reached every browser".to_owned()),
                 Outcome::Missed => Some(format!("{}: {}", occurrence.verdict(), error.as_deref().unwrap_or("the Host was off or paused"))),
@@ -1670,7 +1764,7 @@ fn needing(db: &Connection) -> rusqlite::Result<Vec<Attention>> {
             };
             let item = automation.attention(id, occurrence.started_at, why);
             let label = occurrence.notice().filter(|_| !item.failed).map_or_else(|| item.label.clone(), |notice| notice.split_whitespace().collect::<Vec<_>>().join(" "));
-            items.push(Attention { label, ..item });
+            items.push(Attention { label, why: item.why.or(occurrence.event.map(|text| Why { text, code: None })), ..item });
         } else if automation.unseen && let Some(held) = &automation.held {
             items.push(Attention { status: chats::Status::Waiting, ..automation.attention(automation.latest.as_ref().map_or(0, |latest| latest.id), automation.updated_at, Some(held.clone())) });
         }
@@ -1734,6 +1828,25 @@ pub fn tool() -> Value {
                 },
                 "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "With `tool`, `logic` or `program`: the id of the Project it concerns, if any." },
                 "in_minutes": { "type": "integer", "minimum": 1, "description": "Minutes from now, instead of `at`." },
+                "repeat": {
+                    "type": "object", "description": "Instead of happening once: either `every_minutes`, counted from `at` if you give it, or a wall-clock `time` on some `days`.",
+                    "properties": {
+                        "every_minutes": { "type": "integer", "minimum": 5 },
+                        "time": { "type": "string", "description": "HH:MM on a 24-hour clock in `time_zone`." },
+                        "days": { "type": "array", "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }, "description": "Defaults to every day." },
+                    }, "additionalProperties": false,
+                },
+                "when": {
+                    "type": "object", "description": "Instead of a time: act each time something happens in Stampede. Without a `chat`, `epic` or `project` it covers all of this Project's, or in Home all the user lets it read.",
+                    "properties": {
+                        "event": { "type": "string", "enum": ["chat_waiting", "turn_finished", "run_finished", "ticket_merged"], "description": "`turn_finished` means only that a Chat's turn ended, not that its task is done or went well." },
+                        "chat": { "type": "string", "minLength": 1, "maxLength": 64, "description": "For a Chat's events: the id of one open Chat, or `this`." },
+                        "epic": { "type": "string", "minLength": 1, "maxLength": 128, "description": "For a Run's or a Ticket's: the slug of one Epic." },
+                        "ticket": { "type": "integer", "minimum": 1, "description": "For `ticket_merged` with an `epic`: one Ticket's number." },
+                        "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "In Home: the id of one Project." },
+                    }, "required": ["event"], "additionalProperties": false,
+                },
+                "late_minutes": { "type": "integer", "minimum": 0, "description": "How many minutes past its time it may still start if the Host was off, paused or busy with it. 0 skips it. A tool, `logic` or `program` never starts more than 15 minutes late." },
                 "time_zone": { "type": "string", "description": "IANA name. Defaults to the Host's." },
                 "automation": { "type": "string", "description": "id of an Automation to change. What you leave out stays the same." },
             }, "required": ["action"], "additionalProperties": false,
@@ -1748,6 +1861,9 @@ struct Proposal {
     message: Option<String>,
     at: Option<String>,
     in_minutes: Option<i64>,
+    repeat: Option<Repeat>,
+    when: Option<When>,
+    late_minutes: Option<i64>,
     time_zone: Option<String>,
     automation: Option<String>,
     deliver_to: Option<DeliverTo>,
@@ -1809,9 +1925,8 @@ enum DeliverTo {
 }
 
 /// An Automation as its Agent sees it.
-fn described(automation: &Automation) -> Value {
-    let Trigger::Once { at, zone } = &automation.trigger;
-    let local = |at: i64| Timestamp::from_millisecond(at).and_then(|at| at.in_tz(zone)).map_or_else(|_| at.to_string(), |at| at.to_string());
+fn described(automation: &Automation, now: i64) -> Value {
+    let local = |at: i64| Timestamp::from_millisecond(at).and_then(|at| at.in_tz(automation.trigger.zone())).map_or_else(|_| at.to_string(), |at| at.to_string());
     // A Project's Chat learns that Home is the destination, but nothing about Home.
     let delivers_to = match &automation.delivery {
         Delivery::Devices => "devices",
@@ -1819,14 +1934,21 @@ fn described(automation: &Automation) -> Value {
         Delivery::Report { to, .. } if to.kind() == delivery::Kind::Chat => "chat",
         Delivery::Report { .. } => "home",
     };
+    let (at, repeats, when) = match &automation.trigger {
+        Trigger::Once { at, .. } => (Some(local(*at)), None, None),
+        Trigger::Interval { from, every, .. } => (None, Some(json!({ "every_minutes": every, "from": local(*from) })), None),
+        Trigger::Weekly { time, days, zone } => (None, Some(json!({ "time": time, "days": days, "time_zone": zone })), None),
+        Trigger::Event(watch) => (None, None, Some(watch.described())),
+    };
+    let next = if automation.settled() { Vec::new() } else { automation.trigger.upcoming(now) };
     json!({
-        "delivers_to": delivers_to, "undelivered_reports": automation.undelivered.iter().map(|held| held.reports).sum::<i64>(),
-        "automation": automation.id, "status": automation.status, "message": automation.label(), "at": local(*at),
+        "delivers_to": delivers_to, "repeats": repeats, "when": when, "next": next.into_iter().map(local).collect::<Vec<_>>(), "late_minutes": automation.grace / MINUTE, "undelivered_reports": automation.undelivered.iter().map(|held| held.reports).sum::<i64>(),
+        "automation": automation.id, "status": automation.status, "message": automation.label(), "at": at,
         "calls": automation.steps.iter().filter_map(Step::call).map(|call| json!({ "integration": call.integration, "tool": call.tool, "arguments": call.arguments })).collect::<Vec<_>>(),
         "logic": automation.steps[0].logic(), "state": automation.state,
         "program": if let Step::Program(program) = &automation.steps[0] { Some(program) } else { None },
-        "signs_out_from": automation.sign_out_at.map(local), "expires": local(automation.expires_at), "stopped": automation.held,
-        "last": automation.latest.as_ref().map(|latest| json!({ "cause": latest.cause, "outcome": latest.outcome, "at": local(latest.started_at), "error": latest.steps.iter().find_map(|attempt| attempt.error.as_ref()), "answer": latest.steps.iter().rev().find_map(|attempt| attempt.evidence.as_ref()),
+        "signs_out_from": automation.sign_out_at.map(local), "expires": automation.expires_at.map(local), "stopped": automation.held,
+        "last": automation.latest.as_ref().map(|latest| json!({ "cause": latest.cause, "event": latest.event, "stands_for_others": latest.skipped, "outcome": latest.outcome, "at": local(latest.started_at), "error": latest.steps.iter().find_map(|attempt| attempt.error.as_ref()), "answer": latest.steps.iter().rev().find_map(|attempt| attempt.evidence.as_ref()),
             "steps": latest.steps.iter().map(|attempt| json!({ "tool": attempt.step.call().map(|call| &call.tool), "outcome": attempt.outcome, "confirmed": attempt.confirmed_at.map(local) })).collect::<Vec<_>>() })),
     })
 }
@@ -1848,15 +1970,16 @@ pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
         Ok(found) => found,
         Err(reason) => return tool_reply(reason, true),
     };
+    let now = state.automations.now();
     let answered = match action.as_ref().and_then(Value::as_str) {
         Some("list") => state.automations.read(move |db| {
             let (project, _, assistant) = belongs.columns();
-            Ok(json!({ "automations": select(db, "a.project = ? AND a.assistant IS ? ORDER BY a.updated DESC LIMIT ?", params![project, assistant, PAGE])?.iter().map(described).collect::<Vec<_>>() }))
+            Ok(json!({ "automations": select(db, "a.project = ? AND a.assistant IS ? ORDER BY a.updated DESC LIMIT ?", params![project, assistant, PAGE])?.iter().map(|automation| described(automation, now)).collect::<Vec<_>>() }))
         }).await,
         Some("propose") => match serde_json::from_value::<Proposal>(arguments) {
             Ok(proposal) => {
                 let origin = Origin { chat_id: chat.id, title: chat.title.unwrap_or(chat.rig) };
-                state.automations.propose(belongs, origin, here, proposal).await.map(|automation| described(&automation))
+                state.automations.propose(belongs, origin, here, proposal).await.map(|automation| described(&automation, now))
             }
             Err(error) => Err((StatusCode::BAD_REQUEST, format!("Invalid proposal: {error}"))),
         },
@@ -1905,6 +2028,18 @@ pub async fn earlier(State(state): State<AppState>, Query(before): Query<Before>
 
 pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Automation>, Failure> {
     state.automations.read(move |db| find(db, &id)).await?.map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, "This Automation no longer exists.".to_owned()))
+}
+
+/// A schedule a Device considers, of which it leaves out what stays the same.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    at: Option<String>,
+    repeat: Option<Repeat>,
+}
+
+pub async fn preview(State(state): State<AppState>, Param(id): Param<String>, Json(draft): Json<Draft>) -> Result<Json<Vec<i64>>, Failure> {
+    state.automations.preview(id, draft).await.map(Json)
 }
 
 pub async fn occurrences(State(state): State<AppState>, Param(id): Param<String>, Query(before): Query<Before>) -> Result<Json<Page<Occurrence>>, Failure> {

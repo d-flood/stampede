@@ -116,6 +116,10 @@ pub(super) fn held(reason: impl Into<String>) -> Barred {
     Barred { reason: reason.into(), stale: false }
 }
 
+pub fn excluded_from_home(project: &Known) -> Barred {
+    held(format!("You excluded {} from Home.", Path::new(&project.path).file_name().map_or(project.path.as_str().into(), |name| name.to_string_lossy())))
+}
+
 /// What came of a call that was made.
 pub enum Answer {
     /// What it said, and the data it gave with that, or all of its text without any.
@@ -188,7 +192,7 @@ pub(super) fn permitted<'v>(db: &rusqlite::Connection, assistant: &str, project:
     let concern = project.map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
     let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known).into_iter().cloned()).collect();
     match concerned.iter().find(|project| excluded.iter().any(|excluded| excluded.covers(project))) {
-        Some(project) => Err(held(format!("You excluded {} from Home.", Path::new(&project.path).file_name().map_or(project.path.as_str().into(), |name| name.to_string_lossy())))),
+        Some(project) => Err(excluded_from_home(project)),
         None => Ok(()),
     }
 }

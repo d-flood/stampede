@@ -279,7 +279,7 @@ A program already on the Host that an Automation runs outside those limits, with
 _Avoid_: script, command, shell step
 
 **Occurrence**:
-One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
+One time an Automation acted, or missed its time, on schedule, on an event or because the user ran it. It may stand for earlier times or events that started nothing of their own. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
 _Avoid_: Run, execution, job
 
 **Warning**:

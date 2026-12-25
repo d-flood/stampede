@@ -236,6 +236,7 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/automations/{id}/destinations", get(automations::delivery::destinations))
         .route("/api/automations/{id}", get(automations::inspect).post(automations::act))
         .route("/api/automations/{id}/history", get(automations::occurrences))
+        .route("/api/automations/{id}/preview", post(automations::preview))
         .route("/api/home/projects", get(assistants::scope::choices))
         .route("/api/home/projects/{id}", put(assistants::scope::choose))
         .route("/api/home/sources/{id}", get(assistants::scope::source))
@@ -396,7 +397,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     sessions.follow(chats.clone());
     let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions), Arc::clone(&terminals)).await?;
     let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push),
-        automations::delivery::Conversations { chats: Arc::clone(&chats), assistants: Arc::clone(&assistants), sessions: Arc::clone(&sessions) })?;
+        automations::delivery::Conversations { chats: Arc::clone(&chats), assistants: Arc::clone(&assistants), sessions: Arc::clone(&sessions) }, Arc::clone(&epics))?;
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),

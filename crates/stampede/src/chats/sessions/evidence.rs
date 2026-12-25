@@ -120,6 +120,15 @@ impl Sessions {
         }).await
     }
 
+    /// The Project whose repository, given by its common directory, an Epic is in.
+    pub async fn repository(&self, common_dir: PathBuf) -> io::Result<Option<Known>> {
+        self.reading(move |dir| {
+            let known = known_projects(&read_connection(&dir.join("archive.sqlite"))?)?;
+            Ok(known.into_iter().find(|project| project.parent.is_none() && project.common_dir.as_deref().map(Path::new) == Some(&common_dir))
+                .map(|KnownProject { id, path, parent, .. }| Known { id, path, parent }))
+        }).await
+    }
+
     /// One Session as the user's History lists it.
     pub async fn listed(&self, key: &SessionKey) -> io::Result<Option<Session>> {
         let key = key.clone();
