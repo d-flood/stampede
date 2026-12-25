@@ -1,6 +1,5 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { isAbsolute, splitPath } from '#lib/paths.ts';
-import { projectUrl } from '#lib/host.ts';
 import { form } from '#lib/form.ts';
 import type { Device } from '#lib/device.svelte.ts';
 import type { Commit } from '#lib/git.ts';
@@ -35,12 +34,12 @@ export function documentKind(path: string): 'pdf' | 'word' | 'sheet' | undefined
 export type Recent = { path: string; modified: number; size: number; chat?: { id: string; title: string } };
 
 export async function recent(projectId: string): Promise<Recent[]> {
-	return json(await fetch(projectUrl(projectId, 'files')));
+	return json(await fetch(`/api/projects/${projectId}/files`));
 }
 
 export function imageSource(projectId: string, path: string, src: string): string | null {
 	if (/^(https?|data):/i.test(src)) return src;
-	const host = projectHost(projectId);
+	const host = hostInfo();
 	if (isAbsolute(src, host) || /^([a-z][a-z0-9+.-]*:|\/|#)/i.test(src)) return null;
 	const parts = path.split('/').slice(0, -1);
 	for (const segment of splitPath(src.split(/[?#]/, 1)[0], host)) {
@@ -52,7 +51,7 @@ export function imageSource(projectId: string, path: string, src: string): strin
 		if (name !== '..') parts.push(name);
 		else if (!parts.pop()) return null;
 	}
-	return projectUrl(projectId, `image?${new URLSearchParams({ path: parts.join('/') })}`);
+	return `/api/projects/${projectId}/image?${new URLSearchParams({ path: parts.join('/') })}`;
 }
 
 export class OpenFile {
@@ -84,7 +83,7 @@ export class OpenFile {
 			request?.abort();
 			request = new AbortController();
 			const { signal } = request;
-			fetch(projectUrl(this.projectId, `file?${new URLSearchParams({ path })}`), { method: 'HEAD', signal }).then((response) => {
+			fetch(`/api/projects/${this.projectId}/file?${new URLSearchParams({ path })}`, { method: 'HEAD', signal }).then((response) => {
 				if (!signal.aborted && (response.ok || response.status === 404)) this.deleted = !response.ok;
 			}, () => {});
 		};
@@ -120,7 +119,7 @@ export class OpenFile {
 	}
 
 	save(content: string, baseHash: string): Promise<Saved> {
-		return put(projectUrl(this.projectId, 'file'), { path: this.path, content, baseHash });
+		return put(`/api/projects/${this.projectId}/file`, { path: this.path, content, baseHash });
 	}
 }
 
@@ -247,7 +246,7 @@ class Listing {
 		this.#stale = false;
 		this.failed = false;
 		try {
-			this.snapshot = fuzzysort.snapshot(await json<string[]>(await fetch(projectUrl(this.#projectId, 'paths'))));
+			this.snapshot = fuzzysort.snapshot(await json<string[]>(await fetch(`/api/projects/${this.#projectId}/paths`)));
 		} catch {
 			this.#stale = true;
 			this.failed = true;
@@ -274,21 +273,21 @@ export function invalidate(projectId: string) {
 export async function list(projectId: string, path: string, includeIgnored: boolean): Promise<Entry[]> {
 	const query = new URLSearchParams({ path });
 	if (includeIgnored) query.set('includeIgnored', '1');
-	return json(await fetch(projectUrl(projectId, `tree?${query}`)));
+	return json(await fetch(`/api/projects/${projectId}/tree?${query}`));
 }
 
 export async function read(projectId: string, path: string): Promise<Contents> {
-	return json(await fetch(projectUrl(projectId, `file?${new URLSearchParams({ path })}`)));
+	return json(await fetch(`/api/projects/${projectId}/file?${new URLSearchParams({ path })}`));
 }
 
 export async function remove(projectId: string, path: string): Promise<void> {
-	const response = await fetch(projectUrl(projectId, `file?${new URLSearchParams({ path })}`), { method: 'DELETE' });
+	const response = await fetch(`/api/projects/${projectId}/file?${new URLSearchParams({ path })}`, { method: 'DELETE' });
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 	invalidate(projectId);
 }
 
 export async function create(projectId: string, path: string, dir: boolean): Promise<void> {
-	const response = await fetch(projectUrl(projectId, 'file'), {
+	const response = await fetch(`/api/projects/${projectId}/file`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ path, dir })
@@ -299,10 +298,10 @@ export async function create(projectId: string, path: string, dir: boolean): Pro
 
 export async function upload(projectId: string, path: string, file: File): Promise<void> {
 	// Checks first: a 409 sent before the server reads a large body can reset the connection.
-	if ((await fetch(projectUrl(projectId, `file?${new URLSearchParams({ path })}`), { method: 'HEAD' })).ok) {
+	if ((await fetch(`/api/projects/${projectId}/file?${new URLSearchParams({ path })}`, { method: 'HEAD' })).ok) {
 		throw new RequestError(409, 'A file or directory with that name already exists.');
 	}
-	const response = await fetch(projectUrl(projectId, `file/transfer?${new URLSearchParams({ path })}`), {
+	const response = await fetch(`/api/projects/${projectId}/file/transfer?${new URLSearchParams({ path })}`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/octet-stream' },
 		body: file
@@ -313,13 +312,13 @@ export async function upload(projectId: string, path: string, file: File): Promi
 
 export function download(projectId: string, path: string) {
 	const link = document.createElement('a');
-	link.href = projectUrl(projectId, `file/transfer?${new URLSearchParams({ path })}`);
+	link.href = `/api/projects/${projectId}/file/transfer?${new URLSearchParams({ path })}`;
 	link.download = path.split('/').at(-1) ?? path;
 	link.click();
 }
 
 export async function openWithDefaultApp(projectId: string, path: string): Promise<void> {
-	const response = await fetch(projectUrl(projectId, 'open'), {
+	const response = await fetch(`/api/projects/${projectId}/open`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ path })
@@ -328,7 +327,7 @@ export async function openWithDefaultApp(projectId: string, path: string): Promi
 }
 
 export async function copy(projectId: string, path: string, destination: string): Promise<{ path: string }> {
-	const result = await json<{ path: string }>(await fetch(projectUrl(projectId, 'file/copy'), {
+	const result = await json<{ path: string }>(await fetch(`/api/projects/${projectId}/file/copy`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ path, destination })
@@ -338,7 +337,7 @@ export async function copy(projectId: string, path: string, destination: string)
 }
 
 export async function rename(projectId: string, path: string, name: string): Promise<{ path: string }> {
-	const result = await json<{ path: string }>(await fetch(projectUrl(projectId, 'file/rename'), {
+	const result = await json<{ path: string }>(await fetch(`/api/projects/${projectId}/file/rename`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ path, name })

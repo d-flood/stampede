@@ -18,19 +18,18 @@
 	type Props = {
 		items: DrawerItems;
 		shown: number;
-		local?: boolean;
-		/** The Home Host's Agents; without them, Agent setup stays hidden. */
+		/** The Host's Agents; without them, Agent setup stays hidden. */
 		agents?: ToolkitAgent[];
 		onrigs(): void;
 		onsetup?(agent: Agent, step: SetupStep): void;
 	};
 
-	let { items, shown, local = true, agents, onrigs, onsetup }: Props = $props();
+	let { items, shown, agents, onrigs, onsetup }: Props = $props();
 
 	const id = $props.id();
 	const phone = $derived(form() === 'phone');
 	const rigs = $derived(items.rigs.slice(0, shown));
-	const work = $derived(local && hostInfo().edition === 'work');
+	const work = $derived(hostInfo().edition === 'work');
 	let selected = $state<string>();
 	const current = $derived(items.rigs.find((item) => item.label === selected) ?? rigs[0]);
 	const unready = $derived(agents && !agents.some(ready) && (!work || !rigs.length));

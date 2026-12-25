@@ -508,8 +508,7 @@ export function rigs(): Rig[] {
 	return configured;
 }
 
-export function runsOn(host: string | undefined, agent: Agent): boolean {
-	if (host) return agent === 'claude-code' || agent === 'codex';
+export function runsOn(agent: Agent): boolean {
 	if (hostInfo().edition !== 'work' || agent === 'copilot' || agent === 'opencode') return true;
 	return !!toolkit()?.some((entry) => entry.agent === agent && entry.work && ready(entry));
 }

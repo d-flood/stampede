@@ -8,9 +8,9 @@ import { page } from 'vitest/browser';
 
 test('only an MSIX Host offers separate provider and Stampede reporting links', async ({ onTestFinished }) => {
 	const previous = hostInfo();
-	onTestFinished(() => rememberHost(undefined, previous));
+	onTestFinished(() => rememberHost(previous));
 	const host = { os: 'windows', home: 'C:\\Users\\test', edition: 'work' } as const;
-	rememberHost(undefined, host);
+	rememberHost(host);
 	render(Settings, { running: { version: '1.0.0', released: true, bundled: true } });
 	openSettings('general');
 	const settings = page.getByRole('dialog', { name: 'Settings' });
@@ -18,7 +18,7 @@ test('only an MSIX Host offers separate provider and Stampede reporting links', 
 	const report = settings.getByRole('button', { name: 'Report content' });
 	expect(report.elements()).toHaveLength(0);
 
-	rememberHost(undefined, { ...host, msix: true });
+	rememberHost({ ...host, msix: true });
 	await report.click();
 	const dialog = page.getByRole('dialog', { name: 'Report content' });
 	await expect.element(dialog.getByRole('link', { name: /OpenAI/ })).toHaveAttribute('href', 'https://openai.com/form/report-content/');

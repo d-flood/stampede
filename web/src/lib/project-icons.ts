@@ -1,9 +1,8 @@
-import { projectUrl } from '#lib/host.ts';
 
 export type Design = { color: number; layers: [number, number][][] };
 
 export async function generateIcon(id: string, automatic: boolean, hint?: string, signal?: AbortSignal): Promise<Design> {
-	const result = await fetch(projectUrl(id, 'icon/generate'), {
+	const result = await fetch(`/api/projects/${id}/icon/generate`, {
 		method: 'POST', headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ automatic, hint }), signal
 	});
@@ -40,7 +39,7 @@ export function drawIcon(design: Design) {
 }
 
 export async function saveIcon(id: string, blob?: Blob, source: 'generated' | 'automatic' | 'image' = 'image') {
-	const result = await fetch(projectUrl(id, blob ? 'icon?source=' + source : 'icon'), blob ? {
+	const result = await fetch(`/api/projects/${id}/${blob ? 'icon?source=' + source : 'icon'}`, blob ? {
 		method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: blob
 	} : { method: 'DELETE' });
 	if (!result.ok) throw new Error(await result.text());

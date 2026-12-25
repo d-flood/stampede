@@ -272,7 +272,7 @@ pub async fn open(
     headers: HeaderMap,
     Json(query): Json<FileQuery>,
 ) -> Result<Response, Failure> {
-    if state.cloud.is_some() || !crate::addresses::loopback(&headers) {
+    if !crate::addresses::loopback(&headers) {
         return Err((StatusCode::FORBIDDEN, "Files open in their usual app only on the Host's own computer".to_owned()));
     }
     let root = root(&state, &id)?;

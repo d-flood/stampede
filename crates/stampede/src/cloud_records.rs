@@ -8,6 +8,8 @@ use tokio::sync::watch;
 
 use crate::projects::Project;
 
+pub(crate) const RETIRED: &str = "Cloud Hosts are retired. Create a local worktree instead; Settings › Cloud Hosts explains how to recover work left on one.";
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum Recorded<T> {

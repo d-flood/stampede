@@ -128,7 +128,7 @@ impl Sessions {
 
     pub(in crate::chats) async fn remember_start(&self, chat: &Chat) -> io::Result<()> {
         let Owner::Project(owner) = &chat.owner else { return Ok(()) };
-        if self.cloud || chat.duty.is_some() || chat.parent.is_some() || chat.forking
+        if chat.duty.is_some() || chat.parent.is_some() || chat.forking
             || !chat.cwd.ancestors().any(|path| path.join(".git").is_file()) { return Ok(()); }
         let Some(key) = chat.session_key() else { return Ok(()) };
         if self.record(&key).await?.is_some() { return Ok(()); }
@@ -218,7 +218,7 @@ impl Sessions {
 
     pub(in crate::chats) async fn verify(&self, chat: &mut Chat, opening: bool) -> io::Result<()> {
         let Owner::Project(owner) = &chat.owner else { return Ok(()) };
-        if self.cloud || chat.duty.is_some() || chat.parent.is_some() { return Ok(()); }
+        if chat.duty.is_some() || chat.parent.is_some() { return Ok(()); }
         let Some(key) = chat.session_key() else { return Ok(()) };
         let mut record = match self.record(&key).await? {
             Some(record) => record,

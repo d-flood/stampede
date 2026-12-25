@@ -17,7 +17,7 @@ test('the Attention list groups the feed by root Project and keeps all open Chat
 		{ projectId: 'a1', chatId: 'oldest', label: 'Fake Claude', status: 'waiting', since: 10 },
 		{ projectId: 'a1', chatId: 'legacy2', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'b', epic: 'search', label: 'Epic search', status: 'done' },
-		{ projectId: 'a2', terminalId: 'setup', label: 'Cloud Setup', status: 'waiting', failed: true, since: 30 },
+		{ projectId: 'a2', terminalId: 'setup', label: 'Setup', status: 'waiting', failed: true, since: 30 },
 		{ projectId: 'a2', chatId: 'unknown', label: 'Fake Claude', status: 'waiting' },
 		{ projectId: 'a', chatId: 'c10', label: 'Fake Claude', status: 'waiting' }
 	];

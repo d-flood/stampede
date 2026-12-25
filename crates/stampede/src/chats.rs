@@ -40,7 +40,6 @@ use uuid::Uuid;
 
 use crate::{
     attention::{Attention, Feed, Source, Tab, Why},
-    cloud::Service,
     config::{Agent, AgentSettings, Config, Rig},
     holder::Owner,
     projects::{Project, Projects},
@@ -1335,7 +1334,6 @@ pub struct Chats {
     /// Chats whose background work has ended but not yet been announced.
     settling: AtomicUsize,
     usage: Arc<Usage>,
-    cloud: Option<Service>,
     config: watch::Receiver<Arc<Config>>,
     snapshots: Arc<crate::snapshots::Snapshots>,
     continuing: Mutex<HashSet<String>>,
@@ -1607,7 +1605,7 @@ impl Strategy {
 }
 
 impl Chats {
-    pub fn new(data_dir: PathBuf, projects: Arc<Projects>, attention: Arc<Feed>, usage: Arc<Usage>, cloud: Option<Service>, config: watch::Receiver<Arc<Config>>, snapshots: Arc<crate::snapshots::Snapshots>) -> Self {
+    pub fn new(data_dir: PathBuf, projects: Arc<Projects>, attention: Arc<Feed>, usage: Arc<Usage>, config: watch::Receiver<Arc<Config>>, snapshots: Arc<crate::snapshots::Snapshots>) -> Self {
         Self {
             data_dir,
             projects,
@@ -1620,7 +1618,6 @@ impl Chats {
             busy: watch::Sender::default(),
             settling: AtomicUsize::default(),
             usage,
-            cloud,
             config,
             snapshots,
             continuing: Mutex::default(),
@@ -1821,9 +1818,6 @@ impl Chats {
 
     /// Starts a Chat in `cwd`, or with none, in a scratch folder of its own under the Drawer's.
     async fn start(self: &Arc<Self>, owner: Owner, cwd: Option<&Path>, rig: &Rig, session: Option<&str>, seed: Seed, parent: Option<String>, duty: Option<Duty>) -> io::Result<Chat> {
-        if self.cloud.is_some() && !matches!(rig.agent, Agent::ClaudeCode | Agent::Codex) {
-            return Err(io::Error::other("A Cloud Host runs only Claude Code and Codex."));
-        }
         let cloned = rig.clone();
         let session_store = tokio::task::spawn_blocking(move || sessions::store(cloned.agent, &cloned.env)).await.map_err(io::Error::other)?;
         if session.is_some_and(|session_id| self.session_keys().contains(&sessions::SessionKey { agent: rig.agent, store: session_store.clone(), session_id: session_id.to_owned() })) {
@@ -1840,7 +1834,7 @@ impl Chats {
         fs::create_dir_all(self.data_dir.join("chats"))?;
         let mut env = rig.env.clone();
         sessions::apply_store(rig.agent, &chat.session_store, &mut env);
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await?;
         if let Some(context) = seed.context {
             let path = storage.scratch().join("continued.md");
             fs::write(&path, context)?;
@@ -1848,7 +1842,7 @@ impl Chats {
         }
         write_record(&self.data_dir, &chat)?;
         let started = match rig.agent {
-            Agent::ClaudeCode => claude::start(&self.data_dir, &chat, &storage.env, self.cloud.is_some())
+            Agent::ClaudeCode => claude::start(&self.data_dir, &chat, &storage.env)
                 .await
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             Agent::Codex if session.is_some() => codex::resume(&self.data_dir, &chat, &storage.env)
@@ -2094,7 +2088,7 @@ impl Chats {
                 .map_err(|error| io::Error::other(format!("Claude Code's history couldn't be read: {error}")))?;
             if missing { return Err(io::Error::other(Unresumable::Missing)); }
         }
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&source.id, &source.cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).prepare(&source.id, &source.cwd, &env).await?;
         let chat = entry.chat.lock().unwrap().clone();
         let (driver, mut events) = match self.resume(&chat, &storage.env).await {
             Ok(driver) => driver,
@@ -2209,11 +2203,11 @@ impl Chats {
             }
             sessions::apply_store(chat.agent, &chat.session_store, &mut env);
             if !chat.closing && !chat.dormant && chat.agent == Agent::ClaudeCode && chat.location_error.is_some() {
-                let storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
+                let storage = match crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await {
                     Ok(storage) => storage,
                     Err(error) => { eprintln!("cannot restore storage for chat {}: {error}", chat.id); continue }
                 };
-                match claude::reattach(&self.data_dir, &chat, &storage.env, self.cloud.is_some()).await {
+                match claude::reattach(&self.data_dir, &chat, &storage.env).await {
                     Ok((driver, events)) => {
                         let _ = self.adopt(chat, Box::new(driver), events, storage).await;
                         continue;
@@ -2247,13 +2241,13 @@ impl Chats {
                 if !filled { self.fill(entry, key, Arc::clone(sessions), false); }
                 continue;
             }
-            let storage = match crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await {
+            let storage = match crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await {
                 Ok(storage) => storage,
                 Err(error) => { eprintln!("cannot restore storage for chat {}: {error}", chat.id); continue }
             };
             let env = &storage.env;
             let reattached = match chat.agent {
-                Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env, self.cloud.is_some()).await {
+                Agent::ClaudeCode => match claude::reattach(&self.data_dir, &chat, env).await {
                     Err(error) if crate::ipc::gone(&error) => {
                         self.resume(&chat, env).await
                     }
@@ -2284,7 +2278,7 @@ impl Chats {
 
     async fn resume(&self, chat: &Chat, env: &BTreeMap<String, String>) -> io::Result<(Box<dyn Driver>, UnboundedReceiver<Event>)> {
         match chat.agent {
-            Agent::ClaudeCode => claude::resume(&self.data_dir, chat, env, self.cloud.is_some())
+            Agent::ClaudeCode => claude::resume(&self.data_dir, chat, env)
                 .await
                 .map(|(driver, events)| (Box::new(driver) as Box<dyn Driver>, events)),
             // A first-turn fork, or a Chat Codex never started, has no thread yet, while a Run's Chat without one lost it.
@@ -2362,7 +2356,7 @@ impl Chats {
             ..source.clone()
         };
         let chat = self.reopen(chat, rigs, continuation).await?;
-        if source.owner != Owner::Drawer && self.cloud.is_none() && let Some(key) = chat.session_key()
+        if source.owner != Owner::Drawer && let Some(key) = chat.session_key()
             && let Ok(checkout) = self.projects.checkout(project_id, cwd).await {
             self.catalogue()?.remember_checkout(key, &checkout).await?;
         }
@@ -2373,7 +2367,7 @@ impl Chats {
     pub async fn reopen(self: &Arc<Self>, mut chat: Chat, rigs: &[Rig], continuation: Option<String>) -> io::Result<Chat> {
         let mut env = rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
         sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await?;
         chat.continuation = match continuation {
             Some(context) => {
                 let path = storage.scratch().join("continued.md");
@@ -2485,7 +2479,7 @@ impl Chats {
             chat.settings.chosen = rig.settings();
             (chat.rig, chat.disabled_tools) = (rig.name, rig.disabled_tools);
         }
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await?;
         match chat.agent {
             Agent::ClaudeCode => {
                 let at = match (&checkpoint, resume_at) {
@@ -2537,7 +2531,7 @@ impl Chats {
     async fn follow_main(&self, entry: &Arc<Entry>, session: &str, directory: Option<PathBuf>) -> Option<PathBuf> {
         let (from, key, previous) = {
             let mut chat = entry.chat.lock().unwrap();
-            if self.cloud.is_some() || chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
+            if chat.duty.is_some() || chat.parent.is_some() || chat.closing || chat.agent_session.as_deref() != Some(session) { return None; }
             let Owner::Project(from) = chat.owner.clone() else { return None };
             if chat.location_error.is_none() && directory.as_ref() == Some(&chat.cwd) { return None; }
             let key = chat.session_key()?;
@@ -3537,7 +3531,7 @@ impl Chats {
         if let Some(storage) = entry.storage.get() { return Ok(&storage.env); }
         let mut env = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig).map(|rig| rig.env.clone()).unwrap_or_default();
         sessions::apply_store(chat.agent, &chat.session_store, &mut env);
-        let storage = crate::storage::Storage::new(&self.data_dir).on_cloud(self.cloud.is_some()).prepare(&chat.id, &chat.cwd, &env).await?;
+        let storage = crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await?;
         Ok(&prepared.insert(storage).env)
     }
 
@@ -4001,7 +3995,6 @@ impl Chat {
 
     fn attention(&self) -> Attention {
         Attention {
-            host: None,
             project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None },
             tab: Tab::Chat { chat_id: self.id.clone() },
             label: self.rig.clone(),

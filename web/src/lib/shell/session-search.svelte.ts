@@ -1,4 +1,4 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { basename } from '#lib/paths.ts';
 import { agentNames } from '#lib/config.svelte.ts';
 import { ownerKey, type Chat, type Coverage, type Device, type FoundSession, type ServerMessage, type Session } from '#lib/device.svelte.ts';
@@ -18,7 +18,7 @@ export function sessionKey({ key }: Pick<Session, 'key'>): string {
 export function projectName(session: Session, labels?: Map<string, string>): string {
 	const { project } = session;
 	if (!project) return 'Drawer';
-	return labels?.get(project.id) ?? (basename(project.path, projectHost(project.id)) || project.path);
+	return labels?.get(project.id) ?? (basename(project.path, hostInfo()) || project.path);
 }
 
 /** Names the Agents whose Sessions the Host couldn't list or index. */

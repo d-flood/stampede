@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { chatHost } from '#lib/chat/host-context.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename, isAbsolute } from '#lib/paths.ts';
 	import Approval from '#lib/chat/Approval.svelte';
 	import { canvasName } from '#lib/chat/Canvas.svelte';
@@ -37,7 +37,6 @@
 		};
 	}
 
-	const host = chatHost();
 
 	let { items, activity, open = false, ondiff, onkeep, onexpand }: { items: Item[]; activity?: string | null; open?: boolean; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(item: Item): void } = $props();
 
@@ -73,7 +72,7 @@
 </script>
 
 {#snippet chip(chip: Edited)}
-	<span class="name">{chip.canvas ? canvasName(chip.path) : basename(chip.path, host())}</span>{#if chip.added}<span class="added">+{chip.added}</span>{/if}{#if chip.removed}<span class="removed">−{chip.removed}</span>{/if}
+	<span class="name">{chip.canvas ? canvasName(chip.path) : basename(chip.path, hostInfo())}</span>{#if chip.added}<span class="added">+{chip.added}</span>{/if}{#if chip.removed}<span class="removed">−{chip.removed}</span>{/if}
 {/snippet}
 
 {#snippet marker(Icon: ReturnType<typeof icon>, running = false)}
@@ -83,18 +82,18 @@
 <div class="calls">
 	<div class="head">
 		<button class="summary" aria-expanded={expanded} onclick={toggle}>
-			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if activity && !command && !tool}<span class="live" title={activity}>{#if running}{' · Running '}<code><Code code={brief(running.command, host()).slice(0, ROW_CHARACTERS)} path={running.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${brief(activity, host())}`}{/if}</span>{/if}</span>
+			<Caret /><span class="text"><span class="segments">{#each segments as segment, index (index)}{#if index}{', '}{/if}<span class="segment">{segment}</span>{/each}</span>{#if activity && !command && !tool}<span class="live" title={activity}>{#if running}{' · Running '}<code><Code code={brief(running.command, hostInfo()).slice(0, ROW_CHARACTERS)} path={running.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${brief(activity, hostInfo())}`}{/if}</span>{/if}</span>
 		</button>
 		{#if activity && (command || tool)}
 			<button class="live" aria-expanded={watching} title={activity} onclick={() => (watching = !watching)}>
-				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, host()).slice(0, ROW_CHARACTERS)} path={command.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${command ? 'Running' : brief(activity, host())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
+				<span class="label">{#if command && !watching}{' · Running '}<code><Code code={brief(command.command, hostInfo()).slice(0, ROW_CHARACTERS)} path={command.powershell ? 'command.ps1' : 'command.sh'} /></code>{:else}{` · ${command ? 'Running' : brief(activity, hostInfo())}`}{/if}</span>{#if command?.startedAt && !watching}<Elapsed startedAt={command.startedAt} />{/if}<Caret />
 			</button>
 		{/if}
 	</div>
 	{#if !expanded && edits.length}
 		<div class="chips">
 			{#each edits as edit (`${edit.canvas}:${edit.path}`)}
-				{#if !edit.canvas && ondiff && !isAbsolute(edit.path, host())}
+				{#if !edit.canvas && ondiff && !isAbsolute(edit.path, hostInfo())}
 					<Chip title={edit.path} onclick={() => ondiff(edit.path)}>{@render chip(edit)}</Chip>
 				{:else}
 					<Chip element="span" title={edit.path}>{@render chip(edit)}</Chip>

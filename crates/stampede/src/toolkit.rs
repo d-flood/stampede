@@ -13,7 +13,6 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    AppState,
     config::{Agent, Config},
     holder::Owner,
     projects::Project,
@@ -134,22 +133,6 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>) -> Entry {
         work: None,
         featured: featured(agent),
     }
-}
-
-pub fn report(config: &Config) -> Vec<Entry> {
-    Agent::ALL.map(|agent| check(agent, &config.rig_for(agent).env)).into()
-}
-
-pub async fn current(config: Arc<Config>) -> Vec<Entry> {
-    tokio::task::spawn_blocking(move || report(&config)).await.unwrap_or_default()
-}
-
-pub async fn refresh(state: &AppState) -> Vec<Entry> {
-    if state.cloud.is_none() { return work::report(state, false).await; }
-    let config = state.config.borrow().clone();
-    let entries = current(config).await;
-    let _ = state.toolkit.send(entries.clone());
-    entries
 }
 
 pub async fn open(terminals: &Arc<Terminals>, project: &Project, agent: Agent, step: Step, config: &Config) -> io::Result<Terminal> {

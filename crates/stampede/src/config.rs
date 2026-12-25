@@ -51,7 +51,8 @@ struct Settings {
     #[serde(deserialize_with = "addresses")]
     addresses: Vec<Address>,
     tailnet_users: Vec<String>,
-    fly_organization: Option<String>,
+    // Accept the key earlier Releases wrote; cloud_records reads it for recovery.
+    fly_organization: Option<serde::de::IgnoredAny>,
 }
 
 impl Default for Settings {
@@ -409,7 +410,6 @@ pub struct Config {
     pub update_check: bool,
     pub addresses: Vec<Address>,
     pub tailnet_users: Vec<String>,
-    pub fly_organization: Option<String>,
 }
 
 impl Default for Config {
@@ -443,7 +443,6 @@ impl Default for Config {
             update_check: Settings::default().update_check,
             addresses: Vec::new(),
             tailnet_users: Vec::new(),
-            fly_organization: None,
         }
     }
 }
@@ -527,13 +526,10 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
-            fly_organization,
+            fly_organization: _,
         } = toml::from_str(text)?;
         if shell.as_ref().is_some_and(|args| args.first().is_none_or(|program| program.trim().is_empty())) {
             return Err(toml::de::Error::custom("shell must name a program"));
-        }
-        if fly_organization.as_ref().is_some_and(|slug| !slug.starts_with(|ch: char| ch.is_ascii_alphanumeric()) || !slug.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')) {
-            return Err(toml::de::Error::custom("fly_organization must be a Fly.io organization slug, such as my-org"));
         }
         let mut unique = Vec::new();
         for root in roots.map_or_else(|| default_roots(edition), |roots| roots.into_iter().map(expand).collect()) {
@@ -570,7 +566,6 @@ impl Config {
             update_check,
             addresses,
             tailnet_users,
-            fly_organization,
         })
     }
 
@@ -627,14 +622,6 @@ impl Config {
             text => text?,
         };
         Ok(Self::parse(&text)?)
-    }
-
-    /// Reads the Home Host's config on a Cloud Host, whose disk may lack the theme and font files it names.
-    fn load_received(path: &Path) -> Result<Self, Error> {
-        let mut document: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
-        document.remove("theme");
-        document.remove("font");
-        Ok(Self::parse(&toml::to_string(&document)?)?)
     }
 }
 
@@ -1179,11 +1166,9 @@ pub fn face(path: PathBuf, url: String) -> Result<Face, Error> {
     Ok(Face { path, url, weight, style, stretch })
 }
 
-pub fn watch(path: &Path, cloud: bool) -> io::Result<watch::Receiver<Arc<Config>>> {
+pub fn watch(path: &Path) -> io::Result<watch::Receiver<Arc<Config>>> {
     let path = std::path::absolute(path)?;
-    let load = if cloud { Config::load_received } else { Config::load };
-    let seeded = if cloud && path.exists() { Ok(()) } else { Config::seed_rigs(&path) };
-    let config = seeded.and_then(|()| load(&path)).unwrap_or_else(|error| {
+    let config = Config::seed_rigs(&path).and_then(|()| Config::load(&path)).unwrap_or_else(|error| {
         eprintln!("config {}: {error}", path.display());
         Config::default()
     });
@@ -1207,7 +1192,7 @@ pub fn watch(path: &Path, cloud: bool) -> io::Result<watch::Receiver<Arc<Config>
             // Editors save in several events; read once they settle.
             tokio::time::sleep(Duration::from_millis(50)).await;
             while pending.try_recv().is_ok() {}
-            match load(&path) {
+            match Config::load(&path) {
                 Ok(config) => {
                     sender.send_if_modified(|current| {
                         let changed = **current != config;

@@ -1,13 +1,11 @@
 import { self } from '$app/service-worker';
 import { tabOf, type Attention } from '#lib/attention.ts';
-import { projectId } from '#lib/host.ts';
 
 self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('push', (event) => {
 	const item: Attention = event.data?.json();
-	const data = item.projectId ? { ...item, projectId: projectId(item.projectId, item.host) } : item;
-	event.waitUntil(self.registration.showNotification(`${item.label} — ${item.status}`, { data }));
+	event.waitUntil(self.registration.showNotification(`${item.label} — ${item.status}`, { data: item }));
 });
 
 self.addEventListener('notificationclick', (event) => {

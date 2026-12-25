@@ -15,12 +15,12 @@
 	];
 
 	/** `artifacts` is whether a repository holds any; a plain folder always offers the section. */
-	export function available(git?: Git, host?: string, artifacts = false) {
-		return sections.filter(({ id }) => id === 'files' || (id === 'artifacts' ? !host && (git?.isRepo === false || artifacts) : git?.isRepo && !(host && id === 'epics')));
+	export function available(git?: Git, artifacts = false) {
+		return sections.filter(({ id }) => id === 'files' || (id === 'artifacts' ? git?.isRepo === false || artifacts : git?.isRepo));
 	}
 
-	export function showing(section: Section, git?: Git, host?: string, artifacts = false) {
-		return available(git, host, artifacts).find(({ id }) => id === section) ?? sections[0];
+	export function showing(section: Section, git?: Git, artifacts = false) {
+		return available(git, artifacts).find(({ id }) => id === section) ?? sections[0];
 	}
 
 	const moved: Record<string, Section> = { changes: 'git', history: 'git', search: 'files' };
@@ -114,12 +114,12 @@
 	let switching = $state(false);
 	let files = $state<Files>();
 	const Picker = $derived(picker());
-	const repository = $derived(git?.isRepo && project && !project.host ? project.id : undefined);
+	const repository = $derived(git?.isRepo && project ? project.id : undefined);
 	let holding = $state<string>();
 	let changes = $state(0);
 	const artifacts = $derived(!!repository && holding === repository);
-	const shown = $derived(available(git, project?.host, artifacts));
-	const current = $derived(showing(section, git, project?.host, artifacts).id);
+	const shown = $derived(available(git, artifacts));
+	const current = $derived(showing(section, git, artifacts).id);
 	const id = $props.id();
 	let viewport = $state(window.innerWidth);
 	let dragging = $state(false);
@@ -197,7 +197,7 @@
 					<Segmented aria-label="Sections" options={shown.map(({ id, label }) => ({ value: id, label, busy: id === 'git' && current !== 'git' && !!progress[project.id] }))} bind:value={() => current, (id) => (section = id)} />
 				</div>
 				{#key project.id}
-					<Files bind:this={files} {activePath} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false && !project.host} {chats} {onchat} {onopen} {onrename} {onartifact} />
+					<Files bind:this={files} {activePath} projectId={project.id} {device} changes={git?.changes ?? []} hidden={current !== 'files'} plain={git?.isRepo === false} {chats} {onchat} {onopen} {onrename} {onartifact} />
 				{/key}
 				{#if current === 'artifacts'}
 					{#await loadArtifacts() then { default: Artifacts }}

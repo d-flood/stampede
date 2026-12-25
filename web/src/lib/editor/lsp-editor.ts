@@ -1,4 +1,4 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import { fileUri, join } from '#lib/paths.ts';
 import { languageServers } from '#lib/editor/languages.ts';
@@ -41,7 +41,7 @@ function offset(doc: Text, { line, character }: Position) {
 }
 
 export function languageServer(servers: LanguageServers, projectId: string, path: string, editor: boolean): Extension {
-	if (!supports(projectHost(projectId), 'language-servers')) return [];
+	if (!supports(hostInfo(), 'language-servers')) return [];
 	const found = languageServers(path);
 	const root = servers.root(projectId);
 	if (!found || !root) return [];
@@ -54,7 +54,7 @@ export function languageServer(servers: LanguageServers, projectId: string, path
 		return [
 			compartment.of([]),
 			ViewPlugin.define((view) => {
-				const entry = { view, compartment, path: join(projectHost(projectId), root, path), languageId, editor, shown: false };
+				const entry = { view, compartment, path: join(hostInfo(), root, path), languageId, editor, shown: false };
 				session.attach(entry);
 				return {
 					update: (update) => {
@@ -78,7 +78,7 @@ export class Session {
 	#timer?: ReturnType<typeof setTimeout>;
 
 	#transport: Transport = {
-		send: (message) => this.servers.send(this.projectId, { type: 'lsp', channel: this.channel, message }),
+		send: (message) => this.servers.send({ type: 'lsp', channel: this.channel, message }),
 		subscribe: (handler) => this.#handlers.add(handler),
 		unsubscribe: (handler) => this.#handlers.delete(handler)
 	};
@@ -104,7 +104,7 @@ export class Session {
 
 	visibility(before: boolean) {
 		if (before !== this.shown && this.servers.switches[this.projectId]) {
-			this.servers.send(this.projectId, { type: this.shown ? 'lsp.open' : 'lsp.close', channel: this.channel });
+			this.servers.send({ type: this.shown ? 'lsp.open' : 'lsp.close', channel: this.channel });
 		}
 	}
 
@@ -117,7 +117,7 @@ export class Session {
 	detach(entry: Attached) {
 		const before = this.shown;
 		this.views.delete(entry);
-		if (!this.primary) this.#client?.workspace.closeFile(fileUri(entry.path, projectHost(this.projectId)), entry.view);
+		if (!this.primary) this.#client?.workspace.closeFile(fileUri(entry.path, hostInfo()), entry.view);
 		this.visibility(before);
 	}
 
@@ -153,7 +153,7 @@ export class Session {
 		const state = this.servers.states[this.channel];
 		// The server skips unconfigured linters, so a change may be the config or dependency it waits for.
 		if (this.shown && this.servers.switches[this.projectId] && (!state || state === 'off')) {
-			this.servers.send(this.projectId, { type: 'lsp.open', channel: this.channel });
+			this.servers.send({ type: 'lsp.open', channel: this.channel });
 		}
 	}
 
@@ -166,7 +166,7 @@ export class Session {
 		const root = this.servers.root(this.projectId);
 		if (!root) return;
 		this.#client = new LSPClient({
-			rootUri: fileUri(root, projectHost(this.projectId)),
+			rootUri: fileUri(root, hostInfo()),
 			timeout: 30_000,
 			workspace: (client) => new SharedWorkspace(client, this),
 			notificationHandlers: { 'window/showMessage': () => true },
@@ -192,9 +192,9 @@ export class Session {
 	#connect(entry: Attached) {
 		const client = this.#client;
 		if (!client || !this.views.has(entry)) return;
-		if (!this.primary) client.workspace.openFile(fileUri(entry.path, projectHost(this.projectId)), entry.languageId, entry.view);
+		if (!this.primary) client.workspace.openFile(fileUri(entry.path, hostInfo()), entry.languageId, entry.view);
 		else if (!LSPPlugin.get(entry.view)) {
-			entry.view.dispatch({ effects: entry.compartment.reconfigure(client.plugin(fileUri(entry.path, projectHost(this.projectId)), entry.languageId)) });
+			entry.view.dispatch({ effects: entry.compartment.reconfigure(client.plugin(fileUri(entry.path, hostInfo()), entry.languageId)) });
 		}
 		this.refresh();
 	}

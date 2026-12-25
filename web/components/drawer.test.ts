@@ -22,7 +22,7 @@ test('an empty Drawer offers its Rigs, and a Terminal only where the Host offers
 	await drawer.getByRole('button', { name: 'Codex', exact: true }).click();
 	expect(send).toHaveBeenLastCalledWith({ type: 'chat.create', owner: 'drawer', rig: 'Codex' });
 
-	rememberHost(undefined, { os: 'linux', home: '/home/user', edition: 'work', tools: [] });
+	rememberHost({ os: 'linux', home: '/home/user', edition: 'work', tools: [] });
 	const work = { version: '1.0.0', update: null, required: false, configured: true, phase: null, error: null, unchecked: false };
 	updateToolkit([
 		{ agent: 'claude-code', name: 'Claude Code', installed: true, signedIn: true, featured: true, work },

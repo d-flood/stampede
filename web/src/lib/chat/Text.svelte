@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { copyFromClick, hasCopyDelegate } from '#lib/chat/copy-delegate.ts';
-	import { chatHost } from '#lib/chat/host-context.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { renderCopyable, renderStreaming } from '#lib/chat/markdown.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import { untrack } from 'svelte';
@@ -38,13 +38,12 @@
 		}
 	});
 
-	const host = chatHost();
 	const delegated = hasCopyDelegate();
-	const streamed = $derived(framed.streaming ? renderStreaming(framed.text, host()) : undefined);
+	const streamed = $derived(framed.streaming ? renderStreaming(framed.text, hostInfo()) : undefined);
 	const streamPrefix = $derived(streamed?.prefix ?? '');
 	const streamPlain = $derived(streamed?.plainTail ?? '');
 	const streamTail = $derived(streamed?.tail ?? '');
-	const html = $derived(framed.streaming ? '' : renderCopyable(framed.text, true, host()));
+	const html = $derived(framed.streaming ? '' : renderCopyable(framed.text, true, hostInfo()));
 
 	function attachCopy(node: HTMLElement) {
 		if (delegated) return;

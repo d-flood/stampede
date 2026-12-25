@@ -5,7 +5,6 @@ import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 import { OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Layout as DiffMode, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 import { isDocumentTheme, type DocumentTheme } from '#lib/markdown-editor/document-themes.ts';
 import type { Section } from '#lib/shell/Sidebar.svelte';
-import { hostOf } from '#lib/host.ts';
 import { grouped, type Split, type TabGroup } from '#lib/split.ts';
 
 export type TabRef =
@@ -68,10 +67,10 @@ export async function loadLayout() {
 	return saved;
 }
 
-export function savedActiveTabs(): { projectId: string | null; tabs: TabRef[] } {
-	const projectId = saved?.focusedProject ?? null;
+export function savedActiveTabs(): TabRef[] {
+	const projectId = saved?.focusedProject;
 	const project = projectId ? saved?.projects?.[projectId] : undefined;
-	if (!project) return { projectId, tabs: [] };
+	if (!project) return [];
 	const tabs: TabRef[] = [];
 	if (project.split) {
 		if (project.split.left.active) tabs.push(project.split.left.active);
@@ -79,7 +78,7 @@ export function savedActiveTabs(): { projectId: string | null; tabs: TabRef[] } 
 	} else if (project.active) {
 		tabs.push(project.active);
 	}
-	return { projectId, tabs };
+	return tabs;
 }
 
 export function saveLayout(layout: Layout) {
@@ -174,6 +173,8 @@ export function capture(workspace: Workspace): Layout {
 	return { focusedProject: workspace.chosen ?? null, projects, sidebar: workspace.sidebar, rail: workspace.rail, diffModes, markdownMode: workspace.markdownMode, workMarkdownMode: workspace.workMarkdownMode, documentTheme: workspace.documentTheme, compare: workspace.compare };
 }
 
+const retired = (projectId: string) => projectId.includes('@');
+
 export function restore() {
 	const files: Workspace['files'] = {};
 	const browsers: Workspace['browsers'] = {};
@@ -183,7 +184,7 @@ export function restore() {
 	const splits: Workspace['splits'] = {};
 	for (const [projectId, project] of Object.entries(saved?.projects ?? {})) {
 		// A layout saved beside a retired Cloud Host names its Projects by remote ID.
-		if (hostOf(projectId)) continue;
+		if (retired(projectId)) continue;
 		// A saved layout may name a kind of Tab this build no longer opens.
 		const id = (ref: TabRef): string | undefined => {
 			if (ref.kind === 'terminal' || ref.kind === 'chat' || ref.kind === 'browser') return ref.id;
@@ -212,7 +213,7 @@ export function restore() {
 		}
 	}
 	return {
-		chosen: saved?.focusedProject && !hostOf(saved.focusedProject) ? saved.focusedProject : undefined,
+		chosen: saved?.focusedProject && !retired(saved.focusedProject) ? saved.focusedProject : undefined,
 		files,
 		browsers,
 		openArtifacts,

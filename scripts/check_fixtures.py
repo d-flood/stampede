@@ -19,7 +19,6 @@ def write(path, contents):
 write(alpha / "README.md", "# alpha\n")
 write(alpha / "greeting.ts", 'export const greeting = "hello";\n')
 write(alpha / ".gitignore", "ignored/\n")
-write(alpha / ".stampede/cloud-setup.toml", 'run = "true"\n')
 forms = ("desktop", "pixel")
 for form in forms:
     write(alpha / f"{form}.txt", "one\ntwo\nthree\n")

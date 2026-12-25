@@ -117,7 +117,6 @@ impl Drop for Endpoint {
 #[derive(Clone)]
 struct Proxy {
     target: Url,
-    logical: Url,
     origin: String,
     parent_origin: String,
     client: Client,
@@ -168,15 +167,14 @@ impl Browsers {
             return Ok(endpoint.origin.clone());
         }
         previews.remove(&key);
-        let mut logical = target.clone();
-        logical.set_path("/");
-        logical.set_query(None);
-        logical.set_fragment(None);
-        let base = logical.clone();
+        let mut base = target.clone();
+        base.set_path("/");
+        base.set_query(None);
+        base.set_fragment(None);
         let parent_origin = device.origin().ascii_serialization();
         let client = self.client.clone();
         let endpoint = Endpoint::serve(device, |origin| {
-            let proxy = Proxy { target: base, logical, origin: origin.to_owned(), parent_origin, client };
+            let proxy = Proxy { target: base, origin: origin.to_owned(), parent_origin, client };
             Router::new().fallback(forward).with_state(Arc::new(proxy))
         })
         .await?;
@@ -209,7 +207,7 @@ pub async fn open(
     }
     let origin = device(&headers)?;
     if input.host.is_some() {
-        return Err(bad(crate::cloud::RETIRED));
+        return Err(bad(crate::cloud_records::RETIRED));
     }
     let preview = state.browsers.open(&target, &origin).await?;
     let mut src = Url::parse(&preview).unwrap();
@@ -318,11 +316,11 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
         }
         request.headers_mut().insert(
             header::ORIGIN,
-            HeaderValue::from_str(&proxy.logical.origin().ascii_serialization()).unwrap(),
+            HeaderValue::from_str(&proxy.target.origin().ascii_serialization()).unwrap(),
         );
         request.headers_mut().insert(
             header::HOST,
-            HeaderValue::from_str(proxy.logical.authority()).unwrap(),
+            HeaderValue::from_str(proxy.target.authority()).unwrap(),
         );
         let (upstream, response) = timeout(Duration::from_secs(5), connect_async(request))
             .await
@@ -339,7 +337,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
     clean(&mut headers);
     headers.insert(
         header::HOST,
-        HeaderValue::from_str(proxy.logical.authority()).unwrap(),
+        HeaderValue::from_str(proxy.target.authority()).unwrap(),
     );
     headers.insert(
         header::ACCEPT_ENCODING,
@@ -351,7 +349,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
                 .strip_prefix(&proxy.origin)
                 .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
             {
-                let value = format!("{}{suffix}", proxy.logical.origin().ascii_serialization());
+                let value = format!("{}{suffix}", proxy.target.origin().ascii_serialization());
                 headers.insert(name, HeaderValue::from_str(&value).map_err(upstream)?);
             }
         }
@@ -373,7 +371,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Result<Re
         .and_then(|value| value.to_str().ok())
     {
         if let Ok(url) = Url::parse(value) {
-            if loopback(&url) && url.port_or_known_default() == proxy.logical.port_or_known_default()
+            if loopback(&url) && url.port_or_known_default() == proxy.target.port_or_known_default()
             {
                 let mut location = Url::parse(&proxy.origin).unwrap();
                 location.set_path(url.path());
@@ -560,7 +558,7 @@ pub(crate) async fn bridge(
         let _ = upstream_write.close().await;
     };
     let receive = async {
-        // Ping the browser so `send` hears from it; Home's upstream client answers the Cloud Host's pings itself.
+        // Ping the browser so `send` hears from it.
         let mut heartbeat = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         loop {
             let message = tokio::select! {
