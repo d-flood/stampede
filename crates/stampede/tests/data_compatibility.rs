@@ -157,9 +157,9 @@ async fn a_direct_update_keeps_identity_history_and_cloud_records() {
                 "branch": "topic/closed", "path": "/home/sprite/closed", "tip": null, "inSync": true },
             { "sprite": null, "address": null, "parent": null, "project": null, "branch": null, "path": null, "tip": null, "inSync": null },
         ] },
-        "records": root.join("data/cloud-hosts.json"),
+        "records": root.join("data").join("cloud-hosts.json"),
         "config": root.join("config.toml"),
-        "recoveryFile": root.join("data/cloud-recovery.json"),
+        "recoveryFile": root.join("data").join("cloud-recovery.json"),
     }));
     control(&mut socket, json!({ "type": "cloud.recovery.acknowledge" })).await;
     assert_eq!(next_control(&mut socket, "cloud.recovery").await["recovery"]["acknowledged"], true);
