@@ -23,6 +23,7 @@ mod holder;
 mod install;
 pub mod ipc;
 mod language_servers;
+mod mcp_client;
 mod converter;
 mod layouts;
 mod media;
@@ -238,6 +239,8 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/integrations", get(assistants::integrations::list))
         .route("/api/home/integrations/{id}", get(assistants::integrations::inspect).post(assistants::integrations::act))
         .route("/api/home/integrations/{id}/run", post(assistants::integrations::run))
+        .route("/api/home/integrations/{id}/check", post(assistants::servers::check))
+        .route("/api/home/integrations/{id}/tools", post(assistants::servers::choose))
         .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))

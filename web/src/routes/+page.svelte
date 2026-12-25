@@ -2384,7 +2384,7 @@
 	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
 </Dialog>
 
-<Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s skills and scripts">
+<Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s integrations">
 	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
 </Dialog>
 

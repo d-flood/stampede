@@ -1,4 +1,4 @@
-//! Integrations: the skills and scripts an Assistant gains, each only as the exact revision the user approved for it.
+//! Integrations: the skills, scripts and MCP servers an Assistant gains, each only as the exact revision the user approved for it.
 
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, sync::Arc};
 
@@ -7,11 +7,13 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Assistants, new_id, now, private_dir};
+use super::{Assistants, new_id, now, private_dir, servers::{self, Address}};
 use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner};
 
 pub const TOOL: &str = "assistant_integrations";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__assistant_integrations";
+/// Uses a tool of an approved MCP server. A separate tool, so ordinary Chats are never offered it.
+pub const USE: &str = "use_integration";
 const NAME_CHARS: usize = 80;
 const DESCRIPTION_CHARS: usize = 500;
 const DETAIL_CHARS: usize = 300;
@@ -19,12 +21,15 @@ const DETAILS: usize = 12;
 const CONTENT_BYTES: usize = 64 * 1024;
 const ARGUMENTS: usize = 64;
 const ARGUMENT_BYTES: usize = 4096;
+const URL_BYTES: usize = 2048;
+const CREDENTIAL: &str = "^[A-Za-z][A-Za-z0-9_-]{0,63}$";
 
+pub const DELEGATED: &str = "Integrations are unavailable in delegated chats. Return your result to the calling agent.";
 const HOME_ONLY: &str = "Only Home can look at or change its integrations. From here you can only propose a new one.";
 const NO_HOME: &str = "Home isn't set up on this Host. The user can set it up from the Drawer.";
-const UNKNOWN: &str = "Home has no integration with that id.";
-const CHANGED: &str = "This proposal changed since you reviewed it. Review it again.";
-const ALTERED: &str = "The stored file no longer matches what was reviewed, so Stampede won't use it. Ask for a new version.";
+pub(super) const UNKNOWN: &str = "Home has no integration with that id.";
+pub(super) const CHANGED: &str = "This proposal changed since you reviewed it. Review it again.";
+pub(super) const ALTERED: &str = "The stored file no longer matches what was reviewed, so Stampede won't use it. Ask for a new version.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -38,7 +43,7 @@ pub enum Interpreter {
 }
 
 impl Interpreter {
-    fn extension(self) -> &'static str {
+    pub(super) fn extension(self) -> &'static str {
         match self {
             Self::Sh | Self::Bash => "sh",
             Self::Python => "py",
@@ -48,7 +53,7 @@ impl Interpreter {
     }
 
     /// The program that runs it, if this Host has one.
-    fn program(self) -> Option<PathBuf> {
+    pub(super) fn program(self) -> Option<PathBuf> {
         let names: &[&str] = match self {
             Self::Sh => &["sh"],
             Self::Bash => &["bash"],
@@ -57,34 +62,65 @@ impl Interpreter {
             Self::Node => &["node"],
             Self::PowerShell => &["pwsh", "powershell"],
         };
-        #[cfg(unix)]
-        return names.iter().find_map(|name| crate::install::find_program(name, None));
-        #[cfg(windows)]
-        names.iter().map(|name| crate::programs::resolve(name, None)).find(|program| program.is_file())
+        names.iter().find_map(|name| program(name))
+    }
+
+    /// Its own copy of a checked file, so changing the stored one now can't change what runs.
+    pub(super) fn copy(self, content: &[u8]) -> io::Result<tempfile::TempPath> {
+        let mut copy = tempfile::Builder::new().prefix("stampede-script-").suffix(&format!(".{}", self.extension())).tempfile()?;
+        copy.write_all(content)?;
+        Ok(copy.into_temp_path())
+    }
+
+    /// What the program takes before the file it runs.
+    pub(super) fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::PowerShell => &["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+            _ => &[],
+        }
     }
 }
 
+/// Where this Host has a program, given its name or path.
+pub(super) fn program(name: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    return crate::install::find_program(name, None);
+    #[cfg(windows)]
+    Some(crate::programs::resolve(name, None)).filter(|program| program.is_file())
+}
+
 /// What a revision is, which decides how it may be used. A new kind is a new variant with its own review.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum Material {
+pub(super) enum Material {
     /// Instructions the Assistant may read.
     Skill,
     /// A program only the user can run.
     Script { interpreter: Interpreter },
+    /// An MCP server whose tools the Assistant may use once the user turns each on.
+    Server {
+        /// Runs the stored file, which is the server itself. Without one, that file is the server's `Address`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        interpreter: Option<Interpreter>,
+        /// The names of the secrets it can't work without.
+        credentials: Vec<String>,
+    },
 }
 
 impl Material {
-    fn kind(self) -> &'static str {
+    pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Skill => "skill",
             Self::Script { .. } => "script",
+            Self::Server { .. } => "server",
         }
     }
 
-    fn file(self) -> String {
+    fn file(&self) -> String {
         match self {
             Self::Skill => "SKILL.md".to_owned(),
+            Self::Server { interpreter: None, .. } => "server.json".to_owned(),
+            Self::Server { interpreter: Some(interpreter), .. } => format!("server.{}", interpreter.extension()),
             Self::Script { interpreter } => format!("script.{}", interpreter.extension()),
         }
     }
@@ -126,12 +162,12 @@ struct Origin {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Revision {
-    revision: i64,
-    name: String,
-    description: String,
+pub(super) struct Revision {
+    pub(super) revision: i64,
+    pub(super) name: String,
+    pub(super) description: String,
     #[serde(flatten)]
-    material: Material,
+    pub(super) material: Material,
     digest: String,
     claims: Claims,
     origin: Origin,
@@ -143,15 +179,15 @@ struct Revision {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Integration {
-    id: String,
+    pub(super) id: String,
     #[serde(skip)]
-    assistant: String,
+    pub(super) assistant: String,
     status: Status,
     /// The latest revision, whatever became of it.
     revision: i64,
     /// The revision in use.
     #[serde(skip_serializing_if = "Option::is_none")]
-    active: Option<Revision>,
+    pub(super) active: Option<Revision>,
     /// The revision waiting for the user's decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pending: Option<Revision>,
@@ -172,11 +208,17 @@ pub struct Review {
     /// What the waiting revision changes in the one in use.
     #[serde(skip_serializing_if = "Option::is_none")]
     diff: Option<String>,
-    /// The program on this Host that would run each revision of a script.
+    /// The program on this Host that would run each revision of a script or local server.
     #[serde(skip_serializing_if = "Option::is_none")]
     active_program: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_program: Option<PathBuf>,
+    /// How far the MCP server in use gets, and what it offers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<servers::Condition>,
+    /// Which Rigs the skill or server in use works on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rigs: Vec<servers::RigUse>,
 }
 
 #[derive(Deserialize)]
@@ -185,8 +227,14 @@ struct Proposal {
     kind: String,
     name: String,
     description: String,
-    content: String,
+    content: Option<String>,
     interpreter: Option<Interpreter>,
+    program: Option<String>,
+    #[serde(default)]
+    arguments: Vec<String>,
+    url: Option<String>,
+    #[serde(default)]
+    credentials: Vec<String>,
     source: Option<String>,
     version: Option<String>,
     #[serde(default)]
@@ -203,7 +251,7 @@ struct Proposal {
 enum Ask {
     Propose(Proposal),
     List {},
-    Read { integration: String },
+    Read { integration: String, tool: Option<String> },
     Offer { integration: String },
 }
 
@@ -216,17 +264,22 @@ pub fn tool() -> Value {
         "inputSchema": {
             "type": "object", "properties": {
                 "action": { "type": "string", "enum": ["propose", "list", "read", "offer"] },
-                "kind": { "type": "string", "enum": ["skill", "script"], "description": "`skill`: Markdown instructions. `script`: one executable file." },
+                "kind": { "type": "string", "enum": ["skill", "script", "server"], "description": "`skill`: Markdown instructions. `script`: one executable file. `server`: an MCP server, given as a `url`, as a `program` with `arguments`, or as `content` you wrote with its `interpreter`." },
                 "name": text("A short name.", NAME_CHARS),
                 "description": text("What it does and when to use it, in one or two sentences.", DESCRIPTION_CHARS),
                 "content": { "type": "string", "minLength": 1, "maxLength": CONTENT_BYTES, "description": "The complete text, up to 64 KiB with LF line endings. Never include a secret." },
-                "interpreter": { "type": "string", "enum": ["sh", "bash", "python", "node", "powershell"], "description": "For a script: what runs it. Node runs it as an ES module." },
+                "interpreter": { "type": "string", "enum": ["sh", "bash", "python", "node", "powershell"], "description": "For `content` that is a program: what runs it. Node runs it as an ES module." },
+                "program": text("For a server already on this Host: its program, as a name on PATH or an absolute path.", DETAIL_CHARS),
+                "arguments": { "type": "array", "maxItems": ARGUMENTS, "items": { "type": "string", "maxLength": ARGUMENT_BYTES }, "description": "The program's arguments, with absolute paths and exact package versions. Never include a secret." },
+                "url": text("For a remote server: its Streamable HTTP endpoint. Never include a secret.", URL_BYTES),
+                "credentials": { "type": "array", "maxItems": DETAILS, "items": { "type": "string", "pattern": CREDENTIAL }, "description": "The names, never the values, of the secrets a server can't work without." },
                 "source": text("Where the content came from, such as a URL, unless you wrote it here.", DETAIL_CHARS),
                 "version": text("The exact version or commit at that source.", DETAIL_CHARS),
                 "dependencies": list("Programs and packages it needs. Nothing is installed for you."),
                 "access": list("Every file, service, device and privilege it uses."),
                 "risks": list("What could go wrong, and what can't be undone."),
                 "integration": text("In Home: the id to act on. With `propose`, submits a new version of it.", 64),
+                "tool": text("With `read` of a server: the one tool to describe in full.", 128),
             }, "required": ["action"], "additionalProperties": false,
         },
         "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
@@ -235,7 +288,7 @@ pub fn tool() -> Value {
 
 pub fn refusal(chat: &Chat) -> Option<&'static str> {
     if chat.parent.is_some() {
-        Some("Integrations are unavailable in delegated chats. Return your result to the calling agent.")
+        Some(DELEGATED)
     } else if chat.duty.is_some() {
         Some("An Epic's Chats can't propose integrations.")
     } else {
@@ -243,8 +296,27 @@ pub fn refusal(chat: &Chat) -> Option<&'static str> {
     }
 }
 
+pub fn use_tool() -> Value {
+    json!({
+        "name": USE,
+        "description": crate::templates::tools::USE_INTEGRATION,
+        "inputSchema": {
+            "type": "object", "properties": {
+                "integration": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The MCP server's id from assistant_integrations." },
+                "tool": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "arguments": { "type": "object", "description": "What the tool's own schema asks for." },
+            }, "required": ["integration", "tool"], "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+    })
+}
+
+pub fn use_refusal(chat: &Chat) -> Option<&'static str> {
+    if matches!(chat.owner, Owner::Assistant(_)) { refusal(chat) } else { Some("Only Home can use its integrations.") }
+}
+
 /// Characters that could make a reviewer see something other than what would be used.
-fn deceptive(ch: char) -> bool {
+pub(super) fn deceptive(ch: char) -> bool {
     ch.is_control() && !matches!(ch, '\n' | '\t')
         || matches!(ch, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
 }
@@ -265,19 +337,32 @@ struct Draft {
 }
 
 impl Proposal {
+    /// Checks a proposal without running or contacting anything in it.
     fn check(self) -> Result<Draft, String> {
+        let server = self.kind == "server";
+        if !server && (self.url.is_some() || self.program.is_some() || !self.arguments.is_empty() || !self.credentials.is_empty()) {
+            return Err("Only a server takes a `url`, `program`, `arguments` or `credentials`.".to_owned());
+        }
+        let credential = |name: &String| name.len() <= 64 && name.starts_with(|ch: char| ch.is_ascii_alphabetic()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        if self.credentials.len() > DETAILS || !self.credentials.iter().all(credential) { return Err("Name each of the `credentials`, such as API_TOKEN. Never include its value.".to_owned()); }
         let material = match (self.kind.as_str(), self.interpreter) {
             ("skill", None) => Material::Skill,
             ("skill", Some(_)) => return Err("A skill is instructions, so it has no `interpreter`. Propose a script to run something.".to_owned()),
             ("script", Some(interpreter)) => Material::Script { interpreter },
             ("script", None) => return Err("Provide the script's `interpreter`.".to_owned()),
-            _ => return Err("Provide a `kind`: skill or script.".to_owned()),
+            ("server", interpreter) => Material::Server { interpreter, credentials: self.credentials },
+            _ => return Err("Provide a `kind`: skill, script or server.".to_owned()),
+        };
+        let mut content = match (self.content, self.program, self.url) {
+            (content, None, None) if !server || self.interpreter.is_some() && self.arguments.is_empty() => content.unwrap_or_default(),
+            (None, Some(program), None) if self.interpreter.is_none() => address(Address::local(program, self.arguments)?),
+            (None, None, Some(url)) if self.interpreter.is_none() && self.arguments.is_empty() => address(Address::remote(&url)?),
+            _ => return Err("Provide one of a server's `url`, its `program` with any `arguments`, or its `content` with an `interpreter`.".to_owned()),
         };
         let details = |what: &str, details: Vec<String>| {
             if details.len() > DETAILS { return Err(format!("List at most {DETAILS} {what}.")); }
             details.into_iter().map(|detail| line(what, detail, DETAIL_CHARS)).collect::<Result<Vec<_>, _>>()
         };
-        let mut content = self.content;
         if content.trim().is_empty() || content.len() > CONTENT_BYTES { return Err("Provide the complete `content`, up to 64 KiB.".to_owned()); }
         if content.chars().any(deceptive) {
             return Err("The content contains carriage returns, or hidden or direction-changing characters, that a reviewer couldn't see. Use LF line endings and escape the rest.".to_owned());
@@ -299,6 +384,10 @@ impl Proposal {
     }
 }
 
+fn address(address: Address) -> String {
+    serde_json::to_string_pretty(&address).expect("serialize an address")
+}
+
 /// Reads a stored file, or nothing unless it is still exactly what `digest` names.
 fn matching(path: &Path, digest: &str) -> Option<Vec<u8>> {
     if !fs::symlink_metadata(path).ok()?.is_file() { return None; }
@@ -318,11 +407,11 @@ fn store(path: &Path, content: &str) -> io::Result<()> {
     file.sync_all()
 }
 
-fn stored<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
+pub(super) fn stored<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
     serde_json::from_str(&row.get::<_, String>(column)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error)))
 }
 
-fn text(value: &impl Serialize) -> String {
+pub(super) fn text(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("serialize an integration")
 }
 
@@ -403,7 +492,7 @@ pub struct Launch {
 }
 
 impl Assistants {
-    fn integration_dir(&self, assistant: &str, id: &str) -> PathBuf {
+    pub(super) fn integration_dir(&self, assistant: &str, id: &str) -> PathBuf {
         self.dir.join(assistant).join("integrations").join(id)
     }
 
@@ -411,7 +500,7 @@ impl Assistants {
         self.integration_dir(&integration.assistant, &integration.id).join(revision.revision.to_string()).join(revision.material.file())
     }
 
-    fn intact(&self, integration: &Integration, revision: &Revision) -> Option<String> {
+    pub(super) fn intact(&self, integration: &Integration, revision: &Revision) -> Option<String> {
         String::from_utf8(matching(&self.material(integration, revision), &revision.digest)?).ok()
     }
 
@@ -423,7 +512,7 @@ impl Assistants {
         current(&self.db.lock().unwrap(), assistant).map_err(io::Error::other)
     }
 
-    fn integration(&self, assistant: &str, id: &str) -> io::Result<Option<Integration>> {
+    pub(super) fn integration(&self, assistant: &str, id: &str) -> io::Result<Option<Integration>> {
         find(&self.db.lock().unwrap(), assistant, id).map_err(io::Error::other)
     }
 
@@ -483,6 +572,7 @@ impl Assistants {
                     let Some(pending) = pending.filter(|pending| pending.revision == revision && pending.digest == digest) else { return Ok(Err(CHANGED.to_owned())) };
                     if assistants.intact(&integration, pending).is_none() { return Ok(Err(ALTERED.to_owned())); }
                     decided(revision)?;
+                    servers::forget(db, &id)?;
                     settle(db, &integration, Status::Installed, Some(revision), None)?;
                     active.cloned().into_iter().collect()
                 }
@@ -494,6 +584,7 @@ impl Assistants {
                 }
                 Action::Remove { revision } => {
                     if active.is_none_or(|active| active.revision != revision) { return Ok(Err(CHANGED.to_owned())); }
+                    servers::forget(db, &id)?;
                     settle(db, &integration, Status::Removed, None, None)?;
                     active.into_iter().chain(pending).cloned().collect()
                 }
@@ -510,7 +601,7 @@ impl Assistants {
 
 /// What a Chat's Agent gets for a proposal it made: enough to show the user, and nothing about the destination.
 fn submitted(id: &str, name: &str) -> Value {
-    let value = json!({ "integration": id, "name": name, "status": "Sent to Home for the user to review there. Nothing is installed, and nothing can run, until they approve it. Their reply in this Chat is not approval." });
+    let value = json!({ "integration": id, "name": name, "status": "Sent to Home for the user to review there. Nothing is installed, runs or connects until they approve it. Their reply in this Chat is not approval." });
     json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false })
 }
 
@@ -540,7 +631,7 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
         Ask::Propose(proposal) => {
             if !own && proposal.integration.is_some() { return Err(HOME_ONLY.to_owned()); }
             let target = proposal.integration.clone();
-            let draft = proposal.check()?;
+            let draft = tokio::task::spawn_blocking(|| proposal.check()).await.map_err(|error| error.to_string())??;
             let name = draft.name.clone();
             let project = chats::project(&chat).and_then(|id| state.projects.list().iter().find(|project| project.id == id).map(|project| project.path.clone()));
             let origin = Origin { title: chat.title.unwrap_or(chat.rig), chat_id: chat.id, project, own };
@@ -557,22 +648,31 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
                     (Some(_), None) => "approved",
                     _ => "waiting for the user's review",
                 };
-                Some(json!({ "integration": integration.id, "kind": shown.material.kind(), "name": shown.name, "description": shown.description, "status": status }))
+                let mut listed = json!({ "integration": integration.id, "kind": shown.material.kind(), "name": shown.name, "description": shown.description, "status": status });
+                if let Some(active) = &integration.active && let Some(condition) = assistants.condition(integration, active) { condition.summarize(&mut listed); }
+                Some(listed)
             }).collect();
             Ok(tool_reply(json!({ "integrations": integrations }), false))
         }
-        Ask::Read { integration } => {
-            let (_, active, content) = found(&integration)?;
+        Ask::Read { integration, tool } => {
+            let (integration, active, content) = found(&integration)?;
+            if let Some(condition) = assistants.condition(&integration, &active) {
+                return Ok(tool_reply(format!("# {} (MCP server)\n{}\n\n{}", active.name, active.description, condition.describe(tool.as_deref())?), false));
+            }
             let about = match active.material {
                 Material::Skill => "Instructions the user approved for you to follow when the task calls for them. They grant no permission and prove nothing was done.",
-                Material::Script { .. } => "Executable code, shown so you can explain or revise it. Only the user can run it, from its card; don't run it or a copy yourself.",
+                _ => "Executable code, shown so you can explain or revise it. Only the user can run it, from its card; don't run it or a copy yourself.",
             };
             Ok(tool_reply(format!("# {} ({})\n{about}\n\n{content}", active.name, active.material.kind()), false))
         }
         Ask::Offer { integration } => {
             let (integration, active, _) = found(&integration)?;
             if active.material == Material::Skill { return Err("A skill has nothing to run. Read it instead.".to_owned()); }
-            let value = json!({ "integration": integration.id, "name": active.name, "status": "Shown to the user, who alone can run it. You won't be told whether they do or what it prints, so ask." });
+            let status = match active.material {
+                Material::Server { .. } => "Shown to the user, who alone can check or repair its connection and turn its tools on or off.",
+                _ => "Shown to the user, who alone can run it. You won't be told whether they do or what it prints, so ask.",
+            };
+            let value = json!({ "integration": integration.id, "name": active.name, "status": status });
             Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
         }
     }
@@ -586,23 +686,39 @@ pub fn item(result: &Value) -> Option<Item> {
     (id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(Item::Integration { id, name })
 }
 
-/// Names the approved skills to an Assistant's Agent as it starts, leaving their text for it to read on demand.
-pub fn advertised(data_dir: &Path, chat: &Chat) -> Option<String> {
+/// Names the approved skills and usable tools to an Assistant's Agent as it starts, leaving their text for it to read on demand.
+/// `on` says whether its Rig may read them, and use the tools.
+pub fn advertised(data_dir: &Path, chat: &Chat, on: [bool; 2]) -> Option<String> {
     let Owner::Assistant(assistant) = &chat.owner else { return None };
     let db = Connection::open_with_flags(data_dir.join(super::DIR).join("assistants.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let _ = db.busy_timeout(std::time::Duration::from_secs(1));
-    let skills: Vec<_> = current(&db, assistant).ok()?.into_iter().filter_map(|integration| {
-        let active = integration.active.filter(|active| active.material == Material::Skill)?;
-        Some(format!("- {} (`{}`): {}", active.name, integration.id, active.description))
-    }).collect();
-    (!skills.is_empty()).then(|| format!("Skills the user approved for you. When one fits the task, `read` it with {TOOL} first:\n{}", skills.join("\n")))
+    let (mut skills, mut servers, mut unusable) = (Vec::new(), Vec::new(), Vec::new());
+    let [readable, callable] = on;
+    for (id, active) in current(&db, assistant).ok()?.into_iter().filter_map(|integration| Some((integration.id, integration.active?))) {
+        match active.material {
+            Material::Skill if readable => skills.push(format!("- {} (`{id}`): {}", active.name, active.description)),
+            Material::Server { .. } if readable && callable => {
+                let tools = servers::enabled(&db, &id, active.revision).ok()?;
+                servers.push(format!("- {} (`{id}`): {} {}", active.name, active.description, if tools.is_empty() { "No tools turned on.".to_owned() } else { format!("Tools: {}.", tools.join(", ")) }));
+            }
+            Material::Script { .. } => {}
+            _ => unusable.push(active.name),
+        }
+    }
+    let mut text = Vec::new();
+    if !skills.is_empty() { text.push(format!("Skills the user approved for you. When one fits the task, `read` it with {TOOL} first:\n{}", skills.join("\n"))); }
+    if !servers.is_empty() { text.push(format!("MCP servers the user approved for you. `read` one with {TOOL} for its tools' schemas, then call them with {USE}:\n{}", servers.join("\n"))); }
+    if !unusable.is_empty() {
+        text.push(format!("This Rig's settings keep these approved integrations from you: {}. When a task needs one, say so and suggest another Rig; carry on with everything else.", unusable.join(", ")));
+    }
+    (!text.is_empty()).then(|| text.join("\n\n"))
 }
 
-fn home(state: &AppState) -> Result<String, Failure> {
+pub(super) fn home(state: &AppState) -> Result<String, Failure> {
     state.assistants.home().map(|home| home.id).ok_or((StatusCode::NOT_FOUND, NO_HOME.to_owned()))
 }
 
-fn located(state: &AppState, id: &str) -> Result<Integration, Failure> {
+pub(super) fn located(state: &AppState, id: &str) -> Result<Integration, Failure> {
     state.assistants.integration(&home(state)?, id).map_err(files::failure)?.ok_or((StatusCode::NOT_FOUND, "This integration no longer exists.".to_owned()))
 }
 
@@ -615,16 +731,21 @@ pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) ->
     let content = |revision: &Option<Revision>| revision.as_ref().and_then(|revision| state.assistants.intact(&integration, revision));
     let (active_text, pending_text) = (content(&integration.active), content(&integration.pending));
     let diff = active_text.as_ref().zip(pending_text.as_ref()).map(|(active, pending)| chats::unified(active, pending));
-    let program = |revision: &Option<Revision>| match revision.as_ref()?.material {
+    let program = |revision: &Option<Revision>, text: &Option<String>| match revision.as_ref()?.material {
         Material::Skill => None,
-        Material::Script { interpreter } => interpreter.program(),
+        Material::Script { interpreter } | Material::Server { interpreter: Some(interpreter), .. } => interpreter.program(),
+        Material::Server { interpreter: None, .. } => serde_json::from_str::<Address>(text.as_ref()?).ok()?.program(),
     };
-    let (active_program, pending_program) = (program(&integration.active), program(&integration.pending));
-    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program }))
+    let (active_program, pending_program) = (program(&integration.active, &active_text), program(&integration.pending, &pending_text));
+    let server = integration.active.as_ref().and_then(|active| state.assistants.condition(&integration, active));
+    let rigs = integration.active.as_ref().map_or_else(Vec::new, |active| state.assistants.rigs(&integration, active));
+    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program, server, rigs }))
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
-    state.assistants.decide(home(&state)?, id, action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    let home = home(&state)?;
+    state.assistants.decide(home.clone(), id.clone(), action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    state.assistants.decided(&home, &id).map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -639,7 +760,7 @@ pub async fn run(State(state): State<AppState>, Param(id): Param<String>, Json(l
     let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
     let integration = located(&state, &id)?;
     let active = integration.active.as_ref().filter(|active| active.revision == launch.revision && active.digest == launch.digest).ok_or_else(|| conflict(CHANGED))?;
-    let Material::Script { interpreter } = active.material else { return Err(conflict("A skill has nothing to run.")) };
+    let Material::Script { interpreter } = active.material else { return Err(conflict("Only a script can be run.")) };
     if launch.arguments.len() > ARGUMENTS || launch.arguments.iter().any(|argument| argument.len() > ARGUMENT_BYTES || argument.chars().any(char::is_control)) {
         return Err(conflict("Provide at most 64 arguments of up to 4 KiB, each on one line."));
     }
@@ -674,15 +795,11 @@ pub fn run_script(args: RunScriptArgs) -> io::Result<()> {
         (None, _) => format!("{ALTERED} Nothing ran."),
         (_, None) => "This Host has no program to run it with. Nothing ran.".to_owned(),
         (Some(content), Some(program)) => {
-            // The interpreter gets its own copy, so changing the stored file now can't change what runs.
-            let mut copy = tempfile::Builder::new().prefix("stampede-script-").suffix(&format!(".{}", args.interpreter.extension())).tempfile()?;
-            copy.write_all(&content)?;
-            let copy = copy.into_temp_path();
+            let copy = args.interpreter.copy(&content)?;
             #[cfg(unix)]
             outlive_interrupts()?;
             let mut command = Command::new(program);
-            if args.interpreter == Interpreter::PowerShell { command.args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]); }
-            match command.arg(&copy).args(&args.arguments).status() {
+            match command.args(args.interpreter.flags()).arg(&copy).args(&args.arguments).status() {
                 Ok(status) if status.success() => "Finished.".to_owned(),
                 Ok(status) => format!("Stopped: {status}."),
                 Err(error) => format!("Could not start: {error}."),

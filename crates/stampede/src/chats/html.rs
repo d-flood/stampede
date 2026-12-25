@@ -106,9 +106,11 @@ fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
     }
     let body = body.join("\n\n").lines().filter(enabled).collect::<Vec<_>>().join("\n");
     let mut text = format!("{}\n\n{body}", summary.join(" "));
-    if let Some(skills) = data_dir.zip(chat).filter(|(_, chat)| unavailable(chat, crate::assistants::integrations::TOOL).is_none())
-        .and_then(|(data_dir, chat)| crate::assistants::integrations::advertised(data_dir, chat)) {
-        text.push_str(&format!("\n\n{skills}"));
+    if let Some(approved) = data_dir.zip(chat).filter(|(_, chat)| chat.parent.is_none()).and_then(|(data_dir, chat)| {
+        use crate::assistants::integrations;
+        integrations::advertised(data_dir, chat, [integrations::TOOL, integrations::USE].map(|tool| !off(&chat.disabled_tools, tool)))
+    }) {
+        text.push_str(&format!("\n\n{approved}"));
     }
     if let Some(sentence) = data_dir.and_then(templates::data_dir_sentence) {
         text.push_str(&format!("\n\n{sentence}"));

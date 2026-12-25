@@ -15,6 +15,7 @@
 	const shown = $derived(asked.length ? asked : listed ?? []);
 	const groups = $derived([
 		{ title: 'Needs review', pending: true, rows: shown.filter(({ pending }) => pending) },
+		{ title: 'MCP servers', pending: false, rows: shown.filter(({ active }) => active?.kind === 'server') },
 		{ title: 'Skills', pending: false, rows: shown.filter(({ active }) => active?.kind === 'skill') },
 		{ title: 'Scripts', pending: false, rows: shown.filter(({ active }) => active?.kind === 'script') }
 	].filter(({ rows }) => rows.length));
@@ -42,11 +43,11 @@
 				</ul>
 			</section>
 		{:else}
-			<p>No skills or scripts yet. Ask Home to keep a procedure as a skill or a script, or ask any Chat to propose one for Home, and it waits here for your review.</p>
+			<p>No integrations yet. Ask Home to connect to an MCP server or to keep a procedure as a skill or script, or ask any Chat to propose one for Home, and it waits here for your review.</p>
 		{/each}
-		{#if shown.length < listed.length}<div><Button onclick={() => (integrationsView.id = undefined)}>Show all skills and scripts</Button></div>{/if}
+		{#if shown.length < listed.length}<div><Button onclick={() => (integrationsView.id = undefined)}>Show all integrations</Button></div>{/if}
 	{:else if !error}
-		<Loading label="Loading skills and scripts…" />
+		<Loading label="Loading integrations…" />
 	{/if}
 </div>
 

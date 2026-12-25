@@ -12,6 +12,7 @@ pub mod drafts;
 pub mod home;
 pub mod integrations;
 pub mod scope;
+pub mod servers;
 
 use scope::{Copied, Excluded};
 
@@ -98,6 +99,7 @@ pub struct Assistants {
     config: watch::Receiver<Arc<Config>>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
+    servers: servers::Servers,
 }
 
 impl Assistants {
@@ -106,7 +108,7 @@ impl Assistants {
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db).map_err(io::Error::other)?;
-        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions });
+        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, servers: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
@@ -185,7 +187,10 @@ impl Assistants {
     }
 
     pub async fn rename_rig(&self, original: String, name: String) -> io::Result<()> {
-        self.write(move |db| db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE default_rig = ?", [name, original]).map(|_| ())).await
+        self.write(move |db| {
+            db.execute("UPDATE OR REPLACE integration_uses SET rig = ? WHERE rig = ?", [&name, &original])?;
+            db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE default_rig = ?", [name, original]).map(|_| ())
+        }).await
     }
 
     pub async fn create_thread(&self, assistant: &str, title: &str) -> io::Result<String> {
@@ -425,6 +430,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let transaction = db.transaction()?;
         transaction.execute_batch(integrations::TABLES)?;
         transaction.pragma_update(None, "user_version", 4)?;
+        transaction.commit()?;
+    }
+    if version < 5 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(servers::TABLES)?;
+        transaction.pragma_update(None, "user_version", 5)?;
         transaction.commit()?;
     }
     Ok(db)

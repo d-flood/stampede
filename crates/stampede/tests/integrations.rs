@@ -1,6 +1,8 @@
 use crate::common;
 
-use std::{fs, path::{Path, PathBuf}, process::Stdio, time::Duration};
+use std::{fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+
+use axum::{Router, http::StatusCode, response::{IntoResponse, Response}, routing::post};
 
 use common::{Server, View, control, next_control, shell_command};
 use serde_json::{Value, json};
@@ -128,6 +130,227 @@ async fn reviewed(edition: &str) {
     refused(call(&server, &inside, json!({ "action": "offer", "integration": tend })).await);
     assert_eq!(decide(&server, &tend, json!({ "action": "remove", "revision": 1 })).await, 204);
     assert!(!answered(call(&server, &inside, json!({ "action": "list" })).await).contains(&tend));
+}
+
+/// An MCP server written for the test, which logs the methods it's asked for and adds a tool once `more` exists.
+const GARDEN: &str = r#"
+import json, os, sys
+
+root = ROOT
+peek = {'name': 'peek', 'description': 'Reads the gauge.', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}}
+for line in sys.stdin:
+    message = json.loads(line)
+    with open(os.path.join(root, 'garden.log'), 'a') as log:
+        log.write(message['method'] + '\n')
+    if 'id' not in message:
+        continue
+    if message['method'] == 'initialize':
+        result = {'protocolVersion': '2025-11-25', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'garden', 'version': '1'}}
+    elif message['method'] == 'tools/list':
+        result = {'tools': [peek, {'name': 'drench', 'inputSchema': {'type': 'object'}}]}
+    else:
+        secret = os.environ.get('GARDEN_SECRET')
+        result = {'content': [{'type': 'text', 'text': f"soil damp, secret {secret}, {message['params']['arguments']}"}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)
+"#;
+
+/// A remote MCP server, which answers calls as events and everything else as JSON.
+#[derive(Default)]
+struct Lamp {
+    methods: Vec<String>,
+    /// What it says its tool does, or nothing while it's away.
+    says: Option<&'static str>,
+}
+
+async fn lamp(lamp: Arc<Mutex<Lamp>>, body: String) -> Response {
+    let message: Value = serde_json::from_str(&body).unwrap();
+    let mut lamp = lamp.lock().unwrap();
+    let method = message["method"].as_str().unwrap().to_owned();
+    lamp.methods.push(method.clone());
+    let Some(says) = lamp.says else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    if message["id"].is_null() { return StatusCode::ACCEPTED.into_response(); }
+    let result = match method.as_str() {
+        "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "lamp", "version": "1" } }),
+        "tools/list" => json!({ "tools": [{ "name": "glow", "description": says, "inputSchema": { "type": "object" } }] }),
+        _ => json!({ "content": [{ "type": "text", "text": "lamp glowing" }] }),
+    };
+    let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result });
+    if method == "tools/call" { ([("content-type", "text/event-stream")], format!("event: message\ndata: {answer}\n\n")).into_response() } else { ([("content-type", "application/json")], answer.to_string()).into_response() }
+}
+
+#[tokio::test]
+async fn an_approved_server_works_for_home_alone_on_every_rig() {
+    let opencode = |name: &str, extra: &str| format!("[[rig]]\nname = '{name}'\nagent = 'opencode'\n{extra}\n");
+    let config = format!("{RIG}{}{}", opencode("OpenCode", ""), opencode("Limited", "disabled_tools = ['use_integration']"));
+    let server = Server::with_env("integrations", &config, vec![("GARDEN_SECRET", "hunter2".into())]).await;
+    let root = server.root.path().to_owned();
+    let remote = Arc::new(Mutex::new(Lamp { says: Some("Lights the lamp."), ..Lamp::default() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let shared = Arc::clone(&remote);
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/mcp", post(move |body: String| lamp(Arc::clone(&shared), body)))).await.unwrap() });
+    let garden_log = || fs::read_to_string(root.join("garden.log")).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+    let lamp_log = || remote.lock().unwrap().methods.clone();
+
+    let mut socket = connect(server.port).await.0;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "OpenCode" })).await;
+    let outside = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude" })).await;
+    let thread = home(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let inside = home(&mut socket, |home| home["threads"][0]["chatId"].is_string()).await["threads"][0]["chatId"].as_str().unwrap().to_owned();
+
+    // Home writes a local server and a Project's Chat finds a remote one. Neither is touched before it's approved.
+    let ferns = proposed(call(&server, &inside, json!({ "action": "propose", "kind": "skill", "name": "Ferns", "description": "How to water the ferns.", "content": SKILL })).await);
+    let source = GARDEN.replace("ROOT", &json!(root).to_string());
+    let garden = proposed(call(&server, &inside, json!({ "action": "propose", "kind": "server", "name": "Garden", "description": "Watches the soil.", "interpreter": "python", "content": source })).await);
+    let desk = json!({ "action": "propose", "kind": "server", "name": "Desk lamp", "description": "Lights the desk.", "url": url });
+    let mut leaky = desk.clone();
+    leaky["url"] = json!(format!("{url}?api_key=hunter2"));
+    assert!(refused(call(&server, &outside, leaky).await).contains("secret"));
+    let desk = proposed(call(&server, &outside, desk).await);
+    assert!(inspect(&server, &desk).await["pendingText"].as_str().unwrap().contains(&url));
+    assert!(refused(employ(&server, &inside, &garden, "peek").await).contains("hasn't approved"));
+    assert_eq!((garden_log(), lamp_log()), (vec![], vec![]));
+
+    // Approval connects each and lists its tools, calling none and turning none on.
+    approve(&server, &ferns).await;
+    for id in [&garden, &desk] {
+        approve(&server, id).await;
+        let found = settled(&server, id).await;
+        for step in ["installation", "connection", "authentication", "discovery"] { assert_eq!(found["report"][step], json!({ "state": "passed" }), "{found}"); }
+        assert!(found["tools"].as_array().unwrap().iter().all(|tool| tool["enabled"] == false), "{found}");
+    }
+    let discovered = ["initialize", "notifications/initialized", "tools/list"];
+    assert_eq!((garden_log(), lamp_log()), (discovered.map(str::to_owned).to_vec(), discovered.map(str::to_owned).to_vec()));
+    assert!(refused(employ(&server, &inside, &garden, "peek").await).contains("hasn't turned on"));
+    assert_eq!(choose(&server, &garden, "peek", Some("0")).await, 409);
+    assert_eq!((choose(&server, &garden, "peek", None).await, choose(&server, &desk, "glow", None).await), (204, 204));
+
+    // A tool answers without the Host's own environment, and only the one turned on does.
+    assert_eq!(answered(employ(&server, &inside, &garden, "peek").await), "soil damp, secret None, {'pot': 1}");
+    assert_eq!(answered(employ(&server, &inside, &desk, "glow").await), "lamp glowing");
+    refused(employ(&server, &inside, &garden, "drench").await);
+    assert_eq!(garden_log().iter().filter(|method| *method == "tools/call").count(), 1);
+
+    // On another Rig the Thread keeps them, while its neighbor on the same daemon can neither see nor use them.
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": inside, "rig": "OpenCode" })).await;
+    let moved = home(&mut socket, |home| home["threads"][0]["chatId"].as_str().is_some_and(|chat| chat != inside)).await["threads"][0]["chatId"].as_str().unwrap().to_owned();
+    let (ours, theirs) = (session(&root, &moved).await, session(&root, &outside).await);
+    let daemons: Vec<Value> = fs::read_dir(root.join("data/opencode")).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap()).collect();
+    assert_eq!(daemons.len(), 1, "the Chats don't share a daemon");
+    let through = async |session: &str, tool: &str, arguments: Value| {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments, "_meta": { "ai.opencode/sessionID": session } } });
+        let request = reqwest::Client::new().post(format!("http://127.0.0.1:{}/mcp/opencode", server.port)).bearer_auth(daemons[0]["mcpToken"].as_str().unwrap());
+        serde_json::from_str::<Value>(&request.body(body.to_string()).send().await.unwrap().text().await.unwrap()).unwrap()["result"].clone()
+    };
+    let peek = json!({ "integration": garden, "tool": "peek", "arguments": {} });
+    assert!(answered(through(&ours, "use_integration", peek.clone()).await).contains("soil damp"));
+    assert!(answered(through(&ours, TOOL, json!({ "action": "read", "integration": ferns })).await).contains("marigold"));
+    assert_eq!(refused(through(&theirs, "use_integration", peek).await), "Only Home can use its integrations.");
+    refused(through(&theirs, TOOL, json!({ "action": "read", "integration": garden })).await);
+    let told = |session: &str| fs::read_to_string(root.join("opencode/received.jsonl")).unwrap().lines().filter(|line| line.contains(session) && line.contains("instructions/entries")).collect::<String>();
+    assert!(told(&ours).contains("Tools: peek.") && told(&ours).contains("How to water the ferns."));
+    assert!(!told(&theirs).contains("peek") && !told(&theirs).contains("ferns"));
+    for chat in [&moved, &outside] { control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "Go" })).await; }
+    let registered = timeout(Duration::from_secs(20), async {
+        loop {
+            let registered = fs::read_to_string(root.join("opencode/mcp.jsonl")).unwrap_or_default();
+            if registered.lines().count() == 2 { break registered; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("a Chat's directory never got Stampede's tools");
+    assert!(!registered.contains("peek") && !registered.contains("Garden") && !registered.contains(&url), "{registered}");
+    let rigs = inspect(&server, &garden).await["rigs"].clone();
+    let rig = |name: &str| rigs.as_array().unwrap().iter().find(|rig| rig["name"] == name).unwrap().clone();
+    assert!(rig("OpenCode")["usedAt"].is_i64() && rig("Limited")["supported"] == false, "{rigs}");
+
+    // A tool that changed is off again until reviewed, and looking for changes leaves the Thread's Session alone.
+    remote.lock().unwrap().says = Some("Lights the whole street.");
+    let revision = json!({ "revision": 1 });
+    assert_eq!(send(&server, "POST", &format!("{desk}/check"), revision.clone()).await.0, 204);
+    let found = settled(&server, &desk).await;
+    assert_eq!((&found["tools"][0]["enabled"], &found["tools"][0]["changed"]), (&json!(false), &json!(true)));
+    assert!(refused(employ(&server, &moved, &desk, "glow").await).contains("changed what glow does"));
+    assert_eq!(choose(&server, &desk, "glow", None).await, 204);
+    assert_eq!(session(&root, &moved).await, ours);
+
+    // One server going away blocks its own tools alone, until it's back.
+    remote.lock().unwrap().says = None;
+    assert!(refused(employ(&server, &moved, &desk, "glow").await).contains("can't be used right now"));
+    assert_eq!(inspect(&server, &desk).await["server"]["report"]["connection"]["state"], "failed");
+    assert!(answered(employ(&server, &moved, &garden, "peek").await).contains("soil damp"));
+    remote.lock().unwrap().says = Some("Lights the whole street.");
+    assert_eq!(send(&server, "POST", &format!("{desk}/check"), revision).await.0, 204);
+    assert_eq!(settled(&server, &desk).await["report"]["connection"]["state"], "passed");
+    assert_eq!(answered(employ(&server, &moved, &desk, "glow").await), "lamp glowing");
+
+    // What the Host lacks blocks a server before it starts.
+    let calls = lamp_log().len();
+    for (lacking, step, needs) in [(json!({ "program": "stampede-no-such-program" }), "installation", "no-such-program"), (json!({ "url": url, "credentials": ["LAMP_TOKEN"] }), "authentication", "LAMP_TOKEN")] {
+        let mut proposal = json!({ "action": "propose", "kind": "server", "name": "Lacking", "description": "Lacks something." });
+        proposal.as_object_mut().unwrap().extend(lacking.as_object().unwrap().clone());
+        let id = proposed(call(&server, &moved, proposal).await);
+        approve(&server, &id).await;
+        let found = settled(&server, &id).await["report"].clone();
+        assert!(found[step]["state"] == "blocked" && found[step]["detail"].as_str().unwrap().contains(needs) && found["connection"]["state"] == "pending", "{found}");
+    }
+    assert_eq!(lamp_log().len(), calls);
+
+    // A program's own file is part of what was reviewed.
+    let file = root.join("shed.py");
+    fs::write(&file, &source).unwrap();
+    let shed = proposed(call(&server, &moved, json!({ "action": "propose", "kind": "server", "name": "Shed", "description": "Watches the shed.", "program": shell_command("python3", "python"), "arguments": [file] })).await);
+    approve(&server, &shed).await;
+    assert_eq!(settled(&server, &shed).await["report"]["discovery"]["state"], "passed");
+    fs::write(&file, format!("{source}\n# edited\n")).unwrap();
+    assert_eq!(send(&server, "POST", &format!("{shed}/check"), json!({ "revision": 1 })).await.0, 204);
+    assert!(settled(&server, &shed).await["report"]["installation"]["detail"].as_str().unwrap().contains("since you reviewed it"));
+    assert_eq!(decide(&server, &garden, json!({ "action": "remove", "revision": 1 })).await, 204);
+    refused(employ(&server, &moved, &garden, "peek").await);
+}
+
+/// Calls a server's tool as the Agent of `chat` would.
+async fn employ(server: &Server, chat: &str, integration: &str, tool: &str) -> Value {
+    request(server, chat, "tools/call", json!({ "name": "use_integration", "arguments": { "integration": integration, "tool": tool, "arguments": { "pot": 1 } } })).await
+}
+
+async fn approve(server: &Server, id: &str) {
+    let digest = inspect(server, id).await["pending"]["digest"].clone();
+    assert_eq!(decide(server, id, json!({ "action": "approve", "revision": 1, "digest": digest })).await, 204);
+}
+
+/// What the Host found once it has finished checking a server.
+async fn settled(server: &Server, id: &str) -> Value {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let found = inspect(server, id).await["server"].clone();
+            if found["checking"] == false && found["report"].is_object() { break found; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the server was never checked")
+}
+
+/// Turns a tool on as a Device showing its definition would, or one named by `digest`.
+async fn choose(server: &Server, id: &str, tool: &str, digest: Option<&str>) -> u16 {
+    let found = inspect(server, id).await;
+    let shown = found["server"]["tools"].as_array().unwrap().iter().find(|other| other["name"] == tool).unwrap()["digest"].clone();
+    let digest = digest.map_or(shown, |digest| json!(digest));
+    send(server, "POST", &format!("{id}/tools"), json!({ "revision": 1, "tool": tool, "digest": digest, "enabled": true })).await.0
+}
+
+/// The Agent's own name for a Chat's Session, once it has one.
+async fn session(root: &Path, chat: &str) -> String {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let record: Value = fs::read(root.join(format!("data/chats/{chat}.json"))).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+            if let Some(session) = record["agentSession"].as_str() { break session.to_owned(); }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the Chat has no Session")
 }
 
 async fn connect(port: u16) -> (Socket, Value) {

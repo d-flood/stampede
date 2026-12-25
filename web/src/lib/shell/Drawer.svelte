@@ -401,7 +401,7 @@
 			{@const waiting = assistant.proposals ?? 0}
 			{#if form() === 'phone'}
 				<Counted count={waiting} title="{waiting} to review">
-					<Menu items={[{ label: 'Skills and scripts', hint: waiting ? `${waiting} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
+					<Menu items={[{ label: 'Integrations', hint: waiting ? `${waiting} to review` : undefined, onselect: () => openIntegrations() }, { label: 'What Home can read', onselect: () => (choosing = true) }]}>
 						{#snippet trigger(props)}
 							<IconButton {...props} label={waiting ? `More for Home, ${waiting} to review` : 'More for Home'}><DotsThree /></IconButton>
 						{/snippet}
@@ -409,7 +409,7 @@
 				</Counted>
 			{:else}
 				<Counted count={waiting} title="{waiting} to review">
-					<IconButton label={waiting ? `Skills and scripts, ${waiting} to review` : 'Skills and scripts'} title="Skills and scripts" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
+					<IconButton label={waiting ? `Integrations, ${waiting} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations()}><PuzzlePiece /></IconButton>
 				</Counted>
 				<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
 			{/if}

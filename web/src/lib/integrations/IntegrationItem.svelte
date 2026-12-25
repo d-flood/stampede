@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { home } from '#lib/assistants.svelte.ts';
-	import { inspect, openIntegrations, type Review } from '#lib/integrations.svelte.ts';
+	import { inspect, openIntegrations, problem, type Review } from '#lib/integrations.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import PuzzlePiece from '~icons/ph/puzzle-piece';
@@ -16,7 +16,14 @@
 		if (!review) return failed ?? 'Checking with Home…';
 		if (review.status === 'declined') return 'You declined this. Nothing was installed.';
 		if (review.status === 'removed') return 'You removed this from Home.';
-		if (review.pending) return review.active ? 'A new version waits for your review at Home. The approved one stays in use.' : 'Waits for your review at Home. Until you approve it there, nothing is installed or can run.';
+		if (review.pending) return review.active ? 'A new version waits for your review at Home. The approved one stays in use.' : 'Waits for your review at Home. Until you approve it there, nothing is installed, runs or connects.';
+		if (review.server) {
+			if (review.server.checking) return 'Approved at Home. Stampede is checking it…';
+			if (problem(review.server)) return `Not usable now. ${problem(review.server)}`;
+			if (!review.server.report) return 'Approved at Home, but not checked yet.';
+			const on = review.server.tools.filter(({ enabled, offered }) => enabled && offered).length;
+			return on ? `Connected, with ${on} of ${review.server.tools.length} tools turned on for Home.` : 'Connected. Turn on the tools Home may use.';
+		}
 		return review.active?.kind === 'script' ? 'Approved at Home. Only you can run it.' : 'Approved at Home, which reads it when a task calls for it.';
 	});
 
@@ -37,7 +44,7 @@
 			<p>{summary}</p>
 		</div>
 		{#if review?.pending}<Button variant="primary" onclick={() => openIntegrations(integrationId)}>Review at Home</Button>
-		{:else if review?.active}<Button onclick={() => openIntegrations(integrationId)}>{review.active.kind === 'script' ? 'Run at Home' : 'Show at Home'}</Button>{/if}
+		{:else if review?.active}<Button onclick={() => openIntegrations(integrationId)}>{review.active.kind === 'script' ? 'Run at Home' : problem(review.server) ? 'Repair at Home' : 'Show at Home'}</Button>{/if}
 	</div>
 </Card>
 
