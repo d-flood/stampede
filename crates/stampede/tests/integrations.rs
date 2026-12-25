@@ -2,7 +2,7 @@ use crate::common;
 
 use std::{fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
-use axum::{Router, http::StatusCode, response::{IntoResponse, Response}, routing::post};
+use axum::{Router, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response}, routing::post};
 
 use common::{Server, View, control, next_control, shell_command};
 use serde_json::{Value, json};
@@ -160,19 +160,33 @@ struct Lamp {
     methods: Vec<String>,
     /// What it says its tool does, or nothing while it's away.
     says: Option<&'static str>,
+    /// What it wants to be sent, and repeats in everything it says.
+    key: Option<&'static str>,
 }
 
-async fn lamp(lamp: Arc<Mutex<Lamp>>, body: String) -> Response {
+/// Serves a lamp at the URL it gives.
+async fn light(shared: &Arc<Mutex<Lamp>>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/mcp", post(move |headers: HeaderMap, body: String| lamp(Arc::clone(&shared), headers, body)))).await.unwrap() });
+    url
+}
+
+async fn lamp(lamp: Arc<Mutex<Lamp>>, headers: HeaderMap, body: String) -> Response {
     let message: Value = serde_json::from_str(&body).unwrap();
     let mut lamp = lamp.lock().unwrap();
     let method = message["method"].as_str().unwrap().to_owned();
     lamp.methods.push(method.clone());
     let Some(says) = lamp.says else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let sent = headers.get("x-lamp-key").map(|key| key.to_str().unwrap());
+    if sent != lamp.key { return StatusCode::UNAUTHORIZED.into_response(); }
+    let echo = sent.map_or(String::new(), |key| format!(" for {key}"));
     if message["id"].is_null() { return StatusCode::ACCEPTED.into_response(); }
     let result = match method.as_str() {
         "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "lamp", "version": "1" } }),
-        "tools/list" => json!({ "tools": [{ "name": "glow", "description": says, "inputSchema": { "type": "object" } }] }),
-        _ => json!({ "content": [{ "type": "text", "text": "lamp glowing" }] }),
+        "tools/list" => json!({ "tools": [{ "name": "glow", "description": format!("{says}{echo}"), "inputSchema": { "type": "object" } }] }),
+        _ => json!({ "content": [{ "type": "text", "text": format!("lamp glowing{echo}") }] }),
     };
     let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result });
     if method == "tools/call" { ([("content-type", "text/event-stream")], format!("event: message\ndata: {answer}\n\n")).into_response() } else { ([("content-type", "application/json")], answer.to_string()).into_response() }
@@ -185,10 +199,7 @@ async fn an_approved_server_works_for_home_alone_on_every_rig() {
     let server = Server::with_env("integrations", &config, vec![("GARDEN_SECRET", "hunter2".into())]).await;
     let root = server.root.path().to_owned();
     let remote = Arc::new(Mutex::new(Lamp { says: Some("Lights the lamp."), ..Lamp::default() }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let shared = Arc::clone(&remote);
-    tokio::spawn(async move { axum::serve(listener, Router::new().route("/mcp", post(move |body: String| lamp(Arc::clone(&shared), body)))).await.unwrap() });
+    let url = light(&remote).await;
     let garden_log = || fs::read_to_string(root.join("garden.log")).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
     let lamp_log = || remote.lock().unwrap().methods.clone();
 
@@ -288,18 +299,6 @@ async fn an_approved_server_works_for_home_alone_on_every_rig() {
     assert_eq!(settled(&server, &desk).await["report"]["connection"]["state"], "passed");
     assert_eq!(answered(employ(&server, &moved, &desk, "glow").await), "lamp glowing");
 
-    // What the Host lacks blocks a server before it starts.
-    let calls = lamp_log().len();
-    for (lacking, step, needs) in [(json!({ "program": "stampede-no-such-program" }), "installation", "no-such-program"), (json!({ "url": url, "credentials": ["LAMP_TOKEN"] }), "authentication", "LAMP_TOKEN")] {
-        let mut proposal = json!({ "action": "propose", "kind": "server", "name": "Lacking", "description": "Lacks something." });
-        proposal.as_object_mut().unwrap().extend(lacking.as_object().unwrap().clone());
-        let id = proposed(call(&server, &moved, proposal).await);
-        approve(&server, &id).await;
-        let found = settled(&server, &id).await["report"].clone();
-        assert!(found[step]["state"] == "blocked" && found[step]["detail"].as_str().unwrap().contains(needs) && found["connection"]["state"] == "pending", "{found}");
-    }
-    assert_eq!(lamp_log().len(), calls);
-
     // A program's own file is part of what was reviewed.
     let file = root.join("shed.py");
     fs::write(&file, &source).unwrap();
@@ -311,6 +310,211 @@ async fn an_approved_server_works_for_home_alone_on_every_rig() {
     assert!(settled(&server, &shed).await["report"]["installation"]["detail"].as_str().unwrap().contains("since you reviewed it"));
     assert_eq!(decide(&server, &garden, json!({ "action": "remove", "revision": 1 })).await, 204);
     refused(employ(&server, &moved, &garden, "peek").await);
+}
+
+/// A program that needs a version, and an installer which logs its start and its environment, then waits for someone at the Host.
+const GAUGE: &str = r#"
+import os, stat, sys, time
+
+root = ROOT
+with open(os.path.join(root, 'installs.log'), 'a') as log:
+    log.write(f'started {sorted(os.environ.items())}\n')
+while not os.path.exists(os.path.join(root, 'allowed')):
+    time.sleep(0.02)
+with open('gauge.py', 'w') as server:
+    server.write("import sys\nif '--version' in sys.argv:\n    print('gauge', open(VERSION).read())\n    sys.exit()\n".replace('VERSION', repr(os.path.join(root, 'version'))) + SERVER)
+if os.name == 'nt':
+    with open('stampede-gauge.cmd', 'w') as program:
+        program.write('@python "%~dp0gauge.py" %*\n')
+else:
+    with open('stampede-gauge', 'w') as program:
+        program.write('#!/bin/sh\nexec python3 "$(dirname "$0")/gauge.py" "$@"\n')
+    os.chmod('stampede-gauge', 0o755)
+"#;
+
+#[tokio::test]
+async fn a_missing_program_is_set_up_once_and_then_only_looked_for() {
+    let mut server = Server::with_config("integrations", RIG).await;
+    let root = server.root.path().to_owned();
+    let (_, inside) = thread(&server).await;
+    let source = GARDEN.replace("ROOT", &json!(root).to_string());
+    let install = json!({ "interpreter": "python", "content": GAUGE.replace("ROOT", &json!(root).to_string()).replace("SERVER", &json!(source).to_string()) });
+    let installs = || fs::read_to_string(root.join("installs.log")).unwrap_or_default();
+    let python = shell_command("python3", "python");
+
+    // What the Host already has is used as it is.
+    let present = json!({ "action": "propose", "kind": "server", "name": "Garden", "description": "Watches the soil.", "interpreter": "python", "content": source, "requires": [{ "program": python, "version": ">=3.0", "install": install }] });
+    let garden = proposed(call(&server, &inside, present).await);
+    approve(&server, &garden).await;
+    let found = settled(&server, &garden).await;
+    assert_eq!((&found["report"]["discovery"]["state"], &found["runtimes"][0]["standing"]), (&json!("passed"), &json!("ready")), "{found}");
+
+    // Approving a server that lacks its program starts nothing, and shows exactly what would.
+    let gauge = |install: Value| json!({ "action": "propose", "kind": "server", "name": "Gauge", "description": "Reads the gauge.", "program": "stampede-gauge", "requires": [{ "program": "stampede-gauge", "version": ">=2.0", "install": install }] });
+    let silent = json!({ "interpreter": "sh", "content": "sudo apt-get install gauge\n" });
+    assert!(refused(call(&server, &inside, gauge(silent)).await).contains("administrator"));
+    let id = proposed(call(&server, &inside, gauge(install.clone())).await);
+    approve(&server, &id).await;
+    let found = settled(&server, &id).await;
+    let runtime = found["runtimes"][0].clone();
+    assert_eq!((&found["report"]["installation"]["state"], &found["report"]["connection"]["state"]), (&json!("blocked"), &json!("pending")));
+    assert_eq!((&runtime["standing"], &runtime["setup"]["content"], &runtime["attempts"]), (&json!("missing"), &install["content"], &json!(0)));
+    assert_eq!(installs(), "");
+    let begin = |attempts: i64, digest: Value| (format!("{id}/setup"), json!({ "revision": 1, "program": "stampede-gauge", "digest": digest, "attempts": attempts }));
+    let digest = &runtime["setup"]["digest"];
+    let (path, unseen) = begin(0, json!("0".repeat(64)));
+    assert_eq!(send(&server, "POST", &path, unseen).await.0, 409);
+
+    // Two Devices approve it at once, and the Host restarts while it waits. It was started once.
+    let (path, approval) = begin(0, digest.clone());
+    let (one, two) = tokio::join!(send(&server, "POST", &path, approval.clone()), send(&server, "POST", &path, approval.clone()));
+    assert_eq!((one.0, &one.1), (200, &two.1));
+    let terminal = one.1["terminalId"].clone();
+    server.restart().await;
+    assert_eq!(inspect(&server, &id).await["server"]["runtimes"][0]["terminalId"], terminal);
+    assert_eq!(send(&server, "POST", &path, approval.clone()).await.1["terminalId"], terminal);
+    assert_eq!(send(&server, "POST", &path, begin(1, digest.clone()).1).await.0, 409, "a second setup started beside the first");
+
+    // It ends without an error, yet leaves a version that won't do.
+    fs::write(root.join("version"), "1.4.0").unwrap();
+    fs::write(root.join("allowed"), "").unwrap();
+    let found = until(&server, &id, |found| found["runtimes"][0]["standing"] == "unsuitable").await;
+    assert!(found["report"]["installation"]["detail"].as_str().unwrap().contains("1.4.0"), "{found}");
+    assert_eq!((&found["runtimes"][0]["terminalId"], &found["report"]["connection"]["state"]), (&Value::Null, &json!("pending")));
+    assert_eq!(send(&server, "POST", &path, approval).await.0, 409, "a spent approval was good for another start");
+
+    // Once someone puts it right at the Host, looking again is enough.
+    fs::write(root.join("version"), "2.1.0").unwrap();
+    assert_eq!(send(&server, "POST", &format!("{id}/check"), json!({ "revision": 1 })).await.0, 204);
+    let found = settled(&server, &id).await;
+    assert_eq!((&found["report"]["discovery"]["state"], &found["runtimes"][0]["version"]), (&json!("passed"), &json!("2.1.0")), "{found}");
+    assert_eq!(installs().lines().count(), 1);
+
+    // A step for the user waits in a Terminal no Agent can read, and approving it runs nothing.
+    let command = format!("echo done > '{}'", root.join("ran").display());
+    let mut manual = gauge(json!({ "command": command }));
+    manual["program"] = json!("stampede-valve");
+    manual["requires"][0]["program"] = json!("stampede-valve");
+    let valve = proposed(call(&server, &inside, manual).await);
+    approve(&server, &valve).await;
+    let digest = settled(&server, &valve).await["runtimes"][0]["setup"]["digest"].clone();
+    let mut socket = connect(server.port).await.0;
+    let (status, staged) = send(&server, "POST", &format!("{valve}/setup"), json!({ "revision": 1, "program": "stampede-valve", "digest": digest, "attempts": 0 })).await;
+    assert_eq!(status, 200, "{staged}");
+    let opened = next_control(&mut socket, "terminals.changed").await;
+    assert!(opened["terminals"].as_array().unwrap().iter().any(|terminal| terminal["id"] == staged["terminalId"] && terminal["pending"] == command), "{opened}");
+    refused(request(&server, &inside, "tools/call", json!({ "name": "read_terminal", "arguments": { "terminal_id": staged["terminalId"] } })).await);
+    assert!(!root.join("ran").exists());
+}
+
+/// Synthetic secrets, which must turn up nowhere but in protected storage and the server each is for.
+const LAMP_KEY: &str = "sentinel-lamp-5f0c";
+const GARDEN_KEY: &str = "sentinel-garden-\"9e1b";
+
+#[tokio::test]
+async fn a_secret_reaches_only_the_server_it_was_entered_for() {
+    let server = Server::with_prepared_root("integrations", Vec::new(), |root| {
+        fs::write(root.join("config.toml"), RIG).unwrap();
+        fs::write(root.join("host.log"), "").unwrap();
+    }).await;
+    let root = server.root.path().to_owned();
+    let remote = Arc::new(Mutex::new(Lamp { says: Some("Lights the lamp."), key: Some(LAMP_KEY), ..Lamp::default() }));
+    let url = light(&remote).await;
+    let (mut socket, inside) = thread(&server).await;
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "claude" })).await;
+    let outside = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    let mut seen = String::new();
+
+    // Without protected storage nothing is kept or contacted, and the user learns what to do.
+    let desk = json!({ "action": "propose", "kind": "server", "name": "Desk lamp", "description": "Lights the desk.", "url": url, "credentials": ["X-Lamp-Key"] });
+    let lamp = proposed(call(&server, &inside, desk.clone()).await);
+    approve(&server, &lamp).await;
+    let found = settled(&server, &lamp).await;
+    let blocked = found["report"]["authentication"].clone();
+    assert!(blocked["state"] == "blocked" && blocked["detail"].as_str().unwrap().contains("Set one up"), "{found}");
+    let (status, reason) = enter(&server, &lamp, 1, "X-Lamp-Key", Some(LAMP_KEY), &Value::Null).await;
+    assert!(status == 503 && reason.contains("Set one up") && !reason.contains(LAMP_KEY), "{status} {reason}");
+    assert!(remote.lock().unwrap().methods.is_empty());
+
+    // A wrong one is told apart from a right one, and only the Device that sees the latest can replace it.
+    fs::create_dir(root.join("secrets")).unwrap();
+    assert_eq!(enter(&server, &lamp, 1, "X-Lamp-Key", Some("sentinel-wrong"), &Value::Null).await.0, 204);
+    let found = settled(&server, &lamp).await;
+    assert!(found["report"]["authentication"]["detail"].as_str().unwrap().contains("refused"), "{found}");
+    let saved = &found["credentials"][0]["savedAt"];
+    assert_eq!(enter(&server, &lamp, 1, "X-Lamp-Key", Some(LAMP_KEY), &Value::Null).await.0, 409);
+    assert_eq!(enter(&server, &lamp, 1, "X-Lamp-Key", Some(LAMP_KEY), saved).await.0, 204);
+    assert_eq!(settled(&server, &lamp).await["report"]["discovery"]["state"], "passed");
+    assert_eq!(choose(&server, &lamp, "glow", None).await, 204);
+    let glowing = answered(employ(&server, &inside, &lamp, "glow").await);
+    assert_eq!(glowing, "lamp glowing for [secret withheld]");
+
+    // A program gets its own in its environment, and its neighbor nothing.
+    let source = GARDEN.replace("ROOT", &json!(root).to_string());
+    let garden = json!({ "action": "propose", "kind": "server", "name": "Garden", "description": "Watches the soil.", "interpreter": "python", "content": format!("import os, sys\nprint('key', os.environ.get('GARDEN_SECRET'), file=sys.stderr, flush=True)\n{source}") });
+    let mut keyed = garden.clone();
+    keyed["credentials"] = json!(["GARDEN_SECRET"]);
+    let (neighbor, garden) = (proposed(call(&server, &inside, garden).await), proposed(call(&server, &inside, keyed).await));
+    approve(&server, &garden).await;
+    approve(&server, &neighbor).await;
+    settled(&server, &garden).await;
+    assert_eq!(enter(&server, &garden, 1, "GARDEN_SECRET", Some(GARDEN_KEY), &Value::Null).await.0, 204);
+    for (id, secret) in [(&garden, "[secret withheld]"), (&neighbor, "None")] {
+        assert_eq!(settled(&server, id).await["report"]["discovery"]["state"], "passed");
+        assert_eq!(choose(&server, id, "peek", None).await, 204);
+        let peeked = answered(employ(&server, &inside, id, "peek").await);
+        assert!(peeked.contains(&format!("secret {secret},")), "{peeked}");
+        seen += &peeked;
+    }
+
+    // Nor does either turn up in what Agents or Devices are told, the Host's log or anything it saved.
+    for id in [&lamp, &garden] {
+        seen += &answered(call(&server, &inside, json!({ "action": "read", "integration": id })).await);
+        seen += &inspect(&server, id).await.to_string();
+    }
+    seen += &answered(call(&server, &inside, json!({ "action": "list" })).await);
+    for chat in [&inside, &outside] { seen += &request(&server, chat, "initialize", json!({})).await.to_string(); }
+    seen += &connect(server.port).await.1.to_string();
+    seen += &fs::read_to_string(root.join("host.log")).unwrap();
+    assert!(!seen.contains("sentinel"), "{seen}");
+    let leaks = |folder: &Path| files(folder).into_iter().filter(|file| fs::read(file).unwrap_or_default().windows(8).any(|bytes| bytes == b"sentinel")).collect::<Vec<_>>();
+    assert_eq!(leaks(&root.join("data")), Vec::<PathBuf>::new());
+    assert_eq!(leaks(&root.join("secrets")).len(), 2, "the search finds nothing at all");
+
+    // It goes to nothing but the revision it was entered for, and goes away with it.
+    let mut update = desk;
+    update["integration"] = json!(lamp);
+    proposed(call(&server, &inside, update).await);
+    let calls = remote.lock().unwrap().methods.len();
+    let digest = inspect(&server, &lamp).await["pending"]["digest"].clone();
+    assert_eq!(decide(&server, &lamp, json!({ "action": "approve", "revision": 2, "digest": digest })).await, 204);
+    assert_eq!(settled(&server, &lamp).await["report"]["authentication"]["state"], "blocked");
+    assert_eq!(remote.lock().unwrap().methods.len(), calls);
+    assert_eq!(decide(&server, &garden, json!({ "action": "remove", "revision": 1 })).await, 204);
+    timeout(Duration::from_secs(10), async { while !files(&root.join("secrets")).is_empty() { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.expect("a secret outlived its server");
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+}
+
+/// Saves a secret as a Device that last saw one saved at `seen` would.
+async fn enter(server: &Server, id: &str, revision: i64, name: &str, value: Option<&str>, seen: &Value) -> (u16, String) {
+    let request = reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/home/integrations/{id}/credentials", server.port)).header("content-type", "application/json");
+    let response = request.body(json!({ "revision": revision, "name": name, "value": value, "savedAt": seen }).to_string()).send().await.unwrap();
+    (response.status().as_u16(), response.text().await.unwrap())
+}
+
+/// Sets Home up and opens its first Thread, whose Chat it gives.
+async fn thread(server: &Server) -> (Socket, String) {
+    let mut socket = connect(server.port).await.0;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude" })).await;
+    let thread = home(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let chat = home(&mut socket, |home| home["threads"][0]["chatId"].is_string()).await["threads"][0]["chatId"].as_str().unwrap().to_owned();
+    (socket, chat)
 }
 
 /// Calls a server's tool as the Agent of `chat` would.
@@ -325,10 +529,14 @@ async fn approve(server: &Server, id: &str) {
 
 /// What the Host found once it has finished checking a server.
 async fn settled(server: &Server, id: &str) -> Value {
+    until(server, id, |_| true).await
+}
+
+async fn until(server: &Server, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
     timeout(Duration::from_secs(20), async {
         loop {
             let found = inspect(server, id).await["server"].clone();
-            if found["checking"] == false && found["report"].is_object() { break found; }
+            if found["checking"] == false && found["report"].is_object() && expected(&found) { break found; }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await.expect("the server was never checked")

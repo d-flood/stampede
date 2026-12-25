@@ -226,6 +226,14 @@ _Avoid_: Automation, Skill, staged command
 A local program or remote service that gives Home tools. Approving one lets Stampede connect and list its tools; Home may use only those the user turns on, and only for as long as their definitions stay the same.
 _Avoid_: plugin, connector, extension
 
+**Setup**:
+Installing one program an MCP server needs and the Host lacks, started once for each approval, in a Terminal. Stampede never repeats it by itself; it only looks again for the program.
+_Avoid_: dependency manager, Automation
+
+**Secret**:
+A value an MCP server can't work without, such as an API key, which the user enters for one approved revision of it. The Host keeps it in the operating system's protected storage and gives it to that server alone.
+_Avoid_: credential in a Chat, setting
+
 **Thread**:
 One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent

@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { home } from '#lib/assistants.svelte.ts';
-	import Code from '#lib/chat/Code.svelte';
 	import { hostName } from '#lib/config.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { decide, inspect, problem, run, type Action, type Address, type Interpreter, type Review } from '#lib/integrations.svelte.ts';
+	import { decide, inspect, interpreters, lacking, problem, run, type Action, type Address, type Interpreter, type Review } from '#lib/integrations.svelte.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import ServerCondition from '#lib/integrations/ServerCondition.svelte';
+	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -22,8 +22,6 @@
 	let { integrationId, name, pending = false, twin = false, onrun }: { integrationId: string; name: string; pending?: boolean; /** Whether Home already uses another integration by this name. */ twin?: boolean; onrun(terminalId: string): void } = $props();
 
 	const id = $props.id();
-	const interpreters: Record<Interpreter, string> = { sh: 'sh', bash: 'Bash', python: 'Python', node: 'Node.js', powershell: 'PowerShell' };
-	const extensions: Record<Interpreter, string> = { sh: 'sh', bash: 'sh', python: 'py', node: 'js', powershell: 'ps1' };
 
 	let review = $state.raw<Review>();
 	/** A newer proposal than the one on screen, which the user must ask for before deciding on it. */
@@ -42,7 +40,7 @@
 	const update = $derived(pending && !!review?.active);
 	const diff = $derived(update ? review?.diff : undefined);
 	const interpreter = $derived(revision && 'interpreter' in revision ? revision.interpreter : undefined);
-	const path = $derived(interpreter ? `${revision!.kind}.${extensions[interpreter]}` : revision?.kind === 'server' ? 'server.json' : 'SKILL.md');
+	const path = $derived(interpreter ? `${revision!.kind}.${interpreters[interpreter].extension}` : revision?.kind === 'server' ? 'server.json' : 'SKILL.md');
 	const address = $derived(revision?.kind === 'server' && !interpreter && text ? (JSON.parse(text) as Address) : undefined);
 	const remote = $derived(address?.transport === 'http' ? new URL(address.url) : undefined);
 	const exposed = $derived(remote?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname));
@@ -61,7 +59,8 @@
 	const status = $derived.by(() => {
 		if (pending) return update ? 'Update to review' : 'Needs review';
 		if (!server) return 'Approved';
-		return server.checking ? 'Checking' : problem(server) ? 'Needs repair' : server.report ? 'Connected' : 'Not checked';
+		if (server.runtimes.some(({ terminalId }) => terminalId)) return 'Setting up';
+		return server.checking ? 'Checking' : lacking(server) ? 'Needs setup' : problem(server) ? 'Needs repair' : server.report ? 'Connected' : 'Not checked';
 	});
 	const lines = $derived(text?.trimEnd().split('\n').length ?? 0);
 	const changes = $derived(home()?.integrated);
@@ -117,16 +116,6 @@
 	}
 </script>
 
-{#snippet contents()}
-	{#if diff && part === 'diff'}
-		<!-- svelte-ignore a11y_no_noninteractive_tabindex (A scrolling region needs keyboard access.) -->
-		<div class="code" role="region" aria-label="Changes to {name}" tabindex="0"><Code code={diff} {path} diff /></div>
-	{:else if text !== undefined}
-		<!-- svelte-ignore a11y_no_noninteractive_tabindex (A scrolling region needs keyboard access.) -->
-		<pre class="code" role="region" aria-label="Text of {name}" tabindex="0"><Code code={text.replace(/\n$/, '')} {path} /></pre>
-	{/if}
-{/snippet}
-
 <Card element="div" role="group" aria-labelledby="{id}-name">
 	<div class="integration">
 		<header>
@@ -163,11 +152,15 @@
 					<dd><code>{[address.program, ...address.arguments].join(' ')}</code>{#if !program}<div>This Host doesn’t have {address.program}.</div>{/if}</dd>
 				{:else if interpreter}
 					<dt>Runs with</dt>
-					<dd>{interpreters[interpreter]}{#if program}{' · '}<code>{program}</code>{:else}, which this Host doesn’t have{/if}</dd>
+					<dd>{interpreters[interpreter].name}{#if program}{' · '}<code>{program}</code>{:else}, which this Host doesn’t have{/if}</dd>
+				{/if}
+				{#if pending && review?.pendingRuntimes?.length}
+					<dt>Needs programs</dt>
+					<dd>{#each review.pendingRuntimes as { program, needs, path } (program)}<div>{program} {needs}{#if path}{' · '}<code>{path}</code>{:else}, which this Host doesn’t have. You review how to install it after approving.{/if}</div>{/each}</dd>
 				{/if}
 				{#if revision.kind === 'server' && revision.credentials.length}
 					<dt>Needs secrets</dt>
-					<dd>{revision.credentials.join(', ')}</dd>
+					<dd>{revision.credentials.join(', ')}{#if pending}<div>You enter {revision.credentials.length === 1 ? 'it' : 'them'} here{update ? ', again,' : ''} after approving, never in a Chat.</div>{/if}</dd>
 				{/if}
 				{#if rigs.length}
 					<dt>Rigs</dt>
@@ -175,7 +168,7 @@
 				{/if}
 			</dl>
 			{#if off.length}<p>After you change a Rig’s settings, a Thread on it needs a new Session.</p>{/if}
-			{#if server}<ServerCondition {integrationId} revision={revision.revision} {name} {server} />{/if}
+			{#if server}<ServerCondition {integrationId} revision={revision.revision} {name} {server} host={remote?.host} {exposed} {onrun} />{/if}
 			{#if pending || reading}
 				<section aria-labelledby="{id}-claims">
 					<h5 id="{id}-claims">What the {revision.origin.own ? 'Thread' : 'Chat'} says about it</h5>
@@ -193,7 +186,8 @@
 						{#if diff}<Segmented aria-label="Show" options={[{ value: 'diff', label: 'Changes' }, { value: 'text', label: 'Full text' }]} bind:value={part} />{/if}
 					</div>
 					{#if diff === ''}<p>The text is the same as the approved revision’s. Only its details changed.</p>{/if}
-					{@render contents()}
+					{#if diff && part === 'diff'}<Source label="Changes to {name}" code={diff} {path} diff />
+					{:else}<Source label="Text of {name}" code={text} {path} />{/if}
 				{/if}
 			{/if}
 			{#if text === undefined}
@@ -218,7 +212,7 @@
 					<Button variant="ghost" tone="danger" disabled={!!busy} onclick={() => settle('decline')}>Decline</Button>{/if}
 				</div>
 			{:else if removing}
-				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? 'Home will lose this server’s tools and your choices for them' : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.</p>
+				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? `Home will lose this server’s tools and your choices for them${server?.credentials.some(({ savedAt }) => savedAt) ? ', the secrets you entered for it are deleted from this Host' : ''}` : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.</p>
 				<div class="actions">
 					<Button variant="danger" disabled={!!busy} busy={busy === 'remove'} onclick={() => settle('remove')}>Remove {revision.kind}</Button>
 					<Button variant="ghost" disabled={!!busy} onclick={() => (removing = false)}>Keep</Button>
@@ -331,42 +325,6 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-2);
-	}
-
-	.code {
-		max-height: 50vh;
-		margin: 0;
-		padding: var(--space-2) var(--space-3);
-		overflow: auto;
-		border-radius: var(--radius-md);
-		background: var(--color-bg);
-		font-family: var(--font-mono);
-		font-size: var(--font-size-sm);
-		line-height: 1.5;
-		overflow-wrap: anywhere;
-		tab-size: 4;
-	}
-
-	.code:focus-visible {
-		outline: var(--focus-ring);
-		outline-offset: var(--focus-offset);
-	}
-
-	pre.code,
-	.code :global(.code-line) {
-		white-space: pre-wrap;
-	}
-
-	.code :global(.added) {
-		background: color-mix(in oklab, var(--git-added) 14%, transparent);
-	}
-
-	.code :global(.removed) {
-		background: color-mix(in oklab, var(--git-deleted) 14%, transparent);
-	}
-
-	.code :global(.hunk) {
-		color: var(--muted-fg);
 	}
 
 	.actions {

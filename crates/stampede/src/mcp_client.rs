@@ -1,6 +1,6 @@
 //! Stampede's own MCP client: connects the Host to a server, lists its tools and calls them, with no Agent involved.
 
-use std::{collections::HashMap, env, future::Future, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::HashMap, env, ffi::OsString, future::Future, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
 use futures_util::StreamExt;
 use reqwest::{StatusCode, Url, header};
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::{ChildStdin, ChildStdout, Command}, time::{Instant, sleep, timeout}};
 use tokio_util::codec::{FramedRead, LinesCodec};
 
-use crate::{files, processes::{self, AgentChild}};
+use crate::{files, processes::{self, AgentChild}, secrets};
 
 const PROTOCOL: &str = "2025-11-25";
 const PROTOCOLS: [&str; 4] = [PROTOCOL, "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -28,11 +28,71 @@ const ENVIRONMENT: [&str; 24] = [
     "APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERNAME", "USERPROFILE",
 ];
 
+/// The headers Stampede sets itself.
+const HEADERS: [&str; 8] = ["accept", "connection", "content-length", "content-type", "host", "mcp-protocol-version", "mcp-session-id", "transfer-encoding"];
+const WITHHELD: &str = "[secret withheld]";
+
+pub fn environment() -> impl Iterator<Item = (&'static str, OsString)> {
+    ENVIRONMENT.into_iter().filter_map(|name| Some((name, env::var_os(name)?)))
+}
+
+/// Whether a secret by this name would replace something every server gets.
+pub fn reserved(name: &str) -> bool {
+    ENVIRONMENT.iter().chain(&HEADERS).any(|other| name.eq_ignore_ascii_case(other))
+}
+
+/// What the user entered for one server alone: a program's environment variables, or a remote service's headers.
+#[derive(Default)]
+pub struct Credentials(Vec<(String, String)>);
+
+impl Credentials {
+    pub fn new(mut named: Vec<(String, String)>) -> Self {
+        // A secret that contains another must be withheld whole.
+        named.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
+        Self(named)
+    }
+
+    fn headers(&self) -> Result<header::HeaderMap, Fault> {
+        self.0.iter().map(|(name, value)| {
+            let refused = |_| fault(Stage::Credentials, format!("{name} can't be sent as a header. Enter it again."));
+            let value = if name.eq_ignore_ascii_case("authorization") && !value.contains(' ') { format!("Bearer {value}") } else { value.clone() };
+            let mut value = header::HeaderValue::from_str(&value).map_err(|_| refused(()))?;
+            value.set_sensitive(true);
+            Ok((header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| refused(()))?, value))
+        }).collect()
+    }
+
+    fn withhold(&self, text: &str) -> String {
+        self.0.iter().fold(text.to_owned(), |text, (_, value)| {
+            let escaped = json!(value).to_string();
+            text.replace(value, WITHHELD).replace(&escaped[1..escaped.len() - 1], WITHHELD)
+        })
+    }
+
+    /// Takes the secrets out of anything a server says, so it can't pass them on to an Agent, a Device or a record.
+    fn clean(&self, value: Value) -> Value {
+        if self.0.is_empty() { return value; }
+        match value {
+            Value::String(text) => Value::String(self.withhold(&text)),
+            Value::Array(values) => values.into_iter().map(|value| self.clean(value)).collect(),
+            Value::Object(fields) => fields.into_iter().map(|(name, value)| (self.withhold(&name), self.clean(value))).collect(),
+            Value::Number(number) => {
+                let (text, number) = (number.to_string(), Value::Number(number));
+                let kept = self.withhold(&text);
+                if kept == text { number } else { Value::String(kept) }
+            }
+            other => other,
+        }
+    }
+}
+
 pub enum Endpoint {
     Local {
         program: PathBuf,
         arguments: Vec<String>,
         cwd: PathBuf,
+        /// Where it finds programs before the Host's own PATH.
+        folders: Vec<PathBuf>,
         /// A copy of the program that lasts as long as the connection.
         copy: Option<tempfile::TempPath>,
     },
@@ -99,6 +159,7 @@ struct Local {
     output: FramedRead<ChildStdout, LinesCodec>,
     /// The end of what it printed to stderr.
     printed: Arc<Mutex<Vec<u8>>>,
+    credentials: Arc<Credentials>,
     _copy: Option<tempfile::TempPath>,
 }
 
@@ -107,6 +168,8 @@ struct Remote {
     url: Url,
     session: Option<String>,
     protocol: Option<String>,
+    /// Whether it was sent anything the user entered.
+    trusted: bool,
 }
 
 enum Wire {
@@ -117,6 +180,7 @@ enum Wire {
 /// An initialized connection to one server.
 pub struct Session {
     wire: Wire,
+    credentials: Arc<Credentials>,
     requests: u64,
     /// Whether the server said its tools changed since they were listed.
     stale: bool,
@@ -145,9 +209,14 @@ fn incoming(text: &str, id: u64, stale: &mut bool) -> Incoming {
 }
 
 impl Local {
-    fn start(program: PathBuf, arguments: Vec<String>, cwd: PathBuf, copy: Option<tempfile::TempPath>) -> Result<Self, Fault> {
+    fn start(program: PathBuf, arguments: Vec<String>, cwd: PathBuf, folders: Vec<PathBuf>, copy: Option<tempfile::TempPath>, credentials: Arc<Credentials>) -> Result<Self, Fault> {
         let mut command = Command::new(&program);
-        command.args(arguments).current_dir(cwd).env_clear().envs(ENVIRONMENT.into_iter().filter_map(|name| Some((name, env::var_os(name)?))))
+        command.args(arguments).current_dir(cwd).env_clear().envs(environment());
+        if !folders.is_empty() {
+            let path = env::join_paths(folders.into_iter().chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())));
+            command.env("PATH", path.map_err(|error| fault(Stage::Installation, error))?);
+        }
+        command.envs(credentials.0.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = processes::spawn_grouped_async(&mut command, processes::Group::WithoutTerminal)
             .map_err(|error| fault(Stage::Connection, format!("{} couldn't start: {error}.", program.display())))?;
@@ -158,11 +227,12 @@ impl Local {
             while let Ok(read @ 1..) = errors.read(&mut chunk).await {
                 let mut kept = kept.lock().unwrap();
                 kept.extend_from_slice(&chunk[..read]);
-                let extra = kept.len().saturating_sub(PRINTED_BYTES);
+                // With room for a secret, so one cut short is never within what is shown.
+                let extra = kept.len().saturating_sub(PRINTED_BYTES + secrets::BYTES);
                 kept.drain(..extra);
             }
         });
-        Ok(Self { input: child.stdin.take(), output: FramedRead::new(child.stdout.take().unwrap(), LinesCodec::new_with_max_length(MESSAGE_BYTES)), child: Some(child), printed, _copy: copy })
+        Ok(Self { input: child.stdin.take(), output: FramedRead::new(child.stdout.take().unwrap(), LinesCodec::new_with_max_length(MESSAGE_BYTES)), child: Some(child), printed, credentials, _copy: copy })
     }
 
     fn running(&mut self) -> bool {
@@ -172,9 +242,9 @@ impl Local {
     /// A failure, with the last thing the program said about it.
     fn failed(&self, reason: &str) -> Fault {
         let printed = self.printed.lock().unwrap();
-        let printed = String::from_utf8_lossy(&printed);
+        let printed = self.credentials.withhold(&String::from_utf8_lossy(&printed));
         fault(Stage::Connection, match printed.trim().lines().last() {
-            Some(line) => format!("{reason} It last printed: {}", line.trim()),
+            Some(line) => format!("{reason} It last printed: {}", &line[line.ceil_char_boundary(line.len().saturating_sub(PRINTED_BYTES))..].trim()),
             None => reason.to_owned(),
         })
     }
@@ -227,12 +297,12 @@ impl Drop for Local {
 }
 
 impl Remote {
-    fn new(url: Url) -> Result<Self, Fault> {
+    fn new(url: Url, credentials: &Credentials) -> Result<Self, Fault> {
         // A redirect would take the request somewhere the user never reviewed.
-        let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(15));
+        let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(15)).default_headers(credentials.headers()?);
         if loopback(&url) { client = client.no_proxy(); }
         let client = client.build().map_err(|error| fault(Stage::Connection, error))?;
-        Ok(Self { client, url, session: None, protocol: None })
+        Ok(Self { client, url, session: None, protocol: None, trusted: !credentials.0.is_empty() })
     }
 
     async fn post(&self, message: &Value) -> Result<reqwest::Response, Fault> {
@@ -245,7 +315,7 @@ impl Remote {
         })?;
         match response.status() {
             status if status.is_success() => Ok(response),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(fault(Stage::Authentication, "It asks for a sign-in or credential.")),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(fault(Stage::Authentication, if self.trusted { "It refused the secret you entered." } else { "It asks for a sign-in or credential." })),
             status if status.is_redirection() => Err(fault(Stage::Connection, "It redirects to another address, which you haven't reviewed.")),
             status => Err(Fault { uncertain: status.is_server_error(), ..fault(Stage::Connection, format!("It answered with HTTP status {status}.")) }),
         }
@@ -295,12 +365,13 @@ impl Drop for Remote {
 
 impl Session {
     /// Initializes the server and lists its tools, which by MCP's rules changes nothing.
-    async fn connect(endpoint: Endpoint) -> Result<(Self, Vec<Tool>), Fault> {
+    async fn connect(endpoint: Endpoint, credentials: Credentials) -> Result<(Self, Vec<Tool>), Fault> {
+        let credentials = Arc::new(credentials);
         let wire = match endpoint {
-            Endpoint::Local { program, arguments, cwd, copy } => Wire::Local(Local::start(program, arguments, cwd, copy)?),
-            Endpoint::Remote(url) => Wire::Remote(Remote::new(url)?),
+            Endpoint::Local { program, arguments, cwd, folders, copy } => Wire::Local(Local::start(program, arguments, cwd, folders, copy, Arc::clone(&credentials))?),
+            Endpoint::Remote(url) => Wire::Remote(Remote::new(url, &credentials)?),
         };
-        let mut session = Self { wire, requests: 0, stale: false };
+        let mut session = Self { wire, credentials, requests: 0, stale: false };
         let client = json!({ "name": "stampede", "version": env!("CARGO_PKG_VERSION") });
         let answer = session.request("initialize", json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": client }), START).await?;
         let result = answer.map_err(|reason| fault(Stage::Connection, format!("It refused to connect: {reason}")))?;
@@ -329,7 +400,8 @@ impl Session {
     async fn request(&mut self, method: &str, params: Value, limit: Duration) -> Result<Result<Value, String>, Fault> {
         self.requests += 1;
         let id = self.requests;
-        let mut answer = self.exchange(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), Some(id), limit).await?;
+        let answer = self.exchange(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), Some(id), limit).await?;
+        let mut answer = self.credentials.clean(answer);
         Ok(match answer.get("error") {
             Some(error) => Err(error["message"].as_str().unwrap_or("no reason given").chars().take(PRINTED_BYTES).collect()),
             None => Ok(answer["result"].take()),
@@ -400,11 +472,12 @@ impl Client {
 
 impl Turn {
     /// Connects unless it already is, or anew if asked. Gives the tools whenever they were listed again.
-    pub async fn connect(&mut self, endpoint: impl Future<Output = Result<Endpoint, Fault>>, anew: bool) -> Result<Option<Vec<Tool>>, Fault> {
+    pub async fn connect(&mut self, endpoint: impl Future<Output = Result<(Endpoint, Credentials), Fault>>, anew: bool) -> Result<Option<Vec<Tool>>, Fault> {
         if anew || self.held.as_mut().is_some_and(|held| !held.session.usable()) { *self.held = None; }
         let listed = match self.held.as_mut() {
             None => {
-                let (session, tools) = Session::connect(endpoint.await?).await?;
+                let (endpoint, credentials) = endpoint.await?;
+                let (session, tools) = Session::connect(endpoint, credentials).await?;
                 *self.held = Some(Held { session, used: Instant::now() });
                 Some(tools)
             }

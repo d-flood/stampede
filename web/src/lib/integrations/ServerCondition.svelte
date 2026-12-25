@@ -1,21 +1,33 @@
 <script lang="ts">
 	import { ago } from '#lib/chat/sessions.ts';
 	import { check, choose, type Server, type ServerTool } from '#lib/integrations.svelte.ts';
+	import CredentialField from '#lib/integrations/CredentialField.svelte';
+	import RuntimeSetup from '#lib/integrations/RuntimeSetup.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
 
-	/** How far an approved MCP server gets, and the tools of it that Home may use. */
-	let { integrationId, revision, name, server }: { integrationId: string; revision: number; name: string; server: Server } = $props();
+	/** How far an approved MCP server gets, what it still needs, and the tools of it that Home may use. */
+	let { integrationId, revision, name, server, host, exposed, onrun }: {
+		integrationId: string;
+		revision: number;
+		name: string;
+		server: Server;
+		/** Where a remote one is. */
+		host?: string;
+		/** Whether others on the network could read what it is sent. */
+		exposed: boolean;
+		onrun(terminalId: string): void;
+	} = $props();
 
 	const id = $props.id();
-	const steps = [
+	const steps = $derived([
 		{ step: 'installation', label: 'Installed', passed: 'Yes' },
 		{ step: 'connection', label: 'Connected', passed: 'Yes' },
-		{ step: 'authentication', label: 'Sign-in', passed: 'Not asked for' },
+		{ step: 'authentication', label: 'Sign-in', passed: server.credentials.length ? 'Sent' : 'Not asked for' },
 		{ step: 'discovery', label: 'Tools', passed: 'Listed' }
-	] as const;
+	] as const);
 
 	let error = $state<string>();
 	let saving = $state<string>();
@@ -30,6 +42,12 @@
 		} finally {
 			saving = undefined;
 		}
+	}
+
+	function recipient(name: string) {
+		if (!host) return `Given only to this program, as its ${name} environment variable.`;
+		const how = name.toLowerCase() === 'authorization' ? 'as a bearer token in the Authorization header' : `in the ${name} header`;
+		return `Sent only to ${host}, ${how}.${exposed ? ' Its address isn’t encrypted, so others on the network could read it.' : ''}`;
 	}
 
 	const toggle = (tool: ServerTool, enabled: boolean) => attempt(tool.name, () => choose(integrationId, revision, tool, enabled));
@@ -55,6 +73,22 @@
 	{/if}
 	{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 </section>
+{#each server.runtimes as runtime (runtime.program)}
+	<RuntimeSetup {integrationId} {revision} {runtime} {onrun} />
+{/each}
+{#if server.credentials.length}
+	<section aria-labelledby="{id}-credentials">
+		<h5 id="{id}-credentials">Secrets it needs</h5>
+		{#if server.storage.problem}
+			<InlineWarning>{server.storage.problem}</InlineWarning>
+		{:else}
+			<p>Kept in this Host’s {server.storage.place}. Chats and other servers never get them.</p>
+			{#each server.credentials as credential (credential.name)}
+				<CredentialField {integrationId} {revision} {credential} recipient={recipient(credential.name)} />
+			{/each}
+		{/if}
+	</section>
+{/if}
 {#if server.tools.length}
 	<section aria-labelledby="{id}-tools">
 		<h5 id="{id}-tools">Tools Home may use</h5>

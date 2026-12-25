@@ -79,7 +79,7 @@ pub async fn call(chats: &Chats, terminals: &Arc<Terminals>, chat_id: Option<Str
             };
             let chat = entry.chat.lock().unwrap().clone();
             let owner = match chat.owner { Owner::Assistant(_) => Owner::Drawer, owner => owner };
-            match terminals.stage(owner, &chat.cwd, &chat_id, input.command, scrollback).await {
+            match terminals.stage(owner, &chat.cwd, Some(&chat_id), input.command, scrollback).await {
                 Ok(terminal) => result(json!({ "terminal_id": terminal.id, "pending": true, "cwd": chat.cwd })),
                 Err(cause) => error(format!("Could not stage the command: {cause}")),
             }
