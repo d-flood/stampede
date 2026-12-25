@@ -12,18 +12,21 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import Cpu from '~icons/ph/cpu';
 
-	let { jobs, oncancel }: { jobs: ComputeJob[]; oncancel(id: string): void } = $props();
+	let { jobs, oncancel, onresolve }: { jobs: ComputeJob[]; oncancel(id: string): void; onresolve?(id: string): void } = $props();
 
 	let open = $state(false);
 	const cancelled = new SvelteSet<string>();
+	const resolved = new SvelteSet<string>();
 	const active = $derived(jobs.filter(live));
 	const finished = $derived(jobs.filter((job) => !live(job)).reverse());
 	const running = $derived(active.filter(({ phase }) => phase !== 'queued').length);
+	const uncertain = $derived(finished.filter(({ phase }) => phase === 'uncertain').length);
 	const summary = $derived(
 		[
 			[running, 'running'],
 			[active.length - running, 'queued'],
-			[finished.length, 'done']
+			[uncertain, 'uncertain'],
+			[finished.length - uncertain, 'done']
 		]
 			.filter(([count]) => count)
 			.map(([count, label]) => `${count} ${label}`)
@@ -34,6 +37,11 @@
 		cancelled.add(id);
 		oncancel(id);
 	}
+
+	function resolve(id: string) {
+		resolved.add(id);
+		onresolve?.(id);
+	}
 </script>
 
 {#snippet row(job: ComputeJob)}
@@ -43,6 +51,8 @@
 			{#if live(job)}
 				<Elapsed startedAt={job.startedAt ?? job.submittedAt} />
 				<Button size="sm" variant="ghost" disabled={cancelled.has(job.id)} onclick={() => cancel(job.id)}>Cancel</Button>
+			{:else if job.phase === 'uncertain' && onresolve}
+				<Button size="sm" variant="ghost" disabled={resolved.has(job.id)} onclick={() => resolve(job.id)}>Mark stopped</Button>
 			{:else if job.endedAt !== undefined}
 				<span class="took">{duration(job.endedAt - (job.startedAt ?? job.submittedAt))}</span>
 			{/if}

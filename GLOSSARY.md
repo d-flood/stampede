@@ -51,7 +51,7 @@ The Host service that runs a command an Agent deliberately submits with `run_com
 _Avoid_: remote execution, job runner, sandbox
 
 **Compute destination**:
-A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it.
+A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it; the user allows each repository, covering its linked and Ticket Worktrees but not other clones, and changing the alias or removing the computer withdraws that. An Agent reaches it only by pinning a job to its ID.
 _Avoid_: remote, node, worker, Cloud Host
 
 **Project**:

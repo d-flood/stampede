@@ -39,6 +39,7 @@ pub fn requests(outputs: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
     if outputs.len() > MAX_REQUESTS { return Err(format!("Request at most {MAX_REQUESTS} outputs.")); }
     let mut requests: Vec<(String, PathBuf)> = Vec::with_capacity(outputs.len());
     for output in outputs {
+        if output.chars().any(char::is_control) { return Err(format!("Output paths can't hold control characters; {output:?} does.")); }
         let path = crate::paths::from_wire(output.trim_end_matches(['/', '\\']));
         if !contained(&path) { return Err(format!("Give each output relative to the worktree root, without `.` or `..`; {output:?} isn't.")); }
         if let Some((other, _)) = requests.iter().find(|(_, other)| other.starts_with(&path) || path.starts_with(other)) {
@@ -65,6 +66,17 @@ impl Returned {
     pub fn failed(&self) -> bool {
         self.error.is_some()
     }
+
+    pub fn error(requested: &str, error: String) -> Self {
+        Self { requested: requested.to_owned(), local: None, absent: false, error: Some(error) }
+    }
+}
+
+/// What a destination reported for one requested output before sending it.
+pub enum Verdict {
+    Ok,
+    Absent,
+    Refused(String),
 }
 
 /// Makes a fresh results folder for a job, first dropping the Chat's oldest beyond `KEEP`.
@@ -155,6 +167,13 @@ impl Sink {
         fs::create_dir(path)
     }
 
+    fn ensure(&self, relative: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(self.destination(relative)?) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            _ => self.directory(relative),
+        }
+    }
+
     fn file(&self, relative: &Path, source: &mut impl Read, size: u64) -> io::Result<()> {
         let path = self.destination(relative)?;
         if let Some(parent) = relative.parent().filter(|parent| !parent.as_os_str().is_empty()) && !self.root.join(parent).is_dir() {
@@ -206,20 +225,85 @@ pub fn collect(source: &Path, folder: &Path, requests: &[(String, PathBuf)], lim
         match copy(source, relative, &sink, &mut left, limits) {
             Ok(true) => returned(Some(sink.root.join(relative).to_string_lossy().into_owned()), false, None),
             Ok(false) => returned(None, true, None),
-            Err(error) => {
-                let mut message = error.to_string();
-                let partial = sink.root.join(relative);
-                let removed = match fs::symlink_metadata(&partial) {
-                    Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&partial),
-                    Ok(_) => fs::remove_file(&partial),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error),
-                };
-                if let Err(cleanup) = removed { message.push_str(&format!(" Stampede also couldn't remove the partial copy at {}: {cleanup}.", partial.display())); }
-                returned(None, false, Some(message))
-            }
+            Err(error) => returned(None, false, Some(discard(&sink.root, relative, error.to_string()))),
         }
     }).collect()
+}
+
+/// Removes an output's partial copy, adding to `message` if that fails too.
+fn discard(root: &Path, relative: &Path, mut message: String) -> String {
+    let partial = root.join(relative);
+    let removed = match fs::symlink_metadata(&partial) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&partial),
+        Ok(_) => fs::remove_file(&partial),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(cleanup) = removed { message.push_str(&format!(" Stampede also couldn't remove the partial copy at {}: {cleanup}.", partial.display())); }
+    message
+}
+
+/// Unpacks the archive a destination returned into `folder/files`, accepting only files and directories under the outputs it reported as sent.
+pub fn unpack(archive: &Path, folder: &Path, requests: &[(String, PathBuf)], verdicts: &[Verdict], missing: &str, limits: Limits, min_free_gib: u64) -> Vec<Returned> {
+    let sink = Sink { root: folder.join("files"), min_free_gib };
+    let sent: Vec<bool> = (0..requests.len()).map(|index| matches!(verdicts.get(index), Some(Verdict::Ok))).collect();
+    let mut errors: Vec<Option<String>> = (0..requests.len()).map(|index| match verdicts.get(index) {
+        Some(Verdict::Ok | Verdict::Absent) => None,
+        Some(Verdict::Refused(reason)) => Some(reason.clone()),
+        None => Some(missing.to_owned()),
+    }).collect();
+    let mut seen = vec![false; requests.len()];
+    if sent.contains(&true) {
+        let unpacked = fs::create_dir(&sink.root).map_err(|error| io::Error::new(error.kind(), format!("Could not create the results folder: {error}.")))
+            .and_then(|()| extract(archive, &sink, requests, &sent, &mut errors, &mut seen, limits));
+        if let Err(error) = unpacked {
+            for (index, error_slot) in errors.iter_mut().enumerate() {
+                if sent[index] && error_slot.is_none() { *error_slot = Some(error.to_string()); }
+            }
+        }
+    }
+    requests.iter().enumerate().map(|(index, (requested, relative))| {
+        let returned = |local: Option<String>, absent, error| Returned { requested: requested.clone(), local, absent, error };
+        match errors[index].take() {
+            Some(error) if sent[index] => returned(None, false, Some(discard(&sink.root, relative, error))),
+            Some(error) => returned(None, false, Some(error)),
+            None if !sent[index] => returned(None, true, None),
+            None if seen[index] => returned(Some(sink.root.join(relative).to_string_lossy().into_owned()), false, None),
+            None => returned(None, false, Some(missing.to_owned())),
+        }
+    }).collect()
+}
+
+fn extract(archive: &Path, sink: &Sink, requests: &[(String, PathBuf)], sent: &[bool], errors: &mut [Option<String>], seen: &mut [bool], limits: Limits) -> io::Result<()> {
+    let mut archive = tar::Archive::new(io::BufReader::new(File::open(archive)?));
+    let mut left = limits;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let raw = entry.path()?.into_owned();
+        let relative: PathBuf = raw.components().filter(|component| !matches!(component, Component::CurDir)).collect();
+        let index = contained(&relative).then(|| requests.iter().position(|(_, path)| relative.starts_with(path))).flatten().filter(|index| sent[*index]);
+        let Some(index) = index else {
+            return Err(unsafe_entry(format!("The returned files included {}, which Stampede didn't ask for, so it kept none of them.", raw.display())));
+        };
+        if errors[index].is_some() { continue; }
+        seen[index] = true;
+        let over = || io::Error::new(io::ErrorKind::FileTooLarge, format!("{} is over the {} MiB and {}-entry limit for a job's outputs.", requests[index].0, limits.bytes / MIB, limits.entries));
+        let kind = entry.header().entry_type();
+        let size = entry.size();
+        let written = left.entries.checked_sub(1).ok_or_else(over).and_then(|entries| {
+            left.entries = entries;
+            match kind {
+                tar::EntryType::Directory => sink.ensure(&relative).map_err(|error| write_error(&relative, error)),
+                tar::EntryType::Regular | tar::EntryType::Continuous => {
+                    left.bytes = left.bytes.checked_sub(size).ok_or_else(over)?;
+                    sink.file(&relative, &mut entry, size).map_err(|error| write_error(&relative, error))
+                }
+                _ => Err(unsafe_entry(format!("{} is a link or special file, which Compute doesn't return.", relative.display()))),
+            }
+        });
+        if let Err(error) = written { errors[index] = Some(error.to_string()); }
+    }
+    Ok(())
 }
 
 /// Copies one requested path, returning whether it existed.

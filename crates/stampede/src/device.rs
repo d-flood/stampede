@@ -146,6 +146,8 @@ enum Control {
     CloseChat { chat_id: String },
     #[serde(rename = "compute.cancel")]
     CancelCompute { chat_id: String, job_id: String },
+    #[serde(rename = "compute.resolve")]
+    ResolveCompute { chat_id: String, job_id: String },
     #[serde(rename = "chat.attach")]
     AttachChat { chat_id: String, #[serde(default)] from: usize },
     #[serde(rename = "chat.earlier")]
@@ -854,6 +856,7 @@ impl Device {
             Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
             Control::CloseChat { chat_id } => self.chats.close(&chat_id),
             Control::CancelCompute { chat_id, job_id } => self.app.compute.cancel(&chat_id, &job_id, "Cancelled by the user."),
+            Control::ResolveCompute { chat_id, job_id } => self.app.compute.resolve(&chat_id, &job_id),
             Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),
             Control::EarlierChat { chat_id, before } => self.send_earlier(chat_id, before),
             Control::DetachChat { chat_id } => {

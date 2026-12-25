@@ -156,6 +156,42 @@ impl Destinations {
     }
 }
 
+/// A destination whose latest check, for its current alias, found it ready.
+#[derive(Clone)]
+pub struct Ready {
+    pub id: String,
+    pub name: String,
+    pub alias: String,
+    pub platform: String,
+    pub arch: String,
+    pub capabilities: Vec<String>,
+    pub capacity: u32,
+}
+
+impl Destinations {
+    /// The destination with `id` if jobs may go there now, or why not.
+    pub fn ready(&self, id: &str) -> Result<Ready, String> {
+        let stored = self.stored.lock().unwrap();
+        let destination = stored.destinations.iter().find(|destination| destination.id == id).ok_or_else(|| format!("No computer has the id {id}."))?;
+        let name = &destination.name;
+        match &destination.check {
+            Some(Check { alias, probed: Probed::Ready { platform, arch, .. }, .. }) if *alias == destination.alias => Ok(Ready {
+                id: destination.id.clone(), name: name.clone(), alias: alias.clone(), platform: platform.clone(), arch: arch.clone(),
+                capabilities: destination.capabilities.clone(), capacity: destination.capacity,
+            }),
+            Some(Check { alias, probed: Probed::Failed { message, .. }, .. }) if *alias == destination.alias => {
+                Err(format!("{name} failed its last check: {message} Ask the user to fix it and check it again in Settings › Compute."))
+            }
+            _ => Err(format!("{name} hasn't been checked since its SSH alias was set. Ask the user to check it in Settings › Compute.")),
+        }
+    }
+
+    /// Each destination's id, alias and name.
+    pub fn targets(&self) -> Vec<(String, String, String)> {
+        self.stored.lock().unwrap().destinations.iter().map(|destination| (destination.id.clone(), destination.alias.clone(), destination.name.clone())).collect()
+    }
+}
+
 /// Frees a destination for another check however this one ends.
 struct Checking<'a>(&'a Destinations, String);
 
@@ -270,23 +306,26 @@ pub async fn create(State(state): State<AppState>, Json(fields): Json<Fields>) -
     Ok((StatusCode::CREATED, Json(shown(&state.destinations, destination))))
 }
 
+/// Saves a destination's fields; a new alias is a new target, so it clears the check and every repository's grant to it.
 pub async fn update(State(state): State<AppState>, Route(id): Route<String>, Json(fields): Json<Fields>) -> Result<Json<Shown>, Failure> {
-    let destination = state.destinations.change(|stored| {
+    let (destination, retargeted) = state.destinations.change(|stored| {
         let (name, alias, capabilities, capacity) = fields.validated(stored, Some(&id))?;
         let destination = stored.destinations.iter_mut().find(|destination| destination.id == id).ok_or_else(gone)?;
-        if destination.alias != alias { destination.check = None; }
+        let retargeted = destination.alias != alias;
+        if retargeted { destination.check = None; }
         *destination = Destination { name, alias, capabilities, capacity: capacity.unwrap_or(destination.capacity), ..destination.clone() };
-        Ok(destination.clone())
+        Ok((destination.clone(), retargeted))
     })?;
+    if retargeted { state.compute.forget(&id, &format!("The user changed {}'s SSH alias.", destination.name)).map_err(crate::files::failure)?; }
     Ok(Json(shown(&state.destinations, destination)))
 }
 
 pub async fn remove(State(state): State<AppState>, Route(id): Route<String>) -> Result<StatusCode, Failure> {
-    state.destinations.change(|stored| {
-        let before = stored.destinations.len();
-        stored.destinations.retain(|destination| destination.id != id);
-        if stored.destinations.len() == before { Err(gone()) } else { Ok(()) }
+    let name = state.destinations.change(|stored| {
+        let at = stored.destinations.iter().position(|destination| destination.id == id).ok_or_else(gone)?;
+        Ok(stored.destinations.remove(at).name)
     })?;
+    state.compute.forget(&id, &format!("The user removed {name} from Compute.")).map_err(crate::files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -316,20 +355,24 @@ pub async fn check(State(state): State<AppState>, Route(id): Route<String>) -> R
     Ok(Json(shown(destinations, destination)))
 }
 
-/// Runs a fixed script through `ssh`, without prompts, forwarding or a terminal, and reads whether jobs could run there.
-pub async fn probe(alias: &str) -> Probed {
+/// `ssh` to `alias` without prompts, forwarding, a shared connection or a terminal, ready for the remote command.
+pub fn ssh(alias: &str) -> Command {
     let mut command = Command::new("ssh");
     command
-        .args(["-T", "-a", "-x", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}"), "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no"])
-        .args(["--", alias, "sh", "-s"])
+        .args(["-T", "-a", "-x", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}"), "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no", "-o", "ControlPath=none"])
+        .args(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "--", alias])
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| KEPT.iter().any(|kept| key.eq_ignore_ascii_case(kept))))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+}
+
+/// Runs a fixed script through `ssh` and reads whether jobs could run there.
+pub async fn probe(alias: &str) -> Probed {
+    let mut command = ssh(alias);
+    command.args(["sh", "-s"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return failed(Problem::NoSsh, "OpenSSH isn't installed on this Host. Install its ssh client, then check again."),
@@ -391,7 +434,7 @@ fn judge(alias: &str, out: &str, err: &str, code: Option<i32>) -> Probed {
     Probed::Ready { platform: platform.to_owned(), arch: arch.to_owned(), shell: "sh".to_owned(), scratch: scratch.to_owned() }
 }
 
-fn unreached(alias: &str, err: &str, code: Option<i32>) -> Probed {
+pub(crate) fn unreached(alias: &str, err: &str, code: Option<i32>) -> Probed {
     let lower = err.to_lowercase();
     let detail = err.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("ssh exited without a message.");
     if code != Some(255) {

@@ -82,26 +82,39 @@ fn scratch(server: &Server) -> Vec<String> {
     fs::read_dir(server.root.path().join("data/storage/compute")).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
 }
 
-#[tokio::test]
-async fn a_chat_runs_a_script_on_a_private_copy_of_its_dirty_linked_worktree() {
-    let mut server = Server::with_env("compute", "[[rig]]\nname = \"source\"\nagent = \"claude-code\"\n", vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
-    let repo = init(server.root.path(), "repo");
+const RIG: &str = "[[rig]]\nname = \"source\"\nagent = \"claude-code\"\n";
+const OUTPUT: &str = "cwd=scripts\nargs=two words|it's\ntracked=edited\nbinary=000102ff0a\nmodes\nfailing\n";
+
+async fn server() -> Server {
+    Server::with_env("compute", RIG, vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await
+}
+
+/// A repository with `SCRIPT`, its Ticket Worktree with staged, unstaged, deleted, binary and ignored changes, and a separate clone.
+fn dirty_ticket(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let repo = init(root, "repo");
     fs::create_dir(repo.join("scripts")).unwrap();
     fs::write(repo.join("scripts/check.sh"), SCRIPT).unwrap();
     fs::set_permissions(repo.join("scripts/check.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     for (name, text) in [("tracked.txt", "committed\n"), ("doomed.txt", "doomed\n"), (".gitignore", "secret.env\n")] { fs::write(repo.join(name), text).unwrap(); }
     git(&repo, &["add", "."]);
     git(&repo, &["-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]);
-    let ticket = server.root.path().join("ticket");
+    let ticket = root.join("ticket");
     git(&repo, &["worktree", "add", "-q", "-b", "ticket", ticket.to_str().unwrap()]);
-    let clone = server.root.path().join("clone");
-    git(server.root.path(), &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
+    let clone = root.join("clone");
+    git(root, &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
     fs::write(ticket.join("tracked.txt"), "staged\n").unwrap();
     git(&ticket, &["add", "tracked.txt"]);
     fs::write(ticket.join("tracked.txt"), "edited\n").unwrap();
     fs::remove_file(ticket.join("doomed.txt")).unwrap();
     fs::write(ticket.join("added.bin"), [0u8, 1, 2, 255, 10]).unwrap();
     fs::write(ticket.join("secret.env"), "TOKEN=1\n").unwrap();
+    (repo, ticket, clone)
+}
+
+#[tokio::test]
+async fn a_chat_runs_a_script_on_a_private_copy_of_its_dirty_linked_worktree() {
+    let mut server = server().await;
+    let (repo, ticket, clone) = dirty_ticket(server.root.path());
     let before = status(&ticket);
 
     let mut socket = connect(server.port).await;
@@ -117,7 +130,7 @@ async fn a_chat_runs_a_script_on_a_private_copy_of_its_dirty_linked_worktree() {
     let result = &ran["structuredContent"];
     assert_eq!((&result["state"], &result["exitCode"], &result["destination"], &result["truncated"]),
         (&json!("completed"), &json!(3), &json!("local"), &json!(false)), "{result}");
-    assert_eq!(result["outputTail"], "cwd=scripts\nargs=two words|it's\ntracked=edited\nbinary=000102ff0a\nmodes\nfailing\n");
+    assert_eq!(result["outputTail"], OUTPUT);
     assert_eq!(fs::read_to_string(result["log"].as_str().unwrap()).unwrap(), result["outputTail"].as_str().unwrap());
     let shot = Path::new(returned(&ran, 0)).join("nested/shot.bin");
     assert!(shot.starts_with(server.root.path().join("data/storage/scratch").canonicalize().unwrap().join(&worktree)), "{ran}");
@@ -177,7 +190,7 @@ async fn queued(socket: &mut Socket, chat: &str, reason: &str) -> String {
 
 #[tokio::test]
 async fn a_queued_job_runs_its_submitted_files_once_and_a_cancelled_or_revoked_waiter_never_runs() {
-    let server = Server::with_env("compute", "[[rig]]\nname = \"source\"\nagent = \"claude-code\"\n", vec![("STAMPEDE_FAKE_FIXTURE", "simple-turn".into())]).await;
+    let server = server().await;
     let root = server.root.path().to_owned();
     let (one, two) = (init(&root, "one"), init(&root, "two"));
     for repo in [&one, &two] {
@@ -281,4 +294,161 @@ async fn an_ssh_destination_keeps_its_identity_and_an_explicit_check_explains_wh
     let (_, readded) = send(&server, reqwest::Method::POST, "/api/compute/destinations", Some(add("Render box", "builder"))).await;
     assert_ne!(readded["id"], json!(id));
     assert_eq!(send(&server, reqwest::Method::POST, &format!("{path}/check"), None).await.0, 404);
+}
+
+/// Adds a computer for the fake `alias`, checks it ready and returns its id.
+async fn computer(server: &Server, alias: &str) -> String {
+    fs::create_dir_all(server.root.path().join("ssh").join(alias).join("home")).unwrap();
+    let (_, created) = send(server, reqwest::Method::POST, "/api/compute/destinations", Some(json!({ "name": alias, "alias": alias, "capabilities": [] }))).await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    let (_, checked) = send(server, reqwest::Method::POST, &format!("/api/compute/destinations/{id}/check"), None).await;
+    assert_eq!(checked["check"]["state"], "ready", "{checked}");
+    id
+}
+
+/// Every job step `ssh` was asked to start, as `(step, job)`.
+fn steps(root: &Path) -> Vec<(String, String)> {
+    fs::read_to_string(root.join("ssh/connections.log")).unwrap_or_default().lines().filter_map(|line| {
+        let command = serde_json::from_str::<Value>(line).unwrap()["command"].to_string();
+        let (_, rest) = command.split_once("stampede-compute-")?;
+        let mut words = rest.split([' ', '"']);
+        Some((words.next()?.to_owned(), words.next()?.to_owned()))
+    }).collect()
+}
+
+fn behave(server: &Server, alias: &str, behavior: &str) {
+    fs::write(server.root.path().join("ssh").join(alias).join("behavior"), behavior).unwrap();
+}
+
+fn lines(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+async fn exists(path: &Path) {
+    timeout(Duration::from_secs(30), async { while !path.exists() { sleep(Duration::from_millis(20)).await; } }).await.unwrap_or_else(|_| panic!("{} never appeared", path.display()));
+}
+
+#[tokio::test]
+async fn a_granted_computer_runs_a_pinned_ticket_copy_and_no_other_clone_or_target_receives_anything() {
+    let server = server().await;
+    let root = server.root.path().to_owned();
+    let (repo, ticket, clone) = dirty_ticket(&root);
+    let before = status(&ticket);
+    let mut socket = connect(server.port).await;
+    let (main, worktree, other) = (chat(&mut socket, &repo).await, chat(&mut socket, &ticket).await, chat(&mut socket, &clone).await);
+    let id = computer(&server, "builder").await;
+    let script = json!({ "command": "./check.sh 'two words' \"it's\"", "cwd": "scripts", "outputs": ["out"], "destination": id });
+    let grant = |enabled: bool| json!({ "repository": repo.join(".git"), "destination": id, "enabled": enabled });
+
+    refused(&call(&server, &worktree, script.clone()).await, "may not use builder");
+    put(&server, "/api/compute", grant(true)).await;
+    refused(&call(&server, &other, script.clone()).await, "may not use builder");
+    refused(&call(&server, &worktree, json!({ "command": "true", "destination": "nowhere" })).await, &format!("`{id}` builder"));
+    put(&server, "/api/edition", json!("work")).await;
+    refused(&call(&server, &worktree, script.clone()).await, "Stampede Work");
+    put(&server, "/api/edition", json!("stampede")).await;
+    assert!(steps(&root).is_empty());
+
+    let ran = call(&server, &worktree, script.clone()).await;
+    let result = &ran["structuredContent"];
+    assert_eq!((&ran["isError"], &result["state"], &result["exitCode"], &result["destination"], &result["outputTail"]),
+        (&json!(false), &json!("completed"), &json!(3), &json!(id), &json!(OUTPUT)), "{ran}");
+    assert_eq!(fs::read(Path::new(returned(&ran, 0)).join("nested/shot.bin")).unwrap(), b"\xff\x00edited");
+    assert_eq!(status(&ticket), before);
+    let jobs = root.join("ssh/builder/home/.cache/stampede-compute");
+    assert_eq!(fs::read_dir(&jobs).unwrap().count(), 0);
+
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("sentinel"), "outside\n").unwrap();
+    let escaping = call(&server, &worktree, json!({ "command": format!("mkdir out && ln -s {0} out/link && ln -s {0} via", outside.display()), "outputs": ["out", "via/sentinel"], "destination": id })).await;
+    let result = &escaping["structuredContent"];
+    assert_eq!((&result["exitCode"], &result["fault"]), (&json!(0), &json!("collection")), "{escaping}");
+    assert!(result["outputs"].as_array().unwrap().iter().all(|output| output["error"].as_str().unwrap().contains("is a link") && output["local"].is_null()), "{escaping}");
+    assert_eq!(fs::read_dir(Path::new(result["log"].as_str().unwrap()).parent().unwrap().join("files")).map_or(0, |files| files.count()), 0);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+
+    let held = root.join("held");
+    let holding = spawn_call(&server, &worktree, json!({ "command": format!("touch {0}; while [ -e {0} ]; do sleep 0.05; done", held.display()), "destination": id }));
+    exists(&held).await;
+    let waiting = spawn_call(&server, &main, json!({ "command": format!("touch {}", root.join("waiter-ran").display()), "destination": id }));
+    let waiter = queued(&mut socket, &main, "1 job ahead").await;
+    put(&server, "/api/compute", grant(false)).await;
+    let (held_result, waited) = (timeout(Duration::from_secs(30), holding).await.unwrap().unwrap(), timeout(Duration::from_secs(10), waiting).await.unwrap().unwrap());
+    assert_eq!((&held_result["structuredContent"]["state"], &waited["structuredContent"]["state"]), (&json!("cancelled"), &json!("cancelled")), "{held_result} {waited}");
+    assert!(held_result["structuredContent"]["error"].as_str().unwrap().contains("Stampede stopped it on builder"), "{held_result}");
+    assert!(held.exists() && !root.join("waiter-ran").exists() && !steps(&root).iter().any(|(_, job)| *job == waiter));
+
+    put(&server, "/api/compute", grant(true)).await;
+    fs::create_dir_all(root.join("ssh/elsewhere/home")).unwrap();
+    send(&server, reqwest::Method::PUT, &format!("/api/compute/destinations/{id}"), Some(json!({ "name": "builder", "alias": "elsewhere", "capabilities": [] }))).await;
+    send(&server, reqwest::Method::POST, &format!("/api/compute/destinations/{id}/check"), None).await;
+    let sent = steps(&root).len();
+    refused(&call(&server, &worktree, script).await, "may not use builder");
+    assert_eq!(steps(&root).len(), sent);
+    assert_eq!(fs::read_dir(&jobs).unwrap().count(), 0);
+    assert!(!root.join("ssh/elsewhere/home/.cache/stampede-compute").exists());
+}
+
+#[tokio::test]
+async fn a_remote_job_tells_setup_failure_exit_lost_connection_and_restart_apart_and_never_runs_twice() {
+    let mut server = server().await;
+    let root = server.root.path().to_owned();
+    let repo = init(&root, "repo");
+    let mut socket = connect(server.port).await;
+    let (a, b) = (chat(&mut socket, &repo).await, chat(&mut socket, &repo).await);
+    let id = computer(&server, "box").await;
+    put(&server, "/api/compute", json!({ "repository": repo.join(".git"), "destination": id, "enabled": true })).await;
+    let pinned = |command: String| json!({ "command": command, "destination": id });
+    let runs = root.join("runs.log");
+    let once = |flag: &Path| format!("echo run >> {}; touch {1}; while [ -e {1} ]; do sleep 0.05; done", runs.display(), flag.display());
+
+    behave(&server, "box", "hide tar");
+    let missing = call(&server, &a, pinned(format!("echo run >> {}", runs.display()))).await;
+    assert_eq!((&missing["structuredContent"]["state"], &missing["structuredContent"]["fault"]), (&json!("error"), &json!("setup")), "{missing}");
+    assert!(missing["structuredContent"]["error"].as_str().unwrap().contains("missing tar"), "{missing}");
+    behave(&server, "box", "");
+    let failing = call(&server, &a, pinned("echo failing; exit 7".to_owned())).await;
+    assert_eq!((&failing["isError"], &failing["structuredContent"]["exitCode"], failing["structuredContent"].get("fault")), (&json!(false), &json!(7), None), "{failing}");
+    behave(&server, "box", "refuse finish");
+    let uncollected = call(&server, &a, json!({ "command": "mkdir out && echo shot > out/shot.png && exit 5", "outputs": ["out"], "destination": id })).await;
+    let result = &uncollected["structuredContent"];
+    assert_eq!((&result["exitCode"], &result["fault"]), (&json!(5), &json!("collection")), "{uncollected}");
+    assert!(result["outputs"][0]["error"].as_str().unwrap().contains("Connection refused") && result["error"].as_str().unwrap().contains("delete it there"), "{uncollected}");
+    assert_eq!(lines(&runs), 0);
+
+    let (first, second) = (root.join("first"), root.join("second"));
+    behave(&server, "box", "drop-after-start");
+    let lost = call(&server, &a, pinned(once(&first))).await;
+    assert_eq!((&lost["structuredContent"]["state"], &lost["structuredContent"]["fault"]), (&json!("error"), &json!("lost")), "{lost}");
+    assert!(lost["structuredContent"]["error"].as_str().unwrap().contains("reconnected and stopped it"), "{lost}");
+    assert!(lines(&runs) <= 1);
+
+    behave(&server, "box", "drop-after-start\nrefuse stop");
+    let uncertain = call(&server, &a, pinned(once(&second))).await;
+    assert_eq!((&uncertain["structuredContent"]["state"], &uncertain["structuredContent"]["fault"]), (&json!("uncertain"), &json!("lost")), "{uncertain}");
+    exists(&second).await;
+    behave(&server, "box", "refuse stop");
+    let after = root.join("after");
+    let waiting = spawn_call(&server, &b, pinned(format!("touch {}", after.display())));
+    queued(&mut socket, &b, "Waiting for an interrupted job to stop").await;
+    assert!(!after.exists());
+    control(&mut socket, json!({ "type": "compute.resolve", "chatId": a, "jobId": uncertain["structuredContent"]["jobId"] })).await;
+    assert_eq!(timeout(Duration::from_secs(30), waiting).await.unwrap().unwrap()["structuredContent"]["exitCode"], 0);
+    assert!(after.exists());
+    fs::remove_file(&second).unwrap();
+
+    behave(&server, "box", "");
+    let restarted = root.join("restarted");
+    let interrupted = spawn_call(&server, &a, pinned(once(&restarted)));
+    exists(&restarted).await;
+    let before = lines(&runs);
+    server.restart().await;
+    refused(&interrupted.await.unwrap(), "won't rerun it");
+    let next = timeout(Duration::from_secs(60), call(&server, &b, pinned("true".to_owned()))).await.unwrap();
+    assert_eq!(next["structuredContent"]["exitCode"], 0, "{next}");
+    assert!(restarted.exists());
+    assert_eq!(lines(&runs), before);
+    let journal: Value = serde_json::from_str(&fs::read_to_string(root.join("data/compute-jobs.json")).unwrap()).unwrap();
+    assert_eq!(journal, json!([]));
 }
