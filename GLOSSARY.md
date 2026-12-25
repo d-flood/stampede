@@ -50,6 +50,10 @@ _Avoid_: site allowlist, site permission, browser permission
 The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. Jobs wait in one queue for this Host's slot, which the Chat's Tray shows. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
 _Avoid_: remote execution, job runner, sandbox
 
+**Compute destination**:
+A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it.
+_Avoid_: remote, node, worker, Cloud Host
+
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
 _Avoid_: workspace, repo, folder

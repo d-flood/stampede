@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""OpenSSH for tests. Each alias is a folder in $STAMPEDE_TEST_ROOT/ssh whose `home` is the remote account.
+
+An optional `behavior` file there makes the connection fail as OpenSSH would: `unknown-host-key`, or `cmd` for a
+Windows account whose shell is cmd.exe. Every connection is appended to ssh/connections.log.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def fail(message, code=255):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def main(args):
+    flags, options = set(), {}
+    while args and args[0].startswith('-'):
+        flag = args.pop(0)
+        if flag == '--':
+            break
+        if flag == '-o':
+            key, _, value = args.pop(0).partition('=')
+            options[key.lower()] = value
+        else:
+            flags.add(flag)
+    alias, command = args[0], args[1:]
+    root = Path(os.environ['STAMPEDE_TEST_ROOT']) / 'ssh'
+    root.mkdir(exist_ok=True)
+    with (root / 'connections.log').open('a') as log:
+        log.write(json.dumps({'alias': alias, 'flags': sorted(flags), 'options': options, 'command': command}) + '\n')
+    if options.get('batchmode') != 'yes' or '-a' not in flags or '-T' not in flags:
+        fail('fake ssh: connections must use BatchMode=yes, -a and -T', 2)
+    remote = root / alias
+    if not remote.is_dir():
+        fail(f'ssh: Could not resolve hostname {alias}: Name or service not known')
+    behavior = (remote / 'behavior').read_text().strip() if (remote / 'behavior').exists() else ''
+    if behavior == 'unknown-host-key':
+        fail(f'No ED25519 host key is known for {alias} and you have requested strict checking.\nHost key verification failed.')
+    if behavior == 'cmd':
+        fail("'sh' is not recognized as an internal or external command,\noperable program or batch file.", 1)
+    home = remote / 'home'
+    os.chdir(home)
+    environment = {'HOME': str(home), 'USER': alias, 'LOGNAME': alias, 'SHELL': '/bin/sh', 'PATH': os.environ['PATH']}
+    os.execvpe('sh', ['sh', '-c', ' '.join(command)], environment)
+
+
+main(sys.argv[1:])

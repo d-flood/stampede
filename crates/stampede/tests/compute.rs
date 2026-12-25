@@ -221,3 +221,64 @@ async fn a_queued_job_runs_its_submitted_files_once_and_a_cancelled_or_revoked_w
     assert!(scratch(&server).is_empty());
     assert_eq!(fs::read_to_string(root.join("data/compute-jobs.json")).unwrap(), "[]");
 }
+
+async fn send(server: &Server, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut request = reqwest::Client::new().request(method, format!("http://127.0.0.1:{}{path}", server.port));
+    if let Some(body) = body { request = request.header("content-type", "application/json").body(body.to_string()); }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+fn connections(root: &Path) -> usize {
+    fs::read_to_string(root.join("ssh/connections.log")).map_or(0, |log| log.lines().count())
+}
+
+#[tokio::test]
+async fn an_ssh_destination_keeps_its_identity_and_an_explicit_check_explains_what_blocks_it() {
+    let mut server = Server::start("compute").await;
+    let root = server.root.path().to_owned();
+    let remote = |alias: &str, behavior: Option<&str>| {
+        fs::create_dir_all(root.join("ssh").join(alias).join("home")).unwrap();
+        if let Some(behavior) = behavior { fs::write(root.join("ssh").join(alias).join("behavior"), behavior).unwrap(); }
+    };
+    remote("builder", None);
+    remote("stranger", Some("unknown-host-key"));
+    remote("windows", Some("cmd"));
+    remote("full", None);
+    fs::write(root.join("ssh/full/home/.cache"), "").unwrap();
+    let add = |name: &str, alias: &str| json!({ "name": name, "alias": alias, "capabilities": [] });
+
+    assert_eq!(send(&server, reqwest::Method::POST, "/api/compute/destinations", Some(add("Sneaky", "-oProxyCommand=touch pwned"))).await.0, 400);
+    let (status, created) = send(&server, reqwest::Method::POST, "/api/compute/destinations", Some(json!({ "name": "GPU box", "alias": "builder", "capabilities": ["CUDA", " gpu-24gb ", "cuda"] }))).await;
+    assert_eq!(status, 201, "{created}");
+    assert_eq!((&created["capabilities"], &created["capacity"], &created.get("check")), (&json!(["cuda", "gpu-24gb"]), &json!(1), &None));
+    let id = created["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/compute/destinations/{id}");
+    let (status, renamed) = send(&server, reqwest::Method::PUT, &path, Some(json!({ "name": "Render box", "alias": "builder", "capabilities": ["cuda"] }))).await;
+    assert_eq!((status, &renamed["id"], &renamed["name"]), (200, &json!(id), &json!("Render box")), "{renamed}");
+    server.restart().await;
+    let (_, listed) = send(&server, reqwest::Method::GET, "/api/compute/destinations", None).await;
+    assert_eq!((&listed["destinations"][0]["id"], &listed["destinations"][0]["name"], &listed["destinations"][0]["capabilities"]), (&json!(id), &json!("Render box"), &json!(["cuda"])), "{listed}");
+    assert_eq!(connections(&root), 0);
+
+    let (status, checked) = send(&server, reqwest::Method::POST, &format!("{path}/check"), None).await;
+    assert_eq!((status, &checked["check"]["state"], &checked["check"]["shell"]), (200, &json!("ready"), &json!("sh")), "{checked}");
+    assert!(matches!(checked["check"]["platform"].as_str(), Some("linux" | "macos")), "{checked}");
+    assert!(!root.join("ssh/builder/home/.cache/stampede-compute").exists());
+    assert_eq!(connections(&root), 1);
+
+    for (name, alias, problem) in [("Typo", "nowhere", "unknown-host"), ("Stranger", "stranger", "host-key"), ("Windows", "windows", "shell"), ("Full", "full", "scratch")] {
+        let (_, other) = send(&server, reqwest::Method::POST, "/api/compute/destinations", Some(add(name, alias))).await;
+        let (_, checked) = send(&server, reqwest::Method::POST, &format!("/api/compute/destinations/{}/check", other["id"].as_str().unwrap()), None).await;
+        assert_eq!((&checked["check"]["state"], &checked["check"]["problem"]), (&json!("failed"), &json!(problem)), "{checked}");
+    }
+
+    let (_, retargeted) = send(&server, reqwest::Method::PUT, &path, Some(json!({ "name": "Render box", "alias": "stranger", "capabilities": ["cuda"] }))).await;
+    assert_eq!((&retargeted["id"], retargeted.get("check")), (&json!(id), None), "{retargeted}");
+    assert_eq!(send(&server, reqwest::Method::DELETE, &path, None).await.0, 204);
+    let (_, readded) = send(&server, reqwest::Method::POST, "/api/compute/destinations", Some(add("Render box", "builder"))).await;
+    assert_ne!(readded["id"], json!(id));
+    assert_eq!(send(&server, reqwest::Method::POST, &format!("{path}/check"), None).await.0, 404);
+}

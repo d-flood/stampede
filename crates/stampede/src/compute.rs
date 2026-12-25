@@ -523,7 +523,7 @@ async fn allowed(state: &AppState, chat_id: &str, repository: &Path) -> Result<(
     let edition = state.config.borrow().edition;
     if let Some(reason) = unenforced(chat.agent, chat.settings.chosen.mode.as_deref(), edition) { return Err(reason.to_owned()); }
     if !state.compute.granted(repository) {
-        return Err("Compute is off for this repository. Ask the user to turn it on in Settings › Projects.".to_owned());
+        return Err("Compute is off for this repository. Ask the user to turn it on in Settings › Compute.".to_owned());
     }
     Ok(())
 }
@@ -571,7 +571,7 @@ pub async fn call(state: &AppState, chat_id: Option<String>, arguments: Value, d
     if let Some(reason) = unenforced(chat.agent, chat.settings.chosen.mode.as_deref(), edition) { return error(reason); }
     let compute = &state.compute;
     if !compute.granted(&repository) {
-        return error("Compute is off for this repository. Ask the user to turn it on in Settings › Projects.");
+        return error("Compute is off for this repository. Ask the user to turn it on in Settings › Compute.");
     }
     let directory = match &request.cwd {
         Some(cwd) => relative(cwd),

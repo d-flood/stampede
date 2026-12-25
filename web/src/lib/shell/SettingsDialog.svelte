@@ -4,6 +4,7 @@
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
+	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename, shortenHome, type Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
@@ -41,9 +42,11 @@
 	import Check from '~icons/ph/check-bold';
 	import Cloud from '~icons/ph/cloud';
 	import Copy from '~icons/ph/copy';
+	import Cpu from '~icons/ph/cpu';
 	import FolderSimple from '~icons/ph/folder-simple';
 	import Globe from '~icons/ph/globe';
 	import PaintBrush from '~icons/ph/paint-brush';
+	import Plus from '~icons/ph/plus';
 	import Robot from '~icons/ph/robot';
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
@@ -270,6 +273,86 @@
 		await loadCompute();
 	}
 
+	type Check = { alias: string; at: number } & ({ state: 'ready'; platform: 'linux' | 'macos'; arch: string; shell: string; scratch: string } | { state: 'failed'; problem: string; message: string });
+	type Computer = { id: string; name: string; alias: string; capabilities: string[]; capacity: number; check?: Check; checking: boolean };
+	type Editing = { id?: string; host?: boolean; name: string; alias: string; capabilities: string; removing?: boolean };
+	let computers = $state<{ host: { capabilities: string[] }; destinations: Computer[] }>();
+	let computersRefusal = $state<string | null>(null);
+	let editingComputer = $state<Editing>();
+	let editRefusal = $state<string | null>(null);
+	let savingComputer = $state(false);
+	let removingComputer = $state(false);
+	let checkingComputers = $state<Record<string, boolean>>({});
+	const platforms = { linux: 'Linux', macos: 'macOS' };
+
+	async function loadComputers(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/compute/destinations', { signal });
+			if (!response.ok) throw new Error();
+			const listed = await response.json();
+			if (!signal?.aborted) computers = listed;
+		} catch {
+			if (!signal?.aborted) computersRefusal = 'Could not load your computers.';
+		}
+	}
+
+	function editComputer(computer?: Computer) {
+		editRefusal = null;
+		editingComputer = computer ? { id: computer.id, name: computer.name, alias: computer.alias, capabilities: computer.capabilities.join(', ') } : { name: '', alias: '', capabilities: '' };
+	}
+
+	async function saveComputer() {
+		const editing = editingComputer;
+		if (!editing) return;
+		savingComputer = true;
+		editRefusal = null;
+		const capabilities = editing.capabilities.split(/[\s,]+/).filter(Boolean);
+		try {
+			const response = editing.host
+				? await fetch('/api/compute/host', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ capabilities }) })
+				: await fetch(editing.id ? `/api/compute/destinations/${editing.id}` : '/api/compute/destinations', {
+						method: editing.id ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: editing.name, alias: editing.alias, capabilities })
+					});
+			if (!response.ok) throw new Error(await response.text());
+			editingComputer = undefined;
+		} catch (error) {
+			editRefusal = (error as Error).message;
+		} finally {
+			savingComputer = false;
+		}
+		await loadComputers();
+	}
+
+	async function removeComputer() {
+		const id = editingComputer?.id;
+		if (!id) return;
+		removingComputer = true;
+		try {
+			const response = await fetch(`/api/compute/destinations/${id}`, { method: 'DELETE' });
+			if (!response.ok && response.status !== 404) throw new Error(await response.text());
+			editingComputer = undefined;
+		} catch (error) {
+			editRefusal = (error as Error).message;
+		} finally {
+			removingComputer = false;
+		}
+		await loadComputers();
+	}
+
+	async function checkComputer(computer: Computer) {
+		computersRefusal = null;
+		checkingComputers[computer.id] = true;
+		try {
+			const response = await fetch(`/api/compute/destinations/${computer.id}/check`, { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+		} catch (error) {
+			computersRefusal = (error as Error).message;
+		} finally {
+			delete checkingComputers[computer.id];
+		}
+		await loadComputers();
+	}
+
 	type UserAgentData = { brands: { brand: string }[]; mobile: boolean; platform: string };
 	const thisBrowser = (() => {
 		const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
@@ -380,6 +463,7 @@
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (updating ? 'Updating…' : update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
+		{ id: 'compute', label: 'Compute', icon: Cpu, summary: () => (computers ? count(computers.destinations.length, 'computer') : 'Commands Agents submit') },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
@@ -481,9 +565,12 @@
 	});
 
 	$effect(() => {
-		if (!open || current !== 'projects') return;
+		if (!open || current !== 'compute') return;
 		const controller = new AbortController();
-		const refresh = () => void loadCompute(controller.signal);
+		const refresh = () => {
+			void loadCompute(controller.signal);
+			void loadComputers(controller.signal);
+		};
 		refresh();
 		window.addEventListener('focus', refresh);
 		return () => {
@@ -659,6 +746,12 @@
 			</section>
 		{/each}
 	</div>
+{/snippet}
+
+{#snippet capabilities(labels: string[])}
+	<p class="capabilities">
+		{#if labels.length}Declares{#each labels as label (label)}<Badge tone="outline" small>{label}</Badge>{/each}{:else}No capabilities declared{/if}
+	</p>
 {/snippet}
 
 {#snippet sections()}
@@ -890,8 +983,10 @@
 							</div>
 						</section>
 					</div>
-					<h4 id="compute-label">Compute</h4>
-					<p class="lede">Lets Agents in a repository's Chats, including its linked and Ticket Worktrees, run commands on a private copy of their files on this Host. Each Agent's mode still decides whether a command may run. Commands run with your account's privileges; the copy keeps them out of your working files, not out of the rest of your account. Turning Compute off stops a running command.</p>
+				{:else if current === 'compute'}
+					<p class="lede">Agents can submit a build or test command with run_compute to run on a private copy of their Chat's files, including uncommitted changes. Each Agent's mode still decides whether a command may run.</p>
+					<h4 id="compute-label">Repositories</h4>
+					<p class="lede">Lets a repository's Chats, including its linked and Ticket Worktrees, run commands on this Host. Commands run with your account's privileges; the copy keeps them out of your working files, not out of the rest of your account. Turning Compute off stops a running command.</p>
 					{#if computeRefusal}<p role="alert">{computeRefusal}</p>{/if}
 					<div class="group" role="group" aria-labelledby="compute-label">
 						{#each repositories ?? [] as repository, index (repository.repository)}
@@ -908,6 +1003,45 @@
 							{#if repositories}<p class="row none">Open a repository as a Project to turn on Compute.</p>{/if}
 						{/each}
 					</div>
+					<h4 id="computers-label">Computers</h4>
+					<p class="lede">Connect a computer you already reach with an alias from your SSH config. Stampede uses your OpenSSH settings without prompts, connects only when you check, installs nothing and never forwards your SSH agent or Agent logins. Commands there will run with that account's privileges, and their private folder isn't a sandbox, so use a dedicated account. Adding a computer doesn't let any repository use it.</p>
+					{#if computersRefusal}<p role="alert">{computersRefusal}</p>{/if}
+					<div class="group" role="group" aria-labelledby="computers-label">
+						{#if computers}
+							<section class="row computer" aria-labelledby="computer-host">
+								<div class="text">
+									<span class="label" id="computer-host">This Host</span>
+									{@render capabilities(computers.host.capabilities)}
+								</div>
+								<div class="control">
+									<Button onclick={() => (editRefusal = null, editingComputer = { host: true, name: 'This Host', alias: '', capabilities: computers!.host.capabilities.join(', ') })}>Edit</Button>
+								</div>
+							</section>
+						{/if}
+						{#each computers?.destinations ?? [] as computer (computer.id)}
+							{@const checking = computer.checking || checkingComputers[computer.id]}
+							<section class="row computer" aria-labelledby="computer-{computer.id}">
+								<div class="text">
+									<div class="step-head">
+										<span class="label" id="computer-{computer.id}">{computer.name}</span>
+										{#if checking}
+											<span class="cloud-status">Checking…</span>
+										{:else if computer.check?.state === 'ready'}
+											<span class="cloud-status"><span class="ready-dot"></span>Ready</span>
+										{/if}
+									</div>
+									<p class="alias"><code>{computer.alias}</code>{[computer.check?.state === 'ready' && `${platforms[computer.check.platform]} ${computer.check.arch}`, !checking && (computer.check ? `Checked ${ago(computer.check.at)}` : 'Not checked')].filter(Boolean).map((part) => ` · ${part}`).join('')}</p>
+									{@render capabilities(computer.capabilities)}
+									{#if computer.check?.state === 'failed' && !checking}<InlineWarning role="alert">{computer.check.message}</InlineWarning>{/if}
+								</div>
+								<div class="control actions">
+									<Button busy={!!checking} disabled={!!checking} onclick={() => checkComputer(computer)}>Check</Button>
+									<Button onclick={() => editComputer(computer)}>Edit</Button>
+								</div>
+							</section>
+						{/each}
+					</div>
+					<Button variant="link" onclick={() => editComputer()}><Plus /> Add computer</Button>
 				{:else if current === 'appearance'}
 					<div class="group">
 						<section class="row" aria-labelledby="scheme-label">
@@ -1300,6 +1434,38 @@
 		{/snippet}
 	</Dialog>
 {/if}
+<Dialog bind:open={() => !!editingComputer, (open) => { if (!open) editingComputer = undefined; }} title={editingComputer?.host ? 'This Host' : editingComputer?.removing ? 'Remove computer?' : editingComputer?.id ? 'Edit computer' : 'Add computer'}>
+	{#if editingComputer?.removing}
+		<p class="removal">Agents can no longer use {editingComputer.name}, and adding it again gives it a new identity.</p>
+		{#if editRefusal}<p role="alert">{editRefusal}</p>{/if}
+	{:else if editingComputer}
+		<form class="computer-form" id="computer-form" onsubmit={(event) => { event.preventDefault(); void saveComputer(); }}>
+			<fieldset disabled={savingComputer}>
+				{#if !editingComputer.host}
+					<label for="computer-name">Name</label>
+					<TextField id="computer-name" bind:value={editingComputer.name} required maxlength={80} placeholder="e.g. GPU box" autocomplete="off" data-autofocus />
+					<label for="computer-alias">SSH alias</label>
+					<TextField id="computer-alias" mono bind:value={editingComputer.alias} required placeholder="e.g. gpu-box" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-alias-help" />
+					<p id="computer-alias-help">A Host from ~/.ssh/config, or user@host, that <code>ssh</code> reaches without a password prompt. Changing it clears the last check.</p>
+				{/if}
+				<label for="computer-capabilities">Capabilities</label>
+				<TextField id="computer-capabilities" bind:value={editingComputer.capabilities} placeholder="e.g. cuda, gpu-24gb" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-capabilities-help" data-autofocus={editingComputer.host || undefined} />
+				<p id="computer-capabilities-help">Labels Agents can ask for, separated by commas. Stampede doesn't verify them, so declare only what {editingComputer.host ? 'this Host' : 'the computer'} has.</p>
+			</fieldset>
+			{#if editRefusal}<p role="alert">{editRefusal}</p>{/if}
+		</form>
+	{/if}
+	{#snippet actions()}
+		{#if editingComputer?.removing}
+			<Button disabled={removingComputer} onclick={() => (editingComputer!.removing = false)}>Keep</Button>
+			<Button variant="primary" tone="danger" busy={removingComputer} disabled={removingComputer} onclick={removeComputer}>Remove</Button>
+		{:else}
+			{#if editingComputer?.id}<Button variant="ghost" tone="danger" disabled={savingComputer} onclick={() => (editingComputer!.removing = true)}>Remove</Button>{/if}
+			<Button disabled={savingComputer} onclick={() => (editingComputer = undefined)}>Cancel</Button>
+			<Button variant="primary" type="submit" form="computer-form" busy={savingComputer} disabled={savingComputer}>Save</Button>
+		{/if}
+	{/snippet}
+</Dialog>
 <Dialog bind:open={() => confirming && !!applicable, (open) => (confirming = open)} title="Update Stampede?" description={release && `Updating to Stampede ${release.version} restarts this Host.`}>
 	{#if release?.interrupts.length}
 		<p>These working Chats stop mid-turn:</p>
@@ -1315,6 +1481,47 @@
 </Dialog>
 
 <style>
+	.computer .text {
+		overflow-wrap: anywhere;
+	}
+	.computer .actions {
+		flex: none;
+		gap: var(--space-2);
+	}
+	.computer :global(.warning) {
+		margin-top: var(--space-2);
+	}
+	.alias code {
+		color: var(--color-fg);
+	}
+	.capabilities {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-1);
+	}
+	.computer-form {
+		display: grid;
+		gap: var(--space-2);
+	}
+	.computer-form fieldset {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.computer-form label {
+		margin-top: var(--space-2);
+		font-size: var(--font-size-sm);
+		font-weight: 600;
+	}
+	.computer-form label:first-child {
+		margin-top: 0;
+	}
+	.removal {
+		margin: 0;
+	}
 	.row.location {
 		flex-wrap: nowrap;
 		gap: var(--space-3);
