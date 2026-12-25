@@ -17,7 +17,7 @@ printf 'tracked=%s\n' "$(cat tracked.txt)"
 [ -e doomed.txt ] && echo doomed
 [ -e secret.env ] && echo secret
 [ -e .git ] && echo git
-printf 'binary=%s\n' "$(od -An -tx1 added.bin | tr -d ' \n')"
+printf 'binary=%s\n' "$(od -An -tx1 added.bin 2>/dev/null | tr -d ' \n')"
 [ -x scripts/check.sh ] && [ ! -x tracked.txt ] && echo modes
 mkdir -p out/nested
 printf '\377\000%s' "$(cat tracked.txt)" > out/nested/shot.bin
@@ -130,7 +130,9 @@ async fn a_chat_runs_a_script_on_a_private_copy_of_its_dirty_linked_worktree() {
     let result = &ran["structuredContent"];
     assert_eq!((&result["state"], &result["exitCode"], &result["destination"], &result["truncated"]),
         (&json!("completed"), &json!(3), &json!("local"), &json!(false)), "{result}");
-    assert_eq!(result["outputTail"], OUTPUT);
+    // Local stdout and stderr arrive on separate pipes, so their lines can interleave.
+    let sorted = |text: &str| { let mut lines: Vec<_> = text.lines().map(str::to_owned).collect(); lines.sort(); lines };
+    assert_eq!(sorted(result["outputTail"].as_str().unwrap()), sorted(OUTPUT));
     assert_eq!(fs::read_to_string(result["log"].as_str().unwrap()).unwrap(), result["outputTail"].as_str().unwrap());
     let shot = Path::new(returned(&ran, 0)).join("nested/shot.bin");
     assert!(shot.starts_with(server.root.path().join("data/storage/scratch").canonicalize().unwrap().join(&worktree)), "{ran}");
