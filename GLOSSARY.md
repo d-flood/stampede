@@ -202,6 +202,10 @@ _Avoid_: global Agent, Home Host, Drawer Chat
 The Assistant for a Project, shared across a repository's local worktrees but not across clones.
 _Avoid_: Project Agent, Main, lead Chat
 
+**Integration proposal**:
+A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at the destination Assistant. Approval to install is distinct from making tools available or authorizing unattended actions.
+_Avoid_: hook, installation command
+
 **Thread**:
 One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
 _Avoid_: Session, Subagent
@@ -211,7 +215,7 @@ A Thread that uses the Assistant's identity but neither draws on nor contributes
 _Avoid_: private Chat, incognito Session
 
 **Linked Chat**:
-A Project Chat an Assistant starts from a Thread, with a lasting link back to that Thread. It is a full Chat the user can direct, not a Subagent.
+A Project Chat started by an Assistant, linked to its originating Thread while that Thread exists. It follows Main independently of the Thread's target and remains a full Chat the user can direct.
 _Avoid_: child Agent, Subagent, Thread
 
 **Takeover**:
@@ -219,7 +223,7 @@ The transfer of direction of a Linked Chat from its Assistant to the user, expli
 _Avoid_: Handoff, Fork
 
 **Core memory**:
-The small set of facts and preferences an Assistant brings to every conversation.
+The small set of facts and preferences an Assistant brings to each non-temporary Thread.
 _Avoid_: context window, history
 
 **Long-term memory**:
