@@ -338,6 +338,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
     let mut assistant_changes = app.assistants.subscribe();
+    let mut meaning_changes = app.assistants.subscribe_meaning();
     let mut automation_changes = app.automations.subscribe();
     let mut attention_changes = attention.subscribe();
     let mut usage_changes = usage.subscribe();
@@ -570,6 +571,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                 let assistants = assistant_changes.borrow_and_update().clone();
                 send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants }));
             }
+            Ok(()) = meaning_changes.changed() => device.meaning_changed(),
             Ok(()) = automation_changes.changed() => {
                 let listed = automation_changes.borrow_and_update().clone();
                 send(&device.outgoing, json!({ "type": "automations.changed", "listed": *listed }));
@@ -668,6 +670,7 @@ impl Device {
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
                 self.usage_changed(&self.usage.snapshot());
+                self.meaning_changed();
                 send(&self.outgoing, json!(*self.origin.borrow()));
                 if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
@@ -1495,6 +1498,10 @@ impl Device {
 
     fn attention_changed(&self, items: &[Attention]) {
         send(&self.outgoing, json!({ "type": "attention.changed", "items": items }));
+    }
+
+    fn meaning_changed(&self) {
+        send(&self.outgoing, json!({ "type": "meaning.changed", "meaning": self.app.assistants.meaning() }));
     }
 
     fn usage_changed(&self, snapshot: &Snapshot) {

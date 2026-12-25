@@ -1,5 +1,5 @@
 import { updateAssistants } from '#lib/assistants.svelte.ts';
-import type { Fact, Known } from '#lib/memory.svelte.ts';
+import { updateMeaning, type Fact, type Known } from '#lib/memory.svelte.ts';
 import Memory from '#lib/memory/Memory.svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
@@ -49,4 +49,32 @@ test('an edit on another Device keeps what the user is typing, and is replaced o
 	const guess = view.getByRole('group', { name: 'Enjoys long walks.' });
 	await guess.getByRole('button', { name: 'Confirm' }).click();
 	expect(sent.pop()).toEqual(['/api/home/memory/facts/walks', { action: 'confirm', revision: 1 }]);
+});
+
+test('recall by meaning says what it downloads before it does, and admits when it only matches words', async () => {
+	const sent: [string, unknown][] = [];
+	vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+		if (!init?.method) return Response.json(start);
+		sent.push([String(url), JSON.parse(String(init.body))]);
+		return new Response(null, { status: 204 });
+	});
+	const model = { key: 'first', name: 'potion', author: 'Minish Lab', license: 'MIT', page: 'https://models.test/potion', bytes: 3 << 20, folder: '/data/meaning/first' };
+	onTestFinished(() => updateMeaning(undefined));
+	updateMeaning({ model, state: 'off' });
+	const view = await render(Memory, { onsource: () => {} });
+	const section = view.getByRole('region', { name: 'Recall by meaning' });
+	for (const shown of ['potion', 'Minish Lab', '3.0 MB', 'MIT license', '/data/meaning/first', 'nothing is downloaded']) await expect.element(section).toMatchTextContent(new RegExp(shown));
+	expect(sent).toEqual([]);
+	await section.getByRole('button', { name: 'Download and turn on' }).click();
+	expect(sent.pop()).toEqual(['/api/home/memory/meaning', { model: 'first' }]);
+
+	updateMeaning({ model, state: 'downloading', percent: 40 });
+	await expect.element(section.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
+	await section.getByRole('button', { name: 'Cancel' }).click();
+	expect(sent.pop()).toEqual(['/api/home/memory/meaning', { model: null }]);
+
+	updateMeaning({ model: { ...model, key: 'second' }, state: 'unavailable', reason: 'The model isn’t on this Host.' });
+	await expect.element(section.getByRole('status')).toMatchTextContent(/isn’t on this Host. Home matches by shared words for now/);
+	await section.getByRole('button', { name: 'Download again' }).click();
+	expect(sent.pop()).toEqual(['/api/home/memory/meaning', { model: 'second' }]);
 });

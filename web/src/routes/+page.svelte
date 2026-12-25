@@ -5,7 +5,7 @@
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
 	import { home, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { integrationsView } from '#lib/integrations.svelte.ts';
-	import { memoryView } from '#lib/memory.svelte.ts';
+	import { memoryView, updateMeaning } from '#lib/memory.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
 	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
@@ -574,6 +574,9 @@
 				break;
 			case 'terminal.notice':
 				terminalNotice = message.due;
+				break;
+			case 'meaning.changed':
+				updateMeaning(message.meaning);
 				break;
 			case 'usage.changed':
 				usage = message.readings;

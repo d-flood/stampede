@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, integrations::{deceptive, home}, memory::{self, Evidence, Fact, refuse, settled}, new_id, now, private_dir, recall::{self, Recollection}, scope};
+use super::{Assistants, integrations::{deceptive, home}, meaning::{self, Reason}, memory::{self, Evidence, Fact, refuse, settled}, new_id, now, private_dir, recall::{self, Recollection}, scope};
 use crate::{AppState, chats::{self, Chat}, files::{self, Failure}, holder::Owner, templates};
 
 pub const MEMORY: &str = "MEMORY.md";
@@ -328,7 +328,8 @@ pub fn taught(data_dir: &Path, chat: &mut Chat, prompt: &str) -> Option<String> 
         let facts = memory::facts(&db, assistant)?;
         let lesson = lesson(&db, assistant, &facts)?;
         let nothing = lesson.soul.is_empty() && lesson.user.is_empty() && lesson.agents.is_empty() && lesson.core.is_empty() && !lesson.more;
-        let recollection = recall::recollect(&facts, &mut given, prompt)?;
+        let chosen: Option<String> = db.query_row("SELECT meaning FROM assistants WHERE id = ?", [assistant], |row| row.get(0))?;
+        let recollection = recall::recollect(&facts, &mut given, prompt, |facts| meaning::alike(&data_dir.join(super::DIR), chosen.as_deref(), facts, prompt, Reason::Message))?;
         Ok(Some((templates::taught(&serde_json::to_string(&lesson).expect("serialize a lesson")), nothing, recollection)))
     };
     let (lesson, nothing, recollection) = read().unwrap_or_else(|error| { eprintln!("cannot read what an Assistant was taught: {error}"); None })?;

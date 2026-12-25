@@ -5550,6 +5550,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tray-icon",
  "ttf-parser",
+ "unicode-normalization",
  "uuid",
  "web-push-native",
  "windows",

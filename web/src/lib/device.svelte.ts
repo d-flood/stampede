@@ -7,6 +7,7 @@ import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
 import type { State } from '#lib/editor/lsp.svelte.ts';
 import type { Trunk, Update } from '#lib/git.ts';
+import type { Meaning } from '#lib/memory.svelte.ts';
 import type { PrReview } from '#lib/pr-reviews.ts';
 import type { ToolkitAgent } from '#lib/toolkit.svelte.ts';
 import { on } from 'svelte/events';
@@ -350,6 +351,7 @@ export type ServerMessage =
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true; overflow?: true }
 	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
+	| { type: 'meaning.changed'; meaning: Meaning }
 	| { type: 'usage.changed'; readings: Reading[]; codexResets?: ResetCredits | null }
 	| { type: 'git.changed'; projectId: string }
 	| { type: 'origin.changed'; trunks: Record<string, Trunk>; update?: Update }

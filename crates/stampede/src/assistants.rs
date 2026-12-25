@@ -16,6 +16,7 @@ pub mod host_programs;
 pub mod identity;
 pub mod integrations;
 mod learning;
+pub mod meaning;
 pub mod memory;
 mod recall;
 pub mod runtimes;
@@ -56,6 +57,9 @@ pub struct Assistant {
     pub taught: i64,
     /// How many proposed changes to what it is wait for the user's decision.
     pub identity_proposals: i64,
+    /// The model the user turned on recall by meaning with.
+    #[serde(skip)]
+    pub meaning: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -120,6 +124,7 @@ pub struct Assistants {
     sessions: Arc<Sessions>,
     terminals: Arc<Terminals>,
     servers: servers::Servers,
+    meaning: meaning::Meaning,
 }
 
 impl Assistants {
@@ -128,10 +133,11 @@ impl Assistants {
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db).map_err(io::Error::other)?;
-        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, terminals, servers: Default::default() });
+        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
+        assistants.follow_meaning();
         assistants.resume_setups()?;
         for assistant in assistants.list().iter() { assistants.mirror(&assistant.id).await; }
         let sweeper = Arc::clone(&assistants);
@@ -494,6 +500,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 9)?;
         transaction.commit()?;
     }
+    if version < 10 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("ALTER TABLE assistants ADD COLUMN meaning TEXT;")?;
+        transaction.pragma_update(None, "user_version", 10)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -511,9 +523,9 @@ fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught FROM assistants WHERE enabled = 1 ORDER BY created")?;
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary FROM threads WHERE assistant = ? ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, proposals: 0, identity_proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, proposals: 0, identity_proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
