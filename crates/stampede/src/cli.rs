@@ -13,7 +13,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use crate::{
     chats::{Chat, Duty},
-    cloud_setup::CloudSetup,
     epics::{Author, Epic, Epics, Event, Tag},
     git,
     ipc::{self, Listener, Stream},
@@ -113,13 +112,6 @@ pub enum CliCommand {
         /// The commit message for whatever is left uncommitted. Quote it so that it reaches the command as one argument.
         #[arg(short, long)]
         message: String,
-        #[command(flatten)]
-        connection: Connection,
-    },
-    /// Report the Cloud Setup's exit status to this Cloud Host's Stampede.
-    #[command(hide = true)]
-    CloudSetupExit {
-        status: i32,
         #[command(flatten)]
         connection: Connection,
     },
@@ -389,8 +381,6 @@ enum Request {
     Tool { chat: String, arguments: Value },
     #[serde(rename = "pr-review")]
     PrReview { chat: String, rig: String, cwd: PathBuf, arguments: Value },
-    #[serde(rename = "cloud-setup.exit")]
-    CloudSetupExit { status: i32 },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -513,7 +503,7 @@ pub async fn act(state: &crate::AppState, chat: &Chat, name: &str, arguments: Va
         TOOL => Request::Tool { chat: chat.id.clone(), arguments },
         _ => Request::PrReview { chat: chat.id.clone(), rig: chat.rig.clone(), cwd: chat.cwd.clone(), arguments },
     };
-    replied(handle(&state.epics, &state.runs, &state.pr_reviews, &state.cloud_setup, request).await)
+    replied(handle(&state.epics, &state.runs, &state.pr_reviews, request).await)
 }
 
 fn replied(reply: Result<String, String>) -> Value {
@@ -586,7 +576,6 @@ fn request(command: CliCommand) -> Result<(Connection, Request), String> {
         }
         CliCommand::Reviewed { epic, connection } => (connection, Request::Reviewed { epic, cwd: cwd()? }),
         CliCommand::Remediated { epic, message, connection } => (connection, Request::Remediated { epic, message, cwd: cwd()? }),
-        CliCommand::CloudSetupExit { status, connection } => (connection, Request::CloudSetupExit { status }),
     })
 }
 
@@ -610,12 +599,12 @@ pub fn bind(data_dir: &Path) -> io::Result<Listener> {
     Listener::bind(&path)
 }
 
-pub fn listen(listener: Listener, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
+pub fn listen(listener: Listener, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>) {
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok(stream) => {
-                    tokio::spawn(respond(stream, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&reviews), Arc::clone(&setup)));
+                    tokio::spawn(respond(stream, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&reviews)));
                 }
                 Err(error) => eprintln!("cannot accept a CLI connection: {error}"),
             }
@@ -623,14 +612,14 @@ pub fn listen(listener: Listener, epics: Arc<Epics>, runs: Arc<Runs>, reviews: A
     });
 }
 
-async fn respond(stream: Stream, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>, setup: Arc<CloudSetup>) {
+async fn respond(stream: Stream, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Arc<PrReviews>) {
     let (reader, mut writer) = stream.into_split();
     let mut line = String::new();
     if tokio::io::BufReader::new(reader).read_line(&mut line).await.is_err() {
         return;
     }
     let handled = match serde_json::from_str(&line) {
-        Ok(request) => handle(&epics, &runs, &reviews, &setup, request).await,
+        Ok(request) => handle(&epics, &runs, &reviews, request).await,
         Err(error) => Err(format!("cannot read the request: {error}")),
     };
     let response = handled.map_or_else(Response::Error, Response::Output);
@@ -639,7 +628,7 @@ async fn respond(stream: Stream, epics: Arc<Epics>, runs: Arc<Runs>, reviews: Ar
     let _ = writer.write_all(&reply).await;
 }
 
-async fn handle(epics: &Epics, runs: &Runs, reviews: &PrReviews, setup: &CloudSetup, request: Request) -> Result<String, String> {
+async fn handle(epics: &Epics, runs: &Runs, reviews: &PrReviews, request: Request) -> Result<String, String> {
     match request {
         Request::ListEpics { cwd } => {
             let project = git::common_dir(&cwd)
@@ -706,9 +695,8 @@ async fn handle(epics: &Epics, runs: &Runs, reviews: &PrReviews, setup: &CloudSe
         Request::Judge { epic, finding, accepted, reason, cwd } => runs.judge(&epic, finding, accepted, &reason, &cwd),
         Request::Reviewed { epic, cwd } => runs.reviewed(&epic, &cwd),
         Request::Remediated { epic, message, cwd } => runs.remediated(&epic, &cwd, &message).await,
-        Request::Tool { chat, arguments } => Box::pin(handle(epics, runs, reviews, setup, on_behalf(epics, &chat, arguments)?)).await,
+        Request::Tool { chat, arguments } => Box::pin(handle(epics, runs, reviews, on_behalf(epics, &chat, arguments)?)).await,
         Request::PrReview { chat, rig, cwd, arguments } => pr_reviews::act(reviews, &chat, &rig, &cwd, arguments).await,
-        Request::CloudSetupExit { status } => setup.exit(status),
     }
 }
 

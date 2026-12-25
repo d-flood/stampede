@@ -73,7 +73,7 @@
 	const brokenIcons = new SvelteSet<string>();
 
 	const all = $derived(scope === 'all');
-	const found = $derived(query && search && all ? grouped(host.found, projects.filter((project) => project.host === focused?.host).flatMap((project) => sessions[project.id] ?? []), query, search) : undefined);
+	const found = $derived(query && search && all ? grouped(host.found, projects.flatMap((project) => sessions[project.id] ?? []), query, search) : undefined);
 	const open = $derived.by(() => {
 		if (!all) return [];
 		const matches = ranked(chats.toSorted(openedFirst), (chat) => chat.title ?? chat.rig, 5);
@@ -127,7 +127,7 @@
 		},
 		{
 			heading: 'Rigs',
-			entries: find(all && focused ? rigs().filter((rig) => runsOn(focused.host, rig.agent)) : [], (rig) => rig.name)
+			entries: find(all && focused ? rigs().filter((rig) => runsOn(rig.agent)) : [], (rig) => rig.name)
 				.map((rig) => {
 					const index = rigs().indexOf(rig);
 					return {

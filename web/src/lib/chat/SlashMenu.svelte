@@ -8,13 +8,11 @@
 
 	type Props = {
 		text: string;
-		projectId: string;
 		agent: Agent;
 		settings: Settings;
 		capabilities: Capabilities;
 		choices: Record<Setting, Choice[]>;
 		working: boolean;
-		cloud?: boolean;
 		/** The Chat is in the Drawer, so it has no Project. */
 		drawer?: boolean;
 		replace(text: string): void;
@@ -31,9 +29,9 @@
 		choose(): void;
 	};
 
-	let { text, projectId, agent, settings, capabilities, choices, working, cloud = false, drawer = false, replace: replaceText, onrun }: Props = $props();
-	/** Templates that need a Project on the Home Host. */
-	const homeOnly = ['create-epic', 'cloud-setup'];
+	let { text, agent, settings, capabilities, choices, working, drawer = false, replace: replaceText, onrun }: Props = $props();
+	/** Templates that need a Project. */
+	const projectOnly = ['create-epic'];
 	let browsing = $state<string>();
 	const query = $derived(browsing === text ? '/' : text);
 	const typed = $derived(query.match(/^\/(\S*)$/)?.[1]);
@@ -69,7 +67,7 @@
 		}
 		if (typed === undefined) return [];
 		const model = choices.model.find((choice) => choice.value === settings.model);
-		const usable = templates(projectId).filter(({ name }) => (!cloud && !drawer) || !homeOnly.includes(name));
+		const usable = templates().filter(({ name }) => !drawer || !projectOnly.includes(name));
 		const stampede: Row[] = [
 			{ key: '/effort', label: '/effort', choices: choices.effort, current: settings.effort, choose: () => replace('/effort ') },
 			{ key: '/model', label: '/model', detail: model?.label ?? settings.model ?? '', choose: () => replace('/model ') },

@@ -1,5 +1,7 @@
 # A Cloud Setup is committed in the repository, unlike an Epic's Setup Command
 
+Superseded by [ADR 0036](0036-each-window-directs-one-host.md). Cloud Hosts have been removed.
+
 The recipe for a fresh Cloud Host lives in one small file under `.stampede/` in the Project's repository, naming the ignored files to carry from the Home Host and one command to run.
 
 - It is versioned with the code and shared with collaborators.

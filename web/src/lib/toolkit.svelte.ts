@@ -42,7 +42,7 @@ export function toolkit() {
 	return agents;
 }
 
-/** The Home Host's installed version of an Agent, when it is newer than the one `running`. */
+/** The Host's installed version of an Agent, when it is newer than the one `running`. */
 export function newerVersion(agent: Agent, running?: string) {
 	const installed = agents?.find((entry) => entry.agent === agent)?.work?.version;
 	return running && installed && installed.localeCompare(running, undefined, { numeric: true }) > 0 ? installed : undefined;

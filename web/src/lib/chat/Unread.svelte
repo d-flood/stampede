@@ -4,14 +4,14 @@
 	import Loading from '#lib/ui/Loading.svelte';
 	import { fade } from 'svelte/transition';
 
-	let { host, unread, sent, agent }: { host: string | undefined; unread: Unread[]; /** How many messages the transcript already shows. */ sent: number; agent: string } = $props();
+	let { unread, sent, agent }: { unread: Unread[]; /** How many messages the transcript already shows. */ sent: number; agent: string } = $props();
 </script>
 
 {#if unread.length}
 	<div class="unread" class:following={sent > 0}>
 		{#each unread as { text, images }, index (sent + index)}
 			<div class="message">
-				<User {host} item={{ kind: 'user', text, images: 0 }} first={sent + index === 0} index={-1} number={sent + index + 1} />
+				<User item={{ kind: 'user', text, images: 0 }} first={sent + index === 0} index={-1} number={sent + index + 1} />
 				{#if images}<span class="images">{images} image{images === 1 ? '' : 's'}</span>{/if}
 			</div>
 		{/each}

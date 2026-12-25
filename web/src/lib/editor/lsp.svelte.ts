@@ -1,9 +1,8 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { supports } from '#lib/host-features.ts';
 import { fileUri, fromFileUri, join, relative } from '#lib/paths.ts';
 import type { ClientMessage, Device, ServerMessage } from '#lib/device.svelte.ts';
 import type { Session } from '#lib/editor/lsp-editor.ts';
-import { hostOf } from '#lib/host.ts';
 import type { Compartment } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
@@ -15,19 +14,19 @@ export class LanguageServers {
 	switches = $state<Record<string, boolean>>({});
 	states = $state<Record<string, State>>({});
 	sessions = new Map<string, Session>();
-	#device: (projectId: string) => Device;
+	#device: Device;
 	#root: (projectId: string) => string | undefined;
 	#open: (projectId: string, path: string) => void;
 	#waiting = new Map<string, (view: EditorView | null) => void>();
 
-	constructor(device: (projectId: string) => Device, root: (projectId: string) => string | undefined, open: (projectId: string, path: string) => void) {
+	constructor(device: Device, root: (projectId: string) => string | undefined, open: (projectId: string, path: string) => void) {
 		this.#device = device;
 		this.#root = root;
 		this.#open = open;
 	}
 
-	send(projectId: string, message: ClientMessage) {
-		this.#device(projectId).send(message);
+	send(message: ClientMessage) {
+		this.#device.send(message);
 	}
 
 	root(projectId: string) {
@@ -35,20 +34,20 @@ export class LanguageServers {
 	}
 
 	toggle(projectId: string) {
-		if (!supports(projectHost(projectId), 'language-servers')) return;
-		this.send(projectId, { type: 'lsp.switch', projectId, on: !this.switches[projectId] });
+		if (!supports(hostInfo(), 'language-servers')) return;
+		this.send({ type: 'lsp.switch', projectId, on: !this.switches[projectId] });
 	}
 
-	message(message: ServerMessage, host?: string) {
+	message(message: ServerMessage) {
 		switch (message.type) {
 			case 'hello':
-				for (const session of this.sessions.values()) if (hostOf(session.projectId) === host) session.update('off');
+				for (const session of this.sessions.values()) session.update('off');
 				break;
 			case 'lsp.switch':
 				this.switches[message.projectId] = message.on;
 				for (const session of this.sessions.values()) {
 					if (message.on && session.projectId === message.projectId && session.shown) {
-						this.send(session.projectId, { type: 'lsp.open', channel: session.channel });
+						this.send({ type: 'lsp.open', channel: session.channel });
 					}
 				}
 				break;
@@ -61,7 +60,7 @@ export class LanguageServers {
 			case 'fs.changed': {
 				const root = this.#root(message.projectId);
 				if (!root) break;
-				const info = projectHost(message.projectId);
+				const info = hostInfo();
 				const changes = message.paths.map((path) => ({ uri: fileUri(join(info, root, path), info), type: 2 }));
 				for (const session of this.sessions.values()) {
 					if (session.projectId === message.projectId) session.changed(changes);
@@ -85,7 +84,7 @@ export class LanguageServers {
 
 	display(session: Session, target: string): Promise<EditorView | null> {
 		const root = this.#root(session.projectId);
-		const host = projectHost(session.projectId);
+		const host = hostInfo();
 		const below = root && relative(root, fromFileUri(decodeURIComponent(target), host), host);
 		if (!root || !below) return Promise.resolve(null);
 		const path = join(host, root, below);

@@ -8,14 +8,14 @@
 	import Kbd from '#lib/ui/Kbd.svelte';
 	import { onMount } from 'svelte';
 
-	type Props = { host?: string; ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
+	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
 
-	let { host, ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onpalette, onrig, onsplit, onnext }: Props = $props();
+	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onpalette, onrig, onsplit, onnext }: Props = $props();
 
 	const modifiers = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'];
 	let pending = $state<Pending>();
 
-	const shortcuts = $derived(rigs().filter((rig) => rig.shortcut && runsOn(host, rig.agent)));
+	const shortcuts = $derived(rigs().filter((rig) => rig.shortcut && runsOn(rig.agent)));
 	const prefix = $derived(chord(leader()));
 
 	onMount(() => frameShortcuts(run));
@@ -38,12 +38,12 @@
 			case 'files': return onfiles();
 			case 'search': return onsearch();
 			case 'terminal':
-				if (supports(hostInfo(host), 'terminals')) onterminal();
+				if (supports(hostInfo(), 'terminals')) onterminal();
 				return;
 			default: {
 				if ('tab' in command) return ontab(command.tab);
 				const rig = typeof command.rig === 'number' ? rigs()[command.rig] : shortcuts.find((rig) => rig.shortcut === command.rig);
-				if (rig && runsOn(host, rig.agent)) onrig(rig);
+				if (rig && runsOn(rig.agent)) onrig(rig);
 			}
 		}
 	}

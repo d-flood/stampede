@@ -1,6 +1,5 @@
 <script lang="ts">
 	import Text from '#lib/chat/Text.svelte';
-	import { attachmentUrl } from '#lib/host.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import ArrowCounterClockwise from '~icons/ph/arrow-counter-clockwise';
 	import ArrowsSplit from '~icons/ph/arrows-split';
@@ -11,7 +10,7 @@
 	import Menu from '#lib/ui/Menu.svelte';
 	import MediaViewer, { viewInApp } from '#lib/chat/MediaViewer.svelte';
 
-	let { host, item, continued, first, index, number, onrewind, onrestore, onfork }: { host: string | undefined; item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { item, continued, first, index, number, onrewind, onrestore, onfork }: { item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const lines = $derived(item.text.split('\n'));
 	let viewing = $state(false);
@@ -67,13 +66,13 @@
 			{#if !item.text}{@render more()}{/if}
 			<span class="label">{item.images} image{item.images === 1 ? '' : 's'}</span>
 			{#each item.imageUrls ?? [] as url, index}
-				{@const src = attachmentUrl(host, url)}
+				{@const src = url}
 				<a href={src} target="_blank" rel="noreferrer" aria-label="Open attached image {index + 1}" onclick={(event) => { viewed = index; viewing = viewInApp(event); }}>
 					<img {src} alt="Attached image {index + 1}" loading="lazy" />
 				</a>
 			{/each}
 			{#if item.imageUrls?.[viewed]}
-				<MediaViewer bind:open={viewing} src={attachmentUrl(host, item.imageUrls[viewed])} title="Attached image {viewed + 1}" />
+				<MediaViewer bind:open={viewing} src={item.imageUrls[viewed]} title="Attached image {viewed + 1}" />
 			{/if}
 			{#each { length: item.images - (item.imageUrls?.length ?? 0) }}
 				<div class="unavailable"><ImageBroken aria-hidden="true" />Image unavailable</div>

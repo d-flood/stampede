@@ -67,9 +67,6 @@ async fn run(args: UpdateArgs) -> Result<(), String> {
     if !release::released() {
         return Err("source build: use ./rebuild".to_owned());
     }
-    if crate::data_dir().join("port").exists() {
-        return Err("this is a Cloud Host, which its Home Host keeps up to date".to_owned());
-    }
     let unit = args.unit_name.or_else(|| env::var("STAMPEDE_UNIT").ok()).unwrap_or_else(|| "stampede".to_owned());
     let installed = install::installed(&unit).map_err(|error| format!("no Stampede service is installed: {error}"))?;
     let _lock = lock(&installed.program)?;

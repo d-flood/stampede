@@ -29,13 +29,13 @@
 	import Popover from '#lib/ui/Popover.svelte';
 	import Select from '#lib/ui/Select.svelte';
 	import SelectTrigger from '#lib/ui/SelectTrigger.svelte';
+	import Stepper from '#lib/ui/Stepper.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { onMount, type Component } from 'svelte';
 	import Archive from '~icons/ph/archive';
 	import CaretLeft from '~icons/ph/caret-left';
 	import FileText from '~icons/ph/file-text';
 	import GitBranch from '~icons/ph/git-branch';
-	import Minus from '~icons/ph/minus';
 	import Pause from '~icons/ph/pause';
 	import Play from '~icons/ph/play';
 	import Plus from '~icons/ph/plus';
@@ -325,11 +325,9 @@
 			{/each}
 		</Select>
 	</label>
-	<span class="setting" role="group" aria-label="Parallel">
+	<span class="setting">
 		<span aria-hidden="true">Parallel</span>
-		<IconButton label="Fewer" disabled={parallel <= 1} onclick={() => limit(parallel - 1)}><Minus /></IconButton>
-		<output class="limit">{parallel}</output>
-		<IconButton label="More" onclick={() => limit(parallel + 1)}><Plus /></IconButton>
+		<Stepper label="Parallel" value={parallel} onchange={limit} />
 	</span>
 	<span class="setting">
 		<span aria-hidden="true">Reviewers</span>
@@ -1040,13 +1038,6 @@
 		width: 12rem;
 		max-width: none;
 		justify-content: space-between;
-	}
-
-	.limit {
-		min-width: 1.5em;
-		color: var(--color-fg);
-		font-family: var(--font-mono);
-		text-align: center;
 	}
 
 

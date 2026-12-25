@@ -1,5 +1,7 @@
 # A branch on a Cloud Host is owned there, and the Home Host mirrors it
 
+Superseded by [ADR 0036](0036-each-window-directs-one-host.md). Cloud Hosts have been removed.
+
 While a branch is checked out on a Cloud Host, the Home Host won't switch to it, commit on it or delete it, and its copy follows the Cloud Host's exactly, rewrites included.
 
 - Commits reach the Home Host as they land, so its Git and Compare sections see them like a local worktree's and deleting the worktree never loses a commit.

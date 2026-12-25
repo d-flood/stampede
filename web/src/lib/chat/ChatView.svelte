@@ -45,10 +45,8 @@
 	import { agentNames, effortChoice, modes, rigs as configured, runsOn } from '#lib/config.svelte.ts';
 	import { ownerKey, type Answer, type Builtin, type Chat, type Choice, type Device, type Ended, type Image, type Item, type Request, type ResetCredits, type ServerMessage, type Setting, type Settings, type Subagent } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
-	import { hostOf } from '#lib/host.ts';
 	import { form } from '#lib/form.ts';
-	import { setChatHost } from '#lib/chat/host-context.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import { isAbsolute, join, projectRelative } from '#lib/paths.ts';
 	import { fileLink } from '#lib/links.ts';
@@ -72,8 +70,6 @@
 		missing: "Its Agent no longer has this Session's history"
 	};
 	const owner = $derived(ownerKey(chat));
-	setChatHost(() => owner);
-	const host = $derived(hostOf(owner));
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
 		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
@@ -299,7 +295,7 @@
 		if (subagents.some(({ subagent }) => subagent.status !== 'done')) return 'Wait for subagents to finish, or interrupt first.';
 	});
 	const newer = $derived(
-		!host && live && chat.status === 'done' && !chat.dormant && !chat.closing && !chat.background && !chat.locationError && !chat.queued.length && !chat.unread?.length
+		live && chat.status === 'done' && !chat.dormant && !chat.closing && !chat.background && !chat.locationError && !chat.queued.length && !chat.unread?.length
 			? newerVersion(chat.agent, chat.agentVersion)
 			: undefined
 	);
@@ -315,7 +311,7 @@
 
 	const resumable = $derived(!chat.recovery && !!chat.dormant && !chat.ended && !chat.gone);
 	const continuable = $derived(!chat.recovery && !!chat.dormant && (!!chat.ended || !!chat.gone));
-	const targets = $derived(configured().filter(({ agent }) => runsOn(host, agent)));
+	const targets = $derived(configured().filter(({ agent }) => runsOn(agent)));
 	let chosenTarget = $state<string>();
 	const target = $derived(targets.find(({ name }) => name === chosenTarget) ?? targets.find(({ agent }) => agent === chat.agent) ?? targets[0]);
 	const picker = $derived(
@@ -477,9 +473,9 @@
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const linked = (event: Event) => {
 			const anchor = (event.target as Element).closest<HTMLElement>('.text a.file');
-			const file = anchor && fileLink(anchor.getAttribute('href')!, projectHost(owner));
+			const file = anchor && fileLink(anchor.getAttribute('href')!, hostInfo());
 			if (!file) return;
-			const host = projectHost(owner);
+			const host = hostInfo();
 			const path = chat.moved && chat.cwd && !isAbsolute(file.path, host) ? join(host, chat.cwd, file.path) : file.path;
 			return { anchor, path: root && projectRelative(root, path, host), cursor: file.cursor };
 		};
@@ -637,8 +633,8 @@
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
 				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={chat.owner !== 'drawer'} />{/if}
-				<Transcript bind:this={transcript} {host} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
-				<Unread {host} unread={chat.unread ?? []} sent={summary.sent} {agent} />
+				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
 		</div>
@@ -654,7 +650,7 @@
 							{#if subagent.workflow}
 								<Workflow workflow={subagent} {path} main={items} onopen={open} onattend={attend} />
 							{:else}
-								<Transcript {host} items={subagent.items} main={items} {active} hidden={!active} activity={subagent.activity} {path} agent={subagent.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
+								<Transcript items={subagent.items} main={items} {active} hidden={!active} activity={subagent.activity} {path} agent={subagent.agent ?? chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} />
 							{/if}
 							{#if subagent.report}
 								<section class="report" aria-label="Report">
@@ -680,7 +676,7 @@
 			<InlineWarning role="status">No Snapshot in this Project for this turn.</InlineWarning>
 		{/if}
 		{#if current}<Activity status={current.status} activity={current.activity} />{/if}
-		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} newer={selected ? undefined : newer && `${agentNames[chat.agent]} ${newer}`} onrestart={() => device.send({ type: 'chat.restart', chatId: chat.id })} {onchanges} onopen={open} onattend={attend} />
+		<Tray {items} {subagents} {allCommands} todos={selected ? [] : chat.todos} compute={selected ? [] : chat.compute} changes={selected || chat.status !== 'done' || form() === 'phone' ? 0 : changes} {branch} newer={selected ? undefined : newer && `${agentNames[chat.agent]} ${newer}`} onrestart={() => device.send({ type: 'chat.restart', chatId: chat.id })} {onchanges} oncancel={(jobId) => device.send({ type: 'compute.cancel', chatId: chat.id, jobId })} onresolve={(jobId) => device.send({ type: 'compute.resolve', chatId: chat.id, jobId })} onopen={open} onattend={attend} />
 		{#if !selected}
 			<SideQuestions
 				{...attachment.side}
@@ -699,7 +695,7 @@
 		{/if}
 		{#if request}
 			{#key request.id}
-				<RequestCard {host} bind:this={card} {request} {agent} {asker} disabled={!live} onanswer={(chosen) => answer(request, chosen)} onattach={(files) => composer?.attach(files)} />
+				<RequestCard bind:this={card} {request} {agent} {asker} disabled={!live} onanswer={(chosen) => answer(request, chosen)} onattach={(files) => composer?.attach(files)} />
 			{/key}
 		{/if}
 		{#if !selected}

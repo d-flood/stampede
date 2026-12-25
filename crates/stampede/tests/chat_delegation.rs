@@ -552,7 +552,7 @@ async fn opencode_delegates_to_opencode_whose_child_cannot_delegate_again() {
     }
     let child = lines("received.jsonl").into_iter().find(|call| call["method"] == "POST" && call["path"] == "/api/session" && call["pid"] == refused[0]["pid"]).unwrap();
     let denied: Vec<_> = child["body"]["permissions"].as_array().unwrap().iter().filter(|rule| rule["effect"] == "deny").map(|rule| rule["action"].as_str().unwrap()).collect();
-    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_epic"]);
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_run_compute", "stampede_chat_epic"]);
     close_chat(&mut socket, server.root.path(), source["id"].as_str().unwrap()).await;
 }
 

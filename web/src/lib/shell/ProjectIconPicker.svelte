@@ -14,9 +14,8 @@
 	import Upload from '~icons/ph/upload-simple';
 	import Sparkle from '~icons/ph/sparkle';
 	import { basename } from '#lib/paths.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
-	import { projectUrl } from '#lib/host.ts';
-	import type { Project } from '#lib/device.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
+		import type { Project } from '#lib/device.svelte.ts';
 	import { image, list, type Entry } from '#lib/files.svelte.ts';
 	import { monogram } from '#lib/projects.ts';
 	import Button from '#lib/ui/Button.svelte';
@@ -177,7 +176,7 @@
 	{#if browsing}
 		<section aria-label="Project images">
 			<div class="directory">
-				<strong>{path || basename(project.path, projectHost(project.id))}</strong>
+				<strong>{path || basename(project.path, hostInfo())}</strong>
 				{#if path}<Button disabled={busy} onclick={() => browse(path.split('/').slice(0, -1).join('/'))}>Up</Button>{/if}
 			</div>
 			<div class="files">
@@ -185,12 +184,12 @@
 					<Card disabled={busy} title={entry.path} onclick={() => {
 						if (entry.dir) browse(entry.path);
 						else run(async () => {
-							const result = await response(await fetch(projectUrl(project.id, `image?${new URLSearchParams({ path: entry.path })}`)));
+							const result = await response(await fetch(`/api/projects/${project.id}/image?${new URLSearchParams({ path: entry.path })}`));
 							await select(await result.blob());
 						});
 					}}>
 						<span class="file">
-							{#if entry.dir}<Folder />{:else}<img src={projectUrl(project.id, `image?${new URLSearchParams({ path: entry.path })}`)} alt="" loading="lazy" />{/if}
+							{#if entry.dir}<Folder />{:else}<img src={`/api/projects/${project.id}/image?${new URLSearchParams({ path: entry.path })}`} alt="" loading="lazy" />{/if}
 							<span>{entry.name}</span>
 						</span>
 					</Card>
@@ -224,7 +223,7 @@
 		</div>
 	{/if}
 	<div class="actions">
-		<span class="initials"><Button variant="ghost" disabled={busy} onclick={() => save(true)}>Use initials ({monogram(project.path, projectHost(project.id))})</Button></span>
+		<span class="initials"><Button variant="ghost" disabled={busy} onclick={() => save(true)}>Use initials ({monogram(project.path, hostInfo())})</Button></span>
 		<Button variant="outline" disabled={busy && !generating} onclick={onclose}>Cancel</Button>
 		<Button variant="primary" disabled={busy || !selected} onclick={() => save()}>Save</Button>
 	</div>

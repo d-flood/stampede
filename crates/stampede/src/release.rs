@@ -316,37 +316,6 @@ pub fn ends_terminals(holders: Holders, terminal: Option<u16>, chat: Option<u16>
     terminal.is_some_and(|oldest| oldest < holders.terminal) || chat.is_some_and(|oldest| oldest < holders.chat)
 }
 
-/// This Release's program for `arch` Linux, verified and cached under `cache`.
-pub async fn program(cache: &Path, arch: &str) -> Result<PathBuf, String> {
-    let version = env!("CARGO_PKG_VERSION");
-    let path = cache.join(version).join(format!("stampede-{arch}"));
-    if path.exists() {
-        return Ok(path);
-    }
-    let download = async {
-        let root = root()?;
-        let client = downloader()?;
-        let release = format!("download/v{version}/");
-        let manifest = fetch(&client, &root, &format!("{release}release.json")).await?;
-        let signature = fetch(&client, &root, &format!("{release}release.json.minisig")).await?;
-        if !verified(&manifest, &String::from_utf8_lossy(&signature)) {
-            return Err("release.json is not signed by a trusted key".to_owned());
-        }
-        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|error| format!("cannot read release.json: {error}"))?;
-        if manifest.version != version {
-            return Err(format!("release.json is for {}", manifest.version));
-        }
-        let expected = &manifest.artifacts.get(&format!("{arch}-linux")).ok_or("release.json lists no archive for it")?.sha256;
-        let name = archive_name(arch, "linux");
-        let archive = fetch(&client, &root, &format!("{release}{name}")).await?;
-        let signature = fetch(&client, &root, &format!("{release}{name}.minisig")).await?;
-        let program = program_in(&name, &archive, &signature, expected)?;
-        cached(&path, &program).map_err(|error| format!("cannot cache it at {}: {error}", path.display()))?;
-        Ok(path)
-    };
-    download.await.map_err(|error: String| format!("Cannot get Stampede {version} for {arch}: {error}"))
-}
-
 pub fn archive_name(arch: &str, os: &str) -> String {
     format!("stampede-{arch}-{os}.tar.gz")
 }
@@ -378,32 +347,4 @@ fn unpacked(archive: &[u8]) -> std::io::Result<Vec<u8>> {
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "it holds no stampede"))
-}
-
-fn cached(path: &Path, program: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    let partial = dir.join(format!(".{}", uuid::Uuid::new_v4()));
-    fs::write(&partial, program)?;
-    mark_executable(&partial)?;
-    fs::rename(partial, path)
-}
-
-#[cfg(unix)]
-fn mark_executable(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
-
-/// Deletes programs cached under `cache` for any Release but this one.
-#[cfg(windows)]
-fn mark_executable(_: &Path) -> std::io::Result<()> { Ok(()) }
-
-pub fn prune(cache: &Path) {
-    let Ok(entries) = fs::read_dir(cache) else { return };
-    for entry in entries.flatten() {
-        if entry.file_name() != env!("CARGO_PKG_VERSION") {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
 }

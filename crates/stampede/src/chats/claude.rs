@@ -201,9 +201,8 @@ pub async fn start(
     data_dir: &Path,
     chat: &Chat,
     env: &BTreeMap<String, String>,
-    cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
-    let location = Location::new(data_dir, chat, env, cloud);
+    let location = Location::new(data_dir, chat, env);
     let (frames, writer, transcript, received) = launch(&location, &chat.cwd, &chat.settings.chosen, chat.agent_session.as_deref(), None, false, None).await?;
     Ok((drive(frames, writer, transcript), received))
 }
@@ -212,10 +211,9 @@ pub async fn resume(
     data_dir: &Path,
     chat: &Chat,
     env: &BTreeMap<String, String>,
-    cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
     let _ = ipc::remove(&holder::socket_path(data_dir, &chat.id));
-    let location = Location::new(data_dir, chat, env, cloud);
+    let location = Location::new(data_dir, chat, env);
     let (frames, writer, mut transcript, received) =
         launch(&location, &chat.cwd, &chat.settings.chosen, chat.agent_session.as_deref(), chat.resume_at.as_deref(), chat.forking, None).await?;
     transcript.window = chat.context.map(|context| context.window);
@@ -248,7 +246,7 @@ async fn launch(
         "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
         "--allowedTools".to_owned(), [html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL,
             super::delegation::CLAUDE_READ, super::delegation::CLAUDE_WAIT, super::questions::CLAUDE_TOOL,
-            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
+            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, super::project_search::CLAUDE_TOOL, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
         "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
         "--add-dir".to_owned(), super::folders(data_dir).display().to_string()];
     let readable = super::readable(data_dir, env).into_iter().flat_map(|directory| ["--add-dir".to_owned(), directory.display().to_string()]);
@@ -268,9 +266,6 @@ async fn launch(
         transcript.stop_commands();
         transcript.retitle();
     }
-    if location.cloud && !crate::cloud_logins::Logins::has_claude(env) {
-        transcript.push(Item::Notice { notice: Notice::Error, text: crate::cloud_logins::CLAUDE_LOGIN_HINT.to_owned() });
-    }
     transcript.settings.chosen = settings.clone();
     transcript.discover(&mut writer).await?;
     if session.is_some() {
@@ -284,7 +279,6 @@ pub async fn reattach(
     data_dir: &Path,
     chat: &Chat,
     env: &BTreeMap<String, String>,
-    cloud: bool,
 ) -> io::Result<(Claude, UnboundedReceiver<Event>)> {
     let (mut frames, mut writer, buffered) = holder::connect(data_dir, &chat.id).await?;
     let mut prefix = Vec::new();
@@ -299,7 +293,7 @@ pub async fn reattach(
     }
     let (events, received) = mpsc::unbounded_channel();
     let mut transcript = Transcript::new(events, &chat.cwd);
-    transcript.location = Some(Location::new(data_dir, chat, env, cloud));
+    transcript.location = Some(Location::new(data_dir, chat, env));
     transcript.session = chat.agent_session.clone();
     transcript.forking = chat.forking;
     transcript.replaying = true;
@@ -1414,7 +1408,6 @@ fn interrupted(content: &Value) -> bool {
 
 #[derive(Clone)]
 struct Location {
-    cloud: bool,
     data_dir: PathBuf,
     id: String,
     env: BTreeMap<String, String>,
@@ -1422,8 +1415,8 @@ struct Location {
 }
 
 impl Location {
-    fn new(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>, cloud: bool) -> Self {
-        Self { cloud, data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), routing: html::routing(chat) }
+    fn new(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> Self {
+        Self { data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), routing: html::routing(chat) }
     }
 }
 
@@ -1969,15 +1962,6 @@ impl Transcript {
             let index = self.push(item);
             self.delegated.insert(id, index);
         }
-    }
-
-    fn login_error(&self, code: &str, text: String) -> String {
-        let Some(location) = self.location.as_ref().filter(|location| location.cloud) else { return text; };
-        let text = crate::cloud_logins::Logins::redact(&location.env, text);
-        let lower = text.to_lowercase();
-        if code.contains("auth") || ["authentication", "not logged in", "invalid token", "invalid oauth", "invalid api key", "401", "please run /login"].iter().any(|hint| lower.contains(hint)) {
-            format!("{text}\n\n{}", crate::cloud_logins::CLAUDE_LOGIN_HINT)
-        } else { text }
     }
 
     fn push(&mut self, item: Item) -> usize {
@@ -2932,7 +2916,6 @@ impl Transcript {
                 {
                     let errors = message["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
                     let text = if errors.is_empty() { format!("Claude Code did not complete the turn: {}", message["subtype"].as_str().unwrap_or("error")) } else { errors };
-                    let text = self.login_error(message["subtype"].as_str().unwrap_or_default(), text);
                     self.push(Item::Notice { notice: Notice::Error, text });
                 }
                 self.total(&message["modelUsage"]);
@@ -3146,8 +3129,7 @@ impl Transcript {
             self.error_reported |= streamed;
             let text: Vec<&str> = blocks.filter_map(|block| block["text"].as_str()).collect();
             let notice = if error == "rate_limit" { Notice::Limit } else { Notice::Error };
-            let text = self.login_error(error, text.join("\n"));
-            self.push(Item::Notice { notice, text });
+            self.push(Item::Notice { notice, text: text.join("\n") });
             return;
         }
         for block in blocks {
@@ -3758,7 +3740,7 @@ mod subagent_tests {
     fn live(files: &Files) -> (Transcript, UnboundedReceiver<Event>) {
         let (events, received) = mpsc::unbounded_channel();
         let mut transcript = Transcript::new(events, Path::new("/project"));
-        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), cloud: false, routing: String::new() });
+        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), routing: String::new() });
         transcript.session = Some("session".to_owned());
         (transcript, received)
     }

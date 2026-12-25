@@ -10,6 +10,7 @@ const tools: Record<string, Labels> = {
 	ask_questions: ['Preparing questions for you', 'Asked you for input'],
 	stage_command: ['Preparing a command for you to run', 'Prepared a command for you to run'],
 	read_terminal: ['Reading Terminal output', 'Read Terminal output'],
+	run_compute: ['Running a command with Compute', 'Ran a command with Compute'],
 	search_project: ['Searching Project files', 'Searched Project files'],
 	render_html: ['Preparing a preview', 'Prepared a preview'],
 	render_media: ['Showing an image or recording', 'Showed an image or recording'],

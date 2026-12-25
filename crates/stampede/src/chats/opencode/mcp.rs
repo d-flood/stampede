@@ -130,7 +130,7 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
                 tokio::task::spawn_blocking(move || crate::media::call(&data_dir, &arguments)).await.unwrap_or_else(|cause| error(cause))
             }
             crate::cli::TOOL | crate::pr_reviews::TOOL => crate::cli::act(&state, &chat, &name, arguments).await,
-            delegation::LIST | delegation::TOOL | delegation::READ | delegation::WAIT | questions::TOOL | terminal_tools::STAGE | terminal_tools::READ | project_search::TOOL => {
+            delegation::LIST | delegation::TOOL | delegation::READ | delegation::WAIT | questions::TOOL | terminal_tools::STAGE | terminal_tools::READ | crate::compute::TOOL | project_search::TOOL => {
                 let disconnected = async { let _ = hung_up.await; };
                 delegation::dispatch(&state, Some(chat.id), &name, arguments, disconnected).await
             }

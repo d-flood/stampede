@@ -11,20 +11,8 @@ An operating system on a development computer that runs Stampede, its Projects, 
 _Avoid_: server, box, machine, computer
 
 **Cloud Host**:
-A Host that Stampede creates at a cloud service for one worktree and destroys with that worktree.
+A retired kind of Host that earlier Releases created at Fly.io for one worktree; Settings keeps what they recorded so its work can be rescued.
 _Avoid_: sprite, remote host, sandbox, VM
-
-**Home Host**:
-The Host a Cloud Host was created from, through which Devices reach it and to which its commits return.
-_Avoid_: this host, this machine, parent Host, local host
-
-**Asleep**:
-True of a Cloud Host frozen in place because nothing is using it; it resumes where it stopped when next used.
-_Avoid_: paused, suspended, warm, cold, stopped
-
-**Cloud Setup**:
-A Project's committed recipe for a fresh Cloud Host: the ignored files to carry from the Home Host and the commands to run there.
-_Avoid_: project setup command, Setup Command, bootstrap, provision script
 
 **Toolkit**:
 The programs a Host needs for Stampede to work: Stampede itself and the Agent CLIs, plus gh where a Project is a repository.
@@ -58,6 +46,18 @@ _Avoid_: lease, lock, desktop access
 The user's authorization for the Chats of one Project to read, or to read and act on, a named website; a Drawer Chat is granted its own. A website with no grant is blocked.
 _Avoid_: site allowlist, site permission, browser permission
 
+**Compute**:
+The Host service that runs a command an Agent deliberately submits with `run_compute` on a private copy of its Chat's worktree, including uncommitted changes, once the user turns it on for that repository. One Host-wide scheduler gives each job a slot on a destination it matches, this Host first, up to each destination's limit; the rest wait, with the reason shown in the Chat's Tray. Results return to the Chat; changes the command makes stay in the copy. Ordinary Agent shell commands and Terminals never use it.
+_Avoid_: remote execution, job runner, sandbox
+
+**Compute destination**:
+Anywhere a Compute job runs: this Host (`local`) or a Compute computer. Each has a limit on jobs at a time and declared capabilities.
+_Avoid_: target
+
+**Compute computer**:
+A computer the user connects for Compute by an existing OpenSSH alias, with a stable ID independent of its user-facing name, declared capabilities and an explicit readiness check. Adding or checking one never lets a repository use it; the user allows each repository, covering its linked and Ticket Worktrees but not other clones, and changing the alias or removing the computer withdraws that. An Agent reaches it by pinning a job to its ID, or automatically when this Host isn't allowed, lacks a required capability or has no free slot, and the computer matches the job's required capabilities and shell.
+_Avoid_: remote, node, worker, Cloud Host
+
 **Project**:
 A directory on one Host, usually a git repository root, that owns its Terminals, open files, git view, and language servers; clones of one repository on two Hosts are two Projects. A git worktree is opened as its own Project.
 _Avoid_: workspace, repo, folder
@@ -79,7 +79,7 @@ A record of a Project's files as they were before or after an Agent's turn, from
 _Avoid_: version, checkpoint, backup, commit
 
 **Terminal**:
-A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts. In Stampede Work, only Stampede or an Agent opens one.
+A persistent shell belonging to a Project or to the Drawer that keeps running regardless of which Devices are connected or whether Stampede restarts.
 _Avoid_: session, pty, pane
 
 **Ended Terminal**:
@@ -87,7 +87,7 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel, opened over any Project, of Chats and Terminals that belong to no Project, for quick one-offs; a Chat there can be moved to a Project. Stampede Work's Drawer holds only Chats.
+A slide-in panel over any Project with direct access to Home and the Project assistant, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
 _Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
@@ -103,11 +103,11 @@ _Avoid_: upgrade, rebuild, reload
 ### Editions
 
 **Edition**:
-One of the forms Stampede is offered in; Editions differ in which developer tools a Host offers and in how it is installed. What a Project shows follows whether it is a git repository, not the Edition.
+One of the ways Stampede is offered, with its own onboarding and defaults but the same capabilities. Features that need a git repository follow the Project, not the Edition.
 _Avoid_: variant, version, flavor, mode
 
 **Stampede Work**:
-The Edition for knowledge work other than software development; it leaves out the developer tools that belong to no one Project, such as Terminals on offer and language servers.
+The Edition for knowledge work, with developer tools out of the way by default but available without switching Editions.
 _Avoid_: work version, work variant, work mode
 
 ### Agents
@@ -145,7 +145,7 @@ True of a Chat whose Agent has not started: it shows its Session's conversation,
 _Avoid_: preview, read-only, inactive, idle, asleep
 
 **Ended Session**:
-A Session whose native history is gone, such as when its Cloud Host was destroyed or its Agent deleted it for age, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
+A Session whose native history is gone, such as when its Agent deleted it for age or its Cloud Host was retired, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
 _Avoid_: archived session, orphaned session, dead session
 
 **Fork**:
@@ -187,6 +187,60 @@ _Avoid_: service tier, priority, fast mode
 **Ultracode**:
 A Claude Code setting, separate from effort, that lets Claude run Workflows on its own for substantive tasks.
 _Avoid_: ultra effort
+
+### Assistants
+
+**Assistant**:
+A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes.
+_Avoid_: Agent, bot, Rig
+
+**Home**:
+The personal Assistant shared across the Projects and Devices of one Host. Each Host has its own Home.
+_Avoid_: global Agent, Home Host, Drawer Chat
+
+**Project assistant**:
+The Assistant for a Project, shared across a repository's local worktrees but not across clones.
+_Avoid_: Project Agent, Main, lead Chat
+
+**Integration proposal**:
+A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at the destination Assistant. Approval to install is distinct from making tools available or authorizing unattended actions.
+_Avoid_: hook, installation command
+
+**Thread**:
+One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
+_Avoid_: Session, Subagent
+
+**Temporary Thread**:
+A Thread that uses the Assistant's identity but neither draws on nor contributes to personal memory. It is excluded from Assistant searches, not necessarily from the Agent's native history.
+_Avoid_: private Chat, incognito Session
+
+**Linked Chat**:
+A Project Chat started by an Assistant, linked to its originating Thread while that Thread exists. It follows Main independently of the Thread's target and remains a full Chat the user can direct.
+_Avoid_: child Agent, Subagent, Thread
+
+**Takeover**:
+The transfer of direction of a Linked Chat from its Assistant to the user, explicitly or with the user's first direct instruction. The Assistant can follow progress but cannot direct the Chat again until the user hands it back.
+_Avoid_: Handoff, Fork
+
+**Core memory**:
+The small set of facts and preferences an Assistant brings to each non-temporary Thread.
+_Avoid_: context window, history
+
+**Long-term memory**:
+What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from.
+_Avoid_: Session history, transcript
+
+**Forgotten memory**:
+A memory removed from an Assistant's knowledge and excluded from automatic recall and relearning from its known sources. Forgetting does not erase the original conversations from History.
+_Avoid_: deleted Session, erased history
+
+**Automation**:
+A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
+_Avoid_: Run, Workflow, cron job
+
+**Automation approval**:
+The user's revocable authorization for an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
+_Avoid_: Desktop access, Rig permission
 
 ### Pages
 
@@ -401,11 +455,11 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of the setup Terminal of a failed Cloud Setup.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker.
 _Avoid_: unread, alert
 
 **Attention list**:
-The list, across all Projects, of every Tab that needs attention, kept together by Project and worktree with the longest-waiting first, at the top of the expanded Project rail; collapsing a Project never hides its rows here. With the rail collapsed, its toggle carries the count of Tabs needing attention.
+The list of Tabs and Automations that need attention, grouped under Home or by Project and worktree, longest-waiting first, at the top of the expanded Project rail. Collapsing a Project never hides its rows here; with the rail collapsed, its toggle carries the count.
 _Avoid_: notification center, inbox
 
 **Peek**:

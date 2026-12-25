@@ -12,7 +12,7 @@ test('messages stay visible while Activity groups update and retain their open s
 		{ kind: 'text', text: 'I’ll read the files.', phase: 'commentary', streaming: false },
 		{ kind: 'tools', calls: [{ kind: 'read', name: 'Read', detail: 'notes.txt' }] }
 	];
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	await expect.element(view.getByText('I’ll read the files.', { exact: true })).toBeVisible();
 	expect(summaries(view.container).map((element) => element.textContent)).toEqual(['Read 1 file']);
 	expect(getComputedStyle(summaries(view.container)[0]).fontFamily).toContain('Fira Sans');
@@ -47,7 +47,7 @@ test('Activity summaries count every action in order and keep failures quiet unt
 		{ kind: 'command', command: 'pnpm lint', status: 'ok', output: 'clean' },
 		{ kind: 'command', command: 'pnpm test parse', status: 'failed', output: '', elided: true }
 	];
-	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff });
+	const view = await render(Transcript, { items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff });
 	const [summary] = summaries(view.container);
 	expect(summary.textContent).toBe('Edited 1 file, ran 2 commands, read 3 files, 1 failed');
 	const segments = [...summary.querySelectorAll('.segment')];
@@ -80,7 +80,7 @@ test('Activity summaries count every action in order and keep failures quiet unt
 test('opening an elided command requests its original item index', async () => {
 	const onexpand = vi.fn();
 	const items: Item[] = [{ kind: 'text', text: 'Output follows.', phase: 'final', streaming: false }, { kind: 'command', command: 'cat notes.txt', status: 'ok', output: '', elided: true }];
-	const view = await render(Transcript, { host: undefined, items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items, onexpand, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	await page.elementLocator(summaries(view.container)[0]).click();
 	await expect.poll(() => onexpand.mock.calls).toEqual([[1]]);
 	await view.rerender({ items: [items[0], { kind: 'command', command: 'cat notes.txt', status: 'ok', output: 'Full command output' }] });
@@ -104,7 +104,7 @@ test('tool arguments expand faithfully, copy their source, and retain expansion 
 }`;
 	const plain = 'Arguments without JSON\n<img src=x onerror=alert(1)>';
 	const calls = [{ kind: 'mcp', name: 'mcp__documents__read_document', detail }, { kind: 'other', name: 'Custom', detail: plain }] as const;
-	const view = await render(Transcript, { host: undefined, items: [{ kind: 'tools', calls: [...calls] }], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items: [{ kind: 'tools', calls: [...calls] }], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const tools = () => [...view.container.querySelectorAll<HTMLDetailsElement>('.tool')];
 	await page.elementLocator(summaries(view.container)[0]).click();
 	expect(tools().map((tool) => tool.open)).toEqual([false, false]);
@@ -132,7 +132,7 @@ test('tool arguments expand faithfully, copy their source, and retain expansion 
 
 test('user messages render Markdown and escape raw HTML', async () => {
 	const items: Item[] = [{ kind: 'user', text: '**Bold** and `code` <b>raw</b>\n\n- item', images: 0 }];
-	const view = await render(Transcript, { host: undefined, items, ...handlers });
+	const view = await render(Transcript, { items, ...handlers });
 	const sent = view.getByRole('region', { name: 'User message 1', exact: true });
 	await expect.element(sent.getByRole('listitem')).toHaveTextContent('item');
 	expect(sent.element().querySelector('strong')?.textContent).toBe('Bold');
@@ -151,7 +151,7 @@ test('turns are spaced further apart than the entries within them', async () => 
 		{ kind: 'user', text: 'Check phone width too.', images: 0 },
 		{ kind: 'text', text: 'Capturing it now.', phase: 'commentary', streaming: false }
 	];
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const blocks = [...view.container.querySelectorAll('.block')];
 	const turns = [...view.container.querySelectorAll('.turn')];
 	expect(turns.map((turn) => turn.querySelectorAll('.block').length)).toEqual([5, 2]);
@@ -168,7 +168,7 @@ test('a long Chat renders its newest turns first, then every older turn in order
 		{ kind: 'command', command: `echo ${index}`, status: 'ok', output: 'ok' },
 		{ kind: 'text', text: `Reply ${index + 1}`, phase: 'final', streaming: false }
 	]).flat();
-	const view = await render(Transcript, { host: undefined, items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const prompts = () => [...view.container.querySelectorAll('[aria-label^="User message"]')].map((node) => node.getAttribute('aria-label'));
 	expect(prompts().length).toBeLessThan(40);
 	expect(prompts().at(-1)).toBe('User message 40');
@@ -190,7 +190,7 @@ test('jumping to an unrendered turn renders it, then scrolls it into view', asyn
 		{ kind: 'user', text: `Prompt ${index + 1}`, images: 0 },
 		{ kind: 'text', text: `Reply ${index + 1}`, phase: 'final', streaming: false }
 	]).flat();
-	const view = await render(Transcript, { host: undefined, items, ...handlers });
+	const view = await render(Transcript, { items, ...handlers });
 	const scroller = view.container;
 	scroller.style.cssText = 'height: 400px; overflow: auto';
 	scroller.scrollTop = 100;
@@ -205,7 +205,7 @@ test('jumping to an unrendered turn renders it, then scrolls it into view', asyn
 });
 
 test('a counted image that could not be cached renders as an unavailable tile', async () => {
-	const view = await render(Transcript, { host: undefined, items: [{ kind: 'user', text: '', images: 2, imageUrls: ['data:image/gif;base64,R0lGODlhAQABAAAAACw='] }], ...handlers });
+	const view = await render(Transcript, { items: [{ kind: 'user', text: '', images: 2, imageUrls: ['data:image/gif;base64,R0lGODlhAQABAAAAACw='] }], ...handlers });
 	const images = view.container.querySelector('[aria-label="Attached images"]')!;
 	expect(images.querySelectorAll('img')).toHaveLength(1);
 	expect([...images.querySelectorAll('.unavailable')].map((tile) => tile.textContent)).toEqual(['Image unavailable']);
@@ -218,7 +218,7 @@ test('a Canvas card from an earlier Chat keeps its page in the Project unless th
 		{ kind: 'canvas', canvas: 'chat/report.html', added: 3, removed: 0, write: true },
 		{ kind: 'canvas', canvas: 'chat/gone.html', added: 3, removed: 0, write: true, missing: true }
 	];
-	const view = await render(Transcript, { host: undefined, items, ...handlers, onkeep });
+	const view = await render(Transcript, { items, ...handlers, onkeep });
 	await expect.element(view.getByText('gone', { exact: true })).toBeVisible();
 	await view.getByRole('button', { name: 'Keep in Project' }).click();
 	expect(onkeep).toHaveBeenCalledExactlyOnceWith('chat/report.html');
@@ -232,7 +232,7 @@ test('the prompt’s ⋯ menu opens Rewind without reserving layout space', asyn
 		{ kind: 'user', text: Array.from({ length: 20 }, (_, index) => `Line ${index + 1}`).join('\n'), images: 0 },
 		{ kind: 'user', text: '/create-epic', template: 'create-epic', images: 0 }
 	];
-	const view = await render(Transcript, { host: undefined, items, onrewind, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const view = await render(Transcript, { items, onrewind, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
 	const templated = view.getByRole('region', { name: 'User message 3', exact: true }).element();
 	expect(templated.querySelector('.template')!.getBoundingClientRect().bottom).toBeLessThan(templated.querySelector('.user')!.getBoundingClientRect().bottom);
 	const message = view.getByRole('region', { name: 'User message 1', exact: true });
@@ -271,7 +271,7 @@ test('the live Activity reveals the current command or tool arguments on demand 
 	const command = `cd web && rg -n 'a|b' src | sort`;
 	const formatted = `cd web &&\n  rg -n 'a|b' src |\n  sort`;
 	const items: Item[] = [{ kind: 'command', command, status: 'running', output: '', startedAt: Date.now() }];
-	const view = await render(Transcript, { host: undefined, ...handlers, items: [...items], activity: `Running ${command}` });
+	const view = await render(Transcript, { ...handlers, items: [...items], activity: `Running ${command}` });
 	const live = () => view.container.querySelector<HTMLButtonElement>('.calls button.live')!;
 	expect(view.container.querySelector('.current-command')).toBeNull();
 	await page.elementLocator(live()).click();
@@ -323,7 +323,7 @@ test('every summary segment stays readable beside a long Activity on a narrow sc
 		{ kind: 'command', command: 'pnpm lint', status: 'failed', output: '' },
 		{ kind: 'command', command: script, status: 'running', output: '' }
 	];
-	const view = await render(Transcript, { host: undefined, ...handlers, items, activity: `Running ${script}` });
+	const view = await render(Transcript, { ...handlers, items, activity: `Running ${script}` });
 	const summary = summaries(view.container)[0];
 	const live = view.container.querySelector<HTMLElement>('.calls .live')!;
 	await expect.poll(() => summary.getBoundingClientRect().right).toBeLessThanOrEqual(360);
@@ -341,7 +341,7 @@ test('every summary segment stays readable beside a long Activity on a narrow sc
 
 test('only the label of a command in this group is highlighted', async () => {
 	const items: Item[] = [{ kind: 'command', command: 'cargo test', status: 'running', output: '' }];
-	const view = await render(Transcript, { host: undefined, ...handlers, items, activity: 'Running the tests' });
+	const view = await render(Transcript, { ...handlers, items, activity: 'Running the tests' });
 	const live = () => view.container.querySelector('.calls .live')!;
 	expect(live().textContent).toBe(' · Running the tests');
 	expect(live().querySelector('.syntax')).toBeNull();
@@ -359,7 +359,7 @@ test('approval reviews stay in Activity, stay quiet when approved, and surface d
 		{ kind: 'command', command: 'cargo test', status: 'ok', output: 'ok' },
 		{ kind: 'tools', calls: [{ kind: 'approval', name: 'denied', detail: 'touch /elsewhere', rationale: 'Writes outside the workspace.' }] }
 	];
-	const view = await render(Transcript, { host: undefined, ...handlers, items });
+	const view = await render(Transcript, { ...handlers, items });
 	expect(summaries(view.container).map((element) => element.textContent)).toEqual(['Ran 1 command, 1 approval denied']);
 	await page.elementLocator(summaries(view.container)[0]).click();
 	const approvals = [...view.container.querySelectorAll<HTMLDetailsElement>('.rail .approval')];
@@ -382,7 +382,7 @@ test('a turn cut off by a page keeps its elements when the rest loads, and a rev
 	const whole: Item[] = [asked('First'), said('One'), asked('Second'), said('Two'), { kind: 'command', command: 'ls', status: 'ok', output: '' }, said('Three'), asked('Third'), said('Four')];
 	const from = (start: number) => whole.map((item, index) => (index < start && item.kind !== 'user' ? { kind: 'unloaded' } as const : item));
 	const changes = [{ after: 1, setting: 'model' as const, from: 'a', to: 'b' }];
-	const view = await render(Transcript, { host: undefined, ...handlers, items: from(5), changes });
+	const view = await render(Transcript, { ...handlers, items: from(5), changes });
 	const three = view.getByText('Three', { exact: true }).element();
 	expect(view.container.querySelectorAll('.turn')).toHaveLength(2);
 	await expect.element(view.getByText('Loading earlier messages…')).toBeVisible();

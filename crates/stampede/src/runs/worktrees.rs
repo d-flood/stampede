@@ -11,11 +11,6 @@ use crate::{
     projects::{Kind, Project, Role, Worktree},
 };
 
-pub enum Refusal {
-    Unmerged(String),
-    Refused(String),
-}
-
 impl Runs {
     pub(crate) async fn repository_root(&self, project_id: &str) -> Result<Project, String> {
         let projects = self.projects.list();
@@ -30,7 +25,6 @@ impl Runs {
         let project = self.repository_root(project_id).await?;
         let checkout = Path::new(&project.path);
         let (branch, existing, track) = branch_spec(checkout, branch, from).await?;
-        self.cloud_hosts.guard_branch(&self.projects, checkout, branch).await?;
         let parent = project.worktree.as_ref().map_or(&project.id, |worktree| &worktree.parent);
         let path = Path::new(&self.worktrees).join("_branches").join(parent).join(branch_folder(branch)).display().to_string();
         if Path::new(&path).exists() {
@@ -218,22 +212,6 @@ impl Runs {
             }
         }
     }
-}
-
-pub(crate) fn discard_warning(dirty: bool, ahead: usize, branch: Option<&str>) -> Option<String> {
-    let commits = match ahead {
-        0 => None,
-        1 => Some("1 commit no other branch has".to_owned()),
-        count => Some(format!("{count} commits no other branch has")),
-    };
-    let work = match (!dirty, commits) {
-        (true, None) => return None,
-        (false, None) => "uncommitted changes".to_owned(),
-        (true, Some(commits)) => commits,
-        (false, Some(commits)) => format!("uncommitted changes and {commits}"),
-    };
-    let doomed = branch.map(|branch| format!(" and {branch}")).unwrap_or_default();
-    Some(format!("It has {work}. Deleting it{doomed} discards them."))
 }
 
 async fn carry(from: &Path, to: &Path) -> Result<bool, String> {

@@ -21,9 +21,8 @@
 	import { theme } from '#lib/editor/theme.ts';
 	import { indentedWrap } from '#lib/editor/wrap.ts';
 	import { imageSource, OpenConfig, RequestError, type OpenFile } from '#lib/files.svelte.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
-	import { hostOf, hostUrl, projectUrl } from '#lib/host.ts';
 	import { documentName } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { baseline, headOf, type Git } from '#lib/git.ts';
@@ -112,7 +111,7 @@
 	const syntax = new Compartment();
 	const server = new Compartment();
 	const writing = new Compartment();
-	const lsp = $derived(supports(projectHost(file.projectId), 'language-servers'));
+	const lsp = $derived(supports(hostInfo(), 'language-servers'));
 	let serverEnabled = false;
 	let appliedKeymap: 'standard' | 'vim' = 'standard';
 	let hasBaseline = false;
@@ -260,7 +259,7 @@
 		try {
 			if (file.dirty) await sync.write();
 			if (file.dirty) throw new Error('Save your changes before exporting.');
-			const response = await fetch(projectUrl(file.projectId, 'export'), {
+			const response = await fetch(`/api/projects/${file.projectId}/export`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ path: file.path, format: 'docx', theme: documentTheme })
@@ -283,7 +282,7 @@
 		installing = true;
 		exportError = undefined;
 		try {
-			const response = await fetch(hostUrl(hostOf(file.projectId), '/api/converter/install'), { method: 'POST' });
+			const response = await fetch('/api/converter/install', { method: 'POST' });
 			if (!response.ok) throw new Error(await response.text());
 			const updates = (await response.text()).trim().split('\n');
 			const result = JSON.parse(updates.at(-1)!);
@@ -463,7 +462,7 @@
 		{:else if markdown}
 			<IconButton label="Export to Word" title="Export to Word" onclick={exportWord} disabled={exporting || installing || file.deleted || !view}><FileDoc /></IconButton>
 		{/if}
-		{#if !rendered && supports(projectHost(file.projectId), 'language-servers')}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
+		{#if !rendered && supports(hostInfo(), 'language-servers')}<ServerSwitch {servers} projectId={file.projectId} path={file.path} />{/if}
 		{#if view && !rendered}
 			<IconButton label="Line wrapping" title="Line wrapping" pressed={wrapped} onclick={toggleWrap}><ArrowUDownLeft /></IconButton>
 			{#if prose}<IconButton label="Spell check" title="Spell check" pressed={spell} onclick={toggleSpell}><span class="squiggle">abc</span></IconButton>{/if}

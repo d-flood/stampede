@@ -155,7 +155,6 @@ export function railRows(projectId: string, root: string, rows: Row[], layout?: 
 			byId.delete(tab);
 		}
 	}
-	// Disconnected Cloud Hosts can still supply Chat summaries before their Tabs reconnect.
 	if (chats) visible.push(...byId.values());
 	return [...visible, ...runs.values()];
 }

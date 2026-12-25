@@ -17,6 +17,7 @@ pub const CLAUDE_WAIT: &str = "mcp__stampede_chat__wait_for_subagent";
 pub const CLAUDE_LIST: &str = "mcp__stampede_chat__list_rigs";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__delegate_to_rig";
 const BROWSER_TOOLS: &str = "$browser_tools";
+const COMPUTE_TOOL: &str = "$compute_tool";
 const MAX_REPORT: usize = 8 * 1024;
 const SETTLING: Duration = Duration::from_secs(60);
 const INVALID: &str = "Provide a nonempty task up to 64 KiB with either a rig (optionally model and effort) or a subagent id, and nothing else.";
@@ -269,6 +270,19 @@ fn error(message: impl ToString) -> Value {
     json!({ "content": [{ "type": "text", "text": message.to_string() }], "isError": true })
 }
 
+/// `run_compute` as the running server describes it to this Chat, naming the computers it may use.
+pub fn compute_tool(args: &ChatToolsArgs) -> Option<Value> {
+    let exchange = || -> io::Result<Value> {
+        let mut stream = ipc::connect_blocking(&socket_path(&args.data_dir))?;
+        let request = json!({ "chat_id": args.chat_id, "name": COMPUTE_TOOL, "arguments": {} });
+        writeln!(stream, "{request}")?;
+        let mut reply = String::new();
+        if std::io::BufReader::new(stream).read_line(&mut reply)? == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+        serde_json::from_str(&reply).map_err(io::Error::other)
+    };
+    exchange().ok().map(|mut reply| reply["tool"].take()).filter(Value::is_object)
+}
+
 pub fn browser_tools(data_dir: &Path) -> Vec<Value> {
     let exchange = || -> io::Result<Value> {
         let mut stream = ipc::connect_blocking(&socket_path(data_dir))?;
@@ -293,6 +307,9 @@ pub fn call(args: &ChatToolsArgs, params: Value) -> Value {
     exchange().unwrap_or_else(|cause| match cause.kind() {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset if params["name"] == super::questions::TOOL => {
             error("Stampede stopped before the user answered. Ask again.")
+        }
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset if params["name"] == crate::compute::TOOL => {
+            error("Stampede stopped before this Compute job finished, and won't rerun it. The Chat's Tray shows what became of it.")
         }
         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => error("Stampede stopped before this call finished."),
         _ => error(format!("Could not reach Stampede chat tools: {cause}")),
@@ -344,6 +361,7 @@ pub async fn dispatch(
     match name {
         super::project_search::TOOL => super::project_search::call(state, chat_id.as_deref(), arguments).await,
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
+        COMPUTE_TOOL => json!({ "tool": crate::compute::tool_for(state, chat_id.as_deref()).await }),
         name if name.starts_with(crate::stampede_browser::PREFIX) => {
             stampede_browser.call(chats, chat_id.as_deref(), name, arguments, disconnected).await
         }
@@ -354,6 +372,7 @@ pub async fn dispatch(
             json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rigs).unwrap() }], "isError": false })
         }
         super::questions::TOOL => super::questions::ask(chats, chat_id, arguments, disconnected).await,
+        crate::compute::TOOL => crate::compute::call(state, chat_id, arguments, disconnected).await,
         super::terminal_tools::STAGE | super::terminal_tools::READ => {
             let scrollback = config.borrow().scrollback;
             super::terminal_tools::call(chats, terminals, chat_id, name, arguments, scrollback).await

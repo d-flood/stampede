@@ -1,6 +1,5 @@
 import type { SessionKey } from '#lib/device.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
-import { projectUrl } from '#lib/host.ts';
 
 /** The Artifacts folder's path in the Project. */
 export const FOLDER = '.stampede/artifacts';
@@ -26,7 +25,7 @@ export async function any(projectId: string): Promise<boolean> {
 }
 
 function send(projectId: string, path: string, method: string, body?: object) {
-	return fetch(projectUrl(projectId, path), {
+	return fetch(`/api/projects/${projectId}/${path}`, {
 		method,
 		headers: body ? { 'content-type': 'application/json' } : undefined,
 		body: body && JSON.stringify(body)
@@ -38,7 +37,7 @@ async function done(response: Response) {
 }
 
 export async function list(projectId: string): Promise<Artifact[]> {
-	return json(await fetch(projectUrl(projectId, 'artifacts')));
+	return json(await fetch(`/api/projects/${projectId}/artifacts`));
 }
 
 export async function reorder(projectId: string, order: string[]) {
@@ -69,6 +68,6 @@ export async function keep(projectId: string, canvas: string): Promise<string> {
 
 export function download(projectId: string, name: string) {
 	const link = document.createElement('a');
-	link.href = projectUrl(projectId, `artifacts/download?${new URLSearchParams({ name })}`);
+	link.href = `/api/projects/${projectId}/artifacts/download?${new URLSearchParams({ name })}`;
 	link.click();
 }

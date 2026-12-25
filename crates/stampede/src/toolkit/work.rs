@@ -401,13 +401,10 @@ async fn finish(state: &AppState, version: String, ends_terminals: bool, interru
 
 pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) -> Result<Json<Vec<Entry>>, Failure> {
     let edition = state.config.borrow().edition;
-    if state.cloud.is_some() {
-        return Err((StatusCode::FORBIDDEN, "Agent updates are available on a Home Host.".into()));
-    }
     let (mut agents, connect, stampede) = match request {
         Request::Check => return Ok(Json(report(&state, true).await)),
         Request::Connect { agent } if edition == Edition::Work => (vec![agent], true, None),
-        Request::Connect { .. } => return Err((StatusCode::FORBIDDEN, "Setup is available on a Stampede Work Home Host.".into())),
+        Request::Connect { .. } => return Err((StatusCode::FORBIDDEN, "Setup is available in Stampede Work.".into())),
         Request::Update { agents, stampede } => (agents, false, stampede),
     };
     if agents.is_empty() || agents.iter().any(|agent| !supported(edition).contains(agent)) {

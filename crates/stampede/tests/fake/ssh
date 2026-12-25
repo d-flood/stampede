@@ -1,127 +1,112 @@
 #!/usr/bin/env python3
-"""Fly.io's SSH addresses: ORG@sprites.dev controls Sprites and NAME--default--ORG@sprites.dev is inside one."""
-import datetime
+"""OpenSSH for tests. Each alias is a folder in $STAMPEDE_TEST_ROOT/ssh whose `home` is the remote account.
+
+The remote shell runs in a session of its own, as under sshd, so it outlives a dropped connection. An optional `behavior`
+file there holds one behavior per line: `unknown-host-key`; `cmd` for a Windows account whose shell is cmd.exe;
+`hide <tool>` to leave a command off the remote PATH; `refuse <step>` to refuse a Compute step's connection, such as
+`refuse finish`; and `drop-after-start` to drop a Compute run's connection once it reports its start. Every connection
+is appended to ssh/connections.log.
+"""
 import json
 import os
-import shlex
-import shutil
-import socket
-import socketserver
+import re
+import subprocess
 import sys
 import threading
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-from sprite_common import environment, fail, inject, reach, root, started, stop, stop_descendants
+
+def fail(message, code=255):
+    print(message, file=sys.stderr)
+    sys.exit(code)
 
 
-def forward(sprite, ports):
-    _, local, _, remote = ports.split(':')
-    local, remote = int(local), int(remote)
+def hidden_path(remote, hidden):
+    """A PATH whose single folder links every command on this computer's PATH except `hidden`."""
+    folder = remote / ('bin-without-' + '-'.join(sorted(hidden)))
+    if not folder.is_dir():
+        folder.mkdir()
+        for directory in os.environ['PATH'].split(os.pathsep):
+            for entry in Path(directory).glob('*') if Path(directory).is_dir() else []:
+                link = folder / entry.name
+                if entry.name in hidden or link.exists() or link.is_symlink() or not os.access(entry, os.X_OK):
+                    continue
+                link.symlink_to(entry)
+    return str(folder)
 
-    def copy(source, target):
+
+def pump(source, target, watch=None):
+    while True:
+        data = os.read(source.fileno(), 65536)
+        if not data:
+            break
         try:
-            while data := source.recv(65536):
-                target.sendall(data)
-        except OSError:
-            pass
-        finally:
-            try:
-                target.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-
-    class Relay(socketserver.BaseRequestHandler):
-        def handle(self):
-            try:
-                with socket.create_connection(('127.0.0.1', remote)) as peer:
-                    thread = threading.Thread(target=copy, args=(self.request, peer))
-                    thread.start()
-                    copy(peer, self.request)
-                    thread.join()
-            except OSError:
-                pass
-
-    class Server(socketserver.ThreadingTCPServer):
-        daemon_threads = True
-        allow_reuse_address = True
-
-    with Server(('127.0.0.1', local), Relay) as server:
-        record = sprite / f'forward-{os.getpid()}.json'
-        record.write_text(json.dumps({'pid': os.getpid(), 'started': started(os.getpid())}))
-        server.serve_forever()
-
-
-def refuse(code, message):
-    print(json.dumps({'type': 'error', 'error': {'code': code, 'message': message}}))
-    sys.exit(1)
-
-
-def control(sprites, line):
-    match shlex.split(line):
-        case ['sprite', 'list']:
-            print(json.dumps({
-                'sprites': [dict(name=p.name, status='running', created_at=(p / 'created').read_text())
-                            for p in sorted(sprites.iterdir()) if (p / 'created').exists()],
-                'has_more': False, 'next_continuation_token': None,
-            }))
-        case ['sprite', 'create', name, '--max-ram-gb', '16']:
-            if (sprites / name).exists():
-                refuse('already_exists', f'Sprite {name} already exists')
-            (sprites / name / 'home').mkdir(parents=True)
-            (sprites / name / 'created').write_text(datetime.datetime.now(datetime.timezone.utc).isoformat())
-            print(json.dumps({'type': 'sprite', 'name': name, 'status': 'running'}))
-        case ['sprite', 'get' | 'delete', name] if not (sprites / name / 'home').is_dir():
-            refuse('not_found', f'Sprite {name} not found')
-        case ['sprite', 'get', name]:
-            print(json.dumps({'type': 'sprite', 'name': name, 'status': 'running'}))
-        case ['sprite', 'delete', name]:
-            sprite = sprites / name
-            for record in sprite.glob('forward-*.json'):
-                stop(json.loads(record.read_text()))
-            for record in (sprite / 'services').glob('*.json'):
-                stop(json.loads(record.read_text()), group=True)
-            stop_descendants(sprite / 'home')
-            shutil.rmtree(sprite)
-            print(json.dumps({'type': 'sprite_deleted', 'name': name, 'status': 'deleting'}))
-        case command:
-            fail(f'fake ssh: unsupported command {command}')
+            target.write(data)
+            target.flush()
+        except (BrokenPipeError, ValueError):
+            break
+        if watch and re.search(rb'^stampede-compute \w+ started$', data, re.M):
+            watch()
 
 
 def main(args):
-    ports = None
-    flags = set()
-    while args[0].startswith('-'):
+    flags, options = set(), {}
+    while args and args[0].startswith('-'):
         flag = args.pop(0)
+        if flag == '--':
+            break
         if flag == '-o':
-            args.pop(0)
-        elif flag == '-L':
-            ports = args.pop(0)
+            key, _, value = args.pop(0).partition('=')
+            options[key.lower()] = value
         else:
             flags.add(flag)
-    sprites, name = reach(args[0])
-    line = ' '.join(args[1:])
-    if name is None:
-        verb = line.split()[1]
-        failure = inject(verb)
-        if failure:
-            refuse('internal', failure)
-        return control(sprites, line)
-    failure = inject('forward' if '-N' in flags else 'exec')
-    if failure:
-        fail(failure)
-    sprite = sprites / name
-    home = sprite / 'home'
-    if not home.is_dir():
-        fail(f'Sprite {name} not found')
-    if '-N' in flags:
-        return forward(sprite, ports)
-    arch = root() / 'sprite-arch'
-    if shlex.split(line) == ['uname', '-m'] and arch.exists():
-        print(arch.read_text())
-        return
-    os.chdir(home)
-    os.execvpe('sh', ['sh', '-c', line], environment(home))
+    alias, command = args[0], args[1:]
+    root = Path(os.environ['STAMPEDE_TEST_ROOT']) / 'ssh'
+    root.mkdir(exist_ok=True)
+    with (root / 'connections.log').open('a') as log:
+        log.write(json.dumps({'alias': alias, 'flags': sorted(flags), 'options': options, 'command': command}) + '\n')
+    if options.get('batchmode') != 'yes' or '-a' not in flags or '-T' not in flags:
+        fail('fake ssh: connections must use BatchMode=yes, -a and -T', 2)
+    remote = root / alias
+    if not remote.is_dir():
+        fail(f'ssh: Could not resolve hostname {alias}: Name or service not known')
+    behaviors = (remote / 'behavior').read_text().split('\n') if (remote / 'behavior').exists() else []
+    script = ' '.join(command)
+    step = (re.findall(r'stampede-compute-([a-z]+)', script) or [None])[-1]
+    if 'unknown-host-key' in behaviors:
+        fail(f'No ED25519 host key is known for {alias} and you have requested strict checking.\nHost key verification failed.')
+    if 'cmd' in behaviors:
+        fail("'sh' is not recognized as an internal or external command,\noperable program or batch file.", 1)
+    if step and f'refuse {step}' in behaviors:
+        fail(f'ssh: connect to host {alias} port 22: Connection refused')
+    hidden = {line.split()[1] for line in behaviors if line.startswith('hide ')}
+    home = remote / 'home'
+    path = hidden_path(remote, hidden) if hidden else os.environ['PATH']
+    environment = {'HOME': str(home), 'USER': alias, 'LOGNAME': alias, 'SHELL': '/bin/sh', 'PATH': path}
+    shell = subprocess.Popen(['/bin/sh', '-c', script], cwd=home, env=environment, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+    def drop():
+        sys.stderr.buffer.write(f'Connection to {alias} closed by remote host.\n'.encode())
+        sys.stderr.flush()
+        os._exit(255)
+
+    def send():
+        pump(sys.stdin.buffer, shell.stdin)
+        shell.stdin.close()
+
+    dropping = drop if step == 'run' and 'drop-after-start' in behaviors else None
+    threads = [threading.Thread(target=send, daemon=True),
+               threading.Thread(target=pump, args=(shell.stdout, sys.stdout.buffer), daemon=True),
+               threading.Thread(target=pump, args=(shell.stderr, sys.stderr.buffer, dropping), daemon=True)]
+    for thread in threads:
+        thread.start()
+    code = shell.wait()
+    for thread in threads[1:]:
+        thread.join(1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code if code >= 0 else 255)
 
 
 main(sys.argv[1:])

@@ -82,6 +82,23 @@ pub(crate) async fn end_group(child: &mut tokio::process::Child, pid: Option<u32
     }
 }
 
+/// Kills whatever remains of a process group this Host started, then reports whether none of it remains.
+pub(crate) async fn end_remaining(group: u32, grace: Duration) -> bool {
+    let group = Pid::from_raw(group as i32);
+    let _ = killpg(group, Signal::SIGKILL);
+    let deadline = Instant::now() + grace;
+    while killpg(group, None) != Err(nix::errno::Errno::ESRCH) {
+        if Instant::now() >= deadline { return false; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// Whether a process group recorded before a restart can still be this Host's: no process may take its id while a member lives.
+pub(crate) fn owned_group(leader: u32, started_at: &str) -> bool {
+    started(leader).is_none_or(|now| now == started_at)
+}
+
 fn signal_descendants(signal: Option<Signal>) -> bool {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (pid, parent) in parents() {

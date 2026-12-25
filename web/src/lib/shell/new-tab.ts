@@ -25,7 +25,7 @@ type Actions = {
 	history(): void;
 };
 
-function rigItems(rigs: Rig[], launch: (rig: Rig) => void, host?: string) {
+function rigItems(rigs: Rig[], launch: (rig: Rig) => void) {
 	return rigs.map((rig, index): RigItem => ({
 		rig,
 		label: rig.name,
@@ -33,15 +33,15 @@ function rigItems(rigs: Rig[], launch: (rig: Rig) => void, host?: string) {
 		shortcut: index < 9 ? `Ctrl+Shift+${index + 1}` : undefined,
 		model: [rig.model, rig.effort && effortChoice(rig.agent, rig.effort).label].filter(Boolean).join(', '),
 		onselect: () => launch(rig)
-	})).filter(({ rig }) => runsOn(host, rig.agent));
+	})).filter(({ rig }) => runsOn(rig.agent));
 }
 
 const terminal = (onselect: () => void): TabItem => ({ label: 'Terminal', shortcut: 'Ctrl+Shift+T', icon: TerminalWindow, onselect });
 
-export function tabItems(rigs: Rig[], actions: Actions, host?: string): TabItems {
-	const info = hostInfo(host);
+export function tabItems(rigs: Rig[], actions: Actions): TabItems {
+	const info = hostInfo();
 	return {
-		rigs: rigItems(rigs, actions.launch, host),
+		rigs: rigItems(rigs, actions.launch),
 		tools: [
 			...(supports(info, 'terminals') ? [terminal(actions.terminal)] : []),
 			...(supports(info, 'dev-browser') ? [{ label: 'Browser', icon: Globe, onselect: actions.browser }] : []),
@@ -59,7 +59,7 @@ export function menuItems({ rigs, tools, history }: TabItems) {
 	];
 }
 
-/** A new Drawer Tab: a Chat from any Rig, or a Terminal where the Home Host offers them. */
+/** A new Drawer Tab: a Chat from any Rig, or a Terminal where the Host offers them. */
 export function drawerItems(rigs: Rig[], actions: Pick<Actions, 'launch' | 'terminal'>): DrawerItems {
 	return { rigs: rigItems(rigs, actions.launch), tools: supports(hostInfo(), 'terminals') ? [terminal(actions.terminal)] : [] };
 }

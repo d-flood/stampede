@@ -3,10 +3,10 @@
 	import { agentNames, autoFetch, clips, commitInstructions, commitRig, edition, fontNames, hostName, iconSettings, modes, projectLocations, rigs, saveAutoFetch, saveCommitInstructions, saveCommitRig, saveEdition, saveHostName, saveIconSetting, saveModes, saveProjectLocations, saveUpdateCheck, themeLabel, updateCheck, type Agent, type FontRole } from '#lib/config.svelte.ts';
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
+	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { supports } from '#lib/host-features.ts';
-	import type { Edition } from '#lib/paths.ts';
+	import { basename, shortenHome, type Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
@@ -24,6 +24,7 @@
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import ListItem from '#lib/ui/ListItem.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -31,6 +32,7 @@
 	import ProgressLine from '#lib/ui/ProgressLine.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Select from '#lib/ui/Select.svelte';
+	import Stepper from '#lib/ui/Stepper.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -41,15 +43,17 @@
 	import Check from '~icons/ph/check-bold';
 	import Cloud from '~icons/ph/cloud';
 	import Copy from '~icons/ph/copy';
+	import Cpu from '~icons/ph/cpu';
 	import FolderSimple from '~icons/ph/folder-simple';
 	import Globe from '~icons/ph/globe';
 	import PaintBrush from '~icons/ph/paint-brush';
+	import Plus from '~icons/ph/plus';
 	import Robot from '~icons/ph/robot';
 	import RocketLaunch from '~icons/ph/rocket-launch';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, ondeletehost, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; ondeletehost?: (id: string) => void; onstageterminal?: (terminalId: string) => void } = $props();
+	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; onstageterminal?: (terminalId: string) => void } = $props();
 
 	syncPush();
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
@@ -68,50 +72,6 @@
 		} finally {
 			pushPending = false;
 		}
-	}
-
-	type Listed = { id: string; createdAt: string; worktree?: { project: string; branch: string }; state?: 'awake' | 'asleep' | 'unreachable'; home: { name: string; own: boolean } };
-	let hosts = $state<Listed[]>();
-	let listError = $state<string>();
-	let destroying = $state<string>();
-	let foreign = $state<Listed>();
-
-	async function loadHosts(signal?: AbortSignal) {
-		try {
-			const response = await fetch('/api/cloud-hosts', { signal });
-			if (!response.ok) throw new Error(await response.text());
-			const entries: Listed[] = await response.json();
-			if (!signal?.aborted) { hosts = entries; listError = undefined; }
-		} catch (error) {
-			if (!signal?.aborted) listError = (error as Error).message;
-		}
-	}
-
-	$effect(() => {
-		if (!cloudSupported || !open || current !== 'cloud-hosts' || cloud?.access !== 'ready') return;
-		const controller = new AbortController();
-		hosts = undefined;
-		void loadHosts(controller.signal);
-		return () => controller.abort();
-	});
-
-	async function destroyHost(item: Listed, confirmed = false) {
-		if (item.home.own && item.worktree) {
-			open = false;
-			ondeletehost?.(item.id);
-			return;
-		}
-		if (!item.home.own && !confirmed) { foreign = item; return; }
-		destroying = item.id;
-		try {
-			const response = await fetch(`/api/cloud-hosts/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-			if (!response.ok) throw new Error(await response.text());
-			foreign = undefined;
-			await loadHosts();
-		} catch (error) {
-			foreign = undefined;
-			listError = (error as Error).message;
-		} finally { destroying = undefined; }
 	}
 
 	let refusal = $state<string | null>(null);
@@ -133,14 +93,6 @@
 	let reporting = $state(false);
 	let sent = $state.raw<Update>();
 	let editingRig = $state(false);
-	let cloud = $state<{ access: 'unset' | 'refused' | 'ready'; organization?: string; reason?: string; claudeToken: boolean }>();
-	let savingOrganization = $state(false);
-	let organizationRefusal = $state<string | null>(null);
-	let cloudError = $state(false);
-	let claudeToken = $state('');
-	let replacingToken = $state(false);
-	let savingToken = $state(false);
-	let tokenRefusal = $state<string | null>(null);
 	type BrowserStatus = {
 		browseInstalled: boolean;
 		browserName: string | null;
@@ -293,6 +245,128 @@
 		await loadGrants();
 	}
 
+	type Repository = { repository: string; name: string; enabled: boolean; computers: string[] };
+	let repositories = $state<Repository[]>();
+	let computeRefusal = $state<string | null>(null);
+
+	async function loadCompute(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/compute', { signal });
+			if (!response.ok) throw new Error();
+			const listed: Repository[] = await response.json();
+			if (!signal?.aborted) repositories = listed;
+		} catch {
+			if (!signal?.aborted) computeRefusal = 'Could not load Compute settings.';
+		}
+	}
+
+	async function changeCompute(repository: Repository, enabled: boolean, destination?: string, alias?: string) {
+		computeRefusal = null;
+		if (!destination) repository.enabled = enabled;
+		else repository.computers = enabled ? [...repository.computers, destination] : repository.computers.filter((id) => id !== destination);
+		let retargeted = false;
+		try {
+			const response = await fetch('/api/compute', {
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, destination, alias, enabled })
+			});
+			retargeted = response.status === 409;
+			if (!response.ok) throw new Error(await response.text());
+		} catch (error) {
+			computeRefusal = (error as Error).message;
+		}
+		await Promise.all([loadCompute(), retargeted && loadComputers()]);
+	}
+
+	type Check = { alias: string; at: number } & ({ state: 'ready'; platform: 'linux' | 'macos'; arch: string; shell: string; scratch: string } | { state: 'failed'; problem: string; message: string });
+	type Computer = { id: string; name: string; alias: string; capabilities: string[]; capacity: number; check?: Check; checking: boolean };
+	type Editing = { id?: string; host?: boolean; name: string; alias: string; capabilities: string; capacity: number; removing?: boolean };
+	let computers = $state<{ host: { capabilities: string[]; capacity: number }; destinations: Computer[] }>();
+	let computersRefusal = $state<string | null>(null);
+	let editingComputer = $state<Editing>();
+	let editRefusal = $state<string | null>(null);
+	let savingComputer = $state(false);
+	let removingComputer = $state(false);
+	let checkingComputers = $state<Record<string, boolean>>({});
+	let granting = $state<{ repository: Repository; computer: Computer }>();
+	let grantingBusy = $state(false);
+
+	async function grantComputer() {
+		if (!granting) return;
+		grantingBusy = true;
+		await changeCompute(granting.repository, true, granting.computer.id, granting.computer.alias);
+		grantingBusy = false;
+		granting = undefined;
+	}
+	const platforms = { linux: 'Linux', macos: 'macOS' };
+
+	async function loadComputers(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/compute/destinations', { signal });
+			if (!response.ok) throw new Error();
+			const listed = await response.json();
+			if (!signal?.aborted) computers = listed;
+		} catch {
+			if (!signal?.aborted) computersRefusal = 'Could not load your computers.';
+		}
+	}
+
+	function editComputer(computer?: Computer) {
+		editRefusal = null;
+		editingComputer = computer ? { id: computer.id, name: computer.name, alias: computer.alias, capabilities: computer.capabilities.join(', '), capacity: computer.capacity } : { name: '', alias: '', capabilities: '', capacity: 1 };
+	}
+
+	async function saveComputer() {
+		const editing = editingComputer;
+		if (!editing) return;
+		savingComputer = true;
+		editRefusal = null;
+		const capabilities = editing.capabilities.split(/[\s,]+/).filter(Boolean);
+		try {
+			const response = editing.host
+				? await fetch('/api/compute/host', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ capabilities, capacity: editing.capacity }) })
+				: await fetch(editing.id ? `/api/compute/destinations/${editing.id}` : '/api/compute/destinations', {
+						method: editing.id ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: editing.name, alias: editing.alias, capabilities, capacity: editing.capacity })
+					});
+			if (!response.ok) throw new Error(await response.text());
+			editingComputer = undefined;
+		} catch (error) {
+			editRefusal = (error as Error).message;
+		} finally {
+			savingComputer = false;
+		}
+		await Promise.all([loadComputers(), loadCompute()]);
+	}
+
+	async function removeComputer() {
+		const id = editingComputer?.id;
+		if (!id) return;
+		removingComputer = true;
+		try {
+			const response = await fetch(`/api/compute/destinations/${id}`, { method: 'DELETE' });
+			if (!response.ok && response.status !== 404) throw new Error(await response.text());
+			editingComputer = undefined;
+		} catch (error) {
+			editRefusal = (error as Error).message;
+		} finally {
+			removingComputer = false;
+		}
+		await Promise.all([loadComputers(), loadCompute()]);
+	}
+
+	async function checkComputer(computer: Computer) {
+		computersRefusal = null;
+		checkingComputers[computer.id] = true;
+		try {
+			const response = await fetch(`/api/compute/destinations/${computer.id}/check`, { method: 'POST' });
+			if (!response.ok) throw new Error(await response.text());
+		} catch (error) {
+			computersRefusal = (error as Error).message;
+		} finally {
+			delete checkingComputers[computer.id];
+		}
+		await loadComputers();
+	}
+
 	type UserAgentData = { brands: { brand: string }[]; mobile: boolean; platform: string };
 	const thisBrowser = (() => {
 		const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
@@ -398,18 +472,20 @@
 	const updating = $derived(agentsBusy || !!release && !applicable);
 	const progress: Partial<Record<ReleaseState, string>> = { queued: 'Queued', waiting: 'Waiting for Chats to finish…', starting: 'Starting…', downloading: 'Downloading…', verifying: 'Verifying…', swapping: 'Installing…', restarting: 'Restarting…' };
 	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
-	const cloudSupported = $derived(supports(hostInfo(), 'cloud-hosts'));
+	const recovery = $derived(cloudRecovery.current);
+	const formerHosts = $derived(recovery?.hosts.state === 'found' ? recovery.hosts.value : []);
 	const allPages: { id: Page; label: string; icon: Component; summary: () => string }[] = [
 		{ id: 'general', label: 'General', icon: SlidersHorizontal, summary: () => (updating ? 'Updating…' : update || updates.length ? 'Update available' : (hostName() ?? 'Stampede')) },
 		{ id: 'projects', label: 'Projects', icon: FolderSimple, summary: () => projectLocations().map(({ path }) => path).join(', ') || 'No locations' },
+		{ id: 'compute', label: 'Compute', icon: Cpu, summary: () => (computers ? count(computers.destinations.length, 'computer') : 'Commands Agents submit') },
 		{ id: 'appearance', label: 'Appearance', icon: PaintBrush, summary: () => themeLabel() },
 		{ id: 'agents', label: 'Agents', icon: Robot, summary: () => { const agents = toolkit(); return agents ? `${agents.filter(ready).length} ready` : 'Setup, commit messages and modes'; } },
 		{ id: 'rigs', label: 'Rigs', icon: RocketLaunch, summary: () => count(rigs().length, 'Rig') },
 		{ id: 'clips', label: 'Clips', icon: BookmarkSimple, summary: () => count(clips().length, 'Clip') },
 		{ id: 'browser', label: 'Browser', icon: Globe, summary: () => browser?.paired ? 'Ready' : 'Not set up' },
-		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => cloud?.access === 'ready' ? 'Ready' : 'Not set up' }
+		{ id: 'cloud-hosts', label: 'Cloud Hosts', icon: Cloud, summary: () => (recovery?.hosts.state === 'unreadable' ? 'Records unreadable' : formerHosts.length ? `${count(formerHosts.length, 'record')} to review` : 'Review your Sprites') }
 	];
-	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || cloudSupported));
+	const pages = $derived(allPages.filter(({ id }) => id !== 'cloud-hosts' || recovery));
 	const page = $derived(pages.find(({ id }) => id === current));
 	const roles: { role: FontRole; description: string }[] = [
 		{ role: 'ui', description: 'Menus, buttons, tabs and labels.' },
@@ -442,26 +518,10 @@
 			reporting = false;
 			checkResult = '';
 			checkError = '';
-			claudeToken = '';
-			replacingToken = false;
-			tokenRefusal = null;
-			organizationRefusal = null;
 			return;
 		}
 		const controller = new AbortController();
 		void loadBrowser(controller.signal);
-		if (cloudSupported) {
-			cloud = undefined;
-			cloudError = false;
-			fetch('/api/cloud', { signal: controller.signal }).then((response) => {
-				if (!response.ok) throw new Error();
-				return response.json();
-			}).then((status) => {
-				if (!controller.signal.aborted) cloud = status;
-			}).catch(() => {
-				if (!controller.signal.aborted) cloudError = true;
-			});
-		}
 		return () => controller.abort();
 	});
 
@@ -519,6 +579,21 @@
 	});
 
 	$effect(() => {
+		if (!open || current !== 'compute') return;
+		const controller = new AbortController();
+		const refresh = () => {
+			void loadCompute(controller.signal);
+			void loadComputers(controller.signal);
+		};
+		refresh();
+		window.addEventListener('focus', refresh);
+		return () => {
+			controller.abort();
+			window.removeEventListener('focus', refresh);
+		};
+	});
+
+	$effect(() => {
 		if (!open || current !== 'browser') return;
 		const controller = new AbortController();
 		const refresh = () => void loadGrants(controller.signal);
@@ -529,40 +604,6 @@
 			window.removeEventListener('focus', refresh);
 		};
 	});
-
-	async function saveOrganization(input: HTMLInputElement) {
-		savingOrganization = true;
-		try {
-			const response = await fetch('/api/cloud/organization', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input.value)
-			});
-			if (!response.ok) throw new Error(await response.text());
-			cloud = await response.json();
-			organizationRefusal = null;
-		} catch (error) {
-			organizationRefusal = (error as Error).message;
-		} finally {
-			savingOrganization = false;
-		}
-	}
-
-	async function saveClaudeToken(token: string | null) {
-		savingToken = true;
-		try {
-			const response = await fetch('/api/cloud/claude-token', {
-				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(token)
-			});
-			if (!response.ok) throw new Error(await response.text());
-			if (cloud) cloud.claudeToken = !!token;
-			claudeToken = '';
-			replacingToken = false;
-			tokenRefusal = null;
-		} catch (error) {
-			tokenRefusal = (error as Error).message;
-		} finally {
-			savingToken = false;
-		}
-	}
 
 	async function toggleMode(agent: Agent, input: HTMLInputElement) {
 		const chosen = modes(agent).filter((mode) => (mode.value === input.value ? input.checked : mode.available));
@@ -719,6 +760,14 @@
 			</section>
 		{/each}
 	</div>
+{/snippet}
+
+{#snippet capacity(count: number)}{count === 1 ? '1 job at a time' : `${count} jobs at a time`}{/snippet}
+
+{#snippet capabilities(labels: string[])}
+	<p class="capabilities">
+		{#if labels.length}Declares{#each labels as label (label)}<Badge tone="outline" small>{label}</Badge>{/each}{:else}No capabilities declared{/if}
+	</p>
 {/snippet}
 
 {#snippet sections()}
@@ -950,6 +999,81 @@
 							</div>
 						</section>
 					</div>
+				{:else if current === 'compute'}
+					<p class="lede">Agents can submit a build or test command with run_compute to run on a private copy of their Chat's files, including uncommitted changes. Each Agent's mode still decides whether a command may run.</p>
+					<h4 id="compute-label">Repositories</h4>
+					<p class="lede">Choose where each repository's Chats, including its linked and Ticket Worktrees, may run commands. Another clone of a repository needs its own choice. Commands run with that account's privileges; the private copy keeps them out of your working files, not out of the rest of the account. Turning one off stops its running commands.</p>
+					{#if computeRefusal}<p role="alert">{computeRefusal}</p>{/if}
+					{#each repositories ?? [] as repository, index (repository.repository)}
+						<section class="group grants" aria-labelledby="compute-{index}">
+							<div class="row owner">
+								<div class="text">
+									<span class="label" id="compute-{index}">{basename(repository.name, hostInfo())}</span>
+									<p>{shortenHome(repository.name, hostInfo())}</p>
+								</div>
+							</div>
+							<section class="row location" aria-labelledby="compute-{index}-host">
+								<span class="text" id="compute-{index}-host">This Host</span>
+								<div class="control">
+									<Toggle aria-label="Run {basename(repository.name, hostInfo())} commands on this Host" bind:checked={() => repository.enabled, (enabled) => changeCompute(repository, enabled)} />
+								</div>
+							</section>
+							{#each computers?.destinations ?? [] as computer (computer.id)}
+								<section class="row location" aria-labelledby="compute-{index}-{computer.id}">
+									<div class="text">
+										<span id="compute-{index}-{computer.id}">{computer.name}</span>
+										<p class="alias"><code>{computer.alias}</code>{computer.check?.state === 'ready' ? '' : ' · Not ready until it passes a check'}</p>
+									</div>
+									<div class="control">
+										<Toggle aria-label="Run {basename(repository.name, hostInfo())} commands on {computer.name}" bind:checked={() => repository.computers.includes(computer.id), (enabled) => enabled ? (granting = { repository, computer }) : changeCompute(repository, false, computer.id)} />
+									</div>
+								</section>
+							{/each}
+						</section>
+					{:else}
+						{#if repositories}<div class="group"><p class="row none">Open a repository as a Project to turn on Compute.</p></div>{/if}
+					{/each}
+					<h4 id="computers-label">Computers</h4>
+					<p class="lede">Connect a computer you already reach with an alias from your SSH config. Stampede uses your OpenSSH settings without prompts, connects only when you check, installs nothing and never forwards your SSH agent or Agent logins. Commands there will run with that account's privileges, and their private folder isn't a sandbox, so use a dedicated account. Adding a computer doesn't let any repository use it; allow each repository above. Changing a computer's alias or removing it withdraws those permissions.</p>
+					{#if computersRefusal}<p role="alert">{computersRefusal}</p>{/if}
+					<div class="group" role="group" aria-labelledby="computers-label">
+						{#if computers}
+							<section class="row computer" aria-labelledby="computer-host">
+								<div class="text">
+									<span class="label" id="computer-host">This Host</span>
+									<p>{@render capacity(computers.host.capacity)}</p>
+									{@render capabilities(computers.host.capabilities)}
+								</div>
+								<div class="control">
+									<Button onclick={() => (editRefusal = null, editingComputer = { host: true, name: 'This Host', alias: '', capabilities: computers!.host.capabilities.join(', '), capacity: computers!.host.capacity })}>Edit</Button>
+								</div>
+							</section>
+						{/if}
+						{#each computers?.destinations ?? [] as computer (computer.id)}
+							{@const checking = computer.checking || checkingComputers[computer.id]}
+							<section class="row computer" aria-labelledby="computer-{computer.id}">
+								<div class="text">
+									<div class="step-head">
+										<span class="label" id="computer-{computer.id}">{computer.name}</span>
+										{#if checking}
+											<span class="cloud-status">Checking…</span>
+										{:else if computer.check?.state === 'ready'}
+											<span class="cloud-status"><span class="ready-dot"></span>Ready</span>
+										{/if}
+									</div>
+									<p class="alias"><code>{computer.alias}</code>{[computer.check?.state === 'ready' && `${platforms[computer.check.platform]} ${computer.check.arch}`, !checking && (computer.check ? `Checked ${ago(computer.check.at)}` : 'Not checked')].filter(Boolean).map((part) => ` · ${part}`).join('')}</p>
+									<p>{@render capacity(computer.capacity)}</p>
+									{@render capabilities(computer.capabilities)}
+									{#if computer.check?.state === 'failed' && !checking}<InlineWarning role="alert">{computer.check.message}</InlineWarning>{/if}
+								</div>
+								<div class="control actions">
+									<Button busy={!!checking} disabled={!!checking} onclick={() => checkComputer(computer)}>Check</Button>
+									<Button onclick={() => editComputer(computer)}>Edit</Button>
+								</div>
+							</section>
+						{/each}
+					</div>
+					<Button variant="link" onclick={() => editComputer()}><Plus /> Add computer</Button>
 				{:else if current === 'appearance'}
 					<div class="group">
 						<section class="row" aria-labelledby="scheme-label">
@@ -1245,76 +1369,67 @@
 					{:else}
 						{#if grants}<div class="group"><p class="row none">No websites allowed yet.</p></div>{/if}
 					{/each}
-				{:else if cloudSupported && current === 'cloud-hosts'}
-					{#if !phone}<p class="lede">A worktree can run on a Fly.io Sprite that is created for it and destroyed with it.</p>{/if}
+				{:else if recovery && current === 'cloud-hosts'}
+					<p class="lede">Stampede no longer creates or connects to Cloud Hosts. This is what this Host last recorded. It has not contacted Fly.io since, so each Sprite may still hold work and keep billing until you delete it.</p>
 					<div class="group">
-						<section class="row" aria-labelledby="fly-label">
+						<section class="row" aria-labelledby="fly-organization-label">
 							<div class="text">
-								<label id="fly-label" for="fly-organization">Fly.io organization</label>
-								{#if savingOrganization || (!cloud && !cloudError)}
-									<p>Checking Fly.io…</p>
-								{:else if cloud?.access === 'ready'}
-									<p>Sprites are created here, over SSH.</p>
-								{:else if cloud?.access === 'refused'}
-									<p>{cloud.reason}</p>
-									<p>If this Host's SSH key isn't approved yet, run <code>ssh {cloud.organization}@sprites.dev</code> in a Terminal and follow its link.</p>
-								{:else if cloudError}
-									<p>Could not check Fly.io.</p>
+								<span id="fly-organization-label" class="label">Fly.io organization</span>
+								{#if recovery.organization.state === 'found'}
+									<p><code>{recovery.organization.value}</code>. Other Hosts may also have created Sprites in it.</p>
 								{:else}
-									<p>The slug of an organization that uses Sprites 2, such as <code>my-org</code>.</p>
-								{/if}
-								{#if organizationRefusal}<p role="alert">{organizationRefusal}</p>{/if}
-							</div>
-							{#if cloud?.access === 'ready' && !savingOrganization}<span class="cloud-status"><span class="ready-dot"></span>Ready</span>{/if}
-							{#if cloud}
-								<div class="control"><TextField id="fly-organization" value={cloud.organization ?? ''} placeholder="my-org" autocomplete="off" autocapitalize="off" spellcheck={false} disabled={savingOrganization} onchange={(event) => saveOrganization(event.currentTarget)} /></div>
-							{/if}
-						</section>
-						<section class="row" aria-labelledby="claude-login-label">
-							<div class="text">
-								<label id="claude-login-label" for="claude-token">Claude Code login</label>
-								<p>Paste the token from <code>claude setup-token</code>. It is stored on this Host and never shown again.</p>
-								{#if tokenRefusal}<p role="alert">{tokenRefusal}</p>{/if}
-							</div>
-							{#if cloud}
-								<div class="control cloud-login">
-									{#if cloud.claudeToken && !replacingToken}
-										<TextField id="claude-token" type="password" value="" placeholder="••••••••••••" disabled />
-										<Button onclick={() => (replacingToken = true)}>Replace</Button>
-									{:else}
-										<TextField id="claude-token" type="password" bind:value={claudeToken} placeholder="Token" autocomplete="off" spellcheck={false} disabled={savingToken} />
-										<Button disabled={savingToken || !claudeToken.trim()} onclick={() => saveClaudeToken(claudeToken.trim())}>Save</Button>
-										{#if replacingToken}<Button disabled={savingToken} onclick={() => saveClaudeToken(null)}>Clear</Button>{/if}
+									{#if recovery.organization.state === 'unreadable'}
+										<InlineWarning role="alert">Cannot read it from <code>{recovery.config}</code>: {recovery.organization.error}</InlineWarning>
 									{/if}
-								</div>
-							{/if}
-						</section>
-						<section class="row" aria-labelledby="automatic-logins-label">
-							<div class="text">
-								<span id="automatic-logins-label" class="label">Codex and GitHub logins</span>
-								<p>Copied from this Host each time a Cloud Host is created.</p>
+									<p>Unknown. <code>fly orgs list</code> or the Fly.io dashboard shows it.</p>
+								{/if}
 							</div>
-							<Badge tone="outline">Automatic</Badge>
 						</section>
 					</div>
-					{#if cloud?.access === 'ready'}
-						<h4>Cloud Hosts on Fly.io</h4>
-						{#if listError}<p role="alert">{listError}</p>{/if}
+					{#if recovery.recoveryError}
+						<InlineWarning role="alert">Cannot read <code>{recovery.recoveryFile}</code>: {recovery.recoveryError}. Stampede left it as it was.</InlineWarning>
+					{/if}
+					<h4>Recorded Cloud Hosts</h4>
+					{#if recovery.hosts.state === 'unreadable'}
+						<InlineWarning role="alert">Cannot read <code>{recovery.records}</code>: {recovery.hosts.error}. Open it in an editor to find your Sprites' names. Stampede left it as it was.</InlineWarning>
+					{:else if formerHosts.length}
 						<div class="group">
-							{#each hosts ?? [] as item (item.id)}
-								<section class="row cloud-host">
+							{#each formerHosts as host, index (index)}
+								{@const commands = rescue(host)}
+								<section class="row former" aria-label={host.branch ?? host.sprite ?? 'Cloud Host'}>
 									<div class="text">
-										<span class="label">{item.worktree?.branch ?? item.id}</span>
-										<p class:waiting={!item.worktree}>{item.worktree?.project ?? 'No worktree uses it'}{item.state ? ` · ${item.state}` : ''} · created {ago(Date.parse(item.createdAt))}</p>
-										{#if !item.home.own}<p>{item.home.name}</p>{/if}
+										<span class="label">{host.branch ?? 'Unknown branch'}</span>
+										<p>{host.project ?? (host.parent ? `A closed Project, ${host.parent}` : 'Unknown Project')}</p>
+										<p>Sprite <code>{host.sprite ?? 'unknown'}</code>{#if host.path}, worktree at <code>{host.path}</code>{/if}</p>
+										{#if host.inSync === false}
+											<p class="waiting">Mirroring stopped when this Host's branch moved{host.tip ? ` from ${host.tip.slice(0, 7)}` : ''}. Check the Sprite for commits this Host doesn't have.</p>
+										{:else if host.inSync}
+											<p>Last known in step at {host.tip?.slice(0, 7) ?? 'an unknown commit'}. Later work may never have arrived.</p>
+										{:else}
+											<p class="waiting">Mirror state unknown.</p>
+										{/if}
+										{#if host.sprite}
+											<pre><code>{commands.status}</code></pre>
+											<pre><code>{commands.fetch}</code></pre>
+											<pre><code>{commands.copy}</code></pre>
+										{/if}
 									</div>
-									<Button variant="danger" size="sm" disabled={!!destroying} onclick={() => destroyHost(item)}>Destroy</Button>
 								</section>
-							{:else}
-								<p class="row">{hosts ? 'No Cloud Hosts' : listError ? 'Could not list Cloud Hosts' : 'Listing Cloud Hosts…'}</p>
 							{/each}
 						</div>
+					{:else}
+						<p>This Host recorded none.</p>
 					{/if}
+					<h4>Rescue work, then retire each Sprite</h4>
+					<ol class="steps">
+						<li>Reach the Sprite yourself over SSH at <code>&lt;sprite&gt;--default--&lt;organization&gt;@sprites.dev</code>. If Fly.io refuses this computer's key, run <code>ssh &lt;organization&gt;@sprites.dev</code> and follow its link.</li>
+						<li>List what only the Sprite has: uncommitted and untracked files, and commits on no remote.</li>
+						<li>From your local repository, save its commits under <code>refs/cloud-hosts/&lt;sprite&gt;/</code>. Your branches stay as they are; merge what you need.</li>
+						<li>Copy its uncommitted and untracked files, for example as an archive of the whole worktree.</li>
+						<li>Copy any Agent Session data you want from the Sprite's home, such as <code>~/.claude</code> or <code>~/.codex</code>. Stampede cannot import it.</li>
+						<li>Check the copies before deleting anything.</li>
+						<li>Delete the Sprite with Fly.io and check your Fly.io billing. Revoke the Claude Code token you gave Cloud Hosts, and review the GitHub and Codex logins copied to each Sprite.</li>
+					</ol>
 				{:else if current === 'rigs'}
 					<section aria-label="Rigs">
 						{#if !editingRig}
@@ -1355,6 +1470,53 @@
 		{/snippet}
 	</Dialog>
 {/if}
+<Dialog bind:open={() => !!editingComputer, (open) => { if (!open) editingComputer = undefined; }} title={editingComputer?.host ? 'This Host' : editingComputer?.removing ? 'Remove computer?' : editingComputer?.id ? 'Edit computer' : 'Add computer'}>
+	{#if editingComputer?.removing}
+		<p class="removal">Agents can no longer use {editingComputer.name}, and adding it again gives it a new identity.</p>
+		{#if editRefusal}<p role="alert">{editRefusal}</p>{/if}
+	{:else if editingComputer}
+		<form class="computer-form" id="computer-form" onsubmit={(event) => { event.preventDefault(); void saveComputer(); }}>
+			<fieldset disabled={savingComputer}>
+				{#if !editingComputer.host}
+					<label for="computer-name">Name</label>
+					<TextField id="computer-name" bind:value={editingComputer.name} required maxlength={80} placeholder="e.g. GPU box" autocomplete="off" data-autofocus />
+					<label for="computer-alias">SSH alias</label>
+					<TextField id="computer-alias" mono bind:value={editingComputer.alias} required placeholder="e.g. gpu-box" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-alias-help" />
+					<p id="computer-alias-help">A Host from ~/.ssh/config, or user@host, that <code>ssh</code> reaches without a password prompt. Changing it clears the last check, withdraws every repository's permission to use it, and stops its jobs there.</p>
+				{/if}
+				<label for="computer-capabilities">Capabilities</label>
+				<TextField id="computer-capabilities" bind:value={editingComputer.capabilities} placeholder="e.g. cuda, gpu-24gb" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="computer-capabilities-help" data-autofocus={editingComputer.host || undefined} />
+				<p id="computer-capabilities-help">Labels Agents can ask for, separated by commas. Stampede doesn't verify them, so declare only what {editingComputer.host ? 'this Host' : 'the computer'} has.</p>
+				<span class="field" aria-hidden="true">Jobs at a time</span>
+				<Stepper label="Jobs at a time" value={editingComputer.capacity} max={64} disabled={savingComputer} onchange={(value) => (editingComputer!.capacity = value)} />
+				<p>How many Compute jobs from all Projects may run on {editingComputer.host ? 'this Host' : 'it'} at once; more wait in a queue. Lowering it lets running jobs finish.</p>
+			</fieldset>
+			{#if editRefusal}<p role="alert">{editRefusal}</p>{/if}
+		</form>
+	{/if}
+	{#snippet actions()}
+		{#if editingComputer?.removing}
+			<Button disabled={removingComputer} onclick={() => (editingComputer!.removing = false)}>Keep</Button>
+			<Button variant="primary" tone="danger" busy={removingComputer} disabled={removingComputer} onclick={removeComputer}>Remove</Button>
+		{:else}
+			{#if editingComputer?.id}<Button variant="ghost" tone="danger" disabled={savingComputer} onclick={() => (editingComputer!.removing = true)}>Remove</Button>{/if}
+			<Button disabled={savingComputer} onclick={() => (editingComputer = undefined)}>Cancel</Button>
+			<Button variant="primary" type="submit" form="computer-form" busy={savingComputer} disabled={savingComputer}>Save</Button>
+		{/if}
+	{/snippet}
+</Dialog>
+<Dialog bind:open={() => !!granting, (open) => { if (!open && !grantingBusy) granting = undefined; }} title={granting ? `Let ${basename(granting.repository.name, hostInfo())} use ${granting.computer.name}?` : ''}>
+	{#if granting}
+		<div class="consent">
+			<p>Agents in this repository's Chats, including its linked and Ticket Worktrees, can then send a copy of their worktree's files, uncommitted changes included, to <code>{granting.computer.alias}</code> and run commands there. Ignored files and Git history stay here. Other clones need their own permission.</p>
+			<p>Commands run with that account's privileges. Each job's private folder keeps jobs apart, not away from the rest of the account, so use a dedicated account. Changing the computer's alias or removing it withdraws this.</p>
+		</div>
+	{/if}
+	{#snippet actions()}
+		<Button disabled={grantingBusy} onclick={() => (granting = undefined)}>Cancel</Button>
+		<Button variant="primary" busy={grantingBusy} disabled={grantingBusy} onclick={grantComputer}>Allow</Button>
+	{/snippet}
+</Dialog>
 <Dialog bind:open={() => confirming && !!applicable, (open) => (confirming = open)} title="Update Stampede?" description={release && `Updating to Stampede ${release.version} restarts this Host.`}>
 	{#if release?.interrupts.length}
 		<p>These working Chats stop mid-turn:</p>
@@ -1369,20 +1531,60 @@
 	{/snippet}
 </Dialog>
 
-<Dialog bind:open={() => !!foreign, (open) => !open && (foreign = undefined)} title="Destroy Cloud Host?" description={foreign && `${foreign.id} was made by ${foreign.home.name}. Destroy it anyway?`}>
-	{#snippet actions()}
-		<Button disabled={!!destroying} onclick={() => (foreign = undefined)}>Cancel</Button>
-		<Button variant="primary" tone="danger" disabled={!!destroying} onclick={() => foreign && destroyHost(foreign, true)}>Destroy</Button>
-	{/snippet}
-</Dialog>
-
 <style>
-	.cloud-host,
+	.computer .text {
+		overflow-wrap: anywhere;
+	}
+	.computer .actions {
+		flex: none;
+		gap: var(--space-2);
+	}
+	.computer :global(.warning) {
+		margin-top: var(--space-2);
+	}
+	.alias code {
+		color: var(--color-fg);
+	}
+	.capabilities {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-1);
+	}
+	.computer-form {
+		display: grid;
+		gap: var(--space-2);
+	}
+	.computer-form fieldset {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.computer-form :is(label, .field) {
+		margin-top: var(--space-2);
+		font-size: var(--font-size-sm);
+		font-weight: 600;
+	}
+	.computer-form :is(label, .field):first-child {
+		margin-top: 0;
+	}
+	.removal {
+		margin: 0;
+	}
+	.consent {
+		display: grid;
+		gap: var(--space-2);
+	}
+	.consent p {
+		margin: 0;
+	}
 	.row.location {
 		flex-wrap: nowrap;
 		gap: var(--space-3);
 	}
-	.cloud-host .text,
+	.former .text,
 	.location .text {
 		overflow-wrap: anywhere;
 	}
@@ -1622,7 +1824,8 @@
 		gap: var(--space-3);
 	}
 
-	.pairing-steps {
+	.pairing-steps,
+	.steps {
 		margin: 0;
 		padding-left: var(--space-6);
 		color: var(--muted-fg);
@@ -1661,12 +1864,6 @@
 		min-width: 0;
 		max-width: 100%;
 		margin-left: auto;
-	}
-
-	.cloud-login {
-		display: flex;
-		gap: var(--space-2);
-		align-items: center;
 	}
 
 	.cards {
@@ -1795,6 +1992,26 @@
 	code {
 		font-family: var(--font-mono);
 		font-size: var(--font-size-code);
+	}
+
+	.former code,
+	.steps code {
+		font-size: inherit;
+	}
+
+	pre {
+		font-size: var(--font-size-sm);
+		margin: var(--space-2) 0 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--plane);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		user-select: all;
+	}
+
+	.steps li + li {
+		margin-top: var(--space-1);
 	}
 
 	.phone .icon {

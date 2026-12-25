@@ -236,7 +236,7 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     assert_eq!((&created["agent"], &created["model"]), (&json!("build"), &json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" })));
     let readable: Vec<(&str, &str)> = created["permissions"].as_array().unwrap().iter().map(|rule| (rule["action"].as_str().unwrap(), rule["effect"].as_str().unwrap())).collect();
     assert_eq!(readable, [
-        ("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow"), ("question", "deny"), ("stampede_chat_epic", "deny"),
+        ("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow"), ("question", "deny"), ("stampede_chat_run_compute", "deny"), ("stampede_chat_epic", "deny"),
     ]);
     assert!(created["permissions"][2]["resource"].as_str().unwrap().contains("media"));
     let prompt = &calls(&server, &session, "/prompt")[0]["body"];
@@ -250,6 +250,7 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
         (run("mode", "full-access"), "", json!({ "permissions": [
             { "action": "*", "resource": "*", "effect": "allow" },
             { "action": "question", "resource": "*", "effect": "deny" },
+            { "action": "stampede_chat_run_compute", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_epic", "resource": "*", "effect": "deny" },
         ] })),
         (run("speed", "fast"), "/model", json!({ "model": { "providerID": "anthropic", "id": "claude-sonnet-fast", "variant": "high" } })),
@@ -366,7 +367,7 @@ async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
         "timeout": { "execution": 86_400_000 },
     }));
     let tools: Vec<&str> = registered[0]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "search_project", "render_html", "render_media", "pr_review", "epic"]);
+    assert_eq!(tools, ["list_rigs", "delegate_to_rig", "read_subagent", "wait_for_subagent", "ask_questions", "stage_command", "read_terminal", "run_compute", "search_project", "render_html", "render_media", "pr_review", "epic"]);
     let client = reqwest::Client::new();
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
     for authorization in [None, Some("Bearer wrong".to_owned()), Some(format!("Basic {token}"))] {
@@ -387,7 +388,7 @@ async fn opencode_hides_and_refuses_the_stampede_tools_a_chat_may_not_use() {
     let (chat, mut items) = open(&mut socket, &project, "Limited").await;
     turn(&mut socket, chat["id"].as_str().unwrap(), &mut items, "Go", json!([])).await;
     let denied: Vec<String> = rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect();
-    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_render_html", "stampede_chat_epic"]);
+    assert_eq!(denied, ["question", "stampede_chat_list_rigs", "stampede_chat_delegate_to_rig", "stampede_chat_read_subagent", "stampede_chat_wait_for_subagent", "stampede_chat_run_compute", "stampede_chat_render_html", "stampede_chat_epic"]);
     assert_eq!(refusal(&calls_of(&server, "render_html")[0]), ("This tool is turned off for this Rig.", true));
     assert_eq!(refusal(&calls_of(&server, "list_rigs")[0]), ("This tool is turned off for this Rig.", true));
     assert_eq!(refusal(&calls_of(&server, "epic")[0]), ("this Chat has no part in a Run", true));
@@ -417,6 +418,8 @@ async fn an_opencode_ticket_chat_takes_only_its_dutys_epic_actions() {
     assert_eq!(refusal(&epic[0]), ("Added a Note to work/1.", false));
     assert_eq!(refusal(&epic[1]), ("`reviewed` is not an action of this Chat", true));
     assert_eq!(refusal(&epic[2]), ("Recorded the Verdict: work/1 is skipped.", false));
+    let compute = &calls_of(&server, "run_compute")[0];
+    assert_eq!(refusal(compute), ("This Agent can't check a submitted command the way it checks its own, so Compute runs only in full access mode. Ask the user to switch modes.", true));
     let ticket = cli.ok(&repo, &["ticket", "work/1"], "");
     assert!(ticket.contains("Status: skipped") && ticket.contains("Chose the shorter path."), "{ticket}");
     assert_eq!(rules(&server, None).into_iter().filter(|(_, effect)| effect == "deny").map(|(action, _)| action).collect::<Vec<_>>(), ["question"]);

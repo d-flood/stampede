@@ -3,7 +3,7 @@
 	import { adopt, artifactOf } from '#lib/artifacts.ts';
 	import type { Chat, Device } from '#lib/device.svelte.ts';
 	import { copy, download, list, openWithDefaultApp, recent, remove, upload, RequestError, type Cursor, type Entry } from '#lib/files.svelte.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { letters, split, type Change } from '#lib/git.ts';
 	import { fileVisibility, selectIgnoredFiles } from '#lib/sidebar.svelte.ts';
 	import { loadEditor } from '#lib/shell/FileView.svelte';
@@ -201,7 +201,7 @@
 		return [
 			...(plain && page && !artifactOf(entry.path) ? [{ label: 'Move to Artifacts', icon: ArrowLineUp, onselect: () => moveToArtifacts(entry.path) }] : []),
 			...(chat ? [{ label: `Go to ${chat.title}`, icon: ChatCircle, onselect: () => onchat(chat.id) }] : []),
-			...(!entry.dir && projectHost(projectId).local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
+			...(!entry.dir && hostInfo().local ? [{ label: 'Open with default app', icon: ArrowSquareOut, onselect: () => openOutside(entry.path) }] : []),
 			{ label: 'Copy', icon: Copy, onselect: () => copyEntry(entry) },
 			...(!entry.dir ? [{ label: 'Download', icon: DownloadSimple, onselect: () => download(projectId, entry.path) }] : []),
 			...creationItems(entry.dir ? entry.path : parent(entry.path)),
