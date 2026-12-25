@@ -223,7 +223,7 @@ One executable file kept for an Assistant, which only the user can run, in a Ter
 _Avoid_: Automation, Skill, staged command
 
 **MCP server**:
-A local program or remote service that gives Home tools. Approving one lets Stampede connect and list its tools; Home may use only those the user turns on, and only for as long as their definitions stay the same.
+A local program or remote service that gives Home tools. Approving one lets Stampede connect and list its tools; Home may use only those the user turns on, and only for as long as their definitions stay the same. An update keeps the revision it replaces until it works, and a server turned off is neither used nor contacted.
 _Avoid_: plugin, connector, extension
 
 **Setup**:
@@ -231,7 +231,7 @@ Installing one program an MCP server needs and the Host lacks, started once for 
 _Avoid_: dependency manager, Automation
 
 **Secret**:
-A value an MCP server can't work without, such as an API key, which the user enters for one approved revision of it. The Host keeps it in the operating system's protected storage and gives it to that server alone.
+A value an MCP server can't work without, such as an API key, which the user enters for one approved revision of it. The Host keeps it in the operating system's protected storage and gives it to that server alone. Removing the server deletes it unless the user keeps it to delete later.
 _Avoid_: credential in a Chat, setting
 
 **Thread**:
@@ -271,7 +271,7 @@ A standing instruction for Stampede to act once or repeatedly at a given time or
 _Avoid_: Run, Workflow, cron job
 
 **Occurrence**:
-One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain.
+One time an Automation acted, or missed its time, on schedule or because the user ran it. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it does nothing and says why.
 _Avoid_: Run, execution, job
 
 **Report**:
@@ -279,7 +279,7 @@ What an Automation leaves in the Thread or Chat its user chose, shown there to t
 _Avoid_: message, prompt, result
 
 **Automation approval**:
-The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
+The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes; turning the tool on for Home is not that approval.
 _Avoid_: Desktop access, Rig permission
 
 ### Pages

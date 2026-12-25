@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Automation, Error, Occurrence, Outcome, Project, Step, broken, find, history, refuse, stored, text};
+use super::{Automation, Belongs, Error, Occurrence, Outcome, Project, Step, broken, find, history, refuse, stored, text};
 use crate::{
     AppState,
     assistants::{Assistants, Thread},
@@ -46,6 +46,8 @@ pub enum Delivery {
     Devices,
     /// A conversation, which shows it to the user and never to its Agent. With `push`, browsers hear that it arrived or couldn't.
     Report { to: Target, push: bool },
+    /// Nowhere but the Automation's own history, for an action. A failure still needs attention.
+    Quiet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,7 +88,7 @@ impl Target {
         Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key() }
     }
 
-    fn thread(thread: &Thread) -> Self {
+    pub fn thread(thread: &Thread) -> Self {
         Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None }
     }
 }
@@ -98,6 +100,9 @@ pub struct Wanted {
     to: Option<Place>,
     #[serde(default)]
     push: bool,
+    /// Nowhere at all.
+    #[serde(default)]
+    quiet: bool,
 }
 
 /// Where in a conversation a report belongs: after so many of a Session's items, or at its end if they can't be counted.
@@ -119,15 +124,16 @@ enum Found {
 }
 
 impl Conversations {
-    async fn known(&self) -> Result<Vec<Known>, String> {
+    pub async fn known(&self) -> Result<Vec<Known>, String> {
         self.sessions.known().await.map_err(|error| error.to_string())
     }
 
-    /// The conversation a target names now, or why the Automation's Project can't reach it.
-    async fn find(&self, project: &Project, Place { kind, id }: &Place, session: Option<&SessionKey>) -> Result<Found, String> {
+    /// The conversation a target names now, or why the Automation can't reach it.
+    async fn find(&self, belongs: &Belongs, Place { kind, id }: &Place, session: Option<&SessionKey>) -> Result<Found, String> {
         let known = self.known().await?;
         match kind {
             Kind::Chat => {
+                let Belongs::Project(project) = belongs else { return Err("Home's Automations deliver only to its own Threads.".to_owned()) };
                 let chat = self.chats.session_chat(id).or_else(|| session.and_then(|key| self.chats.driving(key)));
                 let chat = chat.filter(|chat| !chat.closing && chat.parent.is_none()).ok_or(CLOSED)?;
                 if !shares(&known, project, &chat) { return Err("That Chat belongs to another Project.".to_owned()); }
@@ -136,34 +142,39 @@ impl Conversations {
             Kind::Thread => {
                 let (assistant, thread) = self.assistants.thread(id).ok_or("That Thread no longer exists.")?;
                 if thread.temporary { return Err("A Temporary Thread can't take reports.".to_owned()); }
-                if assistant.excludes(&own(&known, project)) { return Err("You excluded this Project from Home.".to_owned()); }
+                match belongs {
+                    Belongs::Project(project) if assistant.excludes(&own(&known, project)) => return Err("You excluded this Project from Home.".to_owned()),
+                    Belongs::Assistant(id) if *id != assistant.id => return Err("That Thread belongs to another Assistant.".to_owned()),
+                    _ => {}
+                }
                 Ok(Found::Thread(thread))
             }
         }
     }
 
-    pub async fn verify(&self, project: &Project, wanted: Wanted) -> Result<Delivery, String> {
+    pub async fn verify(&self, belongs: &Belongs, wanted: Wanted) -> Result<Delivery, String> {
+        if wanted.quiet { return Ok(Delivery::Quiet); }
         let Some(place) = wanted.to else { return Ok(Delivery::Devices) };
-        Ok(Delivery::Report { to: self.target(project, &place, None).await?, push: wanted.push })
+        Ok(Delivery::Report { to: self.target(belongs, &place, None).await?, push: wanted.push })
     }
 
-    pub async fn target(&self, project: &Project, place: &Place, session: Option<&SessionKey>) -> Result<Target, String> {
-        Ok(match self.find(project, place, session).await? {
+    pub async fn target(&self, belongs: &Belongs, place: &Place, session: Option<&SessionKey>) -> Result<Target, String> {
+        Ok(match self.find(belongs, place, session).await? {
             Found::Chat(chat) => Target::chat(&chat),
             Found::Thread(thread) => Target::thread(&thread),
         })
     }
 
     /// Checks that a rule's destination can still be reached, before the user approves it.
-    pub async fn reverify(&self, project: &Project, delivery: Delivery) -> Result<Delivery, String> {
+    pub async fn reverify(&self, belongs: &Belongs, delivery: Delivery) -> Result<Delivery, String> {
         match delivery {
-            Delivery::Report { to, push } => Ok(Delivery::Report { to: self.target(project, &to.place, to.session.as_ref()).await?, push }),
-            Delivery::Devices => Ok(Delivery::Devices),
+            Delivery::Report { to, push } => Ok(Delivery::Report { to: self.target(belongs, &to.place, to.session.as_ref()).await?, push }),
+            other => Ok(other),
         }
     }
 
-    async fn spot(&self, project: &Project, target: &Target) -> Result<Spot, String> {
-        let (chat, last) = match self.find(project, &target.place, target.session.as_ref()).await? {
+    async fn spot(&self, belongs: &Belongs, target: &Target) -> Result<Spot, String> {
+        let (chat, last) = match self.find(belongs, &target.place, target.session.as_ref()).await? {
             Found::Chat(chat) => (Some(*chat), None),
             Found::Thread(thread) => (thread.chat_id.and_then(|id| self.chats.session_chat(&id)), thread.sessions.last().map(|link| link.key.clone())),
         };
@@ -177,10 +188,11 @@ impl Conversations {
         Ok(Spot { session, after })
     }
 
-    async fn options(&self, project: &Project) -> Result<Vec<Target>, String> {
+    async fn options(&self, belongs: &Belongs) -> Result<Vec<Target>, String> {
         let known = self.known().await?;
-        let chats = self.chats.list().into_iter().filter(|chat| !chat.closing && shares(&known, project, chat)).map(|chat| Target::chat(&chat));
-        let home = self.assistants.home().filter(|home| !home.excludes(&own(&known, project)));
+        let project = if let Belongs::Project(project) = belongs { Some(project) } else { None };
+        let chats = self.chats.list().into_iter().filter(|chat| !chat.closing && project.is_some_and(|project| shares(&known, project, chat))).map(|chat| Target::chat(&chat));
+        let home = self.assistants.home().filter(|home| !project.is_some_and(|project| home.excludes(&own(&known, project))));
         let threads = home.iter().flat_map(|home| &home.threads).filter(|thread| !thread.temporary).map(Target::thread);
         Ok(chats.chain(threads).collect())
     }
@@ -309,7 +321,7 @@ pub struct Settled(Result<Spot, String>);
 
 impl Pending {
     pub async fn settle(&self, conversations: &Conversations) -> Settled {
-        Settled(conversations.spot(&self.automation.project, &self.target).await)
+        Settled(conversations.spot(&self.automation.belongs, &self.target).await)
     }
 
     /// Places the report or records why it can't be, along with what browsers should hear about it.
@@ -367,15 +379,17 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
     let destination = format!("{}:{}", text(&destination.kind), destination.id);
     let mut reports = state.automations.read(move |db| {
         let mut reports = db.prepare_cached("
-            SELECT o.automation, o.id AS occurrence, r.steps, d.finished, d.session, d.after FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
+            SELECT o.automation, o.id AS occurrence, r.steps, d.finished, d.session, d.after,
+                (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
             JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision
             WHERE d.target IS NOT NULL AND d.outcome = 'succeeded' AND (d.destination = ?1 AND (?2 OR d.session IS NULL) OR d.session = ?3 AND d.destination LIKE 'chat:%')
             ORDER BY d.finished DESC, d.id DESC LIMIT ?4")?;
         reports.query_map(params![destination, thread.is_some(), session, REPORTS], |row| {
             let steps: Vec<Step> = stored(row, "steps")?;
+            let evidence: Option<String> = row.get("evidence")?;
             Ok(Report {
                 automation: row.get("automation")?, occurrence: row.get("occurrence")?, at: row.get("finished")?, after: row.get("after")?,
-                text: steps.into_iter().map(|Step::Notify { message }| message).collect::<Vec<_>>().join("\n\n"),
+                text: steps.iter().map(Step::label).chain(evidence).collect::<Vec<_>>().join("\n\n"),
                 session: row.get::<_, Option<String>>("session")?.map(|_| stored(row, "session")).transpose()?,
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()
@@ -387,8 +401,8 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
 /// Where the user may send an Automation's output, besides the Devices.
 pub async fn destinations(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Vec<Target>>, Failure> {
     let automation = state.automations.read(move |db| find(db, &id)).await?;
-    let project = automation.ok_or_else(|| (StatusCode::NOT_FOUND, "This Automation no longer exists.".to_owned()))?.project;
-    state.automations.conversations.options(&project).await.map(Json).map_err(broken)
+    let automation = automation.ok_or_else(|| (StatusCode::NOT_FOUND, "This Automation no longer exists.".to_owned()))?;
+    state.automations.conversations.options(&automation.belongs).await.map(Json).map_err(broken)
 }
 
 /// Refuses a change that would aim an Automation where it can't deliver.

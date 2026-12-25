@@ -2,6 +2,7 @@
 	import { home } from '#lib/assistants.svelte.ts';
 	import { integrations, integrationsView, type Integration } from '#lib/integrations.svelte.ts';
 	import IntegrationCard from '#lib/integrations/IntegrationCard.svelte';
+	import KeptSecrets from '#lib/integrations/KeptSecrets.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Loading from '#lib/ui/Loading.svelte';
@@ -19,6 +20,7 @@
 		{ title: 'Skills', pending: false, rows: shown.filter(({ active }) => active?.kind === 'skill') },
 		{ title: 'Scripts', pending: false, rows: shown.filter(({ active }) => active?.kind === 'script') }
 	].filter(({ rows }) => rows.length));
+	const removed = $derived(shown.flatMap(({ id, kept }) => (kept ? [{ id, kept }] : [])));
 
 	$effect(() => {
 		void changes;
@@ -43,8 +45,16 @@
 				</ul>
 			</section>
 		{:else}
-			<p>No integrations yet. Ask Home to connect to an MCP server or to keep a procedure as a skill or script, or ask any Chat to propose one for Home, and it waits here for your review.</p>
+			{#if !removed.length}<p>No integrations yet. Ask Home to connect to an MCP server or to keep a procedure as a skill or script, or ask any Chat to propose one for Home, and it waits here for your review.</p>{/if}
 		{/each}
+		{#if removed.length}
+			<section aria-label="Removed">
+				<h3>Removed</h3>
+				<ul>
+					{#each removed as { id, kept } (id)}<li><KeptSecrets integrationId={id} {kept} /></li>{/each}
+				</ul>
+			</section>
+		{/if}
 		{#if shown.length < listed.length}<div><Button onclick={() => (integrationsView.id = undefined)}>Show all integrations</Button></div>{/if}
 	{:else if !error}
 		<Loading label="Loading integrations…" />

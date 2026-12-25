@@ -129,7 +129,7 @@ pub struct Excluded {
 
 impl Excluded {
     /// Whether a Project is this one, a worktree of it, or inside it.
-    fn covers(&self, project: &Known) -> bool {
+    pub(super) fn covers(&self, project: &Known) -> bool {
         project.id == self.id || project.owner() == self.id || Path::new(&project.path).starts_with(&self.path)
     }
 }

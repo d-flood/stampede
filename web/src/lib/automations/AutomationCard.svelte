@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { act, automations, history, messageOf, openAutomations, placeName, running, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
+	import { act, automations, automationsView, callOf, history, messageOf, openAutomations, placeName, running, statuses, wall, when, type Action, type Automation, type Place, type Occurrence as Past } from '#lib/automations.svelte.ts';
 	import Destination from '#lib/automations/Destination.svelte';
 	import Held from '#lib/automations/Held.svelte';
 	import Occurrence from '#lib/automations/Occurrence.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import { basename } from '#lib/paths.ts';
 	import { isDark } from '#lib/scheme.svelte.ts';
 	import Badge from '#lib/ui/Badge.svelte';
@@ -15,14 +16,19 @@
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { untrack } from 'svelte';
 	import Bell from '~icons/ph/bell';
+	import Plugs from '~icons/ph/plugs';
 
 	/** `inChat` links to the Automations view, which `viewing` says is what the user is looking at. */
 	let { automation, inChat = false, viewing = false, occurrence }: { automation: Automation; inChat?: boolean; viewing?: boolean; /** The Occurrence the user came for. */ occurrence?: number } = $props();
 
 	const id = $props.id();
-	const statuses = { proposed: 'Needs approval', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished', cancelled: 'Cancelled' } as const;
 	const { at, zone } = $derived(automation.trigger);
 	const message = $derived(messageOf(automation));
+	const call = $derived(callOf(automation));
+	const project = $derived(automation.project ?? call?.project);
+	/** A call still being made can be cancelled until it is sent, but no longer paused. */
+	const underWay = $derived(!!call && automation.status === 'scheduled' && automation.nextDue === undefined);
+	const stopped = $derived(automation.status === 'proposed' && !!automation.held);
 	const settled = $derived(automation.status === 'finished' || automation.status === 'cancelled');
 	const held = $derived(automations().paused);
 	const report = $derived(automation.delivery.kind === 'report' ? automation.delivery : undefined);
@@ -33,7 +39,7 @@
 
 	let pending = $state<Action['action']>();
 	let error = $state<string>();
-	let draft = $state<{ revision: number; message: string; at: string; from: string; to?: Place; push: boolean; aimed: boolean }>();
+	let draft = $state<{ revision: number; message?: string; at: string; from: string; to?: Place; quiet?: boolean; push: boolean; aimed: boolean }>();
 	const outdated = $derived(!!draft && pending !== 'edit' && draft.revision !== automation.revision);
 
 	async function perform(action: Action) {
@@ -50,18 +56,18 @@
 		}
 	}
 
-	const control = (action: 'approve' | 'pause' | 'resume' | 'cancel' | 'run') => () => perform({ action, revision: automation.revision });
+	const control = (action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run') => () => perform({ action, revision: automation.revision });
 
 	function edit() {
 		const from = wall(at, zone);
 		error = undefined;
-		draft = { revision: automation.revision, message, at: from, from, to: report?.to, push: report?.push ?? false, aimed: false };
+		draft = { revision: automation.revision, message: call ? undefined : message, at: from, from, to: report?.to, quiet: call && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
 	}
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
 		if (!draft || outdated) return;
-		void perform({ action: 'edit', revision: draft.revision, message: draft.message, at: draft.at === draft.from ? undefined : draft.at, delivery: draft.aimed ? { to: draft.to, push: !!draft.to && draft.push } : undefined });
+		void perform({ action: 'edit', revision: draft.revision, message: draft.message, at: draft.at === draft.from ? undefined : draft.at, delivery: draft.aimed ? { to: draft.to, push: !!draft.to && draft.push, quiet: draft.quiet || undefined } : undefined });
 	}
 
 	$effect(() => {
@@ -93,17 +99,21 @@
 <Card element="div" role="group" aria-labelledby="{id}-message">
 	<div class="automation">
 		<header>
-			<span class="icon"><Bell aria-hidden="true" /></span>
+			<span class="icon">{#if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-message">{message}</h4>
-			<span class={['status', automation.status]}><Badge tone="soft">{statuses[automation.status]}</Badge></span>
+			<span class={['status', automation.status]}><Badge tone="soft">{underWay ? 'Under way' : statuses[automation.status]}</Badge></span>
 		</header>
 		{#if draft}
 			<form onsubmit={save}>
-				<label for="{id}-draft">Message</label>
-				<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
+				{#if draft.message !== undefined}
+					<label for="{id}-draft">Message</label>
+					<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
+				{:else}
+					<p>To change what it does, ask Home.</p>
+				{/if}
 				<label for="{id}-at">Time in {zone}</label>
 				<TextField id="{id}-at" type="datetime-local" style="color-scheme: {isDark() ? 'dark' : 'light'}" bind:value={draft.at} required />
-				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
+				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
 				{#if draft.to}
 					<div class="push">
 						<label for="{id}-push">Also notify my Devices</label>
@@ -113,7 +123,7 @@
 				{#if outdated}<InlineWarning role="alert">This Automation changed while you were editing. Discard your edit to review the new version.</InlineWarning>
 				{:else if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 				<div class="actions">
-					<Button type="submit" variant="primary" disabled={outdated || !!pending || !draft.message.trim()} busy={pending === 'edit'}>Save and approve</Button>
+					<Button type="submit" variant="primary" disabled={outdated || !!pending || draft.message?.trim() === ''} busy={pending === 'edit'}>Save and approve</Button>
 					<Button type="button" variant="ghost" disabled={pending === 'edit'} onclick={() => ((draft = undefined), (error = undefined))}>Discard</Button>
 				</div>
 			</form>
@@ -122,48 +132,78 @@
 				<dt>When</dt>
 				<dd><time datetime={new Date(at).toISOString()}>{when(at, zone)}</time> <span class="zone">{zone}</span></dd>
 				<dt>Does</dt>
-				<dd>{#if report}Leaves this in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}. No Agent is prompted.{:else}Notifies you on your Devices{/if}</dd>
-				<dt>Project</dt>
-				<dd title={automation.project.path}>{basename(automation.project.path, hostInfo())}</dd>
+				<dd>
+					{#if call}Uses one tool of {call.name} from this Host, with no Agent.
+						{#if report}Leaves its answer in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
+						{:else}Keeps its answer here, and tells you only if something goes wrong.{/if}
+					{:else if report}Leaves this in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}. No Agent is prompted.{:else}Notifies you on your Devices{/if}
+				</dd>
+				{#if call}
+					<dt>Tool</dt>
+					<dd><code>{call.tool}</code></dd>
+					{#if call.target}
+						<dt>Acts on</dt>
+						<dd>{call.arguments[call.target]}</dd>
+					{/if}
+					<dt>With exactly</dt>
+					<dd>{#each Object.entries(call.arguments) as [name, value] (name)}<div><code>{name}: {JSON.stringify(value)}</code></div>{:else}No arguments{/each}</dd>
+					<dt>{call.url ? 'Connects to' : 'Runs'}</dt>
+					<dd title={call.program && `SHA-256 ${call.program.digest}`}><code>{call.url ?? call.program?.path}</code></dd>
+					<dt>Integration</dt>
+					<dd title="SHA-256 {call.digest}">{call.name}, revision {call.revision} · <code>{call.digest.slice(0, 12)}</code></dd>
+				{/if}
+				{#if project}
+					<dt>Project</dt>
+					<dd title={project.path}>{basename(project.path, hostInfo())}</dd>
+				{/if}
 				{#if !settled}
 					<dt>If late</dt>
-					<dd>Still sends until {when(automation.expiresAt, zone)}</dd>
+					<dd>Still {call ? 'runs' : 'sends'} until {when(automation.expiresAt, zone)}</dd>
 				{/if}
 				<dt>Approval</dt>
 				<dd>
 					{#if automation.approvedAt !== undefined}Revision {automation.revision}, {when(automation.approvedAt, zone)}
 					{:else if settled}Never approved
+					{:else if call}Nothing runs until you approve exactly this call
 					{:else}Nothing is sent until you approve{automation.revision > 1 ? ' this change' : ''}{/if}
 				</dd>
 			</dl>
 			{#each undelivered as incident (incident.occurrence.id)}
-				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} /></div>
+				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} calls={!!call} /></div>
 			{/each}
 			{#if automation.latest && !stuck.has(automation.latest.id) && (expanded || !covered)}
-				<Occurrence occurrence={automation.latest} {zone} current={automation.revision} />
+				<Occurrence occurrence={automation.latest} {zone} current={automation.revision} calls={!!call} />
 			{/if}
 			{#if expanded && older.length}
 				<ol aria-label="Earlier occurrences">
-					{#each older as past (past.id)}<li {@attach past.id === occurrence && reveal}><Occurrence occurrence={past} {zone} current={automation.revision} /></li>{/each}
+					{#each older as past (past.id)}<li {@attach past.id === occurrence && reveal}><Occurrence occurrence={past} {zone} current={automation.revision} calls={!!call} /></li>{/each}
 				</ol>
+			{/if}
+			{#if automation.held && !settled}
+				<InlineWarning>{automation.held} {stopped ? 'Your approval ended, so nothing runs until you review it again.' : 'Paused until you resume it.'}</InlineWarning>
 			{/if}
 			{#if held && !settled}<InlineWarning>All Automations are paused on this Host.</InlineWarning>{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			<div class="actions">
-				{#if automation.status === 'proposed'}
+				{#if stopped}
+					<Button variant="primary" disabled={!!pending} busy={pending === 'rebind'} onclick={control('rebind')}>Review current version</Button>
+				{:else if automation.status === 'proposed'}
 					<Button variant="primary" disabled={!!pending} busy={pending === 'approve'} onclick={control('approve')}>Approve</Button>
 				{:else if automation.status === 'paused'}
 					<Button disabled={!!pending} onclick={control('resume')}>Resume</Button>
-				{:else if automation.status === 'scheduled'}
+				{:else if automation.status === 'scheduled' && !underWay}
 					<Button disabled={!!pending} onclick={control('pause')}>Pause</Button>
 				{/if}
 				{#if !settled}
-					<Button disabled={!!pending} onclick={edit}>Edit</Button>
+					{#if !stopped}<Button disabled={!!pending} onclick={edit}>Edit</Button>{/if}
 					{#if automation.status !== 'proposed'}<Button disabled={!!pending || held || running(automation)} onclick={control('run')}>Run now</Button>{/if}
+					{#if call && automation.status !== 'proposed'}<Button variant="ghost" disabled={!!pending} onclick={control('revoke')}>Revoke approval</Button>{/if}
 					<Button variant="ghost" tone="danger" disabled={!!pending} onclick={control('cancel')}>Cancel</Button>
 				{/if}
 				{#if expanded && past?.next}<Button variant="ghost" onclick={() => load(past!.next)}>Show more</Button>{/if}
 				{#if automation.occurrences > 1}<Button variant="ghost" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Hide history' : 'History'}</Button>{/if}
+				{#if call}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(call.integration))}>Integration</Button>{/if}
 				{#if inChat}<span class="all"><Button variant="ghost" onclick={() => openAutomations(automation.id)}>All Automations</Button></span>{/if}
 			</div>
 		{/if}
@@ -232,6 +272,7 @@
 
 	dt,
 	label,
+	form p,
 	.zone {
 		color: var(--muted-fg);
 	}
@@ -239,6 +280,15 @@
 	dd {
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+
+	p {
+		margin: 0;
+	}
+
+	code {
+		font-family: var(--font-mono);
+		font-size: var(--font-size-sm);
 	}
 
 	ol {

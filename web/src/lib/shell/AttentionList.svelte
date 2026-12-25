@@ -83,7 +83,7 @@
 	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? closed(id) ?? id;
 	/** An Automation outlasts its Project's place in the rail. */
 	const closed = (id: string) => {
-		const path = automations().automations.find(({ project }) => project.id === id)?.project.path;
+		const path = automations().automations.find(({ project }) => project?.id === id)?.project?.path;
 		return path && basename(path, hostInfo());
 	};
 	const phone = $derived(!!sheet);

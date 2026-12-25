@@ -1,4 +1,5 @@
 import { updateAssistants } from '#lib/assistants.svelte.ts';
+import { automationsView } from '#lib/automations.svelte.ts';
 import { integrationsView, type Review, type Revision, type Runtime } from '#lib/integrations.svelte.ts';
 import IntegrationItem from '#lib/integrations/IntegrationItem.svelte';
 import Integrations from '#lib/integrations/Integrations.svelte';
@@ -110,6 +111,22 @@ test('a server is approved by its address, and each tool by the definition on sc
 	await expect.element(view.getByText(/The server changed this tool/)).toBeVisible();
 	await view.getByRole('button', { name: 'Check again' }).click();
 	expect(sent.at(-1)).toEqual(['/api/home/integrations/lamp/check', { revision: 1 }]);
+
+	const dependents = [{ id: 'porch', label: 'Run glow on porch', status: 'scheduled' as const }];
+	const saved = { ...settled, report, tools: [glow], credentials: [{ name: 'X-Key', savedAt: 1 }] };
+	change({ ...approved, revision: 2, pending: { ...lamp, revision: 2, digest: '2'.repeat(64) }, pendingText: text, server: saved, dependents });
+	const updating = view.getByRole('region', { name: 'Needs review' });
+	await expect.element(updating.getByText(/Approving this update ends their approval/)).toBeVisible();
+	const used = view.getByRole('region', { name: 'MCP servers' });
+	await used.getByRole('button', { name: 'Turn off' }).click();
+	expect(sent.at(-1)).toEqual(['/api/home/integrations/lamp', { action: 'disable', revision: 1 }]);
+	await used.getByRole('button', { name: 'Remove…' }).click();
+	await expect.element(used.getByText(/The Automation above will stop/)).toBeVisible();
+	await used.getByRole('switch', { name: /Keep its secrets/ }).click();
+	await used.getByRole('button', { name: 'Remove server' }).click();
+	expect(sent.at(-1)).toEqual(['/api/home/integrations/lamp', { action: 'remove', revision: 1, keepSecrets: true }]);
+	await used.getByRole('button', { name: 'Open Run glow on porch' }).click();
+	expect([integrationsView.open, automationsView.open, automationsView.id]).toEqual([false, true, 'porch']);
 });
 
 test('a phone reviews a missing program and hands over a secret, which stays nowhere on it', async () => {
