@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Assistants, credentials::{Credential, Storage}, integrations::{self, ALTERED, CHANGED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir, runtimes::Runtime};
+use super::{Assistants, credentials::{Credential, Storage}, integrations::{self, ALTERED, CHANGED, DISABLED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir, runtimes::Runtime};
 use crate::{AppState, chats::{Chat, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client::{Client, Credentials, Endpoint, Fault, Stage, Tool, Turn, fault}};
 
 const ARGUMENTS_BYTES: usize = 64 * 1024;
 const RESULT_BYTES: usize = 64 * 1024;
 const IMAGE_BYTES: usize = 1024 * 1024;
 const SCHEMAS_BYTES: usize = 32 * 1024;
-const BUSY: Duration = Duration::from_secs(120);
+pub(super) const BUSY: Duration = Duration::from_secs(120);
 
 /// Where a server that isn't stored with its integration is found.
 #[derive(Serialize, Deserialize)]
@@ -65,7 +65,7 @@ impl Address {
     }
 }
 
-fn digest(path: &Path) -> io::Result<String> {
+pub(super) fn digest(path: &Path) -> io::Result<String> {
     let (mut file, mut hash, mut chunk) = (std::fs::File::open(path)?, Sha256::new(), vec![0; 64 * 1024]);
     loop {
         match file.read(&mut chunk)? {
@@ -125,12 +125,12 @@ impl Report {
 /// A tool as the server last described it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Offered {
+pub(super) struct Offered {
     #[serde(flatten)]
-    tool: Tool,
-    enabled: bool,
+    pub(super) tool: Tool,
+    pub(super) enabled: bool,
     /// Whether the server still offers it.
-    offered: bool,
+    pub(super) offered: bool,
     /// Whether its definition changed after the user turned it on, which turned it off.
     changed: bool,
 }
@@ -213,13 +213,28 @@ pub(super) const TABLES: &str = "
         PRIMARY KEY (integration, rig)
     );";
 
-/// Drops what was learned of a server and allowed on it, which another revision never inherits.
-pub(super) fn forget(db: &Transaction, id: &str) -> rusqlite::Result<()> {
-    for table in ["integration_reports", "integration_tools", "integration_uses", "integration_runtimes"] { db.execute(&format!("DELETE FROM {table} WHERE integration = ?"), [id])?; }
-    Ok(())
+/// Keeps a replaced revision, and which of its tools were on, beside the one in use.
+pub(super) const PREVIOUS: &str = "
+    ALTER TABLE integrations ADD COLUMN previous INTEGER;
+    ALTER TABLE integrations ADD COLUMN kept INTEGER;
+    ALTER TABLE integrations ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE integration_tools RENAME TO replaced_tools;
+    CREATE TABLE integration_tools (
+        integration TEXT NOT NULL REFERENCES integrations(id), revision INTEGER NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL,
+        description TEXT NOT NULL, schema TEXT NOT NULL, read_only INTEGER NOT NULL, digest TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0, offered INTEGER NOT NULL DEFAULT 1, changed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (integration, revision, name)
+    );
+    INSERT INTO integration_tools SELECT * FROM replaced_tools;
+    DROP TABLE replaced_tools;";
+
+/// Drops what was learned of a server and allowed on it, which another revision never inherits, except the tools of revision `keep`.
+pub(super) fn forget(db: &Transaction, id: &str, keep: Option<i64>) -> rusqlite::Result<()> {
+    for table in ["integration_reports", "integration_uses", "integration_runtimes"] { db.execute(&format!("DELETE FROM {table} WHERE integration = ?"), [id])?; }
+    db.execute("DELETE FROM integration_tools WHERE integration = ? AND revision IS NOT ?", params![id, keep]).map(|_| ())
 }
 
-fn offered(db: &Connection, id: &str, revision: i64) -> rusqlite::Result<Vec<Offered>> {
+pub(super) fn offered(db: &Connection, id: &str, revision: i64) -> rusqlite::Result<Vec<Offered>> {
     let mut tools = db.prepare("SELECT * FROM integration_tools WHERE integration = ? AND revision = ? ORDER BY position, name")?;
     tools.query_map(params![id, revision], |row| Ok(Offered {
         tool: Tool { name: row.get("name")?, description: row.get("description")?, schema: stored(row, "schema")?, read_only: row.get("read_only")?, digest: row.get("digest")? },
@@ -241,15 +256,19 @@ pub(super) fn in_use(db: &Connection, id: &str, revision: i64) -> rusqlite::Resu
     db.query_row("SELECT 1 FROM integrations WHERE id = ? AND active = ?", params![id, revision], |_| Ok(())).optional().map(|row| row.is_some())
 }
 
+fn disabled(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT disabled FROM integrations WHERE id = ?", [id], |row| row.get(0))
+}
+
 /// Saves the tools a server lists. A new or redefined one waits for the user, and one it dropped keeps their choice in case it returns.
 fn reconcile(db: &Transaction, id: &str, revision: i64, tools: &[Tool]) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM integration_tools WHERE integration = ? AND enabled = 0 AND changed = 0", [id])?;
-    db.execute("UPDATE integration_tools SET offered = 0 WHERE integration = ?", [id])?;
+    db.execute("DELETE FROM integration_tools WHERE integration = ? AND revision = ? AND enabled = 0 AND changed = 0", params![id, revision])?;
+    db.execute("UPDATE integration_tools SET offered = 0 WHERE integration = ? AND revision = ?", params![id, revision])?;
     for (position, tool) in tools.iter().enumerate() {
         let shown: String = tool.description.chars().filter(|ch| !deceptive(*ch)).collect();
         db.execute("
             INSERT INTO integration_tools(integration, revision, name, position, description, schema, read_only, digest) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-            ON CONFLICT(integration, name) DO UPDATE SET position = ?4, description = ?5, schema = ?6, read_only = ?7, digest = ?8, offered = 1,
+            ON CONFLICT(integration, revision, name) DO UPDATE SET position = ?4, description = ?5, schema = ?6, read_only = ?7, digest = ?8, offered = 1,
                 changed = changed OR digest <> ?8, enabled = enabled AND digest = ?8",
             params![id, revision, tool.name, position as i64, shown, text(&tool.schema), tool.read_only, tool.digest])?;
     }
@@ -259,7 +278,7 @@ fn reconcile(db: &Transaction, id: &str, revision: i64, tools: &[Tool]) -> rusql
 /// The connections to an Assistant's servers, and those being checked.
 #[derive(Default)]
 pub(super) struct Servers {
-    client: Client,
+    pub(super) client: Client,
     /// Those being checked, and whether to check again for what changed meanwhile.
     checking: Mutex<HashMap<String, bool>>,
     /// Lets one setup start at a time.
@@ -269,7 +288,7 @@ pub(super) struct Servers {
     pub(super) storage_problem: Mutex<Option<String>>,
 }
 
-fn key(id: &str, revision: i64) -> String {
+pub(super) fn key(id: &str, revision: i64) -> String {
     format!("{id}/{revision}")
 }
 
@@ -303,13 +322,16 @@ impl Assistants {
 
     /// Follows a decision: closes what is no longer approved, and tries a newly approved server once.
     pub(super) fn decided(self: &Arc<Self>, assistant: &str, id: &str) -> io::Result<()> {
-        let active = self.integration(assistant, id)?.and_then(|integration| Some((integration.active.clone()?, integration)));
+        let found = self.integration(assistant, id)?;
+        let removed = found.as_ref().is_none_or(|integration| integration.active.is_none());
+        let active = found.filter(|integration| !integration.disabled).and_then(|integration| Some((integration.active.clone()?, integration)));
         let current = active.as_ref().map(|(active, _)| key(id, active.revision));
         self.servers.client.close(|key| key.split('/').next() == Some(id) && Some(key) != current.as_deref());
         match active {
             Some((active, integration)) if self.condition(&integration, &active).is_some_and(|condition| condition.report.is_none()) => self.check(integration, active),
             Some(_) => {}
-            None => { let _ = std::fs::remove_dir_all(self.integration_dir(assistant, id)); }
+            None if removed => { let _ = std::fs::remove_dir_all(self.integration_dir(assistant, id)); }
+            None => {}
         }
         let assistants = Arc::clone(self);
         tokio::spawn(async move { assistants.sweep().await });
@@ -318,6 +340,7 @@ impl Assistants {
 
     /// Connects anew and lists the tools, once more if that is already happening. No tool is called and no Agent's Session changes.
     pub(super) fn check(self: &Arc<Self>, integration: Integration, active: Revision) {
+        if integration.disabled { return; }
         let key = key(&integration.id, active.revision);
         if self.servers.checking.lock().unwrap().insert(key.clone(), true).is_some() { return; }
         let assistants = Arc::clone(self);
@@ -342,30 +365,49 @@ impl Assistants {
     /// Connects to a server if it isn't connected, and saves what came of it. Fails without a fault if that couldn't be saved.
     async fn reach(self: &Arc<Self>, turn: &mut Turn, integration: &Integration, active: &Revision, anew: bool) -> Result<(), Option<Fault>> {
         let reached = turn.connect(self.endpoint(integration, active), anew).await;
+        self.reached(integration, active, reached).await
+    }
+
+    /// Saves what came of connecting to a server.
+    pub(super) async fn reached(self: &Arc<Self>, integration: &Integration, active: &Revision, reached: Result<Option<Vec<Tool>>, Fault>) -> Result<(), Option<Fault>> {
         match reached {
             Ok(None) => Ok(()),
-            Ok(Some(tools)) => self.record(&integration.id, active.revision, None, Some(tools)).await.map_err(|_| None),
+            Ok(Some(tools)) => self.record(integration, active.revision, None, Some(tools)).await.map_err(|_| None),
             Err(fault) => {
-                self.record(&integration.id, active.revision, Some(&fault), None).await.map_err(|_| None)?;
+                self.record(integration, active.revision, Some(&fault), None).await.map_err(|_| None)?;
                 Err(Some(fault))
             }
         }
     }
 
-    async fn record(&self, id: &str, revision: i64, failed: Option<&Fault>, tools: Option<Vec<Tool>>) -> io::Result<()> {
-        let (id, report) = (id.to_owned(), text(&Report::new(failed)));
-        self.write(move |db| {
-            if !in_use(db, &id, revision)? { return Ok(()); }
+    /// The first time a revision works, the one it replaced goes for good.
+    pub(super) async fn record(self: &Arc<Self>, integration: &Integration, revision: i64, failed: Option<&Fault>, tools: Option<Vec<Tool>>) -> io::Result<()> {
+        let (assistant, id, report) = (integration.assistant.clone(), integration.id.clone(), text(&Report::new(failed)));
+        let replaced = self.write(move |db| {
+            if !in_use(db, &id, revision)? { return Ok(None); }
             db.execute("INSERT INTO integration_reports(integration, revision, report, checked) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(integration) DO UPDATE SET revision = ?2, report = ?3, checked = ?4", params![id, revision, report, now()])?;
-            if let Some(tools) = tools { reconcile(db, &id, revision, &tools)?; }
-            touch(db, &id)
-        }).await
+            let mut replaced = None;
+            if let Some(tools) = tools {
+                reconcile(db, &id, revision, &tools)?;
+                replaced = integrations::find(db, &assistant, &id)?.and_then(|integration| integration.previous);
+                db.execute("UPDATE integrations SET previous = NULL WHERE id = ?", [&id])?;
+                db.execute("DELETE FROM integration_tools WHERE integration = ? AND revision <> ?", params![id, revision])?;
+            }
+            touch(db, &id)?;
+            Ok(replaced)
+        }).await?;
+        if let Some(replaced) = replaced {
+            self.discard(integration, &replaced);
+            let assistants = Arc::clone(self);
+            tokio::spawn(async move { assistants.sweep().await });
+        }
+        Ok(())
     }
 
     /// How to reach a server, once everything the user reviewed of it is still as it was and it has all it needs.
-    async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision) -> Result<(Endpoint, Credentials), Fault> {
+    pub(super) async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision) -> Result<(Endpoint, Credentials), Fault> {
         let missing = |reason: String| fault(Stage::Installation, reason);
-        let content = self.intact(integration, active).ok_or_else(|| missing(ALTERED.to_owned()))?;
+        let content = self.intact(integration, active).ok_or_else(|| Fault { altered: true, ..missing(ALTERED.to_owned()) })?;
         let (program, folders) = self.ready(integration, active, &content).await?;
         let (assistants, prepared, revision) = (Arc::clone(self), integration.clone(), active.clone());
         let endpoint = tokio::task::spawn_blocking(move || {
@@ -384,7 +426,7 @@ impl Assistants {
                 Address::Http { url } => Ok(Endpoint::Remote(Url::parse(&url).map_err(|error| missing(error.to_string()))?)),
                 Address::Stdio { arguments, files, .. } => {
                     if let Some((path, _)) = files.iter().find(|(path, reviewed)| digest(Path::new(path)).ok().as_ref() != Some(reviewed)) {
-                        return Err(missing(format!("{path} changed or disappeared since you reviewed it. Restore it and check again, or ask Home for a new version.")));
+                        return Err(Fault { altered: true, ..missing(format!("{path} changed or disappeared since you reviewed it. Restore it and check again, or ask Home for a new version.")) });
                     }
                     Ok(Endpoint::Local { program: program?, arguments, cwd, folders, copy: None })
                 }
@@ -397,12 +439,13 @@ impl Assistants {
     /// Why an Assistant may not use a tool, if it may not.
     fn forbidden(&self, integration: &Integration, active: &Revision, tool: &str) -> Option<String> {
         let db = self.db.lock().unwrap();
-        let read = || Ok((in_use(&db, &integration.id, active.revision)?, offered(&db, &integration.id, active.revision)?));
-        let (in_use, tools): (bool, Vec<Offered>) = match read() {
+        let read = || Ok((in_use(&db, &integration.id, active.revision)?, offered(&db, &integration.id, active.revision)?, disabled(&db, &integration.id)?));
+        let (in_use, tools, disabled): (bool, Vec<Offered>, bool) = match read() {
             Ok(read) => read,
             Err(error) => return Some(rusqlite::Error::to_string(&error)),
         };
         if !in_use { return Some("The user changed or removed that integration. `list` what is approved now.".to_owned()); }
+        if disabled { return Some(DISABLED.to_owned()); }
         match tools.iter().find(|other| other.tool.name == tool) {
             None => Some(format!("{} has no tool called {tool}. `read` it for those it has.", active.name)),
             Some(known) if !known.offered => Some(format!("{} no longer offers {tool}. Carry on with whatever doesn't need it, and `offer` its card so the user can check it.", active.name)),
@@ -474,14 +517,14 @@ async fn answer(state: &AppState, chat: Chat, arguments: Value) -> Result<Value,
         }
         Ok(Err(reason)) => Err(format!("{} refused the call: {reason}", active.name)),
         Err(fault) => {
-            if let Err(error) = assistants.record(&integration.id, active.revision, Some(&fault), None).await { eprintln!("cannot record an MCP server's failure: {error}"); }
+            if let Err(error) = assistants.record(&integration, active.revision, Some(&fault), None).await { eprintln!("cannot record an MCP server's failure: {error}"); }
             Err(unusable(&fault))
         }
     }
 }
 
 /// A server's result cut down to the text and images an Agent can take in.
-fn bounded(result: &Value) -> Value {
+pub(super) fn bounded(result: &Value) -> Value {
     let mut content = Vec::new();
     let (mut room, mut images) = (RESULT_BYTES, IMAGE_BYTES);
     let mut push = |text: &str| {
@@ -524,6 +567,7 @@ pub struct Check {
 
 pub async fn check(State(state): State<AppState>, Param(id): Param<String>, Json(check): Json<Check>) -> Result<StatusCode, Failure> {
     let (integration, active) = shown(&state, &id, check.revision)?;
+    if integration.disabled { return Err((StatusCode::CONFLICT, DISABLED.to_owned())); }
     state.assistants.check(integration, active);
     Ok(StatusCode::NO_CONTENT)
 }

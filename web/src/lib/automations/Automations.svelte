@@ -64,7 +64,7 @@
 	<div class="pause">
 		<div>
 			<label for="{id}-pause">Pause all Automations</label>
-			<p id="{id}-paused">{#if inFlight}{inFlight} already in progress will finish. {/if}Nothing new starts on this Host while paused.</p>
+			<p id="{id}-paused">{#if inFlight}{inFlight} already in progress may still finish. {/if}Nothing new starts on this Host while paused.</p>
 		</div>
 		<Toggle id="{id}-pause" aria-describedby="{id}-paused" bind:checked={() => automations().paused, (paused) => attempt(() => pauseAll(paused))} />
 	</div>
@@ -82,7 +82,7 @@
 			{/if}
 		</section>
 	{:else}
-		{#if !unlisted}<p>No Automations yet. Ask a Chat in a Project to remind you of something, and it will propose one for you to approve.</p>{/if}
+		{#if !unlisted}<p>No Automations yet. Ask a Chat in a Project to remind you of something, or Home to use one of its integrations later, and it will propose one for you to approve.</p>{/if}
 	{/each}
 </div>
 

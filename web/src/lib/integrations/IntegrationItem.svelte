@@ -16,6 +16,7 @@
 		if (review.status === 'declined') return 'You declined this. Nothing was installed.';
 		if (review.status === 'removed') return 'You removed this from Home.';
 		if (review.pending) return review.active ? 'A new version waits for your review at Home. The approved one stays in use.' : 'Waits for your review at Home. Until you approve it there, nothing is installed, runs or connects.';
+		if (review.disabled) return 'You turned this off, so Home can’t use it.';
 		if (review.server) {
 			if (review.server.checking) return 'Approved at Home. Stampede is checking it…';
 			if (problem(review.server)) return `Not usable now. ${problem(review.server)}`;

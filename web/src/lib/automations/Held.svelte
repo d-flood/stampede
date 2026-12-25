@@ -5,7 +5,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 
-	let { incident, automation, zone, current }: { incident: Undelivered; automation: string; zone: string; current: number } = $props();
+	let { incident, automation, zone, current, calls = false }: { incident: Undelivered; automation: string; zone: string; current: number; calls?: boolean } = $props();
 
 	const occurrence = $derived(incident.occurrence.id);
 	const all = $derived(incident.reports > 1 ? `all ${incident.reports}` : '');
@@ -32,7 +32,7 @@
 </script>
 
 <div class="held" role="group" aria-label="Undelivered">
-	<Occurrence occurrence={incident.occurrence} {zone} {current} />
+	<Occurrence occurrence={incident.occurrence} {zone} {current} {calls} />
 	{#if incident.reports > 1}<p>This holds up {incident.reports} reports.</p>{/if}
 	{#if incident.dismissed}<p>Dismissed. More like it stay out of the Attention list until a report gets through.</p>{/if}
 	{#if choosing}<Destination label="Deliver {all || 'it'} to" {automation} bind:to />{/if}

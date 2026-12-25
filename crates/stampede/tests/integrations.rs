@@ -133,7 +133,7 @@ async fn reviewed(edition: &str) {
 }
 
 /// An MCP server written for the test, which logs the methods it's asked for and adds a tool once `more` exists.
-const GARDEN: &str = r#"
+pub const GARDEN: &str = r#"
 import json, os, sys
 
 root = ROOT
@@ -156,16 +156,18 @@ for line in sys.stdin:
 
 /// A remote MCP server, which answers calls as events and everything else as JSON.
 #[derive(Default)]
-struct Lamp {
-    methods: Vec<String>,
+pub struct Lamp {
+    pub methods: Vec<String>,
     /// What it says its tool does, or nothing while it's away.
-    says: Option<&'static str>,
+    pub says: Option<&'static str>,
     /// What it wants to be sent, and repeats in everything it says.
-    key: Option<&'static str>,
+    pub key: Option<&'static str>,
+    /// The method it takes in but doesn't answer yet.
+    pub stalls: Option<&'static str>,
 }
 
 /// Serves a lamp at the URL it gives.
-async fn light(shared: &Arc<Mutex<Lamp>>) -> String {
+pub async fn light(shared: &Arc<Mutex<Lamp>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let shared = Arc::clone(shared);
@@ -175,9 +177,10 @@ async fn light(shared: &Arc<Mutex<Lamp>>) -> String {
 
 async fn lamp(lamp: Arc<Mutex<Lamp>>, headers: HeaderMap, body: String) -> Response {
     let message: Value = serde_json::from_str(&body).unwrap();
-    let mut lamp = lamp.lock().unwrap();
     let method = message["method"].as_str().unwrap().to_owned();
-    lamp.methods.push(method.clone());
+    lamp.lock().unwrap().methods.push(method.clone());
+    while lamp.lock().unwrap().stalls == Some(&method) { tokio::time::sleep(Duration::from_millis(10)).await; }
+    let lamp = lamp.lock().unwrap();
     let Some(says) = lamp.says else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let sent = headers.get("x-lamp-key").map(|key| key.to_str().unwrap());
     if sent != lamp.key { return StatusCode::UNAUTHORIZED.into_response(); }
@@ -483,17 +486,36 @@ async fn a_secret_reaches_only_the_server_it_was_entered_for() {
     assert_eq!(leaks(&root.join("data")), Vec::<PathBuf>::new());
     assert_eq!(leaks(&root.join("secrets")).len(), 2, "the search finds nothing at all");
 
-    // It goes to nothing but the revision it was entered for, and goes away with it.
+    // It goes to nothing but the revision it was entered for, which an update that can't work yet leaves ready to go back to.
+    let shown = inspect(&server, &lamp).await["active"]["digest"].clone();
     let mut update = desk;
     update["integration"] = json!(lamp);
     proposed(call(&server, &inside, update).await);
     let calls = remote.lock().unwrap().methods.len();
     let digest = inspect(&server, &lamp).await["pending"]["digest"].clone();
     assert_eq!(decide(&server, &lamp, json!({ "action": "approve", "revision": 2, "digest": digest })).await, 204);
-    assert_eq!(settled(&server, &lamp).await["report"]["authentication"]["state"], "blocked");
+    let found = settled(&server, &lamp).await;
+    assert_eq!((&found["report"]["authentication"]["state"], &found["tools"]), (&json!("blocked"), &json!([])));
+    refused(employ(&server, &inside, &lamp, "glow").await);
     assert_eq!(remote.lock().unwrap().methods.len(), calls);
+    assert_eq!(decide(&server, &lamp, json!({ "action": "restore", "revision": 1, "digest": shown })).await, 204);
+    assert_eq!(settled(&server, &lamp).await["report"]["discovery"]["state"], "passed");
+    assert_eq!(answered(employ(&server, &inside, &lamp, "glow").await), glowing);
+
+    // Turned off, it isn't even contacted.
+    let calls = remote.lock().unwrap().methods.len();
+    assert_eq!(decide(&server, &lamp, json!({ "action": "disable", "revision": 1 })).await, 204);
+    assert!(refused(employ(&server, &inside, &lamp, "glow").await).contains("turned"));
+    assert_eq!(send(&server, "POST", &format!("{lamp}/check"), json!({ "revision": 1 })).await.0, 409);
+    assert_eq!(remote.lock().unwrap().methods.len(), calls);
+
+    // It goes away with its server, unless the user keeps it until they say otherwise.
+    let left = async |count: usize| timeout(Duration::from_secs(10), async { while files(&root.join("secrets")).len() != count { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.expect("a removed server left the wrong secrets");
+    assert_eq!(decide(&server, &lamp, json!({ "action": "remove", "revision": 1, "keepSecrets": true })).await, 204);
     assert_eq!(decide(&server, &garden, json!({ "action": "remove", "revision": 1 })).await, 204);
-    timeout(Duration::from_secs(10), async { while !files(&root.join("secrets")).is_empty() { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.expect("a secret outlived its server");
+    left(1).await;
+    assert_eq!(decide(&server, &lamp, json!({ "action": "forget", "revision": 1 })).await, 204);
+    left(0).await;
 }
 
 fn files(folder: &Path) -> Vec<PathBuf> {
@@ -508,7 +530,7 @@ async fn enter(server: &Server, id: &str, revision: i64, name: &str, value: Opti
 }
 
 /// Sets Home up and opens its first Thread, whose Chat it gives.
-async fn thread(server: &Server) -> (Socket, String) {
+pub async fn thread(server: &Server) -> (Socket, String) {
     let mut socket = connect(server.port).await.0;
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude" })).await;
     let thread = home(&mut socket, |_| true).await["threads"][0]["id"].clone();
@@ -522,13 +544,13 @@ async fn employ(server: &Server, chat: &str, integration: &str, tool: &str) -> V
     request(server, chat, "tools/call", json!({ "name": "use_integration", "arguments": { "integration": integration, "tool": tool, "arguments": { "pot": 1 } } })).await
 }
 
-async fn approve(server: &Server, id: &str) {
+pub async fn approve(server: &Server, id: &str) {
     let digest = inspect(server, id).await["pending"]["digest"].clone();
     assert_eq!(decide(server, id, json!({ "action": "approve", "revision": 1, "digest": digest })).await, 204);
 }
 
 /// What the Host found once it has finished checking a server.
-async fn settled(server: &Server, id: &str) -> Value {
+pub async fn settled(server: &Server, id: &str) -> Value {
     until(server, id, |_| true).await
 }
 
@@ -543,7 +565,7 @@ async fn until(server: &Server, id: &str, expected: impl Fn(&Value) -> bool) -> 
 }
 
 /// Turns a tool on as a Device showing its definition would, or one named by `digest`.
-async fn choose(server: &Server, id: &str, tool: &str, digest: Option<&str>) -> u16 {
+pub async fn choose(server: &Server, id: &str, tool: &str, digest: Option<&str>) -> u16 {
     let found = inspect(server, id).await;
     let shown = found["server"]["tools"].as_array().unwrap().iter().find(|other| other["name"] == tool).unwrap()["digest"].clone();
     let digest = digest.map_or(shown, |digest| json!(digest));
@@ -578,7 +600,7 @@ async fn home(socket: &mut Socket, expected: impl Fn(&Value) -> bool) -> Value {
 }
 
 /// Asks Stampede's MCP server as the Agent of `chat` would.
-async fn request(server: &Server, chat: &str, method: &str, params: Value) -> Value {
+pub async fn request(server: &Server, chat: &str, method: &str, params: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stampede"))
         .arg("chat-tools").arg("--data-dir").arg(server.root.path().join("data")).arg("--chat-id").arg(chat)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
@@ -601,23 +623,23 @@ fn refused(result: Value) -> String {
     result["content"][0]["text"].as_str().unwrap().to_owned()
 }
 
-fn proposed(result: Value) -> String {
+pub fn proposed(result: Value) -> String {
     let id = result["structuredContent"]["integration"].as_str().map(str::to_owned);
     answered(result);
     id.unwrap()
 }
 
-async fn send(server: &Server, method: &str, path: &str, body: Value) -> (u16, Value) {
+pub async fn send(server: &Server, method: &str, path: &str, body: Value) -> (u16, Value) {
     let request = reqwest::Client::new().request(method.parse().unwrap(), format!("http://127.0.0.1:{}/api/home/integrations/{path}", server.port));
     let response = request.header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
     (response.status().as_u16(), serde_json::from_str(&response.text().await.unwrap()).unwrap_or_default())
 }
 
-async fn inspect(server: &Server, id: &str) -> Value {
+pub async fn inspect(server: &Server, id: &str) -> Value {
     send(server, "GET", id, Value::Null).await.1
 }
 
-async fn decide(server: &Server, id: &str, action: Value) -> u16 {
+pub async fn decide(server: &Server, id: &str, action: Value) -> u16 {
     send(server, "POST", id, action).await.0
 }
 
@@ -625,7 +647,7 @@ async fn run(server: &Server, id: &str, revision: i64, digest: &Value, arguments
     send(server, "POST", &format!("{id}/run"), json!({ "revision": revision, "digest": digest, "arguments": arguments })).await
 }
 
-fn assistant(root: &Path) -> String {
+pub fn assistant(root: &Path) -> String {
     fs::read_dir(root.join("data/assistants")).unwrap().map(|entry| entry.unwrap()).find(|entry| entry.path().is_dir()).unwrap().file_name().into_string().unwrap()
 }
 

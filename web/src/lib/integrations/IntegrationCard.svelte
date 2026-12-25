@@ -2,8 +2,9 @@
 	import { home } from '#lib/assistants.svelte.ts';
 	import { hostName } from '#lib/config.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { decide, inspect, interpreters, lacking, problem, run, type Action, type Address, type Interpreter, type Review } from '#lib/integrations.svelte.ts';
+	import { decide, inspect, interpreters, lacking, problem, run, type Action, type Address, type Interpreter, type Review, type Revision } from '#lib/integrations.svelte.ts';
 	import { ago } from '#lib/chat/sessions.ts';
+	import Dependents from '#lib/integrations/Dependents.svelte';
 	import ServerCondition from '#lib/integrations/ServerCondition.svelte';
 	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
@@ -14,6 +15,7 @@
 	import Loading from '#lib/ui/Loading.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import TextArea from '#lib/ui/TextArea.svelte';
+	import Toggle from '#lib/ui/Toggle.svelte';
 	import BookOpenText from '~icons/ph/book-open-text';
 	import FileCode from '~icons/ph/file-code';
 	import Plugs from '~icons/ph/plugs';
@@ -31,6 +33,7 @@
 	let part = $state<'diff' | 'text'>('diff');
 	let reading = $state(false);
 	let removing = $state(false);
+	let keepSecrets = $state(false);
 	let running = $state(false);
 	let args = $state('');
 
@@ -44,7 +47,9 @@
 	const address = $derived(revision?.kind === 'server' && !interpreter && text ? (JSON.parse(text) as Address) : undefined);
 	const remote = $derived(address?.transport === 'http' ? new URL(address.url) : undefined);
 	const exposed = $derived(remote?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname));
-	const server = $derived(pending ? undefined : review?.server);
+	const server = $derived(pending || review?.disabled ? undefined : review?.server);
+	const secrets = $derived(review?.server?.credentials.some(({ savedAt }) => savedAt));
+	const dependents = $derived(pending && !update ? [] : (review?.dependents ?? []));
 	const off = $derived(pending ? [] : (review?.rigs ?? []).filter(({ supported }) => !supported).map(({ name }) => name));
 	const rigs = $derived.by(() => {
 		const usable = server ? (review?.rigs ?? []).filter(({ supported }) => supported) : [];
@@ -58,6 +63,7 @@
 	});
 	const status = $derived.by(() => {
 		if (pending) return update ? 'Update to review' : 'Needs review';
+		if (review?.disabled) return 'Turned off';
 		if (!server) return 'Approved';
 		if (server.runtimes.some(({ terminalId }) => terminalId)) return 'Setting up';
 		return server.checking ? 'Checking' : lacking(server) ? 'Needs setup' : problem(server) ? 'Needs repair' : server.report ? 'Connected' : 'Not checked';
@@ -101,7 +107,9 @@
 	}
 
 	const approve = () => attempt('approve', () => decide(integrationId, { action: 'approve', revision: revision!.revision, digest: revision!.digest }));
-	const settle = (action: 'decline' | 'remove') => attempt(action, () => decide(integrationId, { action, revision: revision!.revision }));
+	const settle = (action: 'decline' | 'disable' | 'enable') => attempt(action, () => decide(integrationId, { action, revision: revision!.revision }));
+	const remove = () => attempt('remove', () => decide(integrationId, { action: 'remove', revision: revision!.revision, keepSecrets: secrets && keepSecrets }));
+	const restore = ({ revision, digest }: Revision) => attempt('restore', () => decide(integrationId, { action: 'restore', revision, digest }));
 
 	function launch(event: SubmitEvent) {
 		event.preventDefault();
@@ -168,6 +176,13 @@
 				{/if}
 			</dl>
 			{#if off.length}<p>After you change a Rig’s settings, a Thread on it needs a new Session.</p>{/if}
+			{#if !pending && review?.disabled}<p>{revision.kind === 'server' ? 'Home can’t use it, and Stampede won’t start or contact it' : revision.kind === 'skill' ? 'Home won’t read it' : 'It can’t be run'} until you turn it on again.</p>{/if}
+			{#if !pending && review?.previous && !server?.checking}
+				{@const { previous } = review}
+				<InlineWarning>This update hasn’t worked yet. Revision {previous.revision} is kept, with your choices{previous.kind === 'server' && previous.credentials.length ? ' and secrets' : ''}, until it does.</InlineWarning>
+				<div class="actions"><Button disabled={!!busy} busy={busy === 'restore'} onclick={() => restore(previous)}>Go back to revision {previous.revision}</Button></div>
+			{/if}
+			{#if dependents.length}<Dependents {dependents}>{update ? 'Approving this update ends their approval, until you review what each would call then.' : 'Turning this off pauses them. Updating or removing it ends their approval.'}</Dependents>{/if}
 			{#if server}<ServerCondition {integrationId} revision={revision.revision} {name} {server} host={remote?.host} {exposed} {onrun} />{/if}
 			{#if pending || reading}
 				<section aria-labelledby="{id}-claims">
@@ -212,15 +227,22 @@
 					<Button variant="ghost" tone="danger" disabled={!!busy} onclick={() => settle('decline')}>Decline</Button>{/if}
 				</div>
 			{:else if removing}
-				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? `Home will lose this server’s tools and your choices for them${server?.credentials.some(({ savedAt }) => savedAt) ? ', the secrets you entered for it are deleted from this Host' : ''}` : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.</p>
+				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? `Home will lose this server’s tools and your choices for them${secrets && !keepSecrets ? ', the secrets you entered for it are deleted from this Host' : ''}` : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.{dependents.length ? ` ${dependents.length === 1 ? 'The Automation' : `The ${dependents.length} Automations`} above will stop.` : ''}</p>
+				{#if secrets}
+					<div class="keep">
+						<label for="{id}-keep">Keep its secrets on this Host, to delete later</label>
+						<Toggle id="{id}-keep" bind:checked={keepSecrets} />
+					</div>
+				{/if}
 				<div class="actions">
-					<Button variant="danger" disabled={!!busy} busy={busy === 'remove'} onclick={() => settle('remove')}>Remove {revision.kind}</Button>
+					<Button variant="danger" disabled={!!busy} busy={busy === 'remove'} onclick={remove}>Remove {revision.kind}</Button>
 					<Button variant="ghost" disabled={!!busy} onclick={() => (removing = false)}>Keep</Button>
 				</div>
 			{:else if !running}
 				<div class="actions">
-					{#if revision.kind === 'script'}<Button variant="primary" disabled={text === undefined || !program} onclick={() => (running = true)}>Run…</Button>{/if}
+					{#if revision.kind === 'script'}<Button variant="primary" disabled={text === undefined || !program || review?.disabled} onclick={() => (running = true)}>Run…</Button>{/if}
 					{#if text !== undefined}<Button aria-expanded={reading} onclick={() => (reading = !reading)}>{reading ? 'Hide text' : 'Show text'}</Button>{/if}
+					<Button disabled={!!busy} busy={busy === 'disable' || busy === 'enable'} onclick={() => settle(review?.disabled ? 'enable' : 'disable')}>{review?.disabled ? 'Turn on' : 'Turn off'}</Button>
 					<Button variant="ghost" tone="danger" onclick={() => (removing = true)}>Remove…</Button>
 				</div>
 			{/if}
@@ -325,6 +347,13 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-2);
+	}
+
+	.keep {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
 	}
 
 	.actions {

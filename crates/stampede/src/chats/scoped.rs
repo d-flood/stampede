@@ -31,7 +31,7 @@ pub const SCOPED: [Scoped; 6] = [
         refusal: |chat| if chat.parent.is_some() {
             Some("Automations are unavailable in delegated chats. Return your result to the calling agent and let it propose one.")
         } else {
-            project(chat).is_none().then_some("This Chat has no Project for an Automation to belong to.")
+            matches!(chat.owner, Owner::Drawer).then_some("This Chat has no Project for an Automation to belong to.")
         },
         call: |state, chat, arguments| Box::pin(automations::call(state, chat, arguments)),
     },

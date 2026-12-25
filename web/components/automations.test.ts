@@ -83,7 +83,7 @@ test('pausing every Automation blocks new starts while work in flight stays on s
 	expect(sent(host)).toEqual([['/api/automations/paused', true]]);
 	updateAutomations({ paused: true, automations: [waiting, sending] });
 	await expect.element(run).toBeDisabled();
-	await expect.element(view.getByText(/1 already in progress will finish/)).toBeVisible();
+	await expect.element(view.getByText(/1 already in progress may still finish/)).toBeVisible();
 	await expect.element(view.getByText('Sending…')).toBeVisible();
 
 	const settled: Occurrence = { ...occurrence, cause: 'manual', dueAt: undefined, outcome: 'uncertain', deliveries: [{ attempt: 1, outcome: 'uncertain', error: 'The push service did not answer.' }] };
@@ -128,5 +128,34 @@ test('reports held up for one reason are repaired or dismissed together, and vie
 	const finished = view.getByRole('region', { name: 'Finished' });
 	await expect.element(finished.getByRole('button', { name: 'Retry delivery' })).toBeVisible();
 	await expect.element(finished.getByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('a call is approved by exactly what it will do, and what ended its approval must be reviewed first', async () => {
+	const host = answering();
+	const step = { kind: 'call', integration: 'lamp', name: 'Lamp', revision: 1, digest: 'a'.repeat(64), tool: 'glow', url: 'http://lamp.example/mcp', arguments: { room: '<b>porch</b>', level: 3 }, target: 'room' } as const;
+	const call: Automation = { ...reminder, project: undefined, assistant: 'home', steps: [step], delivery: { kind: 'quiet' }, expiresAt: NINE + 900_000 };
+	updateAutomations({ paused: false, automations: [call] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	await expect.element(view.getByRole('heading', { name: 'Run glow on <b>porch</b>' })).toBeVisible();
+	for (const shown of ['room: "<b>porch</b>"', 'level: 3', 'http://lamp.example/mcp']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+	await view.getByRole('button', { name: 'Edit' }).click();
+	expect(view.getByLabelText('Message').elements()).toEqual([]);
+	await view.getByLabelText('Deliver to').selectOptions('My Devices');
+	await view.getByRole('button', { name: 'Save and approve' }).click();
+	expect(sent(host).at(-1)![1]).toEqual({ action: 'edit', revision: 1, delivery: { push: false } });
+
+	const held = 'Lamp is now revision 2, not the revision 1 this was approved for.';
+	const blocked: Occurrence = { ...occurrence, outcome: 'blocked', steps: [{ step, attempt: 1, outcome: 'blocked', error: held }], deliveries: [] };
+	updateAutomations({ paused: false, automations: [{ ...call, revision: 2, held, occurrences: 1, latest: blocked }] });
+	await expect.element(view.getByText('Not done')).toBeVisible();
+	await expect.element(view.getByText('Nothing was sent to Lamp.')).toBeVisible();
+	expect(view.getByRole('button', { name: 'Approve' }).elements()).toEqual([]);
+	await view.getByRole('button', { name: 'Review current version' }).click();
+	expect(sent(host).at(-1)![1]).toEqual({ action: 'rebind', revision: 2 });
+
+	const done: Occurrence = { ...blocked, outcome: 'succeeded', steps: [{ step, attempt: 1, outcome: 'succeeded', evidence: 'lamp glowing' }] };
+	updateAutomations({ paused: false, automations: [{ ...call, revision: 2, status: 'finished', approvedAt: NINE, occurrences: 1, latest: done }] });
+	await expect.element(view.getByRole('region', { name: 'Answer from Lamp' })).toHaveTextContent('lamp glowing');
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
 });

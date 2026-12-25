@@ -3,12 +3,32 @@ import { json, RequestError } from '#lib/files.svelte.ts';
 
 /** Times are milliseconds since the epoch. */
 export type Trigger = { kind: 'once'; at: number; zone: string };
-export type Step = { kind: 'notify'; message: string };
-export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'redirected';
+/** One call of one tool, bound to all that identifies what would answer it. */
+export type Call = {
+	kind: 'call';
+	integration: string;
+	/** What the server was called. */
+	name: string;
+	revision: number;
+	digest: string;
+	tool: string;
+	/** What runs a local server. */
+	program?: { path: string; digest: string };
+	/** Where a remote one is. */
+	url?: string;
+	arguments: Record<string, unknown>;
+	/** Which argument names what it acts on. */
+	target?: string;
+	project?: { id: string; path: string };
+};
+export type Step = { kind: 'notify'; message: string } | Call;
+/** `blocked` did nothing, as what the user approved no longer held. */
+export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'blocked' | 'redirected';
 /** A conversation a report goes to. */
 export type Place = { kind: 'chat' | 'thread'; id: string };
 export type Target = Place & { title: string; session?: SessionKey };
-export type Delivery = { kind: 'devices' } | { kind: 'report'; to: Target; push: boolean };
+/** `quiet` keeps what a call answered in its history alone. */
+export type Delivery = { kind: 'devices' } | { kind: 'quiet' } | { kind: 'report'; to: Target; push: boolean };
 export type Receipt = { /** Absent for a push to a browser. */ to?: Target; attempt: number; outcome: Outcome; error?: string };
 export type Occurrence = {
 	id: number;
@@ -19,7 +39,7 @@ export type Occurrence = {
 	finishedAt?: number;
 	outcome: Outcome;
 	unseen: boolean;
-	steps: { step: Step; attempt: number; outcome: Outcome; error?: string }[];
+	steps: { step: Step; attempt: number; outcome: Outcome; error?: string; /** What the server answered. */ evidence?: string }[];
 	deliveries: Receipt[];
 };
 /** One reason reports can't reach their conversation. */
@@ -35,7 +55,9 @@ export type Automation = {
 	id: string;
 	revision: number;
 	status: 'proposed' | 'scheduled' | 'paused' | 'finished' | 'cancelled';
-	project: { id: string; path: string };
+	/** Absent for one of Home's. */
+	project?: { id: string; path: string };
+	assistant?: string;
 	origin: { chatId: string; title: string };
 	trigger: Trigger;
 	steps: Step[];
@@ -43,6 +65,8 @@ export type Automation = {
 	expiresAt: number;
 	nextDue?: number;
 	approvedAt?: number;
+	/** Why Stampede paused it or ended its approval. */
+	held?: string;
 	updatedAt: number;
 	occurrences: number;
 	latest?: Occurrence;
@@ -54,7 +78,7 @@ export type Listed = { paused: boolean; automations: Automation[]; /** Rises wit
 /** An Automation's output as its conversation shows it, after so many items of a Session or at its end. */
 export type Report = { automation: string; occurrence: number; text: string; at: number; session?: SessionKey; after?: number };
 type Page<T> = { items: T[]; next?: string };
-export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'run'; revision: number } | { action: 'edit'; revision: number; message: string; at?: string; delivery?: { to?: Place; push: boolean } } | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
+export type Action = { action: 'approve' | 'pause' | 'resume' | 'cancel' | 'revoke' | 'rebind' | 'run'; revision: number } | { action: 'edit'; revision: number; message?: string; at?: string; delivery?: { to?: Place; push: boolean; quiet?: boolean } } | { action: 'seen' } | { action: 'deliver'; occurrence: number; to?: Place } | { action: 'dismiss'; occurrence: number };
 
 let listed = $state.raw<Listed>({ paused: false, automations: [] });
 
@@ -79,8 +103,17 @@ export function running(automation: Automation): boolean {
 }
 
 export function messageOf({ steps }: Pick<Automation, 'steps'>): string {
-	return steps[0].message;
+	const [step] = steps;
+	if (step.kind === 'notify') return step.message;
+	const target = step.target && step.arguments[step.target];
+	return target === undefined ? `Run ${step.tool} with ${step.name}` : `Run ${step.tool} on ${target}`;
 }
+
+export function callOf({ steps }: Pick<Automation, 'steps'>): Call | undefined {
+	return steps[0].kind === 'call' ? steps[0] : undefined;
+}
+
+export const statuses = { proposed: 'Needs approval', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished', cancelled: 'Cancelled' } as const;
 
 async function send(path: string, method: string, body: unknown) {
 	const response = await fetch(`/api/automations/${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

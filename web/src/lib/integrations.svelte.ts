@@ -1,3 +1,4 @@
+import type { Automation } from '#lib/automations.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
 export type Interpreter = 'sh' | 'bash' | 'python' | 'node' | 'powershell';
@@ -51,11 +52,19 @@ export type Integration = {
 	active?: Revision;
 	/** The revision waiting for the user's decision. */
 	pending?: Revision;
+	/** The revision the one in use replaced, kept until that one works. */
+	previous?: Revision;
+	/** The removed revision whose secrets the user kept. */
+	kept?: Revision;
+	/** Whether the user turned it off. */
+	disabled?: boolean;
 	updatedAt: number;
 };
+/** An unfinished Automation that would call an integration. */
+export type Dependent = Pick<Automation, 'id' | 'status' | 'held'> & { label: string };
 /** A revision's text is missing once its stored file no longer matches what was submitted. */
-export type Review = Integration & { activeText?: string; pendingText?: string; diff?: string; activeProgram?: string; pendingProgram?: string; pendingRuntimes?: Runtime[]; server?: Server; rigs?: RigUse[] };
-export type Action = { action: 'approve'; revision: number; digest: string } | { action: 'decline' | 'remove'; revision: number };
+export type Review = Integration & { activeText?: string; pendingText?: string; diff?: string; activeProgram?: string; pendingProgram?: string; pendingRuntimes?: Runtime[]; server?: Server; rigs?: RigUse[]; dependents?: Dependent[] };
+export type Action = { action: 'approve' | 'restore'; revision: number; digest: string } | { action: 'decline' | 'disable' | 'enable' | 'forget'; revision: number } | { action: 'remove'; revision: number; keepSecrets?: boolean };
 
 export const integrationsView = $state<{ open: boolean; id?: string }>({ open: false });
 

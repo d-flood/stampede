@@ -1,8 +1,8 @@
-use crate::common;
+use crate::{common, integrations::{self as servers, GARDEN, Lamp}};
 
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
-use common::{Server, close_chat, control, next, next_control, pushed, subscribe};
+use common::{Server, close_chat, control, next, next_control, pushed, shell_command, subscribe};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, net::TcpStream, process::Command, time::{sleep, timeout}};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -237,6 +237,202 @@ async fn a_report_held_up_by_its_destination_waits_once_and_arrives_without_repe
     let shown = get(&server, &format!("reports/{opened}")).await;
     assert_eq!(shown.as_array().unwrap().iter().map(|report| &report["text"]).collect::<Vec<_>>(), [&json!("Pruning is due"); 4]);
     assert!(timeout(Duration::from_millis(300), pushes.recv()).await.is_err(), "a repeated or repaired report pushed again");
+}
+
+/// Home with a remote lamp whose tool is on, and what that lamp was asked.
+async fn lit(server: &Server) -> (Socket, String, String, Arc<Mutex<Lamp>>) {
+    let remote = Arc::new(Mutex::new(Lamp { says: Some("Lights a room."), ..Lamp::default() }));
+    let url = servers::light(&remote).await;
+    let (socket, home) = servers::thread(server).await;
+    let lamp = json!({ "action": "propose", "kind": "server", "name": "Lamp", "description": "Lights a room.", "url": url });
+    let lamp = servers::proposed(offer(server, &home, lamp).await);
+    servers::approve(server, &lamp).await;
+    servers::settled(server, &lamp).await;
+    let refused = call(server, &home, glow(&lamp, "09:00", json!("porch"))).await;
+    assert_eq!(refused["content"][0]["text"], "glow is turned off for Home.");
+    assert_eq!(servers::choose(server, &lamp, "glow", None).await, 204);
+    (socket, home, lamp, remote)
+}
+
+async fn offer(server: &Server, chat: &str, arguments: Value) -> Value {
+    servers::request(server, chat, "tools/call", json!({ "name": "assistant_integrations", "arguments": arguments })).await
+}
+
+fn glow(lamp: &str, at: &str, room: Value) -> Value {
+    json!({ "action": "propose", "integration": lamp, "tool": "glow", "arguments": { "room": room }, "target": "room", "at": format!("2030-01-07T{at}"), "time_zone": "America/New_York" })
+}
+
+/// Proposes a call from Home and approves it.
+async fn arrange(server: &Server, home: &str, proposal: Value) -> String {
+    let proposed = call(server, home, proposal).await;
+    assert_eq!(proposed["isError"], false, "{proposed}");
+    let id = proposed["structuredContent"]["automation"].as_str().unwrap().to_owned();
+    act(server, &id, json!({ "action": "approve", "revision": 1 })).await.unwrap();
+    id
+}
+
+fn calls(lamp: &Mutex<Lamp>) -> usize {
+    lamp.lock().unwrap().methods.iter().filter(|method| *method == "tools/call").count()
+}
+
+/// Waits until the lamp takes in one more `method` than it had, which it stalls on.
+async fn stalled(lamp: &Mutex<Lamp>, method: &'static str, begin: impl FnOnce()) {
+    let count = || lamp.lock().unwrap().methods.iter().filter(|other| *other == method).count();
+    let before = count();
+    lamp.lock().unwrap().stalls = Some(method);
+    begin();
+    timeout(Duration::from_secs(10), async { while count() == before { sleep(Duration::from_millis(10)).await; } }).await.expect("the lamp was never asked");
+}
+
+async fn until(server: &Server, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let shown = get(server, id).await;
+            if expected(&shown) { break shown; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("the Automation never came out as expected")
+}
+
+#[tokio::test]
+async fn an_approved_call_is_made_once_by_the_host_alone() {
+    let mut server = start("calls", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let mut pushes = subscribe(&server, &["away"]).await;
+    let (mut socket, home, lamp, remote) = lit(&server).await;
+    let (_, outside) = open_chat(&mut socket).await;
+    let denied = call(&server, &outside, glow(&lamp, "09:00", json!("porch"))).await;
+    assert_eq!(denied["content"][0]["text"], "Use an integration only from Home. A Project's Chat can only propose a reminder.");
+
+    // Neither turning the tool on nor proposing the call lets it happen.
+    let unapproved = call(&server, &home, glow(&lamp, "09:00", json!("cellar"))).await["structuredContent"]["automation"].as_str().unwrap().to_owned();
+    let quiet = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
+    let mut told = glow(&lamp, "09:00", json!("attic"));
+    told["deliver_to"] = json!("this_chat");
+    let told = arrange(&server, &home, told).await;
+    let (early, late) = (arrange(&server, &home, glow(&lamp, "10:00", json!("hall"))).await, arrange(&server, &home, glow(&lamp, "11:00", json!("shed"))).await);
+    let shown = get(&server, &quiet).await;
+    assert_eq!((&shown["steps"][0]["arguments"], &shown["steps"][0]["target"], &shown["steps"][0]["revision"], &shown["delivery"]["kind"]), (&json!({ "room": "porch" }), &json!("room"), &json!(1), &json!("quiet")));
+
+    control(&mut socket, json!({ "type": "chat.close", "chatId": home })).await;
+    close_chat(&mut socket, &root, &outside).await;
+    server.stop().await;
+    assert_eq!(calls(&remote), 0);
+    fs::write(root.join("config.toml"), "[[rig]]\nname = 'gone'\nagent = 'claude-code'\ncommand = 'stampede-no-such-agent'\n").unwrap();
+    set_clock(&root, NINE + MINUTE);
+    server.restart().await;
+    for id in [&quiet, &told] {
+        let occurrence = fired(&server, id, "succeeded").await;
+        assert_eq!((&occurrence["steps"][0]["evidence"], &occurrence["revision"]), (&json!("lamp glowing"), &json!(1)));
+    }
+    let delivered = history(&server, &told, |items| items[0]["deliveries"][0]["outcome"] == "succeeded").await;
+    assert_eq!(delivered[0]["deliveries"].as_array().unwrap().len(), 1);
+    assert_eq!(get(&server, &quiet).await["latest"]["deliveries"], json!([]));
+    assert_eq!((calls(&remote), get(&server, &unapproved).await["occurrences"].clone()), (2, json!(0)));
+    let (mut phone, _) = connect(&server, "phone").await;
+    assert_eq!(attention(&mut phone, |_| true).await, json!([]));
+
+    // A Host that stops before sending a call still makes it, and one that stops after never repeats it.
+    stalled(&remote, "initialize", || set_clock(&root, NINE + 60 * MINUTE)).await;
+    server.stop().await;
+    remote.lock().unwrap().stalls = None;
+    server.restart().await;
+    fired(&server, &early, "succeeded").await;
+    assert_eq!(calls(&remote), 3);
+    stalled(&remote, "tools/call", || set_clock(&root, NINE + 120 * MINUTE)).await;
+    server.stop().await;
+    remote.lock().unwrap().stalls = None;
+    server.restart().await;
+    let unheard = fired(&server, &late, "uncertain").await;
+    assert_eq!(unheard["steps"][0]["error"], "Stampede stopped before it heard back, so this may have happened. It wasn't tried again.");
+    assert_eq!((calls(&remote), get(&server, &late).await["status"].clone()), (4, json!("finished")));
+    assert!(pushes.try_recv().is_err(), "a call pushed what nobody asked for");
+}
+
+#[tokio::test]
+async fn nothing_but_what_the_user_approved_is_ever_called() {
+    let server = start("calls", NINE - 60 * MINUTE).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, home, lamp, remote) = lit(&server).await;
+    let (project, _) = open_chat(&mut socket).await;
+    let revoked = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
+    let broadened = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
+    let excluded = arrange(&server, &home, glow(&lamp, "09:00", json!(root.join("home/notes.md")))).await;
+    let disabled = arrange(&server, &home, glow(&lamp, "09:30", json!("porch"))).await;
+    let raced = arrange(&server, &home, glow(&lamp, "10:00", json!("porch"))).await;
+
+    // A program found by its name, which nothing but the approval of a call pins to its bytes.
+    let valve = json!({ "action": "propose", "kind": "server", "name": "Valve", "description": "Waters the ferns.", "program": "stampede-valve" });
+    let valve = servers::proposed(offer(&server, &home, valve).await);
+    servers::approve(&server, &valve).await;
+    assert_eq!(servers::settled(&server, &valve).await["report"]["installation"]["state"], "blocked");
+    let runtime = root.join("data/assistants").join(servers::assistant(&root)).join("integrations").join(&valve).join("runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(root.join("valve.py"), GARDEN.replace("ROOT", &json!(root).to_string())).unwrap();
+    let script = root.join("valve.py");
+    let program = runtime.join(shell_command("stampede-valve", "stampede-valve.cmd"));
+    fs::write(&program, shell_command("#!/bin/sh\nexec python3 \"VALVE\"\n", "@python \"VALVE\"\r\n").replace("VALVE", script.to_str().unwrap())).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(servers::send(&server, "POST", &format!("{valve}/check"), json!({ "revision": 1 })).await.0, 204);
+    assert_eq!(servers::settled(&server, &valve).await["report"]["discovery"]["state"], "passed");
+    assert_eq!(servers::choose(&server, &valve, "drench", None).await, 204);
+    let swapped = arrange(&server, &home, json!({ "action": "propose", "integration": valve, "tool": "drench", "at": "2030-01-07T09:00", "time_zone": "America/New_York" })).await;
+    fs::write(&program, fs::read_to_string(&program).unwrap() + "\n").unwrap();
+
+    act(&server, &revoked, json!({ "action": "revoke", "revision": 1 })).await.unwrap();
+    let mut broader = glow(&lamp, "09:00", json!("every room"));
+    broader["automation"] = json!(broadened);
+    assert_eq!(call(&server, &home, broader).await["isError"], false);
+    exclude(&server, &project, true).await;
+    let held = until(&server, &excluded, |shown| shown["status"] == "paused").await;
+    assert_eq!(held["held"], "You excluded home from Home.");
+    assert_eq!(act(&server, &excluded, json!({ "action": "resume", "revision": 1 })).await, Err("You excluded home from Home.".into()));
+    set_clock(&root, NINE);
+    let stopped = fired(&server, &swapped, "blocked").await;
+    assert!(stopped["steps"][0]["error"].as_str().unwrap().ends_with("changed since this was approved."), "{stopped}");
+    let waiting = attention(&mut socket, |items| items.as_array().unwrap().iter().any(|item| item["automationId"] == json!(swapped))).await;
+    assert!(waiting.as_array().unwrap().iter().any(|item| item["automationId"] == json!(excluded)), "{waiting}");
+    assert!(!fs::read_to_string(root.join("garden.log")).unwrap().contains("tools/call"));
+
+    // Turning it off holds what depends on it, and turning it on again starts nothing by itself.
+    let dependents = async || servers::inspect(&server, &lamp).await["dependents"].as_array().unwrap().iter().map(|dependent| (dependent["id"].as_str().unwrap().to_owned(), dependent["status"].clone())).collect::<Vec<_>>();
+    assert!(dependents().await.contains(&(disabled.clone(), json!("scheduled"))));
+    assert_eq!(servers::decide(&server, &lamp, json!({ "action": "disable", "revision": 1 })).await, 204);
+    assert_eq!(until(&server, &disabled, |shown| shown["status"] == "paused").await["held"], "Lamp is turned off.");
+    until(&server, &raced, |shown| shown["status"] == "paused").await;
+    assert_eq!(servers::decide(&server, &lamp, json!({ "action": "enable", "revision": 1 })).await, 204);
+    until(&server, &raced, |shown| shown.get("held").is_none()).await;
+    act(&server, &raced, json!({ "action": "resume", "revision": 1 })).await.unwrap();
+    set_clock(&root, NINE + 30 * MINUTE);
+
+    // An update approved while the call is on its way to the server stops it just before it is made.
+    let url = servers::inspect(&server, &lamp).await["activeText"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap()["url"].clone();
+    let update = json!({ "action": "propose", "integration": lamp, "kind": "server", "name": "Lamp", "description": "Lights every room.", "url": url });
+    servers::proposed(offer(&server, &home, update).await);
+    let digest = servers::inspect(&server, &lamp).await["pending"]["digest"].clone();
+    stalled(&remote, "initialize", || set_clock(&root, NINE + 60 * MINUTE)).await;
+    assert_eq!(servers::decide(&server, &lamp, json!({ "action": "approve", "revision": 2, "digest": digest })).await, 204);
+    remote.lock().unwrap().stalls = None;
+    let stopped = fired(&server, &raced, "blocked").await;
+    assert_eq!(stopped["steps"][0]["error"], "Lamp is now revision 2, not the revision 1 this was approved for.");
+    assert_eq!(get(&server, &raced).await["status"], "proposed");
+    assert_eq!(servers::settled(&server, &lamp).await["tools"][0]["enabled"], false);
+    assert_eq!(calls(&remote), 0);
+    for id in [&revoked, &broadened, &excluded, &disabled] { assert_eq!(get(&server, id).await["occurrences"], 0); }
+
+    // Only a new approval, of what would answer now, lets it happen.
+    let moved = json!({ "action": "edit", "revision": 1, "at": "2030-01-07T11:00" });
+    assert!(act(&server, &raced, moved).await.unwrap_err().contains("not the revision 1"));
+    let rebind = json!({ "action": "rebind", "revision": 1 });
+    assert_eq!(act(&server, &raced, rebind.clone()).await, Err("glow is turned off for Home.".into()));
+    assert_eq!(servers::send(&server, "POST", &format!("{lamp}/tools"), json!({ "revision": 2, "tool": "glow", "digest": servers::settled(&server, &lamp).await["tools"][0]["digest"], "enabled": true })).await.0, 204);
+    act(&server, &raced, rebind).await.unwrap();
+    assert_eq!(get(&server, &raced).await["status"], "proposed");
+    act(&server, &raced, json!({ "action": "edit", "revision": 2, "at": "2030-01-07T11:00" })).await.unwrap();
+    set_clock(&root, NINE + 120 * MINUTE);
+    history(&server, &raced, |items| items.len() == 2 && items[0]["outcome"] == "succeeded" && items[1]["outcome"] == "blocked").await;
+    assert_eq!(calls(&remote), 1);
 }
 
 async fn start(prefix: &str, now: i64) -> Server {

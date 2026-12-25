@@ -121,10 +121,12 @@ pub struct Fault {
     pub reason: String,
     /// Whether the server may have acted on the request all the same.
     pub uncertain: bool,
+    /// Whether what would run is no longer what the user reviewed.
+    pub altered: bool,
 }
 
 pub fn fault(stage: Stage, reason: impl ToString) -> Fault {
-    Fault { stage, reason: reason.to_string(), uncertain: false }
+    Fault { stage, reason: reason.to_string(), uncertain: false, altered: false }
 }
 
 #[derive(Clone, Debug, Serialize)]

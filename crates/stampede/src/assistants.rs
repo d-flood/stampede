@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner, terminals::Terminals};
 
 pub mod briefing;
+pub mod calls;
 pub mod credentials;
 pub mod drafts;
 pub mod home;
@@ -29,7 +30,7 @@ const TEMPORARIES: &str = "temporary";
 const DEFAULT_THREAD: &str = "General";
 const TITLE_CHARS: usize = 80;
 /// Why a Temporary Thread may not reach what lasts beyond it.
-const TEMPORARY: &str = "This is a Temporary Thread, so nothing from it is kept and it can't look back at earlier work or memories. The user can ask in one of Home's ordinary Threads instead.";
+pub(crate) const TEMPORARY: &str = "This is a Temporary Thread, so nothing from it is kept and it can't look back at earlier work or memories. The user can ask in one of Home's ordinary Threads instead.";
 const BUSY: &str = "This Thread is still working or has queued messages. Wait for it to finish, or stop it first.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -484,6 +485,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.execute_batch("ALTER TABLE sessions ADD COLUMN epoch INTEGER;")?;
         transaction.execute_batch(memory::PROVENANCE)?;
         transaction.pragma_update(None, "user_version", 8)?;
+        transaction.commit()?;
+    }
+    if version < 9 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(servers::PREVIOUS)?;
+        transaction.pragma_update(None, "user_version", 9)?;
         transaction.commit()?;
     }
     Ok(db)

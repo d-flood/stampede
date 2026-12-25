@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{Assistants, TEMPORARY, new_id, now, private_dir, runtimes::{Requirement, Runtime}, servers::{self, Address}};
-use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client};
+use crate::{AppState, automations::Dependent, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client};
 
 pub const TOOL: &str = "assistant_integrations";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__assistant_integrations";
@@ -28,6 +28,7 @@ pub const DELEGATED: &str = "Integrations are unavailable in delegated chats. Re
 const HOME_ONLY: &str = "Only Home can look at or change its integrations. From here you can only propose a new one.";
 const NO_HOME: &str = "Home isn't set up on this Host. The user can set it up from the Drawer.";
 pub(super) const UNKNOWN: &str = "Home has no integration with that id.";
+pub(super) const DISABLED: &str = "The user turned that integration off, so it can't be used until they turn it on again.";
 pub(super) const CHANGED: &str = "This proposal changed since you reviewed it. Review it again.";
 pub(super) const ALTERED: &str = "The stored file no longer matches what was reviewed, so Stampede won't use it. Ask for a new version.";
 
@@ -189,7 +190,7 @@ pub(super) struct Revision {
     pub(super) description: String,
     #[serde(flatten)]
     pub(super) material: Material,
-    digest: String,
+    pub(super) digest: String,
     claims: Claims,
     origin: Origin,
     created_at: i64,
@@ -212,6 +213,15 @@ pub struct Integration {
     /// The revision waiting for the user's decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pending: Option<Revision>,
+    /// The revision the one in use replaced, kept until that one works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) previous: Option<Revision>,
+    /// The removed revision whose secrets the user kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<Revision>,
+    /// Whether the user turned it off, so nothing uses, starts or contacts it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) disabled: bool,
     updated_at: i64,
 }
 
@@ -243,6 +253,9 @@ pub struct Review {
     /// Which Rigs the skill or server in use works on.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rigs: Vec<servers::RigUse>,
+    /// The unfinished Automations that would call it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dependents: Vec<Dependent>,
 }
 
 #[derive(Deserialize)]
@@ -477,18 +490,19 @@ fn select(db: &Connection, assistant: &str, condition: &str, value: Option<&str>
         let id: String = row.get("id")?;
         Ok(Integration {
             assistant: row.get("assistant")?, status: stored(row, "status")?, revision: row.get("revision")?,
-            active: revision(db, &id, row.get("active")?)?, pending: revision(db, &id, row.get("pending")?)?, updated_at: row.get("updated")?, id,
+            active: revision(db, &id, row.get("active")?)?, pending: revision(db, &id, row.get("pending")?)?,
+            previous: revision(db, &id, row.get("previous")?)?, kept: revision(db, &id, row.get("kept")?)?, disabled: row.get("disabled")?, updated_at: row.get("updated")?, id,
         })
     })?;
     rows.collect()
 }
 
-fn find(db: &Connection, assistant: &str, id: &str) -> rusqlite::Result<Option<Integration>> {
+pub(super) fn find(db: &Connection, assistant: &str, id: &str) -> rusqlite::Result<Option<Integration>> {
     Ok(select(db, assistant, "1", Some(id))?.pop())
 }
 
 fn current(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Integration>> {
-    select(db, assistant, "status IN ('\"proposed\"', '\"installed\"')", None)
+    select(db, assistant, "(status IN ('\"proposed\"', '\"installed\"') OR kept IS NOT NULL)", None)
 }
 
 /// How many revisions wait for the user's decision.
@@ -511,8 +525,8 @@ pub(super) const TABLES: &str = "
     );";
 
 /// Saves what became of an integration and moves its Assistant's Devices on.
-fn settle(db: &Transaction, integration: &Integration, status: Status, active: Option<i64>, pending: Option<i64>) -> rusqlite::Result<()> {
-    db.execute("UPDATE integrations SET status = ?, active = ?, pending = ?, updated = ? WHERE id = ?", params![text(&status), active, pending, now(), integration.id])?;
+fn settle(db: &Transaction, integration: &Integration, status: Status, active: Option<i64>, pending: Option<i64>, previous: Option<i64>) -> rusqlite::Result<()> {
+    db.execute("UPDATE integrations SET status = ?, active = ?, pending = ?, previous = ?, updated = ? WHERE id = ?", params![text(&status), active, pending, previous, now(), integration.id])?;
     db.execute("UPDATE assistants SET integrated = integrated + 1 WHERE id = ?", [&integration.assistant]).map(|_| ())
 }
 
@@ -523,7 +537,14 @@ pub enum Action {
     /// `digest` names the text the Device showed.
     Approve { revision: i64, digest: String },
     Decline { revision: i64 },
-    Remove { revision: i64 },
+    /// `keep_secrets` leaves what the user entered for it on this Host until they delete that too.
+    Remove { revision: i64, #[serde(default, rename = "keepSecrets")] keep_secrets: bool },
+    Disable { revision: i64 },
+    Enable { revision: i64 },
+    /// Goes back to the revision an update replaced, if that update never worked.
+    Restore { revision: i64, digest: String },
+    /// Deletes the secrets kept when `revision` was removed.
+    Forget { revision: i64 },
 }
 
 /// What the user runs: the approved revision a Device showed them, with arguments passed as they are.
@@ -549,7 +570,7 @@ impl Assistants {
         String::from_utf8(matching(&self.material(integration, revision), &revision.digest)?).ok()
     }
 
-    fn discard(&self, integration: &Integration, revision: &Revision) {
+    pub(super) fn discard(&self, integration: &Integration, revision: &Revision) {
         if let Some(dir) = self.material(integration, revision).parent() { let _ = fs::remove_dir_all(dir); }
     }
 
@@ -580,7 +601,7 @@ impl Assistants {
                 None => {
                     let id = new_id();
                     db.execute("INSERT INTO integrations(id, assistant, status, revision, created, updated) VALUES (?, ?, ?, 0, ?, ?)", params![id, assistant, text(&Status::Proposed), created, created])?;
-                    Integration { id, assistant, status: Status::Proposed, revision: 0, active: None, pending: None, updated_at: created }
+                    Integration { id, assistant, status: Status::Proposed, revision: 0, active: None, pending: None, previous: None, kept: None, disabled: false, updated_at: created }
                 }
             };
             let next = Revision {
@@ -592,7 +613,7 @@ impl Assistants {
             db.execute("INSERT INTO integration_revisions(integration, revision, name, description, material, digest, claims, chat, chat_title, project, own, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![integration.id, next.revision, next.name, next.description, text(&next.material), next.digest, text(&next.claims), next.origin.chat_id, next.origin.title, next.origin.project, next.origin.own, created])?;
             db.execute("UPDATE integrations SET revision = ? WHERE id = ?", params![next.revision, integration.id])?;
-            settle(db, &integration, integration.status, integration.active.as_ref().map(|active| active.revision), Some(next.revision))?;
+            settle(db, &integration, integration.status, integration.active.as_ref().map(|active| active.revision), Some(next.revision), integration.previous.as_ref().map(|previous| previous.revision))?;
             Ok(Ok(integration))
         }).await?;
         Ok(submitted.map(|before| {
@@ -606,32 +627,62 @@ impl Assistants {
         let assistants = Arc::clone(self);
         let discarded = self.write(move |db| {
             let Some(integration) = find(db, &assistant, &id)? else { return Ok(Err(UNKNOWN.to_owned())) };
-            let (active, pending) = (integration.active.as_ref(), integration.pending.as_ref());
+            let (active, pending, previous) = (integration.active.as_ref(), integration.pending.as_ref(), integration.previous.as_ref());
+            let number = |revision: Option<&Revision>| revision.map(|revision| revision.revision);
             let decided = |number: i64| db.execute("UPDATE integration_revisions SET decided = ? WHERE integration = ? AND revision = ?", params![now(), id, number]);
             let discarded: Vec<Revision> = match action {
                 // The same request from a second Device changes nothing.
                 Action::Approve { revision, digest } if active.is_some_and(|active| active.revision == revision && active.digest == digest) => return Ok(Ok(None)),
                 Action::Remove { .. } if integration.status == Status::Removed => return Ok(Ok(None)),
                 Action::Decline { revision } if pending.is_none() && active.is_none_or(|active| active.revision != revision) && integration.revision == revision => return Ok(Ok(None)),
+                Action::Disable { .. } if integration.disabled => return Ok(Ok(None)),
+                Action::Enable { .. } if !integration.disabled => return Ok(Ok(None)),
+                Action::Restore { revision, .. } if previous.is_none() && number(active) == Some(revision) => return Ok(Ok(None)),
+                Action::Forget { .. } if integration.kept.is_none() => return Ok(Ok(None)),
                 Action::Approve { revision, digest } => {
                     let Some(pending) = pending.filter(|pending| pending.revision == revision && pending.digest == digest) else { return Ok(Err(CHANGED.to_owned())) };
                     if assistants.intact(&integration, pending).is_none() { return Ok(Err(ALTERED.to_owned())); }
                     decided(revision)?;
-                    servers::forget(db, &id)?;
-                    settle(db, &integration, Status::Installed, Some(revision), None)?;
+                    // One that never worked isn't worth going back to, but the one before it still is.
+                    let fallback = if matches!(pending.material, Material::Server { .. }) { previous.or(active) } else { None };
+                    servers::forget(db, &id, number(fallback))?;
+                    db.execute("UPDATE integrations SET disabled = 0 WHERE id = ?", [&id])?;
+                    settle(db, &integration, Status::Installed, Some(revision), None, number(fallback))?;
+                    active.filter(|active| number(fallback) != Some(active.revision)).cloned().into_iter().collect()
+                }
+                Action::Restore { revision, digest } => {
+                    let Some(previous) = previous.filter(|previous| previous.revision == revision && previous.digest == digest) else { return Ok(Err(CHANGED.to_owned())) };
+                    if assistants.intact(&integration, previous).is_none() { return Ok(Err(ALTERED.to_owned())); }
+                    servers::forget(db, &id, Some(revision))?;
+                    settle(db, &integration, Status::Installed, Some(revision), number(pending), None)?;
                     active.cloned().into_iter().collect()
+                }
+                Action::Disable { revision } | Action::Enable { revision } => {
+                    if number(active) != Some(revision) { return Ok(Err(CHANGED.to_owned())); }
+                    db.execute("UPDATE integrations SET disabled = NOT disabled WHERE id = ?", [&id])?;
+                    servers::touch(db, &id)?;
+                    Vec::new()
+                }
+                Action::Forget { revision } => {
+                    if number(integration.kept.as_ref()) != Some(revision) { return Ok(Err(CHANGED.to_owned())); }
+                    db.execute("UPDATE integrations SET kept = NULL WHERE id = ?", [&id])?;
+                    servers::touch(db, &id)?;
+                    Vec::new()
                 }
                 Action::Decline { revision } => {
                     let Some(pending) = pending.filter(|pending| pending.revision == revision) else { return Ok(Err(CHANGED.to_owned())) };
                     decided(revision)?;
-                    settle(db, &integration, if active.is_some() { Status::Installed } else { Status::Declined }, active.map(|active| active.revision), None)?;
+                    settle(db, &integration, if active.is_some() { Status::Installed } else { Status::Declined }, number(active), None, number(previous))?;
                     vec![pending.clone()]
                 }
-                Action::Remove { revision } => {
-                    if active.is_none_or(|active| active.revision != revision) { return Ok(Err(CHANGED.to_owned())); }
-                    servers::forget(db, &id)?;
-                    settle(db, &integration, Status::Removed, None, None)?;
-                    active.into_iter().chain(pending).cloned().collect()
+                Action::Remove { revision, keep_secrets } => {
+                    if number(active) != Some(revision) { return Ok(Err(CHANGED.to_owned())); }
+                    servers::forget(db, &id, None)?;
+                    settle(db, &integration, Status::Removed, None, None, None)?;
+                    if keep_secrets {
+                        db.execute("UPDATE integrations SET kept = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM integration_credentials WHERE integration = ?1 AND revision = ?2 AND saved IS NOT NULL)", params![id, revision])?;
+                    }
+                    active.into_iter().chain(pending).chain(previous).cloned().collect()
                 }
             };
             Ok(Ok(Some((integration, discarded))))
@@ -669,6 +720,7 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
     let found = |id: &str| -> Result<(Integration, Revision, String), String> {
         let integration = assistants.integration(&home.id, id).map_err(broken)?.ok_or(UNKNOWN)?;
         let active = integration.active.clone().ok_or("The user hasn't approved that integration, so it can't be used.")?;
+        if integration.disabled { return Err(DISABLED.to_owned()); }
         let content = assistants.intact(&integration, &active).ok_or(ALTERED)?;
         Ok((integration, active, content))
     };
@@ -689,13 +741,14 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let integrations: Vec<_> = assistants.integrations(&home.id).map_err(broken)?.iter().filter_map(|integration| {
                 let shown = integration.active.as_ref().or(integration.pending.as_ref())?;
                 let status = match (&integration.active, &integration.pending) {
+                    (Some(_), _) if integration.disabled => "turned off by the user, so it can't be used",
                     (Some(active), _) if assistants.intact(integration, active).is_none() => "unusable: its stored file changed after approval",
                     (Some(_), Some(_)) => "approved, with a new version waiting for the user's review",
                     (Some(_), None) => "approved",
                     _ => "waiting for the user's review",
                 };
                 let mut listed = json!({ "integration": integration.id, "kind": shown.material.kind(), "name": shown.name, "description": shown.description, "status": status });
-                if let Some(active) = &integration.active && let Some(condition) = assistants.condition(integration, active) { condition.summarize(&mut listed); }
+                if !integration.disabled && let Some(active) = &integration.active && let Some(condition) = assistants.condition(integration, active) { condition.summarize(&mut listed); }
                 Some(listed)
             }).collect();
             Ok(tool_reply(json!({ "integrations": integrations }), false))
@@ -740,7 +793,7 @@ pub fn advertised(data_dir: &Path, chat: &Chat, on: [bool; 2]) -> Option<String>
     let _ = db.busy_timeout(std::time::Duration::from_secs(1));
     let (mut skills, mut servers, mut unusable) = (Vec::new(), Vec::new(), Vec::new());
     let [readable, callable] = on;
-    for (id, active) in current(&db, assistant).ok()?.into_iter().filter_map(|integration| Some((integration.id, integration.active?))) {
+    for (id, active) in current(&db, assistant).ok()?.into_iter().filter(|integration| !integration.disabled).filter_map(|integration| Some((integration.id, integration.active?))) {
         match active.material {
             Material::Skill if readable => skills.push(format!("- {} (`{id}`): {}", active.name, active.description)),
             Material::Server { .. } if readable && callable => {
@@ -786,7 +839,8 @@ pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) ->
     let pending_runtimes = integration.pending.as_ref().map_or_else(Vec::new, |pending| state.assistants.proposed_runtimes(&integration, pending));
     let server = integration.active.as_ref().and_then(|active| state.assistants.condition(&integration, active));
     let rigs = integration.active.as_ref().map_or_else(Vec::new, |active| state.assistants.rigs(&integration, active));
-    Ok(Json(Review { integration, active_text, pending_text, diff, active_program, pending_program, pending_runtimes, server, rigs }))
+    let dependents = state.automations.dependents(id).await?;
+    Ok(Json(Review { dependents, integration, active_text, pending_text, diff, active_program, pending_program, pending_runtimes, server, rigs }))
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
@@ -810,6 +864,7 @@ pub async fn run(State(state): State<AppState>, Param(id): Param<String>, Json(l
     let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
     let integration = located(&state, &id)?;
     let active = integration.active.as_ref().filter(|active| active.revision == launch.revision && active.digest == launch.digest).ok_or_else(|| conflict(CHANGED))?;
+    if integration.disabled { return Err(conflict(DISABLED)); }
     let Material::Script { interpreter } = active.material else { return Err(conflict("Only a script can be run.")) };
     if launch.arguments.len() > ARGUMENTS || launch.arguments.iter().any(|argument| argument.len() > ARGUMENT_BYTES || argument.chars().any(char::is_control)) {
         return Err(conflict("Provide at most 64 arguments of up to 4 KiB, each on one line."));

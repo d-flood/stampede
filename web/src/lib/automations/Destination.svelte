@@ -3,8 +3,8 @@
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Select from '#lib/ui/Select.svelte';
 
-	/** Chooses among the conversations the Host says an Automation can reach, and with `devices` a plain notification. */
-	let { label, automation, current, devices = false, to = $bindable() }: { label: string; automation: string; current?: Target; devices?: boolean; to?: Place } = $props();
+	/** Chooses among the conversations the Host says an Automation can reach, with `devices` a plain notification, and with `quiet` nowhere at all. */
+	let { label, automation, current, devices = false, to = $bindable(), quiet = $bindable() }: { label: string; automation: string; current?: Target; devices?: boolean; to?: Place; quiet?: boolean } = $props();
 
 	const id = $props.id();
 	const key = ({ kind, id }: Place) => `${kind}:${id}`;
@@ -24,10 +24,11 @@
 	/** A Chat reopened from History has another id but the same Session. */
 	const same = $derived(current && options?.find((option) => key(option) === key(current) || (!!option.session && option.session.sessionId === current.session?.sessionId)));
 	const missing = $derived(same ? undefined : current);
-	const value = $derived(!to ? '' : same && current && key(to) === key(current) ? key(same) : key(to));
+	const value = $derived(quiet ? 'quiet' : !to ? '' : same && current && key(to) === key(current) ? key(same) : key(to));
 
 	function choose(value: string) {
 		const chosen = [...(options ?? []), ...(current ? [current] : [])].find((option) => key(option) === value);
+		if (quiet !== undefined) quiet = value === 'quiet';
 		to = chosen && { kind: chosen.kind, id: chosen.id };
 	}
 </script>
@@ -35,6 +36,7 @@
 <div class="field">
 	<label for={id}>{label}</label>
 	<Select {id} bind:value={() => value, choose}>
+		{#if quiet !== undefined}<option value="quiet">Only its history here</option>{/if}
 		{#if devices}<option value="">My Devices</option>
 		{:else}<option value="" disabled>{options && !groups.length ? 'No open Chat or Thread' : 'Choose a Chat or Thread'}</option>{/if}
 		{#if missing}<option value={key(missing)}>{missing.title}{options ? ' (unavailable)' : ''}</option>{/if}

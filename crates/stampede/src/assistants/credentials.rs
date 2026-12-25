@@ -122,12 +122,12 @@ impl Assistants {
         Ok(())
     }
 
-    /// Deletes the secrets of servers no longer in use, trying again another time if storage can't be reached.
+    /// Deletes the secrets of servers that are gone, trying again another time if storage can't be reached.
     pub(super) async fn sweep(&self) {
         let stale = {
             let db = self.db.lock().unwrap();
             let read = || -> rusqlite::Result<Vec<(String, i64, String)>> {
-                db.prepare("SELECT c.integration, c.revision, c.name FROM integration_credentials c JOIN integrations i ON i.id = c.integration WHERE i.active IS NOT c.revision")?
+                db.prepare("SELECT c.integration, c.revision, c.name FROM integration_credentials c JOIN integrations i ON i.id = c.integration WHERE c.revision IS NOT i.active AND c.revision IS NOT i.previous AND c.revision IS NOT i.kept")?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
             };
             read()
