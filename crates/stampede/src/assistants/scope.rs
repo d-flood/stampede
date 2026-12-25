@@ -16,7 +16,7 @@ const UNKNOWN: &str = "This Host knows no Project with that id.";
 #[derive(Clone)]
 enum Caller {
     Project,
-    Home { thread: String, revision: i64 },
+    Home { thread: String, revision: i64, temporary: bool },
 }
 
 /// The Projects a caller may be supplied from: for a Project's Chat its own, and for Home every Project the user hasn't excluded.
@@ -46,7 +46,7 @@ impl Scope {
                 let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
                 let known = state.sessions.known().await.map_err(|error| error.to_string())?;
                 let projects = known.into_iter().filter(|project| !assistant.excluded.iter().any(|excluded| excluded.covers(project))).collect();
-                Ok(Self { caller: Caller::Home { thread: thread.id, revision: assistant.scope_revision }, projects, drawer: true, excluded: barred.len(), barred })
+                Ok(Self { caller: Caller::Home { thread: thread.id, revision: assistant.scope_revision, temporary: thread.temporary }, projects, drawer: true, excluded: barred.len(), barred })
             }
             _ => Err("This Chat may not look at Projects.".to_owned()),
         }
@@ -101,9 +101,14 @@ impl Scope {
     /// The Thread that is asking and the exclusions it asked under, which whatever records what it gets must check again.
     pub fn home(&self) -> Option<(&str, i64)> {
         match &self.caller {
-            Caller::Home { thread, revision } => Some((thread, *revision)),
+            Caller::Home { thread, revision, .. } => Some((thread, *revision)),
             Caller::Project => None,
         }
+    }
+
+    /// Whether a Temporary Thread is asking.
+    pub fn temporary(&self) -> bool {
+        matches!(self.caller, Caller::Home { temporary: true, .. })
     }
 }
 
@@ -154,10 +159,6 @@ impl Source {
         };
         files::hash(name.as_bytes())[..16].to_owned()
     }
-
-    pub fn link(&self) -> String {
-        format!("/?source={}", self.id())
-    }
 }
 
 /// What a call is about to give a Thread's Agent.
@@ -166,6 +167,8 @@ pub struct Supplied {
     /// Each Project drawn from, by its owner's id, with the path the material came from.
     pub material: Vec<(String, PathBuf)>,
     pub sources: Vec<Source>,
+    /// Earlier Threads quoted from, each with the epoch if known, as what they were supplied comes along.
+    pub earlier: Vec<(String, Option<i64>)>,
 }
 
 impl Assistants {
@@ -178,6 +181,9 @@ impl Assistants {
             if !unchanged(db, &thread, revision)? { return Ok(false); }
             for (project, path) in supplied.material {
                 db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT id, epoch, ?, ? FROM threads WHERE id = ?", params![project, path.to_string_lossy(), thread])?;
+            }
+            for (from, epoch) in supplied.earlier {
+                db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT t.id, t.epoch, e.project, e.path FROM threads t, evidence e WHERE t.id = ?1 AND e.thread = ?2 AND (?3 IS NULL OR e.epoch = ?3)", params![thread, from, epoch])?;
             }
             for source in supplied.sources {
                 keep(db, &source)?;

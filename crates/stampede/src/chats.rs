@@ -1238,6 +1238,9 @@ pub struct Chat {
     /// The digest of what its Session was last given of its Assistant's identity and memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taught: Option<String>,
+    /// The memories its Session was given beyond that, each with the revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recalled: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1771,6 +1774,14 @@ impl Chats {
         let entry = self.get(id)?;
         let transcript = entry.transcript.lock().unwrap();
         transcript.items.iter().rev().find_map(|item| if let Item::User { text, .. } = item { Some(text.clone()) } else { None })
+    }
+
+    /// The latest message the user of an open Chat sent that `matches`, leaving out the first `skipped`.
+    pub fn said(&self, id: &str, skipped: usize, matches: impl Fn(&str) -> bool) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        let said = transcript.items.iter().filter_map(|item| if let Item::User { text, .. } = item { Some(text) } else { None }).skip(skipped);
+        said.filter(|text| matches(text)).last().cloned()
     }
 
     /// A Dormant Chat and the transcript it shows.
@@ -2743,6 +2754,7 @@ impl Chats {
             continuation: None,
             landing: None,
             taught: None,
+            recalled: BTreeMap::new(),
             parent: None,
             duty: None,
             draft,
@@ -2939,7 +2951,7 @@ impl Chats {
                 Event::SessionCleared => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.agent_session = None;
-                    chat.taught = None;
+                    chat.unteach();
                     chat.resume_at = None;
                     chat.forking = false;
                     let owner = chat.owner.clone();
@@ -3113,7 +3125,7 @@ impl Chats {
                     // A summary of the conversation can drop what its Agent was given.
                     if index >= transcript.items.len() && matches!(item, Item::Notice { notice: Notice::Compacted, .. }) {
                         let mut chat = entry.chat.lock().unwrap();
-                        if chat.taught.take().is_some() { self.save(&entry, chat); }
+                        if chat.unteach() { self.save(&entry, chat); }
                     }
                     let stored = transcript.put(index, item);
                     if let Some(notice) = new_notice {
@@ -3133,7 +3145,7 @@ impl Chats {
                     let mut transcript = entry.transcript.lock().unwrap();
                     let mut chat = entry.chat.lock().unwrap();
                     chat.create_epic = None;
-                    chat.taught = None;
+                    chat.unteach();
                     self.save(&entry, chat);
                     transcript.recoverable = false;
                     transcript.truncate(len);
@@ -3564,11 +3576,8 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
-        let prompt = match crate::assistants::identity::taught(&self.data_dir, &chat, &prompt) {
-            Some((prompt, digest)) => {
-                chat.taught = Some(digest);
-                std::borrow::Cow::Owned(prompt)
-            }
+        let prompt = match crate::assistants::identity::taught(&self.data_dir, &mut chat, &prompt) {
+            Some(prompt) => std::borrow::Cow::Owned(prompt),
             None => prompt,
         };
         self.save(entry, chat);
@@ -4252,8 +4261,13 @@ impl Chat {
     pub(crate) fn for_device(mut self) -> Self {
         self.reported_renders.clear();
         self.pending_render_errors.clear();
-        self.taught = None;
+        self.unteach();
         self
+    }
+
+    /// Drops the record of what its Assistant gave its Session, which may no longer hold it. Tells whether there was any.
+    fn unteach(&mut self) -> bool {
+        self.taught.take().is_some() | !std::mem::take(&mut self.recalled).is_empty()
     }
 
     fn new(owner: Owner, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
@@ -4310,6 +4324,7 @@ impl Chat {
             continuation: None,
             landing: None,
             taught: None,
+            recalled: BTreeMap::new(),
             parent: None,
             duty: None,
             draft: None,

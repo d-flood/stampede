@@ -59,7 +59,7 @@
 <div class="view">
 	{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 	{#if view}
-		{#if !alone}<p>Home brings this to every Thread, on any Rig, and other Chats never see it. Nothing here gives Home permission to act or starts anything.</p>{/if}
+		{#if !alone}<p>Home brings this to every Thread but Temporary ones, on any Rig, and other Chats never see it. Nothing here gives Home permission to act or starts anything.</p>{/if}
 		{#if view.outside && !alone}
 			{@const { changes } = view.outside}
 			<section aria-label="Needs review">
@@ -97,7 +97,7 @@
 			<section aria-label={title}>
 				<h3>{title}</h3>
 				{#if core && !alone}<p>Pinned memories first, then the most important that fit. {view.used.toLocaleString()} of {view.limit.toLocaleString()} characters used.</p>
-				{:else if !alone}<p>Home looks these up when it needs them.</p>{/if}
+				{:else if !alone}<p>Home recalls these when a message shares words with them, and can search them. Its guesses stay here until you confirm them.</p>{/if}
 				{#if rows.length}
 					<ul class="facts">
 						{#each rows as fact (fact.id)}

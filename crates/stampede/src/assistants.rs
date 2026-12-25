@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fs, io, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use uuid::Uuid;
@@ -13,7 +13,9 @@ pub mod drafts;
 pub mod home;
 pub mod identity;
 pub mod integrations;
+mod learning;
 pub mod memory;
+mod recall;
 pub mod runtimes;
 pub mod scope;
 pub mod servers;
@@ -22,8 +24,12 @@ use scope::{Copied, Excluded};
 
 pub const DIR: &str = "assistants";
 const HOME: &str = "home";
+const WORKSPACE: &str = "workspace";
+const TEMPORARIES: &str = "temporary";
 const DEFAULT_THREAD: &str = "General";
 const TITLE_CHARS: usize = 80;
+/// Why a Temporary Thread may not reach what lasts beyond it.
+const TEMPORARY: &str = "This is a Temporary Thread, so nothing from it is kept and it can't look back at earlier work or memories. The user can ask in one of Home's ordinary Threads instead.";
 const BUSY: &str = "This Thread is still working or has queued messages. Wait for it to finish, or stop it first.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -56,6 +62,9 @@ pub struct Thread {
     pub id: String,
     pub title: String,
     pub default: bool,
+    /// It neither draws on nor adds to what the Assistant remembers, from its creation on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub temporary: bool,
     /// The Chat holding the Thread's conversation, once a Device has opened it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
@@ -206,13 +215,13 @@ impl Assistants {
         }).await
     }
 
-    pub async fn create_thread(&self, assistant: &str, title: &str) -> io::Result<String> {
+    pub async fn create_thread(&self, assistant: &str, title: &str, temporary: bool) -> io::Result<String> {
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
         if title.is_empty() { return Err(io::Error::other("Name the Thread.")); }
         if !self.list().iter().any(|other| other.id == assistant) { return Err(io::Error::other("This Assistant is no longer set up.")); }
         let (id, assistant) = (new_id(), assistant.to_owned());
         let thread = id.clone();
-        self.write(move |db| db.execute("INSERT INTO threads(id, assistant, title, created) VALUES (?, ?, ?, ?)", params![thread, assistant, title, now()]).map(|_| ())).await?;
+        self.write(move |db| db.execute("INSERT INTO threads(id, assistant, title, temporary, created) VALUES (?, ?, ?, ?, ?)", params![thread, assistant, title, temporary, now()]).map(|_| ())).await?;
         Ok(id)
     }
 
@@ -225,7 +234,7 @@ impl Assistants {
             self.chats.end(id);
         }
         let owner = Owner::Assistant(assistant.id.clone());
-        let workspace = self.workspace(&assistant.id);
+        let workspace = self.directory(&assistant.id, &thread);
         private_dir(&workspace)?;
         let chat = match thread.sessions.last() {
             Some(link) => self.sessions.open(link.key.clone(), owner, None, Arc::clone(&self.chats)).await
@@ -245,7 +254,7 @@ impl Assistants {
         if handoff.is_some_and(|text| text.trim().is_empty()) { return Err(io::Error::other("Write the Handoff first.")); }
         let rig = self.rig(rig)?;
         if from.is_some_and(|id| !self.chats.idle(id)) { return Err(io::Error::other(BUSY)); }
-        let workspace = self.workspace(&assistant.id);
+        let workspace = self.directory(&assistant.id, &thread);
         private_dir(&workspace)?;
         let chat = self.chats.create_ready(Owner::Assistant(assistant.id), &workspace, &rig).await?;
         let replaced = async {
@@ -285,7 +294,12 @@ impl Assistants {
     }
 
     fn workspace(&self, assistant: &str) -> PathBuf {
-        self.dir.join(assistant).join("workspace")
+        self.dir.join(assistant).join(WORKSPACE)
+    }
+
+    /// Where a Thread's Agents work. A Temporary Thread has its own place, as some Agents keep notes on each directory they work in.
+    fn directory(&self, assistant: &str, thread: &Thread) -> PathBuf {
+        if thread.temporary { self.dir.join(assistant).join(TEMPORARIES).join(&thread.id) } else { self.workspace(assistant) }
     }
 
     async fn bind(&self, thread: &str, chat: &str, began: Option<Began>) -> io::Result<()> {
@@ -315,9 +329,9 @@ impl Assistants {
             let Some((thread, began)) = thread else { return Ok(()) };
             if links(db, &thread)?.last().is_some_and(|last| last.key == key) { return Ok(()); }
             db.execute("
-                INSERT INTO sessions(thread, position, agent, store, session_id, began)
-                VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE thread = ?1), ?2, ?3, ?4, ?5)
-                ON CONFLICT(agent, store, session_id) DO UPDATE SET thread = excluded.thread, position = excluded.position, began = excluded.began",
+                INSERT INTO sessions(thread, position, agent, store, session_id, began, epoch)
+                VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE thread = ?1), ?2, ?3, ?4, ?5, (SELECT epoch FROM threads WHERE id = ?1))
+                ON CONFLICT(agent, store, session_id) DO UPDATE SET thread = excluded.thread, position = excluded.position, began = excluded.began, epoch = excluded.epoch",
                 params![thread, key.agent.name(), key.store, key.session_id, began])?;
             db.execute("UPDATE threads SET began = NULL WHERE id = ?", [thread]).map(|_| ())
         }).await
@@ -465,32 +479,48 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 7)?;
         transaction.commit()?;
     }
+    if version < 8 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("ALTER TABLE sessions ADD COLUMN epoch INTEGER;")?;
+        transaction.execute_batch(memory::PROVENANCE)?;
+        transaction.pragma_update(None, "user_version", 8)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
 fn links(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Link>> {
     let mut links = db.prepare_cached("SELECT agent, store, session_id, began FROM sessions WHERE thread = ? ORDER BY position")?;
-    let rows = links.query_map([thread], |row| {
-        let agent: String = row.get(0)?;
-        let agent = Agent::ALL.into_iter().find(|other| other.name() == agent);
-        Ok(agent.map(|agent| Ok(Link { key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? }, began: Began::named(row.get(3)?) })))
-    })?;
-    rows.filter_map(Result::transpose).map(|link| link?).collect()
+    let rows = links.query_map([thread], |row| Ok(session(row)?.zip(Some(Began::named(row.get(3)?))).map(|(key, began)| Link { key, began })))?;
+    rows.filter_map(Result::transpose).collect()
+}
+
+/// The Session a row's first three columns name, unless this Stampede doesn't know its Agent.
+fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
+    let agent: String = row.get(0)?;
+    let agent = Agent::ALL.into_iter().find(|other| other.name() == agent);
+    agent.map(|agent| Ok(SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? })).transpose()
 }
 
 fn read(db: &Connection) -> rusqlite::Result<Vec<Assistant>> {
     let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught FROM assistants WHERE enabled = 1 ORDER BY created")?;
-    let mut threads = db.prepare("SELECT id, title, is_default, chat, began FROM threads WHERE assistant = ? AND temporary = 0 ORDER BY is_default DESC, created, rowid")?;
+    let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary FROM threads WHERE assistant = ? ORDER BY is_default DESC, created, rowid")?;
     let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, proposals: 0, identity_proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
         let threads = threads.query_map([&assistant.id], |row| {
             let id: String = row.get(0)?;
-            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?) })
+            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)? })
         })?.collect::<rusqlite::Result<_>>()?;
         Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, ..assistant })
     }).collect()
+}
+
+/// Every directory an Assistant's Agents work in.
+pub fn workspaces(data_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let children = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path()));
+    children(data_dir.join(DIR)).flat_map(move |assistant| children(assistant.join(TEMPORARIES)).chain([assistant.join(WORKSPACE)]))
 }
 
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {

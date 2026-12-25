@@ -56,6 +56,15 @@ pub struct Match {
     pub excerpt: Option<(String, String)>,
 }
 
+/// One message of an earlier Session that matched a search.
+pub struct Passage {
+    pub key: SessionKey,
+    pub who: String,
+    pub text: String,
+    /// When its Session was last active.
+    pub at: i64,
+}
+
 /// Rows of both catalogues, preferring the live one's, that meet `condition`. `?1` and `?2` are the admitted Projects and barred directories.
 fn rows(db: &Connection, admitted: &Admitted, condition: &str, values: &[&dyn ToSql]) -> io::Result<Vec<Past>> {
     let projects = serde_json::to_string(&admitted.projects.iter().map(String::as_str).chain(admitted.drawer.then_some(DRAWER)).collect::<Vec<_>>())?;
@@ -182,6 +191,52 @@ impl Sessions {
             found.sort_by(|(a, one), (b, other)| b.total_cmp(a).then_with(|| other.session.updated_at.cmp(&one.session.updated_at)).then_with(|| one.session.key.cmp(&other.session.key)));
             found.truncate(limit);
             Ok(found.into_iter().map(|(_, found)| found).collect())
+        }).await
+    }
+
+    /// A page of the messages in `sessions` that match `query`, best first and one for each turn, and whether more follow.
+    /// Leaves out turns whose opening message `keeps` refuses, and the first turn of any Session marked as opening with a Handoff.
+    pub async fn passages(&self, sessions: Vec<(SessionKey, bool)>, query: &str, keeps: impl Fn(&str) -> bool + Send + 'static, offset: usize, limit: usize) -> io::Result<(Vec<Passage>, bool)> {
+        let query = fts_query(query);
+        if query.is_empty() || sessions.is_empty() { return Ok((Vec::new(), false)); }
+        self.reading(move |dir| {
+            let handoffs: HashSet<_> = sessions.iter().filter(|(_, handoff)| *handoff).map(|(key, _)| key.clone()).collect();
+            let within = serde_json::to_string(&sessions.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
+            let files = [read_connection(&dir.join("index.sqlite"))?, read_connection(&dir.join("archive.sqlite"))?];
+            let mut hits = Vec::new();
+            let mut live = HashSet::new();
+            for (file, db) in files.iter().enumerate() {
+                let listed = "(s.agent, s.store, s.session_id) IN (SELECT value->>'agent', value->>'store', value->>'sessionId' FROM json_each(?1))";
+                let key = |row: &rusqlite::Row| {
+                    let agent: String = row.get(0)?;
+                    Ok(SessionKey { agent: Agent::ALL.into_iter().find(|other| other.name() == agent).ok_or(rusqlite::Error::InvalidQuery)?, store: row.get(1)?, session_id: row.get(2)? })
+                };
+                let mut matching = db.prepare(&format!("SELECT s.agent, s.store, s.session_id, s.updated_at, m.session, m.id, m.item, -bm25(messages_fts)
+                    FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid JOIN sessions s ON s.id = m.session WHERE messages_fts MATCH ?2 AND {listed}")).map_err(io::Error::other)?;
+                let found = matching.query_map([&within, &query], |row| Ok((key(row)?, row.get::<_, i64>(3)?, (row.get::<_, i64>(4)?, row.get::<_, i64>(5)?, row.get::<_, i64>(6)?), row.get::<_, f64>(7)?))).map_err(io::Error::other)?;
+                for hit in found {
+                    let (key, at, place, score) = hit.map_err(io::Error::other)?;
+                    if !live.contains(&key) { hits.push((file, key, at, place, score)); }
+                }
+                let mut catalogued = db.prepare(&format!("SELECT s.agent, s.store, s.session_id FROM sessions s WHERE {listed}")).map_err(io::Error::other)?;
+                for found in catalogued.query_map([&within], key).map_err(io::Error::other)? { live.insert(found.map_err(io::Error::other)?); }
+            }
+            hits.sort_by(|a, b| b.4.total_cmp(&a.4).then_with(|| b.2.cmp(&a.2)).then_with(|| a.1.cmp(&b.1)).then_with(|| b.3.2.cmp(&a.3.2)));
+            let mut turns = HashSet::new();
+            let (mut passages, mut skipped) = (Vec::new(), 0);
+            for (file, key, at, (session, message, item), _) in hits {
+                let db = &files[file];
+                let opening = db.prepare_cached("SELECT item, text, NOT EXISTS (SELECT 1 FROM messages earlier WHERE earlier.session = m.session AND earlier.role = 'user' AND earlier.item < m.item)
+                    FROM messages m WHERE session = ? AND role = 'user' AND item <= ? ORDER BY item DESC LIMIT 1").map_err(io::Error::other)?
+                    .query_row([session, item], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))).optional().map_err(io::Error::other)?;
+                let Some((turn, text, first)) = opening else { continue };
+                if first && handoffs.contains(&key) || !keeps(&text) || !turns.insert((key.clone(), turn)) { continue; }
+                if skipped < offset { skipped += 1; continue; }
+                if passages.len() == limit { return Ok((passages, true)); }
+                let (who, text) = highlighted(db, &query, message)?;
+                passages.push(Passage { key, text: excerpt(who.clone(), &text).text, who, at });
+            }
+            Ok((passages, false))
         }).await
     }
 }

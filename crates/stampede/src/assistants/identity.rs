@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, integrations::{deceptive, home}, memory::{self, Evidence, refuse, settled}, new_id, now, private_dir, scope};
+use super::{Assistants, integrations::{deceptive, home}, memory::{self, Evidence, Fact, refuse, settled}, new_id, now, private_dir, recall::{self, Recollection}, scope};
 use crate::{AppState, chats::{self, Chat}, files::{self, Failure}, holder::Owner, templates};
 
 pub const MEMORY: &str = "MEMORY.md";
@@ -291,34 +291,56 @@ struct Known {
     text: String,
 }
 
-fn lesson(db: &Connection, assistant: &str) -> rusqlite::Result<Lesson> {
+fn lesson(db: &Connection, assistant: &str, facts: &[Fact]) -> rusqlite::Result<Lesson> {
     let text = |role| approved(db, assistant, role).map(|(content, _)| content);
-    let facts: Vec<_> = memory::facts(db, assistant)?.into_iter().filter(|fact| !fact.withheld()).collect();
-    let more = facts.iter().any(|fact| !fact.core);
     Ok(Lesson {
-        soul: text(Role::Soul)?, user: text(Role::User)?, agents: text(Role::Agents)?, more,
-        core: facts.into_iter().filter(|fact| fact.core).map(|fact| Known { memory: fact.id, revision: fact.revision, text: fact.content }).collect(),
+        soul: text(Role::Soul)?, user: text(Role::User)?, agents: text(Role::Agents)?, more: facts.iter().any(|fact| !fact.withheld && !fact.core),
+        core: facts.iter().filter(|fact| fact.core).map(|fact| Known { memory: fact.id.clone(), revision: fact.revision, text: fact.content.clone() }).collect(),
     })
 }
 
-/// `prompt` followed by what the user approved for the Assistant whose Thread this Chat holds, and the digest of that.
-/// Nothing if its Session was already given exactly that, or if the Agent would take the addition as a command's arguments.
-pub fn taught(data_dir: &Path, chat: &Chat, prompt: &str) -> Option<(String, String)> {
+/// What a Temporary Thread gets: who the Assistant is and how it works, but nothing of the user.
+#[derive(Serialize)]
+struct Outline {
+    #[serde(rename = "SOUL.md", skip_serializing_if = "String::is_empty")]
+    soul: String,
+    #[serde(rename = "AGENTS.md", skip_serializing_if = "String::is_empty")]
+    agents: String,
+}
+
+/// Follows `prompt` with what the user approved for the Assistant whose Thread this Chat holds, unless its Session was already given exactly that,
+/// and with what the prompt brings to mind. Records on the Chat what its Session then has.
+/// Nothing if there is nothing to add, or if the Agent would take the addition as a command's arguments.
+pub fn taught(data_dir: &Path, chat: &mut Chat, prompt: &str) -> Option<String> {
     let Owner::Assistant(assistant) = &chat.owner else { return None };
     let command = prompt.strip_prefix('/').and_then(|rest| rest.split_whitespace().next()).is_some_and(|name| !name.contains('/'));
     if chat.parent.is_some() || command { return None; }
-    let read = || -> rusqlite::Result<Option<Lesson>> {
+    let mut given = chat.recalled.clone();
+    let mut read = || -> rusqlite::Result<Option<(String, bool, Recollection)>> {
         let db = Connection::open_with_flags(data_dir.join(super::DIR).join("assistants.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_secs(1))?;
-        let held: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM threads WHERE chat = ? AND assistant = ? AND temporary = 0)", [&chat.id, assistant], |row| row.get(0))?;
-        held.then(|| lesson(&db, assistant)).transpose()
+        let temporary = db.query_row("SELECT temporary FROM threads WHERE chat = ? AND assistant = ?", [&chat.id, assistant], |row| row.get(0)).optional()?;
+        let Some(temporary) = temporary else { return Ok(None) };
+        if temporary {
+            let outline = Outline { soul: approved(&db, assistant, Role::Soul)?.0, agents: approved(&db, assistant, Role::Agents)?.0 };
+            return Ok(Some((templates::temporary(&serde_json::to_string(&outline).expect("serialize an outline")), false, Recollection::default())));
+        }
+        let facts = memory::facts(&db, assistant)?;
+        let lesson = lesson(&db, assistant, &facts)?;
+        let nothing = lesson.soul.is_empty() && lesson.user.is_empty() && lesson.agents.is_empty() && lesson.core.is_empty() && !lesson.more;
+        let recollection = recall::recollect(&facts, &mut given, prompt)?;
+        Ok(Some((templates::taught(&serde_json::to_string(&lesson).expect("serialize a lesson")), nothing, recollection)))
     };
-    let lesson = read().unwrap_or_else(|error| { eprintln!("cannot read what an Assistant was taught: {error}"); None })?;
-    let nothing = lesson.soul.is_empty() && lesson.user.is_empty() && lesson.agents.is_empty() && lesson.core.is_empty() && !lesson.more;
-    if nothing && chat.taught.is_none() { return None; }
-    let lesson = serde_json::to_string(&lesson).expect("serialize a lesson");
+    let (lesson, nothing, recollection) = read().unwrap_or_else(|error| { eprintln!("cannot read what an Assistant was taught: {error}"); None })?;
+    let mut parts = vec![prompt.to_owned()];
     let digest = files::hash(lesson.as_bytes());
-    (chat.taught.as_ref() != Some(&digest)).then(|| (templates::taught(prompt, &lesson), digest))
+    if chat.taught.as_ref() != Some(&digest) && !(nothing && chat.taught.is_none()) {
+        chat.taught = Some(digest);
+        parts.push(lesson);
+    }
+    chat.recalled = given;
+    if !recollection.is_empty() { parts.push(templates::recalled(&serde_json::to_string(&recollection).expect("serialize a recollection"))); }
+    (parts.len() > 1).then(|| parts.join("\n\n"))
 }
 
 #[derive(Deserialize)]

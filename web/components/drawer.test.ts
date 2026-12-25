@@ -147,4 +147,13 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await expect.element(dialog.getByRole('radio', { name: 'Clean start' })).toBeChecked();
 	await dialog.getByRole('radio', { name: 'Handoff' }).click();
 	await expect.element(dialog.getByText('A Handoff can repeat what this Session read from beta, which you excluded from Home.')).toBeVisible();
+
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	view.component.newThread();
+	const naming = page.getByRole('dialog', { name: 'New Thread' });
+	await naming.getByRole('textbox', { name: 'Name' }).fill('Surprise');
+	await naming.getByRole('switch', { name: 'Temporary' }).click();
+	await expect.element(naming.getByText('The Agent still keeps its own record of the conversation, and so does your History.')).toBeVisible();
+	await naming.getByRole('button', { name: 'Create' }).click();
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.create', assistantId: 'home', title: 'Surprise', temporary: true });
 });

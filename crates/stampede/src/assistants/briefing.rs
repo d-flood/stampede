@@ -231,8 +231,13 @@ pub fn name(path: &str) -> &str {
 }
 
 pub fn link(title: &str, source: &Source) -> String {
+    linked(title, &source.id())
+}
+
+/// A link to the source kept under `id`.
+pub fn linked(title: &str, id: &str) -> String {
     let title: String = short_line(title).chars().filter(|ch| !matches!(ch, '[' | ']' | '\\' | '`' | '<' | '>')).collect();
-    format!("[{}]({})", if title.trim().is_empty() { "Untitled" } else { title.trim() }, source.link())
+    format!("[{}]({})", if title.trim().is_empty() { "Untitled" } else { title.trim() }, format_args!("/?source={id}"))
 }
 
 fn line(scope: &Scope, work: &Work) -> String {

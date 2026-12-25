@@ -716,7 +716,7 @@ impl Sessions {
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
         let children = |dir: &str| fs::read_dir(data.join(dir)).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path()));
-        let private = children("drawer").chain(children(crate::assistants::DIR).map(|assistant| assistant.join("workspace"))).filter_map(|path| Some(path.to_str()?.to_owned()));
+        let private = children("drawer").chain(crate::assistants::workspaces(data)).filter_map(|path| Some(path.to_str()?.to_owned()));
         let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(private).collect();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue), OpenCode(opencode::Catalogue) }
         let mut catalogue = match key.0 {
