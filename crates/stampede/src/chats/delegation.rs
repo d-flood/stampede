@@ -194,7 +194,8 @@ pub(super) fn started(input: &Value, item: &Item, shown: &[Item]) -> bool {
     }
 }
 
-fn pick<'a>(models: &'a [Choice], wanted: &str) -> Result<&'a str, String> {
+pub(crate) fn pick<'a>(models: impl IntoIterator<Item = &'a Choice>, wanted: &str) -> Result<&'a str, String> {
+    let models: Vec<_> = models.into_iter().collect();
     let wanted = wanted.trim();
     let lower = wanted.to_lowercase();
     let named = |exactly: bool| -> Vec<&str> {

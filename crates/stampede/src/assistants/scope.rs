@@ -213,8 +213,8 @@ impl Assistants {
         }).await
     }
 
-    /// Changes whether Home may be supplied from a Project. Excluding it also stops the turns and withdraws the drafts of
-    /// Threads that hold its material; the Project's own Chats carry on.
+    /// Changes whether Home may be supplied from a Project. Excluding it also stops the turns and withdraws the drafts
+    /// and unstarted Linked Chats of Threads that hold its material; the Project's own Chats carry on.
     pub async fn exclude(&self, project: &Known, excluded: bool) -> io::Result<()> {
         let project = Excluded { id: project.id.clone(), path: project.path.clone() };
         let holding = self.write(move |db| {
@@ -228,6 +228,7 @@ impl Assistants {
             if !excluded { return Ok(Vec::new()); }
             let holds = format!("SELECT e.thread FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE {}", from("e"));
             db.execute(&format!("UPDATE drafts AS d SET status = 'withdrawn' WHERE status = 'open' AND (thread IN ({holds}) OR {})", from("d")), params![project.id, project.path, std::path::MAIN_SEPARATOR_STR])?;
+            db.execute(&format!("UPDATE linked_chats AS l SET state = 'withdrawn', problem = NULL WHERE state IN ('queued', 'starting') AND (thread IN ({holds}) OR {})", from("l")), params![project.id, project.path, std::path::MAIN_SEPARATOR_STR])?;
             let mut chats = db.prepare(&format!("SELECT chat FROM threads WHERE chat IS NOT NULL AND id IN ({holds})"))?;
             chats.query_map(params![project.id, project.path, std::path::MAIN_SEPARATOR_STR], |row| row.get::<_, String>(0))?.collect()
         }).await?;

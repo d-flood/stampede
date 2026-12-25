@@ -959,6 +959,8 @@ async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_o
     let draft = |project: &Value| json!({ "action": "draft", "project": project, "title": "Tag it", "text": "Tag the release." });
     assert!(refused(look(&server, &side, draft(repo)).await).contains("only be for its own target"));
     answered(look(&server, &side, draft(tree)).await);
+    let start = json!({ "action": "start", "project": repo, "title": "Fix it", "text": "Fix it.", "rig": "claude" });
+    assert!(refused(call(&server, &side, "linked_chats", start).await).contains("only start Linked Chats in its own target"));
     let watch = |when: Value| json!({ "action": "propose", "message": "Look", "when": when });
     let waits = |project: &Value| watch(json!({ "event": "chat_waiting", "project": project }));
     assert_eq!(refused(call(&server, &side, "project_automation", waits(clone)).await), "This Host knows no Project with that id.");

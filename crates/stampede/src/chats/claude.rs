@@ -3203,6 +3203,7 @@ impl Transcript {
             super::delegation::CLAUDE_TOOL => { self.delegating.insert(id.to_owned()); }
             crate::media::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::media::TOOL); }
             crate::assistants::home::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::assistants::home::TOOL); }
+            crate::assistants::linked::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::assistants::linked::TOOL); }
             crate::assistants::memory::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::assistants::memory::TOOL); }
             crate::assistants::integrations::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::assistants::integrations::TOOL); }
             crate::automations::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::automations::TOOL); }

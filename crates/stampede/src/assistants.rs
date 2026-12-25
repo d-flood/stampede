@@ -15,6 +15,7 @@ pub mod home;
 pub mod host_programs;
 pub mod identity;
 pub mod integrations;
+pub mod linked;
 mod learning;
 pub mod meaning;
 pub mod memory;
@@ -24,6 +25,7 @@ pub mod scope;
 pub mod servers;
 pub mod target;
 
+use linked::Linked;
 use scope::{Copied, Excluded};
 use target::Target;
 
@@ -62,6 +64,8 @@ pub struct Assistant {
     pub taught: i64,
     /// How many proposed changes to what it is wait for the user's decision.
     pub identity_proposals: i64,
+    /// How many of its Linked Chats may be at work at once.
+    pub linked_limit: usize,
     /// The model the user turned on recall by meaning with.
     #[serde(skip)]
     pub meaning: Option<String>,
@@ -90,6 +94,9 @@ pub struct Thread {
     /// The excluded Projects whose material its messages may still hold.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copied: Vec<Copied>,
+    /// The Project Chats it started or queued, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<Linked>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -127,6 +134,8 @@ pub struct Assistants {
     changed: watch::Sender<Arc<Vec<Assistant>>>,
     /// Holds off a second Chat for a Thread, and a Rig change, while one is opening.
     opening: tokio::sync::Mutex<()>,
+    /// Lets one caller at a time decide which queued Linked Chats start.
+    admitting: tokio::sync::Mutex<()>,
     config: watch::Receiver<Arc<Config>>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
@@ -141,10 +150,11 @@ impl Assistants {
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db, sessions.host()).map_err(io::Error::other)?;
-        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
+        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), admitting: Default::default(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
+        assistants.follow_linked().await?;
         assistants.follow_meaning();
         assistants.follow_projects();
         assistants.resume_setups()?;
@@ -238,6 +248,7 @@ impl Assistants {
     pub async fn rename_rig(&self, original: String, name: String) -> io::Result<()> {
         self.write(move |db| {
             db.execute("UPDATE OR REPLACE integration_uses SET rig = ? WHERE rig = ?", [&name, &original])?;
+            db.execute("UPDATE linked_chats SET rig = ? WHERE rig = ?", [&name, &original])?;
             db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE default_rig = ?", [name, original]).map(|_| ())
         }).await
     }
@@ -538,6 +549,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 11)?;
         transaction.commit()?;
     }
+    if version < 12 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(linked::TABLES)?;
+        transaction.pragma_update(None, "user_version", 12)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -557,13 +574,13 @@ fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
 fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
     let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, project FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, target_project FROM threads WHERE assistant = ? ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, proposals: 0, identity_proposals: 0, threads: Vec::new(), excluded: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, proposals: 0, identity_proposals: 0, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
         let threads = threads.query_map([&assistant.id], |row| {
             let id: String = row.get(0)?;
-            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
+            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
         })?.collect::<rusqlite::Result<_>>()?;
         Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, ..assistant })
     }).collect()

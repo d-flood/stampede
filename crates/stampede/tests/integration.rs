@@ -45,6 +45,7 @@ mod host_name;
 mod install;
 mod integrations;
 mod language_servers;
+mod linked_chats;
 mod loop_cli;
 mod loop_epics;
 mod loop_landing;
