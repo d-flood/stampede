@@ -60,7 +60,7 @@ Remove the login task, installed programs and Tailscale Serve route with `stampe
 
 ## Limitations
 
-- Cloud Hosts, Desktop and language servers are not supported yet.
+- Desktop and language servers are not supported yet.
 - Codex Chats end when Stampede stops; resume them from their Session. Claude Code Chats survive Stampede restarts.
 - The Host runs only while the user is logged in, not before login after a reboot.
 - The installer supports Windows 11 24H2 or later on x64 only; developing Stampede still needs Linux.

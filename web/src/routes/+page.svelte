@@ -15,6 +15,7 @@
 	import { edition, hostName, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { previewThemes, themeBar } from '#lib/themes.svelte.ts';
 	import {
+		connect,
 		deviceId,
 		DRAWER,
 		ownerKey,
@@ -33,16 +34,14 @@
 		type Status,
 		type Terminal
 	} from '#lib/device.svelte.ts';
-	import { Devices } from '#lib/devices.svelte.ts';
 	import { LanguageServers } from '#lib/editor/lsp.svelte.ts';
 	import { heldBy, OpenEpic } from '#lib/epics.svelte.ts';
 	import { comparing, documentKind, image, invalidate, listing, mediaKind, OpenConfig, OpenDiff, OpenFile, OpenChanges, type Against, type Cursor, type Reviewing, type Selection } from '#lib/files.svelte.ts';
 	import { form } from '#lib/form.ts';
 	import { deleteWorktree, status, type Change, type DeletionWarning, type Losses, type Git, type Trunk, type Update } from '#lib/git.ts';
 	import type { PrReview } from '#lib/pr-reviews.ts';
-	import { hostOf, hostUrl } from '#lib/host.ts';
 	import { supports } from '#lib/host-features.ts';
-	import { hostInfo, projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import WelcomeMark from '#lib/shell/WelcomeMark.svelte';
 	import { loadToolkit, ready, settingUp, toolkit, trackUpdate, updateToolkit } from '#lib/toolkit.svelte.ts';
@@ -124,8 +123,7 @@
 	import WifiSlash from '~icons/ph/wifi-slash';
 
 	const restored = restore();
-	const devices = new Devices(message);
-	const { home } = devices;
+	const device = connect();
 	let projects = $state<Project[]>([]);
 	let terminals = $state<Record<string, Terminal[]>>({});
 	let chats = $state<Record<string, Chat[]>>({});
@@ -209,8 +207,7 @@
 	let openSubagents = $state<Record<string, string[]>>({});
 	let sessions = $state<Record<string, Session[]>>({});
 	let readingSessions = $state<Record<string, boolean>>({});
-	/** Whether each Host, by name (the Home Host's is empty), has any Session to search. */
-	let searchable = $state<Record<string, boolean>>({});
+	let searchable = $state(false);
 	let openError = $state<string>();
 	let movedTo = $state<{ id: string; label: string }>();
 	$effect(() => {
@@ -306,13 +303,12 @@
 	let runningVersion = $state<{ version: string; released: boolean; bundled?: boolean }>();
 	const dirty = $derived(Object.values(files).flat().some((file) => file.dirty));
 	const servers = new LanguageServers(
-		(projectId) => devices.of(projectId),
+		device,
 		(projectId) => projects.find((project) => project.id === projectId)?.path,
 		(projectId, path) => openFile(projectId, path)
 	);
 
 	const projectLabels = $derived(labels(projects));
-	const deletionTarget = $derived(deletion && hostOf(deletion.projectId) ? projectLabels.get(deletion.projectId) : 'worktree');
 	const ownProjects = $derived(projects.filter((project) => !project.worktree));
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
@@ -334,13 +330,12 @@
 	const marks = $derived(chatMarks(attentionList.filter((item) => !('chatId' in item && resumed.has(item.chatId)))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
-	const host = $derived(focused?.host);
 	function visibleTerminals(projectId: string) {
 		const owned = terminals[projectId] ?? [];
-		return supports(projectHost(projectId), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false);
+		return supports(hostInfo(), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false);
 	}
 	function otherTabs(id: string) {
-		const browser = supports(projectHost(id), 'dev-browser') ? browsers[id] ?? [] : [];
+		const browser = supports(hostInfo(), 'dev-browser') ? browsers[id] ?? [] : [];
 		return [...visibleTerminals(id), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
 	}
 
@@ -363,8 +358,6 @@
 	const activeTab = $derived.by(() => {
 		const tabId = chosenTabs[focused?.id ?? ''];
 		const open = (id: string) => !closingTabs.has(id);
-		// Falling back while the chosen Tab may be one still to be listed would let its stand-in take the choice over.
-		if (tabId && focused && !known(focused.id)) return tabIds.find((id) => id === tabId);
 		return tabIds.find((id) => id === tabId && open(id)) ?? tabIds.findLast(open);
 	});
 	const shownTab = $derived(focused && activeTab ? tabKey(focused.id, activeTab) : undefined);
@@ -402,7 +395,7 @@
 	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
 	const shownEpics = $derived(foreground ? openEpics.filter((epic) => showing(epic.id)).map((epic) => epic.slug) : []);
 	const label = $derived(focused && projectLabels.get(focused.id));
-	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length && known(projectId))]);
+	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length)]);
 	const tabActions: Action[] = $derived.by(() => {
 		const items = tabTarget === DRAWER ? (drawer?.menu() ?? []) : tabTarget ? menuItems(newTab(tabTarget)) : [];
 		return items.flatMap((entry) => {
@@ -440,17 +433,7 @@
 		})
 	);
 
-	$effect(() => {
-		if (host && visible) return devices.show(host);
-	});
-	const peekHost = $derived(peeked && hostOf(ownerKey(peeked)));
-	$effect(() => {
-		if (peekHost && visible && projects.some((project) => project.host === peekHost)) return devices.show(peekHost);
-	});
-	$effect(() => {
-		view();
-		for (const host of devices.hosts) view(host);
-	});
+	$effect(view);
 	$effect(() => {
 		const visibleIds = [
 			...(focused ? (split ? [split.left.active, split.right.active].filter((id): id is string => !!id) : activeTab ? [activeTab] : []) : []),
@@ -505,7 +488,7 @@
 		// Restoring Tabs can fail after mount. Keep the guard until they've had time to render.
 		const stable = sessionStorage.getItem('reloadAfterError') ? setTimeout(() => sessionStorage.removeItem('reloadAfterError'), 10_000) : undefined;
 		if (!queryProject && queryTab) attend(DRAWER, queryTab);
-		const unlisten = home.listen({ message: (heard) => message(heard) });
+		const unlisten = device.listen({ message: (heard) => message(heard) });
 		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));
 		navigator.serviceWorker?.addEventListener('message', notified);
 		return () => {
@@ -513,7 +496,7 @@
 			clearTimeout(stable);
 			unlisten();
 			navigator.serviceWorker?.removeEventListener('message', notified);
-			devices.close();
+			device.close();
 		};
 	});
 
@@ -531,40 +514,38 @@
 		}
 	}
 
-	function message(message: ServerMessage, host?: string) {
-		servers.message(message, host);
+	function message(message: ServerMessage) {
+		servers.message(message);
 		switch (message.type) {
 			case 'hello': {
-				const here = projects.filter((project) => project.host === host);
-				const previous = new Map(allChats.filter((chat) => hostOf(ownerKey(chat)) === host).map((chat) => [chat.id, ownerKey(chat)]));
+				const previous = new Map(allChats.map((chat) => [chat.id, ownerKey(chat)]));
 				const moves = message.chats.map((chat) => afterMove(previous.get(chat.id), chat));
-				readingSessions = elsewhere(readingSessions, host);
-				const owned: Record<string, Terminal[]> = Object.fromEntries(here.map(({ id }) => [id, []]));
+				readingSessions = {};
+				const owned: Record<string, Terminal[]> = Object.fromEntries(projects.map(({ id }) => [id, []]));
 				for (const terminal of message.terminals) {
 					if (terminal.owner !== 'drawer') (owned[terminal.owner.project] ??= []).push(terminal);
 				}
-				terminals = { ...elsewhere(terminals, host), ...owned };
+				terminals = owned;
 				const chatsOwned: Record<string, Chat[]> = {};
 				for (const chat of message.chats.toSorted(openedFirst)) {
 					(chatsOwned[ownerKey(chat)] ??= []).push(chat);
 					if (chat.status === 'working') turning.add(chat.id);
 					else turning.delete(chat.id);
 				}
-				chats = { ...elsewhere(chats, host), ...chatsOwned };
-				for (const project of here) {
+				chats = chatsOwned;
+				for (const project of projects) {
 					invalidate(project.id);
 					staleGit.add(project.id);
 				}
 				for (const apply of moves) apply?.();
-				view(host);
-				if (host) break;
+				view();
 				afterPaint(() => void loadToolkit());
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				cloudRecovery.current = message.cloudRecovery ?? null;
 				subscribed.clear();
 				if (message.projects) applyProjects(message.projects);
-				else home.send({ type: 'projects.list' });
+				else device.send({ type: 'projects.list' });
 				break;
 			}
 			case 'attention.changed':
@@ -605,10 +586,10 @@
 				terminalError = message.error;
 				break;
 			case 'host.changed':
-				if (!host) void loadToolkit();
+				void loadToolkit();
 				break;
 			case 'toolkit.changed':
-				if (!host) updateToolkit(message.agents);
+				updateToolkit(message.agents);
 				break;
 			case 'chats.changed': {
 				const owner = message.projectId ?? DRAWER;
@@ -767,9 +748,9 @@
 				break;
 			case 'sessions.listed':
 				if (message.requestId) break;
-				sessions[message.projectId] = host ? message.sessions.filter(({ key }) => runsOn(host, key.agent)) : message.sessions;
+				sessions[message.projectId] = message.sessions;
 				readingSessions[message.projectId] = false;
-				searchable[host ?? ''] = message.coverage.total + message.coverage.ended > 0;
+				searchable = message.coverage.total + message.coverage.ended > 0;
 				break;
 			case 'terminal.title':
 				for (const terminal of Object.values(terminals).flat()) {
@@ -783,8 +764,7 @@
 				staleGit.add(message.projectId);
 				break;
 			case 'origin.changed':
-				trunks = { ...elsewhere(trunks, host), ...message.trunks };
-				if (host) break;
+				trunks = message.trunks;
 				update = message.update;
 				trackUpdate(update);
 				break;
@@ -817,7 +797,7 @@
 				directories = message.directories;
 				break;
 			case 'config.changed':
-				if (picking || !projects.length) home.send({ type: 'picker.list' });
+				if (picking || !projects.length) device.send({ type: 'picker.list' });
 				break;
 			case 'project.opened':
 				if (message.generateIcon) {
@@ -835,16 +815,10 @@
 		}
 	}
 
-	/** Whether a Project's Terminals and Chats are listed, which for a Cloud Host's waits for its Device's first hello. */
-	function known(projectId: string) {
-		return !hostOf(projectId) || !!terminals[projectId];
-	}
-
 	function applyProjects(next: Project[]) {
 		const left = focused;
 		const selected = activeTab;
 		const opened = next.filter((project) => !projects.some((other) => other.id === project.id));
-		devices.list(new Set(next.flatMap(({ host }) => host ?? [])));
 		projects = next;
 		if (phone && projects.length && !phoneReady) {
 			phoneReady = true;
@@ -852,24 +826,13 @@
 			void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
 		}
 		listed = true;
-		if (!projects.length) home.send({ type: 'picker.list' });
+		if (!projects.length) device.send({ type: 'picker.list' });
 		for (const project of opened) staleGit.add(project.id);
 		if (left?.worktree && !projects.some((project) => project.id === left.id)) {
 			const { parent } = left.worktree;
 			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
 			chosen = parent;
 		}
-		let droppedItems = false;
-		for (const projectId in terminals) {
-			if (!hostOf(projectId) || projects.some((project) => project.id === projectId)) continue;
-			for (const { id } of chats[projectId] ?? []) {
-				if (dropChatItems(id)) droppedItems = true;
-				delete openSubagents[id];
-			}
-			delete terminals[projectId];
-			delete chats[projectId];
-		}
-		if (droppedItems) clearMarkdownCache();
 		for (const projectId in browsers) {
 			if (!projects.some((project) => project.id === projectId)) delete browsers[projectId];
 		}
@@ -907,23 +870,18 @@
 		if (!activeTab) warmUp();
 	}
 
-	function elsewhere<T>(owned: Record<string, T>, host?: string): Record<string, T> {
-		return Object.fromEntries(Object.entries(owned).filter(([projectId]) => hostOf(projectId) !== host));
-	}
-
-	function view(on?: string) {
-		const here = on === host;
-		const peek = peeked && visible && hostOf(ownerKey(peeked)) === on ? [peeked.id] : [];
-		const drawn = on === undefined && drawerShown ? [drawerShown] : [];
-		devices.at(on).send({ type: 'device.view', chatIds: [...new Set([...(here ? shownChats : []), ...drawn, ...peek])], epics: here ? shownEpics : [] });
+	function view() {
+		const peek = peeked && visible ? [peeked.id] : [];
+		const drawn = drawerShown ? [drawerShown] : [];
+		device.send({ type: 'device.view', chatIds: [...new Set([...shownChats, ...drawn, ...peek])], epics: shownEpics });
 	}
 
 	function subscribeProjects() {
-		for (const { id, host } of projects) {
-			if (host || subscribed.has(id)) continue;
+		for (const { id } of projects) {
+			if (subscribed.has(id)) continue;
 			subscribed.add(id);
-			home.send({ type: 'epics.subscribe', projectId: id });
-			home.send({ type: 'pr-reviews.subscribe', projectId: id });
+			device.send({ type: 'epics.subscribe', projectId: id });
+			device.send({ type: 'pr-reviews.subscribe', projectId: id });
 		}
 	}
 
@@ -1052,22 +1010,22 @@
 	function pick() {
 		directories = undefined;
 		picking = true;
-		home.send({ type: 'picker.list' });
+		device.send({ type: 'picker.list' });
 	}
 
 	function open(path: string): Promise<{ projectId?: string; error?: string }> {
 		settle?.({});
-		home.send({ type: 'project.open', path });
+		device.send({ type: 'project.open', path });
 		return new Promise((resolve) => (settle = resolve));
 	}
 
 	function reorder(order: string[]) {
 		projects = [...order.flatMap((id) => projects.filter((project) => project.id === id)), ...projects.filter((project) => project.worktree)];
-		home.send({ type: 'project.reorder', order });
+		device.send({ type: 'project.reorder', order });
 	}
 
 	function stopping(projectId: string) {
-		const owned = (id: string) => id === projectId || projects.some((project) => project.id === id && !project.host && project.worktree?.parent === projectId);
+		const owned = (id: string) => id === projectId || projects.some((project) => project.id === id && project.worktree?.parent === projectId);
 		return stoppedBy(allChats.filter((chat) => owned(ownerKey(chat))), Object.entries(terminals).flatMap(([id, open]) => (owned(id) ? open : [])));
 	}
 
@@ -1085,7 +1043,7 @@
 			return;
 		}
 		closingProject = undefined;
-		home.send({ type: 'project.close', projectId });
+		device.send({ type: 'project.close', projectId });
 	}
 
 	async function removeWorktree(projectId: string, previous?: DeletionWarning) {
@@ -1104,7 +1062,7 @@
 	function readSessions(projectId: string) {
 		if (readingSessions[projectId]) return;
 		readingSessions[projectId] = true;
-		devices.of(projectId).send({ type: 'sessions.list', projectId, limit: RECENT });
+		device.send({ type: 'sessions.list', projectId, limit: RECENT });
 	}
 
 	function openHistory() {
@@ -1116,36 +1074,34 @@
 			launch: (rig) => launch(rig, projectId),
 			terminal: () => {
 				void Promise.resolve(loadTerminalView()).then((module) => module.ensureGhostty());
-				devices.of(projectId).send({ type: 'terminal.create', projectId });
+				device.send({ type: 'terminal.create', projectId });
 			},
 			browser: () => openBrowser(projectId),
 			files: () => openPalette('files'),
 			document: () => creator.start(projectId, '', 'document'),
 			history: openHistory
-		}, hostOf(projectId));
+		});
 	}
 
 	function reopen(projectId: string, session: Pick<FoundSession, 'key' | 'item'>, query?: string) {
 		void loadChatView();
 		const item = query && 'item' in session ? session.item : undefined;
-		if (projectId === DRAWER) home.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
-		else devices.of(projectId).send({ type: 'chat.open', projectId, key: session.key, item, query });
+		if (projectId === DRAWER) device.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
+		else device.send({ type: 'chat.open', projectId, key: session.key, item, query });
 	}
 
 	function searching(projectId: string): Searching {
-		const project = projects.find((project) => project.id === projectId);
 		return {
-			device: devices.of(projectId),
+			device,
 			projectId,
-			chats: allChats.filter((chat) => !chat.closing && hostOf(ownerKey(chat)) === project?.host),
-			local: new Set(projects.filter((other) => other.host === project?.host && other.worktree?.parent === projectId).map((other) => other.id))
+			chats: allChats.filter((chat) => !chat.closing),
+			local: new Set(projects.filter((other) => other.worktree?.parent === projectId).map((other) => other.id))
 		};
 	}
 
-	/** Whether a Session a finder found can be resumed: a Cloud Host can't reopen a closed Project from here. */
+	/** Whether a Session a finder found can be resumed. */
 	function selectable({ project, key }: Session) {
-		if (!project) return true;
-		return runsOn(hostOf(project.id), key.agent) && (!hostOf(project.id) || projects.some((open) => open.id === project.id));
+		return !project || runsOn(key.agent);
 	}
 
 	/** Focuses the Chat driving a Session, or resumes it in its Project, opening that first if it's closed. */
@@ -1158,7 +1114,6 @@
 			chosen = projectId;
 			return reopen(projectId, session, query);
 		}
-		if (hostOf(projectId)) return;
 		const { path } = session.project;
 		open(path).then((opened) => {
 			if (opened.error) openError = opened.error;
@@ -1168,8 +1123,8 @@
 
 	function launch(rig: Rig, projectId = drawer?.ownsFocus() ? DRAWER : focused?.id) {
 		void loadChatView();
-		if (projectId === DRAWER) home.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
-		else if (projectId) devices.of(projectId).send({ type: 'chat.create', projectId, rig: rig.name });
+		if (projectId === DRAWER) device.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
+		else if (projectId) device.send({ type: 'chat.create', projectId, rig: rig.name });
 	}
 
 	function jump(index: number) {
@@ -1340,7 +1295,7 @@
 		}
 		closingTerminal = undefined;
 		leave(projectId, terminalId);
-		devices.of(projectId).send({ type: 'terminal.close', terminalId });
+		device.send({ type: 'terminal.close', terminalId });
 	}
 
 	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
@@ -1352,9 +1307,9 @@
 	function openTerminal() {
 		if (drawer?.ownsFocus()) {
 			drawer.newTerminal();
-		} else if (focused && supports(projectHost(focused.id), 'terminals')) {
+		} else if (focused && supports(hostInfo(), 'terminals')) {
 			void loadTerminalView();
-			devices.of(focused.id).send({ type: 'terminal.create', projectId: focused.id });
+			device.send({ type: 'terminal.create', projectId: focused.id });
 		}
 	}
 
@@ -1399,7 +1354,7 @@
 		}
 		closingChat = undefined;
 		if (owner !== DRAWER) leave(owner, chat.id);
-		devices.of(owner).send({ type: 'chat.close', chatId: chat.id });
+		device.send({ type: 'chat.close', chatId: chat.id });
 	}
 
 	function openTab<T extends OpenFile>(tab: T): T {
@@ -1417,7 +1372,7 @@
 
 	function openFile(projectId: string, path: string, cursor?: Cursor, write = false) {
 		if (write) markdownModes[edition()] = 'write';
-		const artifact = git.get(projectId)?.isRepo === false && !hostOf(projectId) ? artifactOf(path) : undefined;
+		const artifact = git.get(projectId)?.isRepo === false ? artifactOf(path) : undefined;
 		if (artifact) return openArtifact(projectId, artifact);
 		const created = new OpenFile(projectId, path);
 		const file = openTab(created);
@@ -1429,7 +1384,7 @@
 	}
 
 	function openBrowser(projectId: string, url = '') {
-		if (!supports(projectHost(projectId), 'dev-browser')) return;
+		if (!supports(hostInfo(), 'dev-browser')) return;
 		browsers[projectId] ??= [];
 		const open = browsers[projectId];
 		let browser = url ? open.find((browser) => browser.url === url) : undefined;
@@ -1456,11 +1411,11 @@
 	function follow(chatId: string, index: number, before: Item | undefined, item: Item) {
 		const paths = edited(item);
 		const chat = paths.length ? allChats.find((chat) => chat.id === chatId) : undefined;
-		if (!chat || chat.owner === 'drawer' || hostOf(chat.owner.project)) return;
+		if (!chat || chat.owner === 'drawer') return;
 		const projectId = chat.owner.project;
 		const root = projects.find((project) => project.id === projectId)?.path;
 		if (!root) return;
-		const relative = (path: string) => projectRelative(root, path, projectHost(projectId));
+		const relative = (path: string) => projectRelative(root, path, hostInfo());
 		const wrote = (page: string) => (item: Item) => edited(item).some((path) => relative(path) === page);
 		for (const path of new Set(paths.map(relative))) {
 			const artifact = path && artifactOf(path);
@@ -1490,7 +1445,7 @@
 	async function relay(artifact: OpenArtifact, message: string) {
 		if (artifactOf(artifact.path) !== artifact.path) return;
 		const chatId = changers.get(artifact.id) ?? (await listArtifacts(artifact.projectId).catch(() => [])).find((listed) => listed.path === artifact.path)?.chat?.id;
-		if (chatId) devices.of(artifact.projectId).send({ type: 'chat.render.error', chatId, artifact: artifact.path, message });
+		if (chatId) device.send({ type: 'chat.render.error', chatId, artifact: artifact.path, message });
 	}
 
 	function openArtifact(projectId: string, path: string) {
@@ -1617,7 +1572,7 @@
 
 {#snippet attention()}
 	<SchemeToggle />
-	<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 	<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 {/snippet}
 
@@ -1633,14 +1588,14 @@
 		{epics}
 		status={chatStatus}
 		transcript={itemsOf}
-		device={(projectId) => devices.of(projectId)}
+		{device}
 		shown={shownTab}
 		visible={visible && (!phone || panel === 'projects')}
 		sheet={phone ? { peek: phonePeek(), open: openPhonePeek, close: closePhonePeek } : undefined}
 		onattend={attend}
 		onfile={(projectId, path, cursor) => {
 			const project = projects.find(({ id }) => id === projectId);
-			const relative = project && projectRelative(project.path, path, projectHost(projectId));
+			const relative = project && projectRelative(project.path, path, hostInfo());
 			if (!relative) return false;
 			chosen = projectId;
 			openFile(projectId, relative, cursor);
@@ -1661,7 +1616,7 @@
 			sessions={sessions[project.id] ?? []}
 			reading={!!readingSessions[project.id]}
 			search={searching(project.id)}
-			searchable={!!searchable[project.host ?? '']}
+			{searchable}
 			{selectable}
 			waiting={allChats.filter((chat) => waitingChats.has(chat.id) && projects.find((other) => other.id === ownerKey(chat))?.worktree?.parent === project.id)}
 			{marks}
@@ -1670,7 +1625,7 @@
 			onrigs={() => (phone ? (starting = true) : openTabPicker())}
 			onsession={resume}
 			onchat={(chat) => attend(ownerKey(chat), chat.id)}
-			onsetup={(agent, step) => home.send({ type: `setup.${step}`, agent, projectId: project.id })}
+			onsetup={(agent, step) => device.send({ type: `setup.${step}`, agent, projectId: project.id })}
 		/>
 	{/key}
 {/snippet}
@@ -1689,7 +1644,7 @@
 		{label}
 		git={focused && git.get(focused.id)}
 		trunk={focused && trunks[focused.id]}
-		device={devices.at(host)}
+		{device}
 		bind:section
 		meters={rail ? undefined : meters}
 		epics={focused && epics[focused.id]}
@@ -1882,7 +1837,7 @@
 		{/if}
 		<div class="tabs" class:uneven>
 			{#each Object.values(browsers).flat() as browser (browser.id)}
-				{#if supports(projectHost(browser.projectId), 'dev-browser')}
+				{#if supports(hostInfo(), 'dev-browser')}
 					<div class="view" hidden={!showing(browser.id)} style:grid-area={area(browser.id)} onfocusin={() => choose(browser.projectId, browser.id)}>
 						<LazyTab active={showing(browser.id)}>
 							{#await loadBrowser() then { default: Browser }}
@@ -1896,7 +1851,7 @@
 				<div class="view" hidden={!showing(artifact.id)} style:grid-area={area(artifact.id)} onfocusin={() => choose(artifact.projectId, artifact.id)}>
 					<LazyTab active={showing(artifact.id)}>
 						{#await loadArtifactView() then { default: ArtifactView }}
-							<ArtifactView {artifact} device={devices.of(artifact.projectId)} onerror={(message) => relay(artifact, message)} />
+							<ArtifactView {artifact} {device} onerror={(message) => relay(artifact, message)} />
 						{/await}
 					</LazyTab>
 				</div>
@@ -1910,7 +1865,7 @@
 								epic={epics[epic.projectId]?.find((listed) => listed.slug === epic.slug)}
 								loaded={!!epics[epic.projectId]}
 								active={showing(epic.id)}
-								device={devices.of(epic.projectId)}
+								{device}
 								chats={allChats}
 								oncompare={(selection) => showComparison(epic.projectId, selection)}
 								onchat={(chatId) => {
@@ -1935,7 +1890,7 @@
 						{#if showing(terminal.id) || recentTabs.includes(terminal.id) || !!terminal.pending}
 							{#await loadTerminalView() then { default: TerminalView }}
 								<TerminalView
-									device={devices.of(projectId)}
+									{device}
 									terminalId={terminal.id}
 									pending={terminal.pending}
 									active={showing(terminal.id)}
@@ -1944,7 +1899,7 @@
 									{ended}
 									{project}
 									onopen={(path, cursor) => openFile(projectId, path, cursor)}
-									onbrowse={supports(projectHost(projectId), 'dev-browser') ? (url) => openBrowser(projectId, url) : undefined}
+									onbrowse={supports(hostInfo(), 'dev-browser') ? (url) => openBrowser(projectId, url) : undefined}
 								>
 									{#if ended}
 										<div class="ended" role="status">
@@ -1973,10 +1928,10 @@
 							<ChatView
 								bind:this={chatViews[chat.id]}
 								floatingNav={railActions}
-								device={devices.of(projectId)}
+								{device}
 								{chat}
 								chats={allChats}
-								movable={!hostOf(projectId) && !chat.dormant && !chat.locationError}
+								movable={!chat.dormant && !chat.locationError}
 								onchat={openChat}
 								items={itemsOf(chat.id)}
 								opened={openSubagents[chat.id] ?? []}
@@ -1992,7 +1947,7 @@
 								{codexResets}
 								ondiff={chat.locationError ? undefined : (path) => openTab(new OpenDiff(projectId, path, 'HEAD'))}
 								onfile={chat.locationError ? undefined : (path, cursor) => openFile(projectId, path, cursor)}
-								onartifact={hostOf(projectId) || chat.locationError ? undefined : (path) => openArtifact(projectId, path)}
+								onartifact={chat.locationError ? undefined : (path) => openArtifact(projectId, path)}
 							/>
 						{/await}
 					{/if}
@@ -2002,14 +1957,13 @@
 				{#each open as file (file)}
 					{@const onshowdiff = (disk: string, buffer: string) => showDiff(file, disk, buffer)}
 					{@const active = showing(file.id)}
-					{@const device = file instanceof OpenConfig ? home : devices.of(file.projectId)}
 					<div
 						class="view"
 						hidden={!active}
 						style:grid-area={area(file.id)}
 						onfocusin={() => choose(file.projectId, file.id)}
 					>
-						<LazyTab {active} pending={() => warm() && known(projectId) ? file.watchPresence(device) : undefined}>
+						<LazyTab {active} pending={() => warm() ? file.watchPresence(device) : undefined}>
 							<FileView
 								{file}
 								{device}
@@ -2036,7 +1990,7 @@
 					<div class="zone" class:over={dragging.over === 'right'} style:flex-grow={1 - ratio}></div>
 				</div>
 			{/if}
-			{#if focused && known(focused.id) && tabIds.every((id) => closingTabs.has(id))}
+			{#if focused && tabIds.every((id) => closingTabs.has(id))}
 				{@render launchpad(focused)}
 			{:else if !focused && listed && !picking}
 				<div class="empty">
@@ -2081,7 +2035,7 @@
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
 			{#if focused}
-				{#key focused.id}<SnapshotStatus projectId={focused.id} device={devices.at(host)} />{/key}
+				{#key focused.id}<SnapshotStatus projectId={focused.id} {device} />{/key}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />
 				</IconButton>
@@ -2096,7 +2050,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} device={home} projectId={focused && !hostOf(focused.id) ? focused.id : undefined} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 			</div>
 			<Usage readings={usage} {codexResets} />
@@ -2181,20 +2135,20 @@
 <Drawer
 	bind:this={drawer}
 	bind:open={drawerOpen}
-	device={home}
+	{device}
 	chats={drawerChats}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
-	onsetup={focused && !hostOf(focused.id) ? (agent, step) => (home.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
+	onsetup={focused ? (agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
 >
 	{#snippet chatView(chat, active, focused)}
 		{#if mountChat(chat, active)}
 			{#await loadChatView() then { default: ChatView }}
 				<ChatView
 					bind:this={chatViews[chat.id]}
-					device={home}
+					{device}
 					{chat}
 					chats={allChats}
 					movable={false}
@@ -2221,8 +2175,8 @@
 
 {#if movingDrawerChat}
 	{#await loadMoveToProject() then { default: MoveToProject }}
-		<MoveToProject device={home} chatId={movingDrawerChat} chat={drawerChats.find(({ id }) => id === movingDrawerChat)}
-			projects={projects.filter((project) => !project.host)} onclose={() => (movingDrawerChat = undefined)} />
+		<MoveToProject {device} chatId={movingDrawerChat} chat={drawerChats.find(({ id }) => id === movingDrawerChat)}
+			{projects} onclose={() => (movingDrawerChat = undefined)} />
 	{/await}
 {/if}
 
@@ -2243,7 +2197,7 @@
 	</dialog>
 {/if}
 
-{#if home.connection === 'reconnecting' || devices.at(host).connection === 'reconnecting'}
+{#if device.connection === 'reconnecting'}
 	<FloatingBar edge="top" tone="waiting" passive role="status"><span class="reconnecting"><WifiSlash /> Reconnecting…</span></FloatingBar>
 {:else if movedTo}
 	<FloatingBar edge="top" role="status" passive><span class="destination">Chat moved to {movedTo.label}</span></FloatingBar>
@@ -2256,12 +2210,11 @@
 	<FloatingBar edge="top" tone="waiting" role="status" aria-label="Former Cloud Hosts" belowDialogs>
 		<span>Former Cloud Hosts may still hold work or bill you.</span>
 		<Button onclick={() => openSettings('cloud-hosts')}>Review</Button>
-		<IconButton label="Dismiss" title="Settings › Cloud Hosts keeps these records" onclick={() => home.send({ type: 'cloud.recovery.acknowledge' })}><X /></IconButton>
+		<IconButton label="Dismiss" title="Settings › Cloud Hosts keeps these records" onclick={() => device.send({ type: 'cloud.recovery.acknowledge' })}><X /></IconButton>
 	</FloatingBar>
 {/if}
 
 <Leader
-	{host}
 	ontab={jump}
 	onnew={openTabPicker}
 	onterminal={openTerminal}
@@ -2438,7 +2391,7 @@
 <Dialog
 	bind:open={() => !!deletion, (open) => !open && (deletion = undefined)}
 	dismissible={!deleting}
-	title={deletion?.warning ? `Delete ${deletionTarget}?` : `Could not delete ${deletionTarget}`}
+	title={deletion?.warning ? 'Delete worktree?' : 'Could not delete worktree'}
 >
 	{#if deletion?.error}<p class="deletion-error" role="alert">{deletion.error}</p>{/if}
 	{#if deletion?.warning && 'path' in deletion.warning}

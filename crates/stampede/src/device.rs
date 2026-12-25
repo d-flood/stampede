@@ -33,7 +33,6 @@ use crate::{
     artifacts::serve::ArtifactServer,
     attention::{Attention, Feed},
     chats::{self, Builtin, Chats, sessions::{SessionKey, Sessions}},
-    cloud::{self, Service},
     cloud_records::Recovery,
     config::{Agent, Config, Edition, Tool},
     epics::Epics,
@@ -213,7 +212,7 @@ pub(crate) async fn apply_update(version: &str, ends_terminals: bool) {
 }
 
 pub async fn upgrade(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let local = state.cloud.is_none() && crate::addresses::loopback(&headers);
+    let local = crate::addresses::loopback(&headers);
     upgrade.on_upgrade(move |socket| connect(socket, state, local))
 }
 
@@ -261,7 +260,6 @@ impl Attached {
 
 struct Device {
     local: bool,
-    cloud: Option<Service>,
     id: String,
     browser: Option<String>,
     connection: Uuid,
@@ -297,7 +295,7 @@ struct Device {
 }
 
 async fn connect(socket: WebSocket, app: AppState, local: bool) {
-    let AppState { cloud, terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
+    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -328,7 +326,6 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut toolkit_changes = toolkit.subscribe();
     let mut device = Device {
         local,
-        cloud,
         id: Uuid::new_v4().to_string(),
         browser: None,
         connection: Uuid::new_v4(),
@@ -734,9 +731,6 @@ impl Device {
                 });
             }
             Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
-            Control::MoveChat { chat_id, .. } if self.cloud.is_some() => {
-                send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": cloud::HOLDS_ONE_WORKTREE }));
-            }
             Control::MoveChat { chat_id, branch, move_changes } => {
                 let runs = Arc::clone(&self.runs);
                 let outgoing = self.outgoing.clone();
@@ -911,7 +905,7 @@ impl Device {
                 }
             }
             Control::ApplyUpdate { version, ends_terminals, interrupts } => {
-                if self.cloud.is_none() && self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
+                if self.origin.borrow().applicable(&version, ends_terminals, &interrupts) {
                     toolkit::work::update_stampede(&self.app, version, ends_terminals, interrupts);
                 }
             }
@@ -1193,7 +1187,7 @@ impl Device {
                 let (terminals, app) = (Arc::clone(&self.terminals), self.app.clone());
                 tokio::spawn(async move {
                     terminals.exited(&terminal.id).await;
-                    toolkit::refresh(&app).await;
+                    toolkit::work::report(&app, false).await;
                 });
             }
             Err(error) => send(&self.outgoing, json!({

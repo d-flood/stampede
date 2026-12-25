@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { projectUrl } from '#lib/host.ts';
-	import type { Device } from '#lib/device.svelte.ts';
+		import type { Device } from '#lib/device.svelte.ts';
 	import { mediaKind, type OpenFile } from '#lib/files.svelte.ts';
 	import { isDark } from '#lib/scheme.svelte.ts';
 	import { painted } from '#lib/paint.svelte.ts';
@@ -26,7 +25,7 @@
 		const element = player;
 		if (!active || !element) return;
 		const path = file.path;
-		const src = projectUrl(file.projectId, `media?${new URLSearchParams({ path, revision: String(revision) })}`);
+		const src = `/api/projects/${file.projectId}/media?${new URLSearchParams({ path, revision: String(revision) })}`;
 		const controller = new AbortController();
 		if (previousSrc !== src) position = 0;
 		previousSrc = src;
@@ -40,7 +39,7 @@
 			note = 'Unable to play this file. The format or codec may not be supported by your browser.';
 			painted(file.id);
 			try {
-				const response = await fetch(projectUrl(file.projectId, `file?${new URLSearchParams({ path })}`),
+				const response = await fetch(`/api/projects/${file.projectId}/file?${new URLSearchParams({ path })}`,
 					{ method: 'HEAD', signal: controller.signal });
 				if (!controller.signal.aborted) file.deleted = response.status === 404;
 			} catch {}

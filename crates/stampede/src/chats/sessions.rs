@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -175,7 +175,6 @@ pub struct Sessions {
     projects: Arc<Projects>,
     epics: Arc<Epics>,
     config: watch::Receiver<Arc<Config>>,
-    cloud: bool,
 }
 
 fn connection(path: &Path) -> io::Result<Connection> {
@@ -375,7 +374,7 @@ pub(super) fn apply_store(agent: Agent, path: &str, env: &mut BTreeMap<String, S
 }
 
 impl Sessions {
-    pub async fn new(data: &Path, host: String, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>, cloud: bool) -> io::Result<Arc<Self>> {
+    pub async fn new(data: &Path, host: String, projects: Arc<Projects>, epics: Arc<Epics>, config: watch::Receiver<Arc<Config>>) -> io::Result<Arc<Self>> {
         let dir = data.join("sessions");
         #[cfg(windows)]
         let dir = canonical(&dir);
@@ -397,7 +396,7 @@ impl Sessions {
             dir, host, writer, changed: watch::Sender::new(0), running: Mutex::default(), stale: Mutex::default(), opening: Mutex::default(),
             pending_selections: Default::default(), selection_seq: Default::default(),
             side_forks: Default::default(), side_runs: Default::default(),
-            projects, epics, config, cloud,
+            projects, epics, config,
         });
         let writer = service.writer.clone();
         service.projects.remember(move |project| {
@@ -564,11 +563,9 @@ impl Sessions {
 
     async fn rigs(&self) -> io::Result<BTreeMap<Store, Rig>> {
         let config = self.config.borrow().clone();
-        let cloud = self.cloud;
         tokio::task::spawn_blocking(move || {
             let mut rigs = BTreeMap::new();
             for agent in Agent::ALL {
-                if cloud && !matches!(agent, Agent::ClaudeCode | Agent::Codex) { continue; }
                 // A user who never added an OpenCode Rig shouldn't pay for its daemon.
                 let starter = (agent != Agent::Opencode).then(|| Rig::starter(agent));
                 for rig in config.rigs.iter().filter(|rig| rig.agent == agent).cloned().chain(starter) {
@@ -602,7 +599,7 @@ impl Sessions {
     }
 
     fn refresh_chat(self: &Arc<Self>, chat: Chat) {
-        if chat.agent_session.is_none() || self.cloud && !matches!(chat.agent, Agent::ClaudeCode | Agent::Codex) { return; }
+        if chat.agent_session.is_none() { return; }
         let mut rig = self.config.borrow().rigs.iter().find(|rig| rig.name == chat.rig && rig.agent == chat.agent).cloned()
             .unwrap_or_else(|| Rig::starter(chat.agent));
         apply_store(chat.agent, &chat.session_store, &mut rig.env);
@@ -610,16 +607,12 @@ impl Sessions {
     }
 
     fn queue(self: &Arc<Self>, key: Store, rig: Rig, target: Option<String>) -> Option<tokio::task::JoinHandle<()>> {
-        self.queue_scan(key, rig, target, false)
-    }
-
-    fn queue_scan(self: &Arc<Self>, key: Store, rig: Rig, target: Option<String>, final_refresh: bool) -> Option<tokio::task::JoinHandle<()>> {
         {
             let mut running = self.running.lock().unwrap();
             if let Some(flight) = running.get_mut(&key) {
                 if let Some(id) = target {
                     flight.pending.insert(id, rig);
-                } else if final_refresh || !flight.full || flight.listed || key.0 == Agent::ClaudeCode || flight.projects != self.projects.list() {
+                } else if !flight.full || flight.listed || key.0 == Agent::ClaudeCode || flight.projects != self.projects.list() {
                     flight.pending_full = Some(rig);
                 }
                 return None;
@@ -660,7 +653,7 @@ impl Sessions {
                         None
                     }
                 };
-                if marked || matches!(result, Ok(true)) || service.cloud && next.is_none() { service.notify(); }
+                if marked || matches!(result, Ok(true)) { service.notify(); }
                 let Some(next) = next else { break };
                 work = next;
             }
@@ -842,7 +835,6 @@ impl Sessions {
     pub async fn list(&self, project: String, chats: Arc<Chats>, limit: usize, cursor: Option<String>) -> (Vec<Session>, Option<String>, Coverage) {
         let dir = self.dir.clone();
         let stale = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
-        let cloud = self.cloud;
         let config = self.config.borrow().clone();
         let side_runs = self.side_runs.clone();
         let open = self.projects.list().iter().find(|entry| entry.id == project).cloned();
@@ -851,7 +843,7 @@ impl Sessions {
             let Some(project) = open else { return Ok((Vec::new(), None, coverage)); };
             let mut excluded = chats.session_keys();
             excluded.extend(side_runs.lock().unwrap().iter().cloned());
-            let agents: Vec<_> = Agent::ALL.into_iter().filter(|agent| !cloud || matches!(agent, Agent::ClaudeCode | Agent::Codex)).collect();
+            let agents = Agent::ALL;
             let stores: BTreeSet<_> = config.rigs.iter().map(|rig| (rig.agent, store(rig.agent, &rig.env)))
                 .chain(agents.iter().map(|&agent| (agent, store(agent, &Rig::starter(agent).env)))).collect();
             let (rows, next) = history_page(&dir, &project, &agents, stores, excluded, limit.clamp(1, 100), cursor)?;
@@ -866,9 +858,6 @@ impl Sessions {
 
     /// Opens a past Session as a Dormant Chat, or answers with the top-level Chat already driving it.
     pub async fn open(self: &Arc<Self>, key: SessionKey, owner: Owner, landing: Option<Landing>, chats: Arc<Chats>) -> io::Result<Chat> {
-        if self.cloud && !matches!(key.agent, Agent::ClaudeCode | Agent::Codex) {
-            return Err(io::Error::other("A Cloud Host runs only Claude Code and Codex."));
-        }
         if self.side_runs.lock().unwrap().contains(&key) { return Err(io::Error::other("This Session belongs to a Side question.")); }
         if !self.opening.lock().unwrap().insert(key.clone()) {
             return Err(io::Error::other("That Session is already opening."));
@@ -1598,7 +1587,6 @@ impl Sessions {
     pub async fn search(&self, project: String, query: String, chats: Arc<Chats>) -> (Vec<Found>, Coverage) {
         let dir = self.dir.clone();
         let stale = self.stale.lock().unwrap().iter().map(|(agent, _)| *agent).collect();
-        let cloud = self.cloud;
         let side_runs = self.side_runs.clone();
         let result = tokio::task::spawn_blocking(move || {
             let query = fts_query(&query);
@@ -1620,7 +1608,7 @@ impl Sessions {
             found.retain_mut(|(found, _, _)| {
                 let session = &mut found.session;
                 session.chat_id = top.get(&session.key).cloned();
-                !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some()) && (!cloud || matches!(session.key.agent, Agent::ClaudeCode | Agent::Codex))
+                !side_runs.lock().unwrap().contains(&session.key) && (!live.contains(&session.key) || session.chat_id.is_some())
             });
             let children: HashSet<_> = known.iter().filter(|entry| entry.parent.as_ref() == Some(&project)).map(|entry| &entry.id).collect();
             let here = |session: &Session| session.project.as_ref().is_some_and(|owner| owner.id == project || children.contains(&owner.id));
@@ -1648,91 +1636,3 @@ impl Sessions {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct ExportedSession {
-    key: SessionKey,
-    title: String,
-    updated_at: i64,
-    revision: String,
-    snapshot_revision: Option<String>,
-    snapshot: Option<(i64, serde_json::Value)>,
-    messages: Vec<(i64, String, String)>,
-}
-
-impl Sessions {
-    async fn final_refresh(self: &Arc<Self>) -> io::Result<()> {
-        let rigs = self.rigs().await?;
-        let stores: BTreeSet<_> = rigs.keys().cloned().collect();
-        let mut changed = self.subscribe();
-        for (key, rig) in rigs { let _ = self.queue_scan(key, rig, None, true); }
-        let finished = tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                changed.mark_unchanged();
-                if self.running.lock().unwrap().keys().all(|key| !stores.contains(key)) { break; }
-                if changed.changed().await.is_err() { break; }
-            }
-        }).await;
-        let stale = self.stale.lock().unwrap().intersection(&stores).cloned().collect::<Vec<_>>();
-        let running = self.running.lock().unwrap().keys().filter(|key| stores.contains(*key)).cloned().collect::<Vec<_>>();
-        let dir = self.dir.clone();
-        let pending = tokio::task::spawn_blocking(move || {
-            let db = read_connection(&dir.join("index.sqlite"))?;
-            db.query_row("SELECT count(*) FROM sessions LEFT JOIN snapshots ON snapshots.session=sessions.id
-                WHERE snapshot_revision IS NOT revision OR version IS NOT ?", [SNAPSHOT_VERSION], |row| row.get::<_, i64>(0)).map_err(io::Error::other)
-        }).await.map_err(io::Error::other)??;
-        if finished.is_err() || !stale.is_empty() || pending != 0 {
-            return Err(io::Error::other(format!("Session refresh incomplete: {pending} stale snapshots; failed stores {stale:?}; unfinished stores {running:?}")));
-        }
-        Ok(())
-    }
-}
-
-fn export_db(db: &Connection, send: &tokio::sync::mpsc::Sender<io::Result<Vec<u8>>>) -> io::Result<()> {
-    let mut query = db.prepare("SELECT id, agent, store, session_id, title, updated_at, revision, snapshot_revision FROM sessions").map_err(io::Error::other)?;
-    let mut rows = query.query([]).map_err(io::Error::other)?;
-    let mut snapshot = db.prepare("SELECT version, items FROM snapshots WHERE session=?").map_err(io::Error::other)?;
-    let mut messages = db.prepare("SELECT item, role, text FROM messages WHERE session=? ORDER BY item").map_err(io::Error::other)?;
-    while let Some(row) = rows.next().map_err(io::Error::other)? {
-        let get = |column| row.get::<_, String>(column).map_err(io::Error::other);
-        let id = row.get::<_, i64>(0).map_err(io::Error::other)?;
-        let name = get(1)?;
-        let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or_else(|| io::Error::other("Unknown Session Agent"))?;
-        let snapshot = snapshot.query_row([id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
-            .optional().map_err(io::Error::other)?
-            .map(|(version, items)| serde_json::from_slice(&items).map(|items| (version, items))).transpose().map_err(io::Error::other)?;
-        let messages = messages.query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(io::Error::other)?
-            .collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
-        let session = ExportedSession {
-            key: SessionKey { agent, store: get(2)?, session_id: get(3)? },
-            title: get(4)?, updated_at: row.get(5).map_err(io::Error::other)?, revision: get(6)?,
-            snapshot_revision: row.get(7).map_err(io::Error::other)?, snapshot, messages,
-        };
-        let mut line = serde_json::to_vec(&session).map_err(io::Error::other)?;
-        line.push(b'\n');
-        send.blocking_send(Ok(line)).map_err(io::Error::other)?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn export(axum::extract::State(state): axum::extract::State<crate::AppState>) -> Result<axum::body::Body, crate::files::Failure> {
-    state.sessions.final_refresh().await.map_err(|error| (axum::http::StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
-    let dir = state.sessions.dir.clone();
-    let (send, receive) = tokio::sync::mpsc::channel(1);
-    tokio::task::spawn_blocking(move || {
-        let result = (|| {
-            let index = read_connection(&dir.join("index.sqlite"))?;
-            let archive = read_connection(&dir.join("archive.sqlite"))?;
-            index.execute_batch("BEGIN").map_err(io::Error::other)?;
-            index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
-            archive.execute_batch("BEGIN").map_err(io::Error::other)?;
-            export_db(&archive, &send)?;
-            export_db(&index, &send)?;
-            Ok::<_, io::Error>(())
-        })();
-        // Require an explicit end marker so a truncated response cannot authorize destruction.
-        let _ = send.blocking_send(result.map(|_| b"null\n".to_vec()));
-    });
-    Ok(axum::body::Body::from_stream(futures_util::stream::unfold(receive, |mut receive| async {
-        receive.recv().await.map(|line| (line, receive))
-    })))
-}

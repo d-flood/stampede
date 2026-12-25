@@ -1,4 +1,4 @@
-import { projectHost } from '#lib/host-info.svelte.ts';
+import { hostInfo } from '#lib/host-info.svelte.ts';
 import { basename, separator, splitPath, type HostPath } from '#lib/paths.ts';
 import type { ChatSummary, Epic, Project, Status, Worktree } from '#lib/device.svelte.ts';
 import { ownerKey } from '#lib/owner.ts';
@@ -9,7 +9,7 @@ export function labels(projects: Project[]): Map<string, string> {
 	const own = projects.filter((project) => !project.worktree);
 	return new Map(
 		projects.map(({ id, path, worktree }) => {
-			const host = projectHost(id);
+			const host = hostInfo();
 			if (worktree && 'branch' in worktree) return [id, worktree.branch];
 			if (worktree && 'commit' in worktree) return [id, basename(path, host)];
 			if (worktree) {
@@ -18,7 +18,7 @@ export function labels(projects: Project[]): Map<string, string> {
 				return [id, `${worktree.epic}/${worktree.role.ticket}`];
 			}
 			const name = basename(path, host);
-			const collides = own.some((other) => other.id !== id && basename(other.path, projectHost(other.id)) === name);
+			const collides = own.some((other) => other.id !== id && basename(other.path, hostInfo()) === name);
 			return [id, collides ? splitPath(path, host).filter(Boolean).slice(-2).join(separator(host)) : name];
 		})
 	);
@@ -50,7 +50,7 @@ export function worktrees(projects: Project[], epics: Record<string, Epic[]>, ch
 		// Waiting shows through the attention count, so it yields to the activity marks.
 		const active = (['working', 'background', 'waiting'] as const).find((status) => statuses.includes(status));
 		if (!('epic' in worktree)) {
-			const mark = monogram('branch' in worktree ? worktree.branch : path, 'branch' in worktree ? { os: 'linux', home: '' } : projectHost(id));
+			const mark = monogram('branch' in worktree ? worktree.branch : path, 'branch' in worktree ? { os: 'linux', home: '' } : hostInfo());
 			tiles.set(worktree.parent, [...(tiles.get(worktree.parent) ?? []), { id, mark, status: active, needs: needs.get(id) }]);
 			continue;
 		}

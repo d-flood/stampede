@@ -58,13 +58,12 @@ fn chats_receive_document_instructions_in_plain_folders_and_artifact_instruction
     let nested = repo.join("documents");
     fs::create_dir(&nested).unwrap();
     fs::create_dir(root.path().join("chats")).unwrap();
-    for (agent, cwd, owner, plain, cloud, disabled) in [
-        ("codex", root.path(), json!({ "project": "docs" }), true, false, vec![]),
-        ("antigravity", nested.as_path(), json!({ "project": "docs" }), false, false, vec!["render_html"]),
-        ("claude-code", nested.as_path(), json!("drawer"), false, false, vec!["ask_questions"]),
-        ("claude-code", nested.as_path(), json!({ "project": "docs" }), false, true, vec![]),
+    for (agent, cwd, owner, plain, disabled) in [
+        ("codex", root.path(), json!({ "project": "docs" }), true, vec![]),
+        ("antigravity", nested.as_path(), json!({ "project": "docs" }), false, vec!["render_html"]),
+        ("claude-code", nested.as_path(), json!("drawer"), false, vec!["ask_questions"]),
+        ("claude-code", nested.as_path(), json!({ "project": "docs" }), false, vec![]),
     ] {
-        if cloud { fs::write(root.path().join("port"), "1").unwrap(); }
         let chat = json!({
             "id": "0123abcd", "owner": owner, "rig": "agent", "agent": agent,
             "created": 1, "status": "done", "viewedSinceDone": false, "cwd": cwd, "disabledTools": disabled

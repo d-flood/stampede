@@ -40,7 +40,7 @@
 		status(chat: ChatSummary): Status;
 		/** Reads a Chat's transcript on demand when Peek opens. */
 		transcript(chatId: string): Item[];
-		device(projectId: string): Device;
+		device: Device;
 		/** The Tab shown in the Focused Project's current pane. */
 		shown?: string;
 		sheet?: { peek?: string; open(id: string): void; close(): void };
@@ -444,7 +444,7 @@
 		{#await loadPeek() then { default: Peek }}
 		<Peek
 			bind:this={card}
-			device={device(ownerKey(peekedChat))}
+			{device}
 			chat={peekedChat}
 			items={transcript(peekedChat.id)}
 			status={markOf(row)}

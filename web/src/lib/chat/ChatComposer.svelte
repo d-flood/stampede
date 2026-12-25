@@ -12,9 +12,8 @@
 	import RigPicker from '#lib/chat/RigPicker.svelte';
 	import { ago } from '#lib/chat/sessions.ts';
 	import SlashMenu from '#lib/chat/SlashMenu.svelte';
-	import { ownerKey, type Builtin, type Capabilities, type Chat, type Choice, type Device, type Image, type Request, type Setting, type Settings } from '#lib/device.svelte.ts';
+	import type { Builtin, Capabilities, Chat, Choice, Device, Image, Request, Setting, Settings } from '#lib/device.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { attachmentUrl, hostOf } from '#lib/host.ts';
 	import Composer from '#lib/shell/Composer.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -89,7 +88,7 @@
 		reading = true;
 		try {
 			const restored = await Promise.all(urls.map(async (url, index) => {
-				const blob = await (await fetch(attachmentUrl(hostOf(ownerKey(chat)), url))).blob();
+				const blob = await (await fetch(url)).blob();
 				const data = await new Promise<string>((resolve, reject) => {
 					const reader = new FileReader();
 					reader.onload = () => resolve(String(reader.result).split(',')[1]);
@@ -306,7 +305,7 @@
 	{/snippet}
 	{#snippet menu(text, replace, caret)}
 		{#if !chat.locationError}
-			<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} cloud={!!hostOf(ownerKey(chat))} {drawer} {replace} {onrun} />
+			<SlashMenu bind:this={slash} {text} agent={chat.agent} {settings} {capabilities} {choices} working={chat.status !== 'done'} {drawer} {replace} {onrun} />
 			{#if !slash?.isOpen() && chat.owner !== 'drawer'}
 				<FileMenu bind:this={files} {text} {caret} projectId={chat.owner.project} {replace} />
 			{/if}

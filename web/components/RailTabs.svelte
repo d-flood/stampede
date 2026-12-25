@@ -25,5 +25,5 @@
 <Tab identity={tabKey('p', chats[0].id)} variant="agent" label={chats[0].rig} />
 <AttentionList
 	{rail} {items} {chats} {projects} {projectRow} labels={labels(projects)} tiles={new Map()} epics={{}}
-	status={(chat) => chat.status} device={() => device} transcript={() => []} {onattend} {onpeek}
+	status={(chat) => chat.status} {device} transcript={() => []} {onattend} {onpeek}
 />

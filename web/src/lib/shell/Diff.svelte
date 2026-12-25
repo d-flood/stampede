@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { projectUrl } from '#lib/host.ts';
-	import type { Device, ServerMessage } from '#lib/device.svelte.ts';
+		import type { Device, ServerMessage } from '#lib/device.svelte.ts';
 	import { diffConfig, diffCounts, diffRows, diffSigns, originalNumbers } from '#lib/editor/changes.ts';
 	import { find } from '#lib/editor/find.ts';
 	import { language } from '#lib/editor/languages.ts';
@@ -12,7 +11,7 @@
 	import { draftComments, draftPosition, openPlacement, openPosition, setDrafts, setReplacing, type Render } from '#lib/editor/drafts.ts';
 	import { comparison } from '#lib/compare.svelte.ts';
 	import { branches, comparing, image, read, RequestError, type Contents, type OpenDiff } from '#lib/files.svelte.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { supports } from '#lib/host-features.ts';
 	import { form } from '#lib/form.ts';
 	import { painted } from '#lib/paint.svelte.ts';
@@ -94,7 +93,7 @@
 	const from = $derived(git?.changes.find((change) => change.path === diff.path)?.from);
 	const head = $derived(git && headOf(git, diff.path));
 	const compared = $derived(comparing(diff.against) ? comparison(diff.projectId, branches(diff.against)) : undefined);
-	const analyzed = $derived((editable || (!!head && head === compared?.result?.source)) && supports(projectHost(diff.projectId), 'language-servers'));
+	const analyzed = $derived((editable || (!!head && head === compared?.result?.source)) && supports(hostInfo(), 'language-servers'));
 	const walk = $derived(compared?.result ? ordered(compared.result.files) : []);
 	const at = $derived(walk.findIndex((change) => change.path === diff.path));
 	const pr = $derived(comparing(diff.against) && 'pr' in diff.against ? diff.against.pr : undefined);
@@ -111,7 +110,7 @@
 	const pictures = $derived.by((): ImageSide[] | undefined => {
 		if (!raster && !(svg && rendered)) return;
 		const { projectId, path, against } = diff;
-		const disk: ImageSide = { label: 'disk', url: projectUrl(projectId, `image?${new URLSearchParams({ path })}`), live: 'disk' };
+		const disk: ImageSide = { label: 'disk', url: `/api/projects/${projectId}/image?${new URLSearchParams({ path })}`, live: 'disk' };
 		const staged: ImageSide = { label: 'index', url: indexUrl(projectId, path), live: 'index' };
 		const committed: ImageSide = { label: 'HEAD', url: head && showUrl(projectId, head, from ?? path) };
 		if (against === 'HEAD') return loaded ? [committed, disk] : undefined;
@@ -646,7 +645,7 @@
 		{#if svg}
 			<Segmented aria-label="View" options={[{ value: true, label: 'Rendered' }, { value: false, label: 'Source' }]} bind:value={rendered} />
 		{/if}
-		{#if analyzed && !pictures && supports(projectHost(diff.projectId), 'language-servers')}<ServerSwitch {servers} projectId={diff.projectId} path={diff.path} />{/if}
+		{#if analyzed && !pictures && supports(hostInfo(), 'language-servers')}<ServerSwitch {servers} projectId={diff.projectId} path={diff.path} />{/if}
 		{#if shown || pictures}
 			{#if layout === 'split'}
 				<IconButton label="Single column" title="Single column" onclick={toggle}><Rows /></IconButton>

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { brief } from '#lib/chat/brief.ts';
-	import { chatHost } from '#lib/chat/host-context.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { waits } from '#lib/chat/shells.ts';
 	import type { Status } from '#lib/device.svelte.ts';
 	import { BackgroundMark, WaitingMark, WorkingMark } from '#lib/ui/spinners.ts';
@@ -14,7 +14,6 @@
 		composer?: boolean;
 	} = $props();
 
-	const host = chatHost();
 	const background = $derived(status === 'done' ? !!shell : status === 'working' && waits(activity));
 	const label = $derived(status === 'waiting' ? 'Waiting for your reply' : background && shell ? `Running ${shell}` : activity || 'Working…');
 
@@ -36,7 +35,7 @@
 			{:else}
 				<WorkingMark wide={composer} />
 			{/if}
-			<span class="label">{composer ? brief(label, host()) : label}</span>
+			<span class="label">{composer ? brief(label, hostInfo()) : label}</span>
 			{#if background}<span class="after">· Agent waiting</span>{/if}
 		</div>
 		{#if composer}

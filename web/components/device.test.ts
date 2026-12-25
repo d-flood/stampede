@@ -110,19 +110,3 @@ test('a reconnecting Device redials what hangs and keeps what is getting through
 		vi.useRealTimers();
 	}
 });
-
-test('a Cloud Host gets longer to open than the Home Host', () => {
-	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-	vi.stubGlobal('WebSocket', FakeSocket);
-	FakeSocket.dialed = [];
-	const device = establish('cloud');
-	try {
-		device.open();
-		vi.advanceTimersByTime(3000 + 6000 + 12000 + 23900);
-		expect(FakeSocket.dialed.length).toBe(4);
-	} finally {
-		device.close();
-		vi.unstubAllGlobals();
-		vi.useRealTimers();
-	}
-});

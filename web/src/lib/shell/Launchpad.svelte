@@ -1,8 +1,7 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
 	import type { Agent } from '#lib/config.svelte.ts';
-	import { hostOf } from '#lib/host.ts';
-	import { projectHost } from '#lib/host-info.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { shortenHome } from '#lib/paths.ts';
 	import { ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
 	import type { Git } from '#lib/git.ts';
@@ -46,12 +45,10 @@
 	const phone = $derived(form() === 'phone');
 	const changes = $derived(git?.isRepo ? git.changes.length : undefined);
 	const meta = $derived([git?.branch, changes === undefined ? undefined : changes ? `${changes} changed file${changes === 1 ? '' : 's'}` : 'clean'].filter(Boolean).join(' · '));
-	const local = $derived(!hostOf(projectId));
-	const agents = $derived(local ? toolkit() : undefined);
 
 	function enter(node: HTMLElement) {
 		untrack(onread);
-		if (untrack(() => local)) void loadToolkit();
+		void loadToolkit();
 		if (!phone && !document.activeElement?.closest('input, textarea, select, [contenteditable], dialog[open]')) node.querySelector<HTMLElement>('.primary')?.focus();
 	}
 </script>
@@ -59,8 +56,8 @@
 <section class="launchpad" class:phone aria-labelledby="{id}-name" {@attach enter}>
 	<div class="pad">
 		<h2 id="{id}-name">{name}</h2>
-		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{shortenHome(path, projectHost(projectId))}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
-		<LaunchpadCards {local} {items} shown={phone ? 4 : 6} {agents} {onrigs} {onsetup} />
+		<p class="where" title={path}>{#if phone}<span class="path"><bdi>{shortenHome(path, hostInfo())}</bdi></span>{/if}{#if meta}<span class="meta">{#if git?.branch}<GitBranch aria-hidden="true" />{/if}{meta}</span>{/if}</p>
+		<LaunchpadCards {items} shown={phone ? 4 : 6} agents={toolkit()} {onrigs} {onsetup} />
 		{#if waiting.length}
 			<section class="recent" aria-labelledby="{id}-waiting">
 				<h3 id="{id}-waiting">Waiting</h3>

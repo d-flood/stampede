@@ -12,7 +12,7 @@ Every user-visible change on main carries a changeset in `.changeset/`. Successf
 
 Re-run failed jobs to retry the same candidate, including a failure after the atomic push. If main needs a fix, push the fix and let Checks run again. To start over manually, run Checks on main from the Actions tab. Pushing a tag by hand starts no workflow.
 
-No workflow deletes or replaces a Release or its files. Hosts, the installer and Cloud Hosts fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
+No workflow deletes or replaces a Release or its files. Hosts and the installer fetch them from `releases/download/v<version>/<file>` and `releases/latest/download/<file>`.
 
 ## Microsoft Store
 

@@ -24,7 +24,7 @@
 	setCopyDelegate();
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange };
-	let { host, onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { host: string | undefined; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], choices, activity, path = [], agent, resets, outlined, restorable, made, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; onartifact?(path: string): void; onhandoff?(): void; onopen(path: string[]): void; onattend(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const annotations = $derived.by(() => {
 		const byIndex = new Map<number, Entry[]>();
@@ -378,14 +378,14 @@
 {#snippet entry(item: Entry)}
 	{#if item.kind === 'user'}
 		{@const prompt = prompts.get(item)!}
-		<User {host} {item} {continued} first={prompt.number === 1} index={prompt.index} number={prompt.number} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
+		<User {item} {continued} first={prompt.number === 1} index={prompt.index} number={prompt.number} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
 	{:else if item.kind === 'text'}
 		<Text {item} {active} />
 	{:else if item.kind === 'html'}
 		{@const at = positions.get(item)}
 		<Html {item} onerror={onrendererror && at !== undefined ? (message) => onrendererror?.(at, message) : undefined} />
 	{:else if item.kind === 'media'}
-		<Media {host} {item} />
+		<Media {item} />
 	{:else if item.kind === 'canvas'}
 		<Canvas {item} {onkeep} />
 	{:else if item.kind === 'shell'}
@@ -398,7 +398,7 @@
 			{names[setting]}{pending ? ' next turn' : ' changed'} · {label(setting, from)} → <strong>{label(setting, to)}</strong>
 		</div>
 	{:else if item.kind === 'questions'}
-		<Questions {host} record={item.record} />
+		<Questions record={item.record} />
 	{/if}
 {/snippet}
 

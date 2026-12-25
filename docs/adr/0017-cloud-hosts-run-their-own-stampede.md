@@ -1,5 +1,7 @@
 # A Cloud Host runs its own Stampede, reached through its Home Host
 
+Superseded by [ADR 0031](0031-each-window-directs-one-host.md). Cloud Hosts have been removed.
+
 Work moves off a Host onto Cloud Hosts, each a full Stampede created for one worktree and destroyed with it, which Devices reach only through its Home Host.
 
 - Everything works on the Cloud Host unmodified; driving a bare machine through remote commands would need a second version of files, git, search, language servers and Chat tools.

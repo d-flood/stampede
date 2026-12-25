@@ -11,20 +11,8 @@ An operating system on a development computer that runs Stampede, its Projects, 
 _Avoid_: server, box, machine, computer
 
 **Cloud Host**:
-A Host that Stampede creates at a cloud service for one worktree and destroys with that worktree.
+A retired kind of Host that earlier Releases created at Fly.io for one worktree; Settings keeps what they recorded so its work can be rescued.
 _Avoid_: sprite, remote host, sandbox, VM
-
-**Home Host**:
-The Host a Cloud Host was created from, through which Devices reach it and to which its commits return.
-_Avoid_: this host, this machine, parent Host, local host
-
-**Asleep**:
-True of a Cloud Host frozen in place because nothing is using it; it resumes where it stopped when next used.
-_Avoid_: paused, suspended, warm, cold, stopped
-
-**Cloud Setup**:
-A Project's committed recipe for a fresh Cloud Host: the ignored files to carry from the Home Host and the commands to run there.
-_Avoid_: project setup command, Setup Command, bootstrap, provision script
 
 **Toolkit**:
 The programs a Host needs for Stampede to work: Stampede itself and the Agent CLIs, plus gh where a Project is a repository.
@@ -145,7 +133,7 @@ True of a Chat whose Agent has not started: it shows its Session's conversation,
 _Avoid_: preview, read-only, inactive, idle, asleep
 
 **Ended Session**:
-A Session whose native history is gone, such as when its Cloud Host was destroyed or its Agent deleted it for age, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
+A Session whose native history is gone, such as when its Agent deleted it for age or its Cloud Host was retired, kept by Stampede as a read-only record until dismissed. It can be found, viewed and forked, but not resumed.
 _Avoid_: archived session, orphaned session, dead session
 
 **Fork**:
@@ -401,7 +389,7 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of the setup Terminal of a failed Cloud Setup.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused.
 _Avoid_: unread, alert
 
 **Attention list**:

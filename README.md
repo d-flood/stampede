@@ -151,7 +151,7 @@ stampede uninstall --purge
 
 - Linux on `x86_64` and `aarch64` is supported.
 - macOS 13 and later on Apple Silicon (`arm64`) and Intel (`x86_64`) is supported; see [docs/macos.md](docs/macos.md).
-- Windows 11 24H2 and later on x64 is supported natively; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Cloud Hosts, Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
+- Windows 11 24H2 and later on x64 is supported natively; see [docs/windows.md](docs/windows.md). Windows Hosts do not yet support Desktop or language servers. Codex Chats end when Stampede stops and can resume from their Session. After a reboot the Host is down until you log in to Windows.
 - For Linux Projects on a Windows computer, use a WSL2 Host; see [docs/wsl2.md](docs/wsl2.md).
 
 ## Privacy

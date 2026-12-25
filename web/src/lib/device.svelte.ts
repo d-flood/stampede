@@ -5,8 +5,6 @@ import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
 import type { State } from '#lib/editor/lsp.svelte.ts';
 import type { Trunk, Update } from '#lib/git.ts';
-import { hostUrl } from '#lib/host.ts';
-import { incoming, outgoing } from '#lib/host-messages.ts';
 import type { PrReview } from '#lib/pr-reviews.ts';
 import type { ToolkitAgent } from '#lib/toolkit.svelte.ts';
 import { on } from 'svelte/events';
@@ -14,7 +12,7 @@ import { on } from 'svelte/events';
 export { tabOf, type Attention } from '#lib/attention.ts';
 export { DRAWER, ownerKey, type Owner } from '#lib/owner.ts';
 
-export type Project = { id: string; host?: string; path: string; icon?: string; worktree?: Worktree };
+export type Project = { id: string; path: string; icon?: string; worktree?: Worktree };
 
 type Recorded<T> = { state: 'missing' } | { state: 'unreadable'; error: string } | { state: 'found'; value: T };
 
@@ -410,7 +408,6 @@ const FIRST_RETRY = 500;
 const LAST_RETRY = 5000;
 const FIRST_PATIENCE = 3000;
 const LAST_PATIENCE = 6000;
-const CLOUD_PATIENCE = 24000;
 const HELLO_WITHIN = 10000;
 const PONG_WITHIN = 1500;
 const RACE_AFTER = 250;
@@ -491,7 +488,7 @@ type PrefetchController = {
 
 const prefetchers = new WeakMap<Device, PrefetchController>();
 let early: Device | undefined;
-let homeDevice: Device | undefined;
+let opened: Device | undefined;
 let layout: Promise<unknown> | undefined;
 let layoutForId: string | undefined;
 let queuedPrefetch: string[] = [];
@@ -512,9 +509,9 @@ export function preconnect(onLayout?: (saved: unknown) => void) {
 		layout = fetchLayoutJson(existing).catch(() => undefined);
 	}
 	if (!early) {
-		early = establish(undefined, claim);
+		early = establish(claim);
 		early.open();
-		homeDevice = early;
+		opened = early;
 	}
 	claim.then(() => {
 		const id = deviceId();
@@ -528,7 +525,7 @@ export function preconnect(onLayout?: (saved: unknown) => void) {
 }
 
 export function prefetchChat(chatId: string) {
-	const target = early ?? homeDevice;
+	const target = early ?? opened;
 	if (target) prefetchers.get(target)?.prefetch(chatId);
 	else if (!queuedPrefetch.includes(chatId)) queuedPrefetch.push(chatId);
 }
@@ -545,26 +542,19 @@ export async function earlyLayout() {
 }
 
 export function connect(): Device {
-	const device = early ?? home();
-	homeDevice = device;
+	const device = early ?? establish();
+	if (!early) device.open();
+	opened = device;
 	early = undefined;
 	return device;
 }
 
-function home(): Device {
-	const device = establish();
-	device.open();
-	return device;
-}
-
-export function establish(host?: string, ready?: Promise<void>): Device {
-	// The Home Host answers a Cloud Host's socket only once it has reached that Host, which can mean starting it.
-	const lastPatience = host ? CLOUD_PATIENCE : LAST_PATIENCE;
+export function establish(ready?: Promise<void>): Device {
 	const listeners = new Set<Listener>();
 	let socket: WebSocket | undefined;
 	/** Dialed while `socket` has yet to answer a ping; the first to respond is kept. */
 	let spare: WebSocket | undefined;
-	let connection = $state<Connection>(host ? 'reconnecting' : 'connected');
+	let connection = $state<Connection>('connected');
 	let delay = FIRST_RETRY;
 	let patience = FIRST_PATIENCE;
 	let dialed = 0;
@@ -593,7 +583,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 	}
 
 	function openSocket() {
-		const ws = new WebSocket(new URL(hostUrl(host, '/ws'), location.href.replace(/^http/, 'ws')));
+		const ws = new WebSocket(new URL('/ws', location.href.replace(/^http/, 'ws')));
 		ws.binaryType = 'arraybuffer';
 		return ws;
 	}
@@ -616,8 +606,8 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		};
 		awaitReply(patience);
 		ws.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
-			const frame = typeof data === 'string' ? incoming(JSON.parse(data), host) : data;
-			if (frame && 'type' in frame && frame.type === 'hello') {
+			const frame: ServerMessage | ArrayBuffer = typeof data === 'string' ? JSON.parse(data) : data;
+			if (!(frame instanceof ArrayBuffer) && frame.type === 'hello') {
 				greeted = true;
 				knownChats = new Set(frame.chats.map((chat) => chat.id));
 				flushRenderErrors();
@@ -640,7 +630,6 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 				clearTimeout(deadline);
 				dismissSpare();
 			}
-			if (!frame) return;
 			if (prefetched.size && !(frame instanceof ArrayBuffer) && 'chatId' in frame && typeof frame.chatId === 'string') {
 				const entry = prefetched.get(frame.chatId);
 				if (entry && (frame.type === 'chat.items' || frame.type === 'chat.request' || frame.type === 'chat.resolved' || frame.type === 'chat.capabilities' || frame.type === 'chat.sideQuestions')) {
@@ -657,7 +646,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 
 	function deliver(frame: ServerMessage | ArrayBuffer) {
 		if (!(frame instanceof ArrayBuffer)) {
-			if ((frame.type === 'hello' || frame.type === 'host.changed') && frame.host) rememberHost(host, frame.host);
+			if ((frame.type === 'hello' || frame.type === 'host.changed') && frame.host) rememberHost(frame.host);
 			if (frame.type === 'config.changed') loadConfig();
 			for (const listener of listeners) listener.message?.(frame);
 			return;
@@ -672,7 +661,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 	function awaitReply(within: number) {
 		clearTimeout(deadline);
 		deadline = setTimeout(() => {
-			if (!greeted) patience = Math.min(patience * 2, lastPatience);
+			if (!greeted) patience = Math.min(patience * 2, LAST_PATIENCE);
 			replace();
 		}, within);
 	}
@@ -733,7 +722,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 
 	function flushRenderErrors() {
 		if (!renderErrors.length || socket?.readyState !== WebSocket.OPEN) return;
-		for (const report of renderErrors.splice(0)) socket.send(JSON.stringify(outgoing(report, host)));
+		for (const report of renderErrors.splice(0)) socket.send(JSON.stringify(report));
 	}
 
 	function send(message: ClientMessage) {
@@ -747,7 +736,7 @@ export function establish(host?: string, ready?: Promise<void>): Device {
 		}
 		if (socket?.readyState !== WebSocket.OPEN) return;
 		if (message.type !== 'hello') flushRenderErrors();
-		socket.send(JSON.stringify(outgoing(message, host)));
+		socket.send(JSON.stringify(message));
 	}
 
 	function input(channel: number, data: string) {

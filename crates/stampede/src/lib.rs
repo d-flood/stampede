@@ -6,8 +6,6 @@ mod canvas;
 mod chats;
 mod cli;
 mod clips;
-pub mod cloud;
-mod cloud_logins;
 pub mod cloud_records;
 mod config;
 mod device;
@@ -103,8 +101,6 @@ pub struct ServeArgs {
     pub login_task: bool,
     #[arg(long, default_value_t = 4580)]
     pub port: u16,
-    #[arg(long, value_enum)]
-    pub cloud: Option<cloud::Service>,
     #[arg(long, value_name = "DIR", default_value_os_t = data_dir())]
     pub data_dir: PathBuf,
     #[arg(long, value_name = "FILE", default_value_os_t = dirs::config_file())]
@@ -115,7 +111,6 @@ pub(crate) use dirs::{data_dir, home};
 
 #[derive(Clone)]
 struct AppState {
-    cloud: Option<cloud::Service>,
     media_dir: PathBuf,
     snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
@@ -149,9 +144,9 @@ struct AppState {
     work: Arc<toolkit::work::Setup>,
 }
 
-fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Router {
+fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
     let compression = CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("font/woff")).and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")));
-    let mut home_only = Router::new()
+    let router = Router::new()
         .route("/api/projects/{id}/worktrees", post(create_worktree))
         .route("/api/projects/{id}/prs", get(pr_reviews::prs))
         .route("/api/projects/{id}/pr-reviews", get(pr_reviews::list).post(pr_reviews::open))
@@ -162,8 +157,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/projects/{id}/pr-reviews/{number}/hunks", get(pr_reviews::commentable))
         .route("/api/projects/{id}/pr-reviews/{number}/send", post(pr_reviews::send))
         .route("/api/projects/{id}/pr-reviews/{number}/drafts", post(pr_reviews::create_draft))
-        .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft));
-    let mut settings = Router::new()
+        .route("/api/projects/{id}/pr-reviews/{number}/drafts/{draft}", put(pr_reviews::edit_draft).delete(pr_reviews::delete_draft))
         .route("/api/host-name", get(host_name).put(set_host_name))
         .route("/api/edition", get(edition).put(set_edition))
         .route("/api/project-locations", get(project_locations).put(set_project_locations))
@@ -179,18 +173,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .route("/api/modes", get(modes).put(set_modes))
         .route("/api/clips", get(clips::list).put(clips::save).delete(clips::delete))
         .route("/api/clips/order", put(clips::reorder))
-        .route("/api/config/file", get(files::read_config).put(files::write_config));
-    let mut cloud_only = Router::new();
-    if state.cloud.is_some() {
-        home_only = home_only.route_layer(middleware::from_fn(refuse));
-        settings = settings.route_layer(middleware::from_fn(refuse_writes));
-        cloud_only = cloud_only
-            .route("/api/sessions-export", get(chats::sessions::export));
-    }
-    let router = Router::new()
-        .merge(home_only)
-        .merge(settings)
-        .merge(cloud_only)
+        .route("/api/config/file", get(files::read_config).put(files::write_config))
         .route("/api/browser", post(browser::open).layer(middleware::from_fn_with_state((state.config.clone(), Tool::DevBrowser), require_tool)))
         .route("/api/lsp/log", get(language_servers::log).layer(middleware::from_fn_with_state((state.config.clone(), Tool::LanguageServers), require_tool)))
         .route("/api/config", get(config_bundle))
@@ -292,10 +275,7 @@ fn router(state: AppState, addresses: Option<Arc<addresses::Addresses>>) -> Rout
         .fallback(spa)
         .with_state(state)
         .layer(middleware::map_response(frame_ancestors));
-    match addresses {
-        Some(addresses) => router.layer(middleware::from_fn_with_state(addresses, addresses::guard)),
-        None => router,
-    }
+    router.layer(middleware::from_fn_with_state(addresses, addresses::guard))
 }
 
 pub fn program_path() -> &'static FsPath {
@@ -322,21 +302,20 @@ fn host_id(data_dir: &FsPath) -> std::io::Result<String> {
 pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     #[cfg(windows)]
     if args.login_task { install::prepare_login_task()?; }
-    if args.cloud.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, cloud::RETIRED)); }
     program_path();
     let projects = Arc::new(Projects::load(&args.data_dir)?);
     let recovery = Arc::new(cloud_records::CloudRecovery::load(&args.data_dir, &args.config, &projects.list()));
-    let config = config::watch(&args.config, args.cloud.is_some())?;
+    let config = config::watch(&args.config)?;
     let attention = Arc::new(Feed::default());
     let host_id = host_id(&args.data_dir)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
-    let test_root = std::env::var_os("STAMPEDE_TEST_ROOT").filter(|_| args.cloud.is_none()).map(PathBuf::from);
+    let test_root = std::env::var_os("STAMPEDE_TEST_ROOT").map(PathBuf::from);
     // The Tailscale fixture needs the bound port during initialization.
     if let Some(root) = &test_root {
         std::fs::write(root.join("test-port"), format!("{port}\n"))?;
     }
-    let epics = Arc::new(Epics::load(&args.data_dir, args.cloud)?);
+    let epics = Arc::new(Epics::load(&args.data_dir)?);
     let pr_reviews = Arc::new(pr_reviews::PrReviews::load(&args.data_dir)?);
     let requests = cli::bind(&args.data_dir)?;
     let delegations = chats::bind_delegations(&args.data_dir)?;
@@ -353,7 +332,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     push::spawn(Arc::clone(&push), &attention);
     let usage = Arc::new(Usage::default());
     let snapshots = Arc::new(snapshots::Snapshots::new(&args.data_dir, Arc::clone(&projects), config.clone()));
-    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&attention), Arc::clone(&usage), args.cloud, config.clone(), Arc::clone(&snapshots)));
+    let chats = Arc::new(Chats::new(args.data_dir.clone(), Arc::clone(&projects), Arc::clone(&attention), Arc::clone(&usage), config.clone(), Arc::clone(&snapshots)));
     snapshots.follow(chats.clone());
     stampede_browser.grants.follow(&chats);
     if stampede_browser.has_remotes() {
@@ -365,9 +344,9 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
         });
     }
     let rigs = config.borrow().rigs.clone();
-    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), args.cloud.is_some(), config.clone()));
+    let terminals = Arc::new(Terminals::new(args.data_dir.clone(), config.clone()));
     terminals.restore().await?;
-    let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id, projects.clone(), epics.clone(), config.clone(), args.cloud.is_some()).await?;
+    let sessions = chats::sessions::Sessions::new(&args.data_dir, host_id, projects.clone(), epics.clone(), config.clone()).await?;
     chats.restore(&rigs, &sessions).await?;
     sessions.follow(chats.clone());
     let runs = Runs::new(
@@ -385,9 +364,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     cli::listen(requests, Arc::clone(&epics), Arc::clone(&runs), Arc::clone(&pr_reviews));
     let devices = device::Devices::default();
     memory::trim_periodically(devices.subscribe(), chats.busy(), terminals.printed());
-    if args.cloud.is_none() {
-        usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));
-    }
+    usage::spawn(Arc::clone(&usage), config.clone(), devices.subscribe(), Arc::clone(&epics));
     terminals.scrollback(config.borrow().scrollback);
     let mut settings = config.clone();
     let configured_terminals = Arc::clone(&terminals);
@@ -401,15 +378,11 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     search_index.follow(&disk);
     let git = git::spawn(projects.subscribe(), &disk, devices.subscribe());
     let work = Arc::<toolkit::work::Setup>::default();
-    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), args.cloud.is_some(), &args.data_dir)?;
+    let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    if args.cloud.is_some() {
-        std::fs::write(args.data_dir.join("port"), port.to_string())?;
-    }
-    let state = AppState { cloud: args.cloud, media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
-    if state.cloud.is_none() { toolkit::work::schedule(&state); }
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
-    let addresses = args.cloud.is_none().then_some(addresses);
     let listener = listener.tap_io(|stream| {
         let _ = stream.set_nodelay(true);
     });
@@ -439,17 +412,6 @@ async fn require_tool(State((config, tool)): State<(watch::Receiver<Arc<Config>>
         return (StatusCode::FORBIDDEN, "Tool is not available in Stampede Work.").into_response();
     }
     next.run(request).await
-}
-
-async fn refuse(_: Request, _: Next) -> files::Failure {
-    (StatusCode::FORBIDDEN, cloud::HOLDS_ONE_WORKTREE.to_owned())
-}
-
-async fn refuse_writes(request: Request, next: Next) -> Response {
-    if request.method().is_safe() {
-        return next.run(request).await;
-    }
-    (StatusCode::FORBIDDEN, cloud::SETTINGS_FROM_HOME).into_response()
 }
 
 pub use release::released;
@@ -504,7 +466,7 @@ async fn version() -> Json<Value> {
 }
 
 async fn toolkit_report(State(state): State<AppState>) -> Json<Vec<toolkit::Entry>> {
-    Json(toolkit::refresh(&state).await)
+    Json(toolkit::work::report(&state, false).await)
 }
 
 async fn host_name(State(state): State<AppState>) -> Json<Option<String>> {
@@ -677,7 +639,7 @@ struct Creation {
 
 async fn create_worktree(State(state): State<AppState>, Path(id): Path<String>, Json(creation): Json<Creation>) -> Result<Response, files::Failure> {
     if creation.cloud.is_some() {
-        return Err((StatusCode::GONE, cloud::RETIRED.to_owned()));
+        return Err((StatusCode::GONE, cloud_records::RETIRED.to_owned()));
     }
     let project_id = state.runs.create_worktree(&id, creation.branch.as_deref(), &creation.from).await.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     Ok(Json(json!({ "projectId": project_id })).into_response())
