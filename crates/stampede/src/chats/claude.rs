@@ -245,7 +245,7 @@ async fn launch(
     let tools = ["--append-system-prompt".to_owned(), routing.clone(), "--system-prompt-snapshot".to_owned(), "off".to_owned(),
         "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
         "--allowedTools".to_owned(), [html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL, super::questions::CLAUDE_TOOL,
-            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
+            super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, super::project_search::CLAUDE_TOOL, crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
         "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
         "--add-dir".to_owned(), super::folders(data_dir).display().to_string()];
     let readable = super::readable(data_dir, env).into_iter().flat_map(|directory| ["--add-dir".to_owned(), directory.display().to_string()]);

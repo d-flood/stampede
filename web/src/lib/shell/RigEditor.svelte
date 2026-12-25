@@ -24,6 +24,7 @@
 		['ask_questions', 'Ask questions'],
 		['stage_command', 'Stage commands'],
 		['read_terminal', 'Read Terminals'],
+		['run_compute', 'Run Compute'],
 		['search_project', 'Search Project'],
 		['render_html', 'Render HTML'],
 		['render_media', 'Render media'],

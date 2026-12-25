@@ -312,6 +312,7 @@ pub async fn dispatch(
             json!({ "content": [{ "type": "text", "text": serde_json::to_string(&rigs).unwrap() }], "isError": false })
         }
         super::questions::TOOL => super::questions::ask(chats, chat_id, arguments, disconnected).await,
+        crate::compute::TOOL => crate::compute::call(state, chat_id, arguments, disconnected).await,
         super::terminal_tools::STAGE | super::terminal_tools::READ => {
             let scrollback = config.borrow().scrollback;
             super::terminal_tools::call(chats, terminals, chat_id, name, arguments, scrollback).await

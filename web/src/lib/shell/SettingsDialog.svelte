@@ -5,7 +5,7 @@
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import type { Edition } from '#lib/paths.ts';
+	import { basename, shortenHome, type Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
@@ -241,6 +241,35 @@
 		await loadGrants();
 	}
 
+	type Repository = { repository: string; name: string; enabled: boolean };
+	let repositories = $state<Repository[]>();
+	let computeRefusal = $state<string | null>(null);
+
+	async function loadCompute(signal?: AbortSignal) {
+		try {
+			const response = await fetch('/api/compute', { signal });
+			if (!response.ok) throw new Error();
+			const listed: Repository[] = await response.json();
+			if (!signal?.aborted) repositories = listed;
+		} catch {
+			if (!signal?.aborted) computeRefusal = 'Could not load Compute settings.';
+		}
+	}
+
+	async function changeCompute(repository: Repository, enabled: boolean) {
+		computeRefusal = null;
+		repository.enabled = enabled;
+		try {
+			const response = await fetch('/api/compute', {
+				method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repository: repository.repository, enabled })
+			});
+			if (!response.ok) throw new Error(await response.text());
+		} catch (error) {
+			computeRefusal = (error as Error).message;
+		}
+		await loadCompute();
+	}
+
 	type UserAgentData = { brands: { brand: string }[]; mobile: boolean; platform: string };
 	const thisBrowser = (() => {
 		const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
@@ -448,6 +477,18 @@
 			clearTimeout(timer);
 			if (fallback) clearTimeout(fallback);
 			clearTimeout(expiry);
+		};
+	});
+
+	$effect(() => {
+		if (!open || current !== 'projects') return;
+		const controller = new AbortController();
+		const refresh = () => void loadCompute(controller.signal);
+		refresh();
+		window.addEventListener('focus', refresh);
+		return () => {
+			controller.abort();
+			window.removeEventListener('focus', refresh);
 		};
 	});
 
@@ -848,6 +889,24 @@
 								{#if iconRefusal}<p role="alert">{iconRefusal}</p>{/if}
 							</div>
 						</section>
+					</div>
+					<h4 id="compute-label">Compute</h4>
+					<p class="lede">Lets Agents in a repository's Chats, including its linked and Ticket Worktrees, run commands on a private copy of their files on this Host. Each Agent's mode still decides whether a command may run. Commands run with your account's privileges; the copy keeps them out of your working files, not out of the rest of your account. Turning Compute off stops a running command.</p>
+					{#if computeRefusal}<p role="alert">{computeRefusal}</p>{/if}
+					<div class="group" role="group" aria-labelledby="compute-label">
+						{#each repositories ?? [] as repository, index (repository.repository)}
+							<section class="row location" aria-labelledby="compute-{index}">
+								<div class="text">
+									<span class="label" id="compute-{index}">{basename(repository.name, hostInfo())}</span>
+									<p>{shortenHome(repository.name, hostInfo())}</p>
+								</div>
+								<div class="control">
+									<Toggle aria-labelledby="compute-{index}" bind:checked={() => repository.enabled, (enabled) => changeCompute(repository, enabled)} />
+								</div>
+							</section>
+						{:else}
+							{#if repositories}<p class="row none">Open a repository as a Project to turn on Compute.</p>{/if}
+						{/each}
 					</div>
 				{:else if current === 'appearance'}
 					<div class="group">

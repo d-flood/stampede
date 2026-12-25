@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use crate::{AppState, holder::Owner};
 
 pub const TOOL: &str = "search_project";
+pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__search_project";
 const DEFAULT_LIMIT: u64 = 20;
 const MAX_LIMIT: u64 = 100;
 
