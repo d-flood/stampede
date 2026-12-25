@@ -23,10 +23,13 @@
 		return () => (stale = true);
 	});
 
-	async function undo() {
+	const guess = $derived(fact?.origin === 'inferred');
+	const name = $derived(!revision ? 'Home’s memory' : guess ? 'Home guessed this' : fact?.origin === 'stated' ? 'Home learned this' : 'Saved to Home’s memory');
+
+	async function act(action: 'confirm' | 'undo') {
 		busy = true;
 		try {
-			await change(memoryId, revision!, { action: 'undo' });
+			await change(memoryId, fact!.revision, { action });
 		} catch (error) {
 			failed = (error as Error).message;
 		} finally {
@@ -35,9 +38,10 @@
 	}
 </script>
 
-<HomeItem icon={Brain} name={revision ? 'Saved to Home’s memory' : 'Home’s memory'} {summary}>
+<HomeItem icon={Brain} {name} {summary}>
 	{#if fact}
-		{#if fact.revision === revision}<Button disabled={busy} {busy} onclick={undo}>Undo</Button>{/if}
+		{#if guess}<Button disabled={busy} onclick={() => act('confirm')}>Confirm</Button>{/if}
+		{#if fact.revision === revision}<Button disabled={busy} onclick={() => act('undo')}>Undo</Button>{/if}
 		<Button onclick={() => openMemory(memoryId)}>Show at Home</Button>
 	{/if}
 </HomeItem>

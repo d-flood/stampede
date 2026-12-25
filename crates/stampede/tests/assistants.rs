@@ -559,6 +559,237 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert_eq!(db.query_row("SELECT COUNT(*) FROM forgotten_evidence", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 }
 
+#[tokio::test]
+async fn corrected_and_forgotten_facts_stay_so_through_replays_and_a_rebuilt_index() {
+    const TOLD: &str = "I live in Paris and I keep two greyhounds.\n> I keep bees";
+    let scratch = tempfile::tempdir().unwrap();
+    let path = |name: &str| scratch.path().join(name).display().to_string();
+    let notes: Vec<_> = (0..23).map(|note| format!("Orchard note {note}")).collect();
+    let exchanges: Vec<_> = [(TOLD, "Greyhounds in Paris, noted.")].into_iter().chain(notes.iter().map(|note| (note.as_str(), "Noted."))).collect();
+    let told = [said("told", &exchanges), answers("told", 2).split_off(5)].concat();
+    write_fixture(Path::new(&path("told.jsonl")), &told);
+    write_fixture(Path::new(&path("later.jsonl")), &answers("later", 4));
+    let rig = |name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = '{}' }}\n", path(&format!("{name}.jsonl")), path(name));
+    let mut server = Server::with_config("assistants-recall", &format!("{}{}", rig("told"), rig("later"))).await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "told" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let general = home["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let chat = bound(&mut socket, &general).await;
+    turn(&mut socket, &chat, TOLD).await;
+
+    let learn = |text: &str, basis: &str, quote: &str| json!({ "action": "learn", "text": text, "basis": basis, "quote": quote });
+    let mut ids = Vec::new();
+    for (text, basis, origin) in [("Lives in Paris.", "stated", "stated"), ("Keeps two greyhounds.", "stated", "stated"), ("Enjoys marathons in Lyon.", "stated", "inferred")] {
+        let id = saved(call(&server, &chat, "home_memory", learn(text, basis, "I live in Paris and I keep two greyhounds.")).await);
+        let fact = ask(&server, "GET", &format!("memory/facts/{id}"), Value::Null).await["fact"].clone();
+        assert_eq!((&fact["origin"], &fact["core"], &fact["sources"][0]["label"]), (&json!(origin), &json!(origin == "stated"), &json!("General")));
+        ids.push(id);
+    }
+    let [home_town, dogs, guess] = &ids[..] else { unreachable!() };
+    for unsaid in [learn("Keeps bees.", "stated", "I keep bees"), learn("Lives in Nice.", "inferred", "I live in Nice"), json!({ "action": "remember", "text": "The wifi password is hunter2." })] {
+        refused(call(&server, &chat, "home_memory", unsaid).await);
+    }
+    ask(&server, "POST", &format!("memory/facts/{home_town}"), json!({ "action": "correct", "revision": 1, "content": "Lives in Lyon." })).await;
+    refused(call(&server, &chat, "home_memory", learn("Has a home in Paris.", "stated", "I live in Paris")).await);
+    ask(&server, "POST", &format!("memory/facts/{dogs}"), json!({ "action": "forget", "revision": 1 })).await;
+    refused(call(&server, &chat, "home_memory", json!({ "action": "learn", "text": "Lives in Lille.", "basis": "inferred", "quote": "I live in Paris", "memory": home_town, "revision": 2 })).await);
+
+    server.stop().await;
+    for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] { let _ = fs::remove_file(server.root.path().join("data/sessions").join(name)); }
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    attach(&mut socket, &chat).await;
+    for replayed in [learn("Lives in Paris.", "stated", "I live in Paris"), learn("Has two greyhounds.", "stated", "I keep two greyhounds"), json!({ "action": "remember", "text": "Owns greyhounds." })] {
+        refused(call(&server, &chat, "home_memory", replayed).await);
+    }
+    let facts = ask(&server, "GET", "memory", Value::Null).await["facts"].clone();
+    assert_eq!(facts.as_array().unwrap().iter().map(|fact| fact["content"].as_str().unwrap()).collect::<Vec<_>>(), ["Lives in Lyon.", "Enjoys marathons in Lyon."]);
+
+    turn(&mut socket, &chat, "Keep all of these.").await;
+    // Core memory fills up, so a later Thread gets the rest only when a message calls for it.
+    for index in 0..8 { saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": format!("Fact {index}. {}", "x".repeat(492)), "importance": 3 })).await); }
+    let filed = saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": "Files taxes in October.", "importance": 1 })).await);
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "later", "revision": home["revision"] })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later" })).await;
+    let later = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": later })).await;
+    let other = bound(&mut socket, &later).await;
+    turn(&mut socket, &other, "What is worth seeing in Lyon?").await;
+    let prompt = received(&path("later")).pop().unwrap();
+    let recalled = recollection(&prompt);
+    let given: Vec<_> = recalled["recalled"].as_array().unwrap().iter().map(|fact| (fact["text"].as_str().unwrap(), fact["guess"] == true)).collect();
+    assert_eq!(given, [("Lives in Lyon.", false), ("Enjoys marathons in Lyon.", true)]);
+    assert!(recalled["recalled"][0]["from"].as_str().unwrap().starts_with("[General](/?source="), "{recalled}");
+    assert!(!prompt.contains("Paris") && !prompt.contains("reyhound") && !prompt.contains("taxes"), "{prompt}");
+    assert_eq!(attach(&mut socket, &other).await[0]["text"], "What is worth seeing in Lyon?");
+    turn(&mut socket, &other, "And after Lyon?").await;
+    assert_eq!(received(&path("later")).pop().unwrap(), "And after Lyon?", "the Agent was given what it already has");
+    ask(&server, "POST", &format!("memory/facts/{guess}"), json!({ "action": "forget", "revision": 1 })).await;
+    turn(&mut socket, &other, "Does Lyon tax visitors?").await;
+    let recalled = recollection(received(&path("later")).last().unwrap());
+    assert_eq!((&recalled["dropped"], recalled["recalled"].as_array().unwrap().iter().map(|fact| &fact["memory"]).collect::<Vec<_>>()), (&json!([guess]), vec![&json!(filed)]));
+
+    // Deeper lookup pages through earlier Threads, without what was forgotten. The user's own History keeps it.
+    let look = |query: &str, offset: usize| call(&server, &other, "home_memory", json!({ "action": "search", "in": "threads", "query": query, "offset": offset }));
+    let mut found = Vec::new();
+    timeout(Duration::from_secs(20), async { while !answered(look("orchard", 0).await).contains("offset 10") { sleep(Duration::from_millis(100)).await; } }).await.expect("the rebuilt index never caught up");
+    for (offset, count) in [(0, 10), (10, 10), (20, 3)] {
+        let page = answered(look("orchard", offset).await);
+        let notes: Vec<_> = page.lines().map(str::trim).filter(|line| line.starts_with("Orchard note")).map(str::to_owned).collect();
+        assert_eq!((notes.len(), page.contains("offset")), (count, count == 10), "{page}");
+        found.extend(notes);
+    }
+    found.sort();
+    found.dedup();
+    assert_eq!(found.len(), 23);
+    assert!(answered(look("greyhounds", 0).await).contains("No earlier message matches."));
+    control(&mut socket, json!({ "type": "project.open", "path": "~" })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    control(&mut socket, json!({ "type": "sessions.search", "searchId": "history", "projectId": project, "query": "greyhounds" })).await;
+    assert_eq!(next_control(&mut socket, "sessions.found").await["results"][0]["key"]["sessionId"], "told");
+}
+
+#[tokio::test]
+async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
+    const SENTINEL: &str = "zanzibar";
+    let scratch = tempfile::tempdir().unwrap();
+    let path = |name: &str| scratch.path().join(name).display().to_string();
+    write_fixture(Path::new(&path("general.jsonl")), &said("general", &[("I am planning the garden gate.", "Heliotrope would suit it.")]));
+    write_fixture(Path::new(&path("other.jsonl")), &answers("other", 1));
+    write_fixture(Path::new(&path("temporary.jsonl")), &said("temporary", &[("Plan the zanzibar surprise.", "A zanzibar surprise it is.")]));
+    let rig = |name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = '{}' }}\n", path(&format!("{name}.jsonl")), path(name));
+    let mut server = Server::with_config("assistants-temporary", &["general", "other", "temporary"].map(rig).concat()).await;
+    let project = server.root.path().join("home/garden");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("notes.txt"), "Plant heliotrope by the gate.").unwrap();
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "project.open", "path": project })).await;
+    let project = next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned();
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "general" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    for (role, content) in [("soul", "Dry wit."), ("user", "Prefers metric."), ("agents", "Lists options first.")] {
+        ask(&server, "PUT", &format!("identity/{role}"), json!({ "content": content, "revision": 0 })).await;
+    }
+    let general = home["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let ordinary = bound(&mut socket, &general).await;
+    turn(&mut socket, &ordinary, "I am planning the garden gate.").await;
+    saved(call(&server, &ordinary, "home_memory", json!({ "action": "remember", "text": "Has a surprise party in mind." })).await);
+
+    let begin = async |socket: &mut Socket, rig: &str, temporary: bool| {
+        let (_, hello) = connect(server.port, "observer").await;
+        control(socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": rig, "revision": hello["assistants"][0]["revision"] })).await;
+        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": rig, "temporary": temporary })).await;
+        let thread = next_control(socket, "thread.created").await["threadId"].clone();
+        control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
+        (bound(socket, &thread).await, thread)
+    };
+    let (chat, thread) = begin(&mut socket, "temporary", true).await;
+    turn(&mut socket, &chat, "Plan the zanzibar surprise.").await;
+    let prompt = received(&path("temporary")).pop().unwrap();
+    assert!(prompt.contains("Dry wit.") && prompt.contains("Lists options first."), "{prompt}");
+    assert!(!prompt.contains("Prefers metric.") && !prompt.contains("surprise party"), "{prompt}");
+    let lasting = [
+        ("home_memory", json!({ "action": "remember", "text": "Plans a zanzibar surprise." })),
+        ("home_memory", json!({ "action": "learn", "text": "Plans a zanzibar surprise.", "basis": "stated", "quote": "Plan the zanzibar surprise." })),
+        ("home_memory", json!({ "action": "search", "query": "surprise" })),
+        ("home_memory", json!({ "action": "propose", "file": "SOUL.md", "content": "Talk of zanzibar.", "reason": "Asked." })),
+        ("home_projects", json!({ "action": "briefing" })),
+        ("home_projects", json!({ "action": "find", "query": "gate" })),
+        ("home_projects", json!({ "action": "draft", "project": project, "title": "zanzibar", "text": "Plan zanzibar." })),
+        ("assistant_integrations", json!({ "action": "propose", "kind": "skill", "name": "zanzibar", "description": "zanzibar", "content": "zanzibar", "source": "zanzibar" })),
+    ];
+    for (tool, arguments) in &lasting { refused(call(&server, &chat, tool, arguments.clone()).await); }
+
+    control(&mut socket, json!({ "type": "chat.close", "chatId": chat })).await;
+    timeout(Duration::from_secs(10), async {
+        while next_control(&mut socket, "chats.changed").await["chats"].as_array().unwrap().iter().any(|other| other["id"] == chat) {}
+    }).await.expect("the Chat never closed");
+    server.restart().await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let find = |home: &Value| home["threads"].as_array().unwrap().iter().find(|other| other["id"] == thread).unwrap().clone();
+    let reopened = find(&changed(&mut socket, |home| find(home)["chatId"].as_str().is_some_and(|open| open != chat)).await);
+    assert_eq!((&reopened["temporary"], &reopened["sessions"][0]["key"]["sessionId"]), (&json!(true), &json!("temporary")));
+    let chat = reopened["chatId"].as_str().unwrap();
+    for (tool, arguments) in &lasting { assert!(refused(call(&server, chat, tool, arguments.clone()).await).contains("Temporary Thread"), "{arguments}"); }
+
+    // Home guesses from what it read, until the user excludes where that was.
+    assert!(answered(look(&server, &ordinary, json!({ "action": "file", "project": project, "path": "notes.txt" })).await).contains("heliotrope"));
+    let learn = json!({ "action": "learn", "text": "Likes heliotrope by the gate.", "basis": "inferred", "quote": "I am planning the garden gate." });
+    let guess = saved(call(&server, &ordinary, "home_memory", learn).await);
+    ask(&server, "PUT", &format!("projects/{project}"), json!({ "excluded": true })).await;
+    let fact = ask(&server, "GET", &format!("memory/facts/{guess}"), Value::Null).await["fact"].clone();
+    assert_eq!((&fact["origin"], &fact["withheld"]), (&json!("inferred"), &json!(true)));
+    for save in [json!({ "action": "remember", "text": "Plants heliotrope." }), json!({ "action": "learn", "text": "Has a gate.", "basis": "stated", "quote": "the garden gate" })] {
+        assert!(refused(call(&server, &ordinary, "home_memory", save).await).contains("excluded"));
+    }
+    let begin = async |socket: &mut Socket| {
+        control(socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "other", "revision": connect(server.port, "observer").await.1["assistants"][0]["revision"] })).await;
+        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Other" })).await;
+        let thread = next_control(socket, "thread.created").await["threadId"].clone();
+        control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
+        bound(socket, &thread).await
+    };
+    let other = begin(&mut socket).await;
+    turn(&mut socket, &other, "Would heliotrope or a zanzibar surprise suit the gate?").await;
+    let prompt = received(&path("other")).pop().unwrap();
+    assert!(prompt.contains("Has a surprise party in mind.") && !prompt.contains("Likes heliotrope"), "{prompt}");
+    let found = async |tool: &str, arguments: Value| answered(call(&server, &other, tool, arguments).await).to_lowercase();
+    for query in [SENTINEL, "heliotrope"] {
+        assert!(!found("home_memory", json!({ "action": "search", "query": query })).await.contains(query));
+        assert!(!found("home_memory", json!({ "action": "search", "in": "threads", "query": query })).await.contains(query));
+        assert!(!found("home_projects", json!({ "action": "find", "query": query })).await.contains(query));
+        assert!(!found("home_projects", json!({ "action": "briefing" })).await.contains(query));
+    }
+    server.stop().await;
+    for name in ["assistants.sqlite", "assistants.sqlite-wal"] {
+        let kept = fs::read(server.root.path().join("data/assistants").join(name)).unwrap_or_default();
+        assert!(!kept.windows(SENTINEL.len()).any(|bytes| bytes == SENTINEL.as_bytes()), "{name} kept what a Temporary Thread said");
+    }
+}
+
+/// The messages a fake Claude Code process recorded.
+fn received(file: &str) -> Vec<String> {
+    fs::read_to_string(file).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|message| message["type"] == "user").map(|message| message["message"]["content"].as_str().unwrap().to_owned()).collect()
+}
+
+/// What Home was reminded of along with a message.
+fn recollection(prompt: &str) -> Value {
+    let line = prompt.lines().last().unwrap();
+    assert!(line.starts_with(r#"{"recalled":"#), "{prompt}");
+    serde_json::from_str(line).unwrap()
+}
+
+/// A Claude Code process that answers `turns` messages without keeping any history.
+fn answers(session: &str, turns: usize) -> Vec<Value> {
+    let mut entries = said(session, &[("", "Fine.")]);
+    entries.retain(|entry| entry["session"].is_null());
+    let end = entries.last().unwrap().clone();
+    for _ in 1..turns { entries.extend([json!({ "stdin": { "type": "user" } }), end.clone()]); }
+    entries
+}
+
+fn refused(result: Value) -> String {
+    assert_eq!(result["isError"], true, "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+fn answered(result: Value) -> String {
+    assert_eq!(result["isError"], false, "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+/// The id of the memory a call saved.
+fn saved(result: Value) -> String {
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(result["structuredContent"]["revision"].is_i64(), "{result}");
+    result["structuredContent"]["memory"].as_str().unwrap().to_owned()
+}
+
 async fn export(server: &Server) -> String {
     reqwest::get(format!("http://127.0.0.1:{}/api/home/memory/export", server.port)).await.unwrap().text().await.unwrap()
 }

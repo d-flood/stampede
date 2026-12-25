@@ -69,12 +69,22 @@ pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
 
 const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
 
-/// A prompt followed by what the user approved for the Assistant it goes to, as JSON.
-pub fn taught(prompt: &str, lesson: &str) -> String {
-    format!("{prompt}\n\n{TAUGHT}\n{lesson}")
+/// What the user approved for an Assistant, given as JSON, to follow a prompt.
+pub fn taught(lesson: &str) -> String {
+    format!("{TAUGHT}\n{lesson}")
 }
 
-/// What was typed before a lesson, even if an Agent's copy of the prompt cuts the lesson short or runs its lines together.
+/// Like `taught`, for a Temporary Thread.
+pub fn temporary(lesson: &str) -> String {
+    format!("{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end())
+}
+
+/// What a prompt brings to an Assistant's mind, given as JSON, to follow it.
+pub fn recalled(recollection: &str) -> String {
+    format!("{}\n{recollection}", include_str!("templates/recalled.md").trim_ascii_end())
+}
+
+/// What was typed before anything an Assistant was given, all of which opens alike, even if an Agent's copy of the prompt cuts that short or runs its lines together.
 pub fn untaught(text: &str) -> Option<&str> {
     const OPENING: usize = 60;
     text.find(&TAUGHT[..OPENING]).map(|at| text[..at].trim_end())

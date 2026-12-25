@@ -27,6 +27,7 @@
 	import Tab from '#lib/ui/Tab.svelte';
 	import type { Status } from '#lib/ui/TabMarks.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
+	import Toggle from '#lib/ui/Toggle.svelte';
 	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
@@ -69,6 +70,7 @@
 	let threadError = $state('');
 	let naming = $state(false);
 	let threadName = $state('');
+	let temporary = $state(false);
 	let renewing = $state(false);
 	let choosing = $state(false);
 	const formId = $props.id();
@@ -132,6 +134,7 @@
 	export function newThread() {
 		if (!assistant) return;
 		threadName = '';
+		temporary = false;
 		threadError = '';
 		naming = true;
 	}
@@ -168,7 +171,7 @@
 	function createThread(event: SubmitEvent) {
 		event.preventDefault();
 		if (!assistant || !threadName.trim()) return;
-		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName });
+		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName, temporary: temporary || undefined });
 	}
 
 	onMount(() => device.listen({ message }));
@@ -318,7 +321,7 @@
 		{#if place === 'home'}
 			{#if assistant}
 				<div role="tablist" aria-label="Threads">
-					{#each assistant.threads as { id, title, chatId, sessions } (id)}
+					{#each assistant.threads as { id, title, chatId, sessions, temporary } (id)}
 						{@const chat = homeChats.find((chat) => chat.id === chatId)}
 						<Menu context items={[
 							{ label: 'New Session…', onselect: () => { chooseThread(assistant.id, id); newSession(); } },
@@ -333,7 +336,7 @@
 									dormant={!chat || chat.dormant}
 									status={!chat || chat.dormant ? undefined : status(chat)}
 									{...chat && marks?.get(chat.id)}
-									label={title}
+									label={temporary ? `${title} · Temporary` : title}
 									active={id === thread?.id}
 									onclick={() => chooseThread(assistant.id, id)}
 								/>
@@ -536,8 +539,11 @@
 </section>
 
 <Dialog bind:open={naming} title="New Thread" description="Name the conversation, so you can find it again.">
-	<form id="{formId}-thread" onsubmit={createThread}>
+	<form id="{formId}-thread" class="naming" onsubmit={createThread}>
 		<TextField aria-label="Name" bind:value={threadName} required maxlength={80} autocomplete="off" />
+		<div class="kind"><span id="{formId}-kind">Temporary</span><Toggle aria-labelledby="{formId}-kind" aria-describedby="{formId}-about" bind:checked={temporary} /></div>
+		<p id="{formId}-about">{temporary ? 'Home keeps its personality and instructions, but gets none of your preferences, memories or earlier work and keeps nothing for later. You can’t change this once it’s created.' : 'Home remembers across ordinary Threads. Turn this on to keep a conversation out of that.'}</p>
+		{#if temporary}<InlineWarning>The Agent still keeps its own record of the conversation, and so does your History.</InlineWarning>{/if}
 		{#if threadError}<InlineWarning role="alert">{threadError}</InlineWarning>{/if}
 	</form>
 	{#snippet actions()}
@@ -731,6 +737,26 @@
 	.pad > p {
 		margin: var(--space-1) 0 var(--space-4);
 		color: var(--muted-fg);
+	}
+
+	.naming {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.naming > p {
+		margin: 0;
+		line-height: 1.5;
+		color: var(--muted-fg);
+	}
+
+	.kind {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: var(--space-2);
+		font-weight: 600;
 	}
 
 	.trust {

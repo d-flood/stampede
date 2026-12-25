@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Assistants, new_id, now, private_dir, runtimes::{Requirement, Runtime}, servers::{self, Address}};
+use super::{Assistants, TEMPORARY, new_id, now, private_dir, runtimes::{Requirement, Runtime}, servers::{self, Address}};
 use crate::{AppState, chats::{self, Chat, Item, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client};
 
 pub const TOOL: &str = "assistant_integrations";
@@ -664,7 +664,7 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
 async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String> {
     let assistants = &state.assistants;
     let own = matches!(chat.owner, Owner::Assistant(_));
-    let home = if own { assistants.holding(&chat.id).map(|(home, _)| home) } else { assistants.home() }.ok_or(NO_HOME)?;
+    let (home, temporary) = if own { assistants.holding(&chat.id).map(|(home, thread)| (home, thread.temporary)) } else { assistants.home().map(|home| (home, false)) }.ok_or(NO_HOME)?;
     let broken = |error: io::Error| error.to_string();
     let found = |id: &str| -> Result<(Integration, Revision, String), String> {
         let integration = assistants.integration(&home.id, id).map_err(broken)?.ok_or(UNKNOWN)?;
@@ -673,6 +673,7 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
         Ok((integration, active, content))
     };
     match ask {
+        Ask::Propose(_) if temporary => Err(TEMPORARY.to_owned()),
         Ask::Propose(proposal) => {
             if !own && proposal.integration.is_some() { return Err(HOME_ONLY.to_owned()); }
             let target = proposal.integration.clone();

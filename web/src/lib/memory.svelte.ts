@@ -35,7 +35,11 @@ export type Fact = {
 	content: string;
 	category: 'preference' | 'person' | 'project' | 'fact';
 	importance: number;
+	/** `stated` came up in passing, and `inferred` is Home's guess until the user confirms it. */
+	origin: 'explicit' | 'stated' | 'inferred';
 	pinned: boolean;
+	/** Home doesn't get it while a Project is excluded: the one it is about, or one read in the Session that led to it. */
+	withheld: boolean;
 	/** Whether every Thread gets it. */
 	core: boolean;
 	project?: { id: string; path: string; excluded: boolean };
@@ -88,7 +92,7 @@ async function send(method: 'POST' | 'PUT', path: string, body: object): Promise
 	if (!response.ok) throw new RequestError(response.status, await response.text());
 }
 
-export type Action = { action: 'correct'; content: string } | { action: 'pin'; pinned: boolean } | { action: 'undo' | 'forget' };
+export type Action = { action: 'correct'; content: string } | { action: 'pin'; pinned: boolean } | { action: 'confirm' | 'undo' | 'forget' };
 
 /** Changes a memory, unless it moved on from the `revision` on screen. */
 export const change = (id: string, revision: number, action: Action) => send('POST', `memory/facts/${id}`, { ...action, revision });

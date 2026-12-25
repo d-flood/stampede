@@ -92,7 +92,7 @@ enum Control {
     #[serde(rename = "assistant.rig")]
     RigAssistant { assistant_id: String, rig: String, revision: i64 },
     #[serde(rename = "thread.create")]
-    CreateThread { assistant_id: String, title: String },
+    CreateThread { assistant_id: String, title: String, #[serde(default)] temporary: bool },
     #[serde(rename = "thread.open")]
     OpenThread { thread_id: String },
     #[serde(rename = "thread.renew")]
@@ -756,10 +756,10 @@ impl Device {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move { assistants.choose_rig(&assistant_id, &rig, revision).await.map(|()| None) });
             }
-            Control::CreateThread { assistant_id, title } => {
+            Control::CreateThread { assistant_id, title, temporary } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move {
-                    let thread_id = assistants.create_thread(&assistant_id, &title).await?;
+                    let thread_id = assistants.create_thread(&assistant_id, &title, temporary).await?;
                     Ok(Some(json!({ "type": "thread.created", "assistantId": assistant_id, "threadId": thread_id })))
                 });
             }

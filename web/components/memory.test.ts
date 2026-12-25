@@ -4,7 +4,7 @@ import Memory from '#lib/memory/Memory.svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
-const fact: Fact = { id: 'tomatoes', revision: 1, content: 'Grows tomatoes.', category: 'fact', importance: 2, pinned: false, core: true, createdAt: 0, updatedAt: 0, sources: [], earlier: [] };
+const fact: Fact = { id: 'tomatoes', revision: 1, content: 'Grows tomatoes.', category: 'fact', importance: 2, origin: 'explicit', pinned: false, withheld: false, core: true, createdAt: 0, updatedAt: 0, sources: [], earlier: [] };
 const start: Known = { taught: 1, documents: [{ role: 'soul', path: '/identity/SOUL.md', content: 'Dry wit.', revision: 1 }], facts: [fact], used: 40, limit: 4000, factLimit: 500, path: '/identity/MEMORY.md' };
 
 test('an edit on another Device keeps what the user is typing, and is replaced only once they have seen it', async () => {
@@ -44,4 +44,9 @@ test('an edit on another Device keeps what the user is typing, and is replaced o
 	await expect.element(core.getByRole('alert')).toMatchTextContent(/This was forgotten elsewhere/);
 	await expect.element(correction).toHaveValue('Grows beans.');
 	expect(sent).toEqual([]);
+
+	change({ facts: [{ ...fact, id: 'walks', content: 'Enjoys long walks.', origin: 'inferred', core: false }] });
+	const guess = view.getByRole('group', { name: 'Enjoys long walks.' });
+	await guess.getByRole('button', { name: 'Confirm' }).click();
+	expect(sent.pop()).toEqual(['/api/home/memory/facts/walks', { action: 'confirm', revision: 1 }]);
 });

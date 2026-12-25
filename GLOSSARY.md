@@ -239,7 +239,7 @@ One conversation with an Assistant, kept when its Chat closes and able to span s
 _Avoid_: Session, Subagent
 
 **Temporary Thread**:
-A Thread that uses the Assistant's identity but neither draws on nor contributes to personal memory. It is excluded from Assistant searches, not necessarily from the Agent's native history.
+A Thread that keeps the Assistant's personality and operating instructions but gets none of the user's preferences or memories and adds none. It is excluded from Assistant searches, not from History or the Agent's native history.
 _Avoid_: private Chat, incognito Session
 
 **Linked Chat**:
@@ -259,7 +259,7 @@ The small set of facts and preferences an Assistant brings to each non-temporary
 _Avoid_: context window, history
 
 **Long-term memory**:
-What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from.
+What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from. Its own guesses stay here, marked as such, until the user confirms them.
 _Avoid_: Session history, transcript
 
 **Forgotten memory**:

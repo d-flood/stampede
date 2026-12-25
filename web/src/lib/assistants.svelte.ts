@@ -10,6 +10,8 @@ export type Thread = {
 	id: string;
 	title: string;
 	default: boolean;
+	/** It neither draws on nor adds to Home's memory, for good. */
+	temporary?: boolean;
 	/** The Chat holding its conversation, once a Device has opened it. */
 	chatId?: string;
 	/** Every Session it has held, oldest first. */

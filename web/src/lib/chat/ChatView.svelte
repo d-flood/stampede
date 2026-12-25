@@ -80,6 +80,7 @@
 	const thread = $derived(threadOf(chat.id));
 	const copied = $derived(thread?.copied?.filter(({ current }) => current) ?? []);
 	const earlier = $derived(thread && earlierSessions(thread, chat));
+	const lasting = $derived(thread?.temporary ? `Temporary Thread. Home brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
 		return item.template === 'render-errors' || item.template === 'continued' ? text.replace(/^\/continued(?: |$)/, '') : text;
@@ -647,7 +648,8 @@
 	<div class="conversation" hidden={!!selected}>
 		<div class="transcript" bind:this={scroller} {@attach (node) => follow(node, (bottom) => (ended = bottom))}>
 			<div class="column">
-				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} files={!!ownProject} />{/if}
+				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} note={lasting} files={!!ownProject} />
+				{:else if lasting}<p class="lasting">{lasting}</p>{/if}
 				{#if thread && earlier?.sessions.length}
 					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} active={active && !selected} />
 				{/if}
@@ -783,6 +785,7 @@
 	.destination { overflow-wrap: anywhere; color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended p { margin: 0; }
+	.lasting { margin: 0; color: var(--muted-fg); font-family: var(--font-ui); font-size: var(--font-size-sm); text-align: center; text-wrap: balance; }
 	.failure { margin: 0; overflow-wrap: anywhere; }
 	.report { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); }
 	.report h3 { margin: 0; font-size: inherit; font-weight: 600; }
