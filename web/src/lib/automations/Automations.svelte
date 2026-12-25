@@ -82,7 +82,7 @@
 			{/if}
 		</section>
 	{:else}
-		{#if !unlisted}<p>No Automations yet. Ask a Chat in a Project to remind you of something at a time, again and again or when something happens in Stampede, or Home to use one of its integrations or run a program then, and it will propose one for you to approve.</p>{/if}
+		{#if !unlisted}<p>No Automations yet. Ask a Chat in a Project to remind you of something at a time, again and again or when something happens in Stampede, or Home to brief you on what changed, use one of its integrations or run a program then, and it will propose one for you to approve.</p>{/if}
 	{/each}
 </div>
 

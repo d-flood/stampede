@@ -7,10 +7,10 @@ use jiff::{Timestamp, civil::{Date, DateTime}, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use super::scope::{Scope, Source, Supplied};
-use crate::{AppState, chats::{Chat, Status, sessions::{Past, Place}, short_line}, config::Agent, holder::Owner};
+use crate::{automations::delivery::Conversations, chats::{Chat, Status, sessions::{Past, Place}, short_line}, config::Agent, holder::Owner};
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
-const CATCHING_UP: Duration = Duration::from_secs(5);
+pub const DAY: i64 = 24 * 60 * 60 * 1000;
+pub const CATCHING_UP: Duration = Duration::from_secs(5);
 
 /// A span of activity in milliseconds since the epoch. One the user asked for also bounds what's working or waiting.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -24,7 +24,7 @@ pub struct Range {
 #[derive(Serialize, Deserialize)]
 pub struct Cursor {
     range: Range,
-    after: Place,
+    pub after: Place,
 }
 
 pub enum State {
@@ -56,6 +56,18 @@ pub struct Activity {
     pub next: Option<Cursor>,
     /// How many Chats are working or waiting outside an explicit range.
     pub outside: usize,
+}
+
+impl Work {
+    /// When it last did anything, or since when it works or waits.
+    pub fn at(&self) -> i64 {
+        self.place.0
+    }
+
+    pub fn supply(&self, supplied: &mut Supplied) {
+        if let Some(project) = &self.project { supplied.material.push((project.clone(), self.directory.clone())); }
+        supplied.sources.push(self.source.clone());
+    }
 }
 
 impl Range {
@@ -116,25 +128,25 @@ pub enum Located {
 }
 
 /// Finds a source's open Chat or catalogued Session, if the scope still admits it.
-pub async fn locate(state: &AppState, scope: &Scope, source: &Source) -> std::io::Result<Option<Located>> {
+pub async fn locate(host: &Conversations, scope: &Scope, source: &Source) -> std::io::Result<Option<Located>> {
     let chat = match source {
-        Source::Chat(id) => state.chats.session_chat(id),
-        Source::Session(key) => state.chats.driving(key),
+        Source::Chat(id) => host.chats.session_chat(id),
+        Source::Session(key) => host.chats.driving(key),
     };
     if let Some(chat) = chat {
         if chat.parent.is_some() { return Ok(None); }
         return Ok(admitted(scope, &chat).map(|project| Located::Chat(project, Box::new(chat))));
     }
     let Source::Session(key) = source else { return Ok(None) };
-    Ok(state.sessions.admitted(scope.admitted(state), vec![key.clone()]).await?.pop().map(|past| Located::Session(Box::new(past))))
+    Ok(host.sessions.admitted(scope.admitted(host), vec![key.clone()]).await?.pop().map(|past| Located::Session(Box::new(past))))
 }
 
 /// Lists each admitted conversation once, `limit` of the recent ones at a time.
-pub async fn activity(state: &AppState, scope: &Scope, range: Range, after: Option<Place>, limit: usize) -> std::io::Result<Activity> {
+pub async fn activity(host: &Conversations, scope: &Scope, range: Range, after: Option<Place>, limit: usize) -> std::io::Result<Activity> {
     let first = after.is_none();
-    let live: Vec<_> = state.chats.list().into_iter().filter_map(|chat| Some((admitted(scope, &chat)?, chat))).filter(|(_, chat)| !state.chats.unused(&chat.id)).collect();
+    let live: Vec<_> = host.chats.list().into_iter().filter_map(|chat| Some((admitted(scope, &chat)?, chat))).filter(|(_, chat)| !host.chats.unused(&chat.id)).collect();
     let keys: Vec<_> = live.iter().filter_map(|(_, chat)| chat.session_key()).collect();
-    let mut known: HashMap<_, _> = state.sessions.admitted(scope.admitted(state), keys).await?.into_iter().map(|past| (past.key.clone(), past)).collect();
+    let mut known: HashMap<_, _> = host.sessions.admitted(scope.admitted(host), keys).await?.into_iter().map(|past| (past.key.clone(), past)).collect();
 
     let (mut active, mut recent, mut outside) = (Vec::new(), Vec::new(), 0);
     for (project, chat) in live {
@@ -163,7 +175,7 @@ pub async fn activity(state: &AppState, scope: &Scope, range: Range, after: Opti
             _ => {}
         }
     }
-    let past = state.sessions.active(scope.admitted(state), (range.from, range.until), after, state.chats.session_keys(), limit + 1).await?;
+    let past = host.sessions.active(scope.admitted(host), (range.from, range.until), after, host.chats.session_keys(), limit + 1).await?;
     recent.extend(past.into_iter().map(|past| Work {
         place: Place::of(past.updated_at, &past.key), source: Source::Session(past.key.clone()), title: past.title, agent: past.key.agent,
         project: past.project, directory: past.directory, state: State::Closed { resumable: !past.ended }, complete: past.complete,
@@ -177,33 +189,37 @@ pub async fn activity(state: &AppState, scope: &Scope, range: Range, after: Opti
     Ok(Activity { active, recent, next, outside })
 }
 
-pub async fn briefing(state: &AppState, scope: &Scope, range: Range, cursor: Option<Cursor>, limit: usize) -> std::io::Result<(String, Supplied)> {
+pub async fn briefing(host: &Conversations, scope: &Scope, range: Range, cursor: Option<Cursor>, limit: usize) -> std::io::Result<(String, Supplied)> {
     let (range, after) = cursor.map_or((range, None), |cursor| (cursor.range, Some(cursor.after)));
-    let reading = state.sessions.catch_up(CATCHING_UP).await;
-    let activity = activity(state, scope, range, after, limit).await?;
+    let reading = host.sessions.catch_up(CATCHING_UP).await;
+    let activity = activity(host, scope, range, after, limit).await?;
     let mut supplied = Supplied::default();
-    for work in activity.active.iter().chain(&activity.recent) {
-        if let Some(project) = &work.project { supplied.material.push((project.clone(), work.directory.clone())); }
-        supplied.sources.push(work.source.clone());
-    }
+    for work in activity.active.iter().chain(&activity.recent) { work.supply(&mut supplied); }
     let zone = TimeZone::system();
     let mut text = format!("# Activity from {} to {} ({})\n", local(range.from), local(range.until), zone.iana_name().unwrap_or("Host time"));
     if !range.explicit { text.push_str("Includes everything working or waiting now, however old.\n"); }
 
-    let (waiting, working): (Vec<_>, Vec<_>) = activity.active.iter().partition(|work| matches!(work.state, State::Waiting(_)));
-    if !waiting.is_empty() { section(&mut text, state, scope, "Needs the user's decision", &waiting); }
-    let rest: Vec<_> = working.into_iter().chain(&activity.recent).collect();
-    if !rest.is_empty() { section(&mut text, state, scope, "Other activity", &rest); }
-    if waiting.is_empty() && rest.is_empty() { text.push_str("\nNothing in this range.\n"); }
+    let work: Vec<_> = activity.active.iter().chain(&activity.recent).collect();
+    text.push_str(&listed(host, scope, &work));
+    if work.is_empty() { text.push_str("\nNothing in this range.\n"); }
 
-    let gaps = gaps(state, scope, &activity, &reading);
+    let gaps = gaps(host, scope, activity.outside, &reading);
     if !gaps.is_empty() { text.push_str(&format!("\n## Not covered\n{}\n", gaps.iter().map(|gap| format!("- {gap}")).collect::<Vec<_>>().join("\n"))); }
     if let Some(next) = &activity.next { text.push_str(&format!("\nMore remains. Continue with cursor {}\n", next.text())); }
     Ok((text, supplied))
 }
 
+/// What waits for the user, then the rest, each a line with a link.
+pub fn listed(host: &Conversations, scope: &Scope, work: &[&Work]) -> String {
+    let mut text = String::new();
+    let (waiting, rest): (Vec<_>, Vec<_>) = work.iter().partition(|work| matches!(work.state, State::Waiting(_)));
+    if !waiting.is_empty() { section(&mut text, host, scope, "Needs the user's decision", &waiting); }
+    if !rest.is_empty() { section(&mut text, host, scope, "Other activity", &rest); }
+    text
+}
+
 /// Adds a heading and its work, grouped by Project with the latest first.
-fn section(text: &mut String, state: &AppState, scope: &Scope, heading: &str, work: &[&Work]) {
+fn section(text: &mut String, host: &Conversations, scope: &Scope, heading: &str, work: &[&Work]) {
     text.push_str(&format!("\n## {heading}\n"));
     let mut groups: Vec<(&Option<String>, Vec<&Work>)> = Vec::new();
     for work in work {
@@ -214,15 +230,15 @@ fn section(text: &mut String, state: &AppState, scope: &Scope, heading: &str, wo
     }
     groups.sort_by(|(_, a), (_, b)| b.iter().map(|work| &work.place).max().cmp(&a.iter().map(|work| &work.place).max()));
     for (project, work) in groups {
-        text.push_str(&format!("\n### {}\n", project.as_ref().map_or_else(|| "Drawer".to_owned(), |id| described(state, scope, id))));
+        text.push_str(&format!("\n### {}\n", project.as_ref().map_or_else(|| "Drawer".to_owned(), |id| described(host, scope, id))));
         for work in work { text.push_str(&line(scope, work)); }
     }
 }
 
 /// A Project's name, id and whether it's open.
-pub fn described(state: &AppState, scope: &Scope, id: &str) -> String {
+pub fn described(host: &Conversations, scope: &Scope, id: &str) -> String {
     let Some(project) = scope.projects.iter().find(|project| project.id == id) else { return id.to_owned() };
-    let open = state.projects.list().iter().any(|open| open.id == id);
+    let open = host.sessions.opened().borrow().iter().any(|open| open.id == id);
     format!("{} (project {id}, {}, {})", name(&project.path), if open { "open" } else { "closed" }, project.path)
 }
 
@@ -259,9 +275,9 @@ fn line(scope: &Scope, work: &Work) -> String {
 }
 
 /// What the listing may be missing, so an answer can say so.
-fn gaps(state: &AppState, scope: &Scope, activity: &Activity, reading: &BTreeSet<Agent>) -> Vec<String> {
-    let mut gaps = unread(state, reading);
-    if activity.outside > 0 { gaps.push(format!("{} working or waiting now, from outside this range.", chats(activity.outside))); }
+pub fn gaps(host: &Conversations, scope: &Scope, outside: usize, reading: &BTreeSet<Agent>) -> Vec<String> {
+    let mut gaps = unread(host, reading);
+    if outside > 0 { gaps.push(format!("{} working or waiting now, from outside this range.", chats(outside))); }
     let gone: Vec<_> = scope.projects.iter().filter(|project| project.parent.is_none() && super::scope::root(project).is_err()).map(|project| project.path.as_str()).collect();
     if !gone.is_empty() { gaps.push(format!("These Projects' directories are gone, so only their history remains: {}.", gone.iter().take(5).copied().collect::<Vec<_>>().join(", "))); }
     if scope.excluded > 0 { gaps.push(format!("The user excluded {} from Home.", if scope.excluded == 1 { "1 Project".to_owned() } else { format!("{} Projects", scope.excluded) })); }
@@ -269,9 +285,9 @@ fn gaps(state: &AppState, scope: &Scope, activity: &Activity, reading: &BTreeSet
 }
 
 /// The Agents whose history Stampede couldn't read, or is still `reading`.
-pub fn unread(state: &AppState, reading: &BTreeSet<Agent>) -> Vec<String> {
+pub fn unread(host: &Conversations, reading: &BTreeSet<Agent>) -> Vec<String> {
     let names = |agents: &BTreeSet<Agent>| agents.iter().map(|agent| agent.name()).collect::<Vec<_>>().join(", ");
-    let stale = state.sessions.stale();
+    let stale = host.sessions.stale();
     let reading = reading.difference(&stale).copied().collect::<BTreeSet<_>>();
     let mut gaps = Vec::new();
     if !stale.is_empty() { gaps.push(format!("Some Sessions of {} couldn't be read, so recent ones may be missing.", names(&stale))); }

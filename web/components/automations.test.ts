@@ -1,6 +1,7 @@
 import { automationsView, openAutomations, updateAutomations, type Automation, type Occurrence, type Step, type Target } from '#lib/automations.svelte.ts';
 import AutomationItem from '#lib/automations/AutomationItem.svelte';
 import Automations from '#lib/automations/Automations.svelte';
+import Report from '#lib/automations/Report.svelte';
 import { afterEach, expect, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
@@ -264,4 +265,31 @@ test('a rule that waits for events says what set it off, what it passed over and
 	await view.getByRole('button', { name: 'Edit' }).click();
 	expect(view.getByRole('radiogroup').elements()).toEqual([]);
 	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+});
+
+test('an analysis and a message to an Agent are approved and remembered as different things, and a report loads nothing', async () => {
+	answering();
+	const briefing: Step = { kind: 'analysis', name: 'Weekday briefing', instructions: 'What changed,\nbriefly.', rig: 'writer' };
+	const window = { from: NINE - 86_400_000, until: NINE, count: 0 };
+	const quiet: Occurrence = { ...occurrence, outcome: 'succeeded', deliveries: [], window, steps: [{ step: briefing, attempt: 1, outcome: 'succeeded' }] };
+	const thread: Target = { kind: 'thread', id: 'today', title: 'Today' };
+	const analysed: Automation = { ...reminder, project: undefined, assistant: 'home', steps: [briefing], delivery: { kind: 'report', to: thread, push: false }, occurrences: 1, latest: quiet };
+	updateAutomations({ paused: false, automations: [analysed] });
+	const view = await render(AutomationItem, { id: 'ferns' });
+	for (const shown of ['writer', 'Only what Home may read', 'Nothing runs until you approve exactly these instructions', 'Nothing new']) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+	await expect.element(view.getByText(/^Nothing changed .* so no Agent ran\.$/)).toBeVisible();
+	const written: Occurrence = { ...quiet, window: { ...window, count: 2, gaps: ['1 conversation is still working, left for the next report.'] }, steps: [{ step: briefing, attempt: 1, outcome: 'succeeded', evidence: '- Beds' }], deliveries: [{ to: thread, attempt: 1, outcome: 'failed', error: 'That Thread no longer exists.' }] };
+	updateAutomations({ paused: false, automations: [{ ...analysed, latest: written }] });
+	for (const shown of ['Not delivered', 'New Chat', 'That Thread no longer exists.', written.window!.gaps![0]]) await expect.element(view.getByText(shown, { exact: true })).toBeVisible();
+
+	const message: Step = { kind: 'prompt', to: open, text: 'Water the ferns.' };
+	updateAutomations({ paused: false, automations: [{ ...analysed, steps: [message], delivery: { kind: 'quiet' }, latest: { ...quiet, window: undefined, steps: [{ step: message, attempt: 1, outcome: 'succeeded' }] } }] });
+	await expect.element(view.getByText('Message to an Agent', { exact: true })).toBeVisible();
+	await expect.element(view.getByText(/Not sent if that Agent isn’t running/)).toBeVisible();
+	expect(view.getByText('New Chat', { exact: true }).elements()).toEqual([]);
+	expect(view.container.scrollWidth).toBeLessThanOrEqual(view.container.clientWidth);
+
+	const report = await render(Report, { report: { automation: 'ferns', occurrence: 1, title: 'Weekday briefing', text: '- **Beds** ![plan](https://garden.example/?beds)', at: NINE } });
+	await expect.element(report.getByRole('link', { name: 'plan' })).toHaveAttribute('href', 'https://garden.example/?beds');
+	expect(report.getByRole('img').elements()).toEqual([]);
 });

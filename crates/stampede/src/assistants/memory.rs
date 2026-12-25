@@ -642,8 +642,8 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             };
             let importance = importance.unwrap_or(2);
             if !(1..=3).contains(&importance) { return Err("Provide an `importance` from 1 to 3.".to_owned()); }
-            let scope = Scope::of(state, &chat).await?;
-            let project = project.map(|id| scope.project(state, &id).cloned()).transpose()?;
+            let scope = Scope::of(&state.automations.conversations, &chat).await?;
+            let project = project.map(|id| scope.project(&state.automations.conversations, &id).cloned()).transpose()?;
             let corrected = match (memory, revision) {
                 (Some(id), Some(revision)) if usable()?.iter().any(|fact| fact.id == id) => Some((id, revision)),
                 (Some(_), Some(_)) => return Err(GONE.to_owned()),
@@ -679,12 +679,12 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             Ok(tool_reply(json!({ "more": found.len().saturating_sub(offset + listed.len()), "memories": listed }), false))
         }
         Ask::Search { query, place: Place::Threads, offset } => {
-            let scope = Scope::of(state, &chat).await?;
+            let scope = Scope::of(&state.automations.conversations, &chat).await?;
             recall::threads(state, &scope, &home.id, chat.session_key(), &query, offset).await.map(|text| tool_reply(text, false))
         }
         Ask::Search { place: Place::Projects, .. } if !home.is_home() => Err("Only Home can look at what other assistants know.".to_owned()),
         Ask::Search { query, place: Place::Projects, offset } => {
-            let scope = Scope::of(state, &chat).await?;
+            let scope = Scope::of(&state.automations.conversations, &chat).await?;
             let mut known = Vec::new();
             for (other, family, path) in assistants.list().iter().filter_map(|other| Some((other, other.family()?, other.project.as_ref()?))) {
                 let (mut kin, _) = state.sessions.kin(family).await.map_err(broken)?;

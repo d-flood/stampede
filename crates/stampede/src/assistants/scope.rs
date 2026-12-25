@@ -7,7 +7,7 @@ use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Assistant, Assistants};
-use crate::{AppState, chats::{Chat, sessions::{Admitted, Known, SessionKey}}, files::{self, Failure}, holder::Owner, paths};
+use crate::{AppState, automations::delivery::Conversations, chats::{Chat, errand::Errand, sessions::{Admitted, Known, SessionKey}}, files::{self, Failure}, holder::Owner, paths};
 
 pub const EXCLUDED: &str = "The user excluded this Project from Home.";
 pub(super) const UNHELD: &str = "This Chat holds none of an Assistant's Threads.";
@@ -18,6 +18,8 @@ const UNKNOWN: &str = "This Host knows no Project with that id.";
 enum Caller {
     Project,
     Thread { id: String, revision: i64, temporary: bool },
+    /// A Chat an Automation started, for the Assistant it belongs to.
+    Errand { assistant: String, revision: i64 },
 }
 
 /// The Projects a caller may be supplied from: for a Project's Chat its own, for a Project's assistant those of its family, and for Home every Project the user hasn't excluded.
@@ -34,51 +36,72 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub async fn of(state: &AppState, chat: &Chat) -> Result<Self, String> {
+    pub async fn of(host: &Conversations, chat: &Chat) -> Result<Self, String> {
         match &chat.owner {
             Owner::Project(id) => {
-                let own = state.projects.list().iter().find(|project| project.id == *id).map(|project| Known {
+                let own = host.sessions.opened().borrow().iter().find(|project| project.id == *id).map(|project| Known {
                     id: project.id.clone(), path: project.path.clone(), parent: project.worktree.as_ref().map(|worktree| worktree.parent.clone()),
                 });
                 Ok(Self { caller: Caller::Project, projects: vec![own.ok_or("This Chat's Project is not open.")?], drawer: false, barred: Vec::new(), excluded: 0 })
             }
+            Owner::Assistant(id) if let Some(errand) = &chat.errand => Self::errand(host, id, errand).await,
             Owner::Assistant(_) if chat.parent.is_none() => {
-                let (assistant, thread) = state.assistants.holding(&chat.id).ok_or(UNHELD)?;
+                let (assistant, thread) = host.assistants.holding(&chat.id).ok_or(UNHELD)?;
                 let caller = Caller::Thread { id: thread.id.clone(), revision: assistant.scope_revision, temporary: thread.temporary };
                 if let Some((family, target)) = assistant.family().zip(thread.target.as_ref()) {
-                    state.assistants.steady(&thread)?;
-                    let (mut projects, barred) = state.sessions.kin(family).await.map_err(|error| error.to_string())?;
+                    host.assistants.steady(&thread)?;
+                    let (mut projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
                     if !projects.iter().any(|project| project.id == target.project) { projects.push(Known { id: target.project.clone(), path: target.path.clone(), parent: None }); }
                     return Ok(Self { caller, projects, drawer: false, barred, excluded: 0 });
                 }
-                let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
-                let known = state.sessions.known().await.map_err(|error| error.to_string())?;
-                let projects = known.into_iter().filter(|project| !assistant.excludes(project)).collect();
-                Ok(Self { caller, projects, drawer: true, excluded: barred.len(), barred })
+                Self::whole(host, &assistant, caller).await
             }
             _ => Err("This Chat may not look at Projects.".to_owned()),
         }
     }
 
-    pub fn project(&self, state: &AppState, id: &str) -> Result<&Known, String> {
+    /// Every Project the user hasn't excluded, along with the Drawer.
+    async fn whole(host: &Conversations, assistant: &Assistant, caller: Caller) -> Result<Self, String> {
+        let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
+        let known = host.sessions.known().await.map_err(|error| error.to_string())?;
+        let projects = known.into_iter().filter(|project| !assistant.excludes(project)).collect();
+        Ok(Self { caller, projects, drawer: true, excluded: barred.len(), barred })
+    }
+
+    /// What an Automation's Chat may read, which ends with any change to what its Assistant may.
+    pub async fn errand(host: &Conversations, assistant: &str, errand: &Errand) -> Result<Self, String> {
+        let assistant = host.assistants.list().iter().find(|other| other.id == assistant && other.scope_revision == errand.revision).cloned().ok_or(super::home::CHANGED)?;
+        let caller = Caller::Errand { assistant: assistant.id.clone(), revision: errand.revision };
+        let mut scope = match assistant.family() {
+            Some(family) => {
+                let (projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
+                Self { caller, projects, drawer: false, barred, excluded: 0 }
+            }
+            None => Self::whole(host, &assistant, caller).await?,
+        };
+        if let Some(project) = &errand.project { scope.narrow(host, project)?; }
+        Ok(scope)
+    }
+
+    pub fn project(&self, host: &Conversations, id: &str) -> Result<&Known, String> {
         self.projects.iter().find(|project| project.id == id).ok_or_else(|| {
-            let excluded = self.asker().and_then(|(thread, _)| state.assistants.thread(thread))
+            let excluded = self.asker().and_then(|(thread, _)| host.assistants.thread(thread))
                 .is_some_and(|(assistant, _)| assistant.excluded.iter().any(|project| project.id == id));
             if excluded { EXCLUDED } else { UNKNOWN }.to_owned()
         })
     }
 
     /// Limits the scope to one Project and its worktrees.
-    pub fn narrow(&mut self, state: &AppState, id: &str) -> Result<(), String> {
-        let owner = self.project(state, id)?.owner().to_owned();
+    pub fn narrow(&mut self, host: &Conversations, id: &str) -> Result<(), String> {
+        let owner = self.project(host, id)?.owner().to_owned();
         self.projects.retain(|project| project.owner() == owner);
         self.drawer = false;
         Ok(())
     }
 
     /// A Project's directory, once it proves to still be the local one the Host opened.
-    pub fn root(&self, state: &AppState, id: &str) -> Result<PathBuf, String> {
-        root(self.project(state, id)?)
+    pub fn root(&self, host: &Conversations, id: &str) -> Result<PathBuf, String> {
+        root(self.project(host, id)?)
     }
 
     /// A path within a Project, unless it leads outside or into an excluded Project.
@@ -98,11 +121,11 @@ impl Scope {
     }
 
     /// Which catalogued Sessions the caller may see. An Assistant's own are left out, as they repeat what it was supplied.
-    pub fn admitted(&self, state: &AppState) -> Admitted {
+    pub fn admitted(&self, host: &Conversations) -> Admitted {
         Admitted {
             projects: self.projects.iter().map(|project| project.owner().to_owned()).collect(),
             drawer: self.drawer,
-            barred: self.barred.iter().cloned().chain([paths::canonicalize(state.assistants.dir()).unwrap_or_else(|_| state.assistants.dir().to_owned())]).collect(),
+            barred: self.barred.iter().cloned().chain([paths::canonicalize(host.assistants.dir()).unwrap_or_else(|_| host.assistants.dir().to_owned())]).collect(),
         }
     }
 
@@ -110,7 +133,7 @@ impl Scope {
     pub fn asker(&self) -> Option<(&str, i64)> {
         match &self.caller {
             Caller::Thread { id, revision, .. } => Some((id, *revision)),
-            Caller::Project => None,
+            Caller::Project | Caller::Errand { .. } => None,
         }
     }
 
@@ -196,6 +219,13 @@ impl Assistants {
     /// Records what a call is about to supply, or refuses if the exclusions changed since it read them.
     /// Changing an exclusion takes the same lock, so it either refuses the call or knows what was supplied.
     pub async fn supply(&self, scope: &Scope, supplied: Supplied) -> io::Result<bool> {
+        if let Caller::Errand { assistant, revision } = scope.caller.clone() {
+            return self.write(move |db| {
+                let holds = db.query_row("SELECT EXISTS (SELECT 1 FROM assistants WHERE id = ? AND enabled = 1 AND scope_revision = ?)", params![assistant, revision], |row| row.get(0))?;
+                if holds { for source in supplied.sources { keep(db, &source)?; } }
+                Ok(holds)
+            }).await;
+        }
         let Some((thread, revision)) = scope.asker() else { return Ok(true) };
         let thread = thread.to_owned();
         self.write(move |db| {

@@ -73,7 +73,7 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
         Ok(ask) => ask,
         Err(error) => return tool_reply(format!("Invalid call: {error}"), true),
     };
-    let scope = match Scope::of(state, &chat).await {
+    let scope = match Scope::of(&state.automations.conversations, &chat).await {
         Ok(scope) => scope,
         Err(reason) => return tool_reply(reason, true),
     };
@@ -97,8 +97,8 @@ async fn answer(state: &AppState, mut scope: Scope, ask: Ask) -> Result<(String,
         Ask::Briefing { since, until, project, cursor } => {
             let range = Range::new(now, since.as_deref(), until.as_deref())?;
             let cursor = cursor.as_deref().map(Cursor::parse).transpose()?;
-            if let Some(project) = project { scope.narrow(state, &project)?; }
-            briefing::briefing(state, &scope, range, cursor, PAGE).await.map_err(|error| error.to_string())
+            if let Some(project) = project { scope.narrow(&state.automations.conversations, &project)?; }
+            briefing::briefing(&state.automations.conversations, &scope, range, cursor, PAGE).await.map_err(|error| error.to_string())
         }
         Ask::Find { query, project, since, until } => {
             let range = match (&since, &until) {
@@ -106,13 +106,13 @@ async fn answer(state: &AppState, mut scope: Scope, ask: Ask) -> Result<(String,
                 (None, _) => Range { from: 0, ..Range::new(now, None, until.as_deref())? },
                 _ => Range::new(now, since.as_deref(), until.as_deref())?,
             };
-            if let Some(project) = project { scope.narrow(state, &project)?; }
+            if let Some(project) = project { scope.narrow(&state.automations.conversations, &project)?; }
             find(state, &scope, &query, range).await
         }
         Ask::Read { source, before } => read(state, &scope, &source, before).await,
         Ask::Search { project, query } => search(state, &scope, &project, query).await,
         Ask::Files { project, path } => {
-            let (root, id) = (scope.root(state, &project)?, scope.project(state, &project)?.owner().to_owned());
+            let (root, id) = (scope.root(&state.automations.conversations, &project)?, scope.project(&state.automations.conversations, &project)?.owner().to_owned());
             let path = path.unwrap_or_default();
             let relative = path.trim_end_matches('/').to_owned();
             blocking(move || {
@@ -127,7 +127,7 @@ async fn answer(state: &AppState, mut scope: Scope, ask: Ask) -> Result<(String,
             }).await
         }
         Ask::File { project, path, line } => {
-            let (root, id) = (scope.root(state, &project)?, scope.project(state, &project)?.owner().to_owned());
+            let (root, id) = (scope.root(&state.automations.conversations, &project)?, scope.project(&state.automations.conversations, &project)?.owner().to_owned());
             blocking(move || {
                 let file = scope.resolve(&root, &path)?;
                 let text = excerpt(&file, line.unwrap_or(1))?;
@@ -164,7 +164,7 @@ fn projects(state: &AppState, scope: &Scope) -> String {
 }
 
 async fn find(state: &AppState, scope: &Scope, query: &str, range: Range) -> Result<(String, Supplied), String> {
-    let found = state.sessions.find(scope.admitted(state), query, (range.from, range.until), PAGE).await.map_err(|error| error.to_string())?;
+    let found = state.sessions.find(scope.admitted(&state.automations.conversations), query, (range.from, range.until), PAGE).await.map_err(|error| error.to_string())?;
     let mut supplied = Supplied::default();
     let mut text = format!("{EVIDENCE}\n\n");
     for found in &found {
@@ -176,7 +176,7 @@ async fn find(state: &AppState, scope: &Scope, query: &str, range: Range) -> Res
         supplied.sources.push(source);
     }
     if found.is_empty() { text.push_str("No conversation matches.\n"); }
-    let gaps = briefing::unread(state, &Default::default());
+    let gaps = briefing::unread(&state.automations.conversations, &Default::default());
     if !gaps.is_empty() { text.push_str(&format!("\n{}\n", gaps.join("\n"))); }
     Ok((text, supplied))
 }
@@ -184,7 +184,7 @@ async fn find(state: &AppState, scope: &Scope, query: &str, range: Range) -> Res
 async fn read(state: &AppState, scope: &Scope, source: &str, before: Option<usize>) -> Result<(String, Supplied), String> {
     let id = source.rsplit('=').next().unwrap_or_default();
     let source = state.assistants.source(id).ok_or(GONE)?;
-    let located = briefing::locate(state, scope, &source).await.map_err(|error| error.to_string())?.ok_or(GONE)?;
+    let located = briefing::locate(&state.automations.conversations, scope, &source).await.map_err(|error| error.to_string())?.ok_or(GONE)?;
     let (title, place, text, start) = match located {
         briefing::Located::Chat(project, chat) => {
             let (chat, text, start) = state.chats.excerpt(&chat.id, before, TEXT_CHARS).ok_or(GONE)?;
@@ -205,7 +205,7 @@ async fn read(state: &AppState, scope: &Scope, source: &str, before: Option<usiz
 
 async fn search(state: &AppState, scope: &Scope, project: &str, query: String) -> Result<(String, Supplied), String> {
     if query.trim().is_empty() { return Err("Provide text to search for.".to_owned()); }
-    let (root, id) = (scope.root(state, project)?, scope.project(state, project)?.owner().to_owned());
+    let (root, id) = (scope.root(&state.automations.conversations, project)?, scope.project(&state.automations.conversations, project)?.owner().to_owned());
     let literal = |path: String| path.chars().flat_map(|ch| matches!(ch, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | '!').then_some('\\').into_iter().chain([ch])).collect::<String>();
     let exclude = scope.barred_in(&root).filter_map(paths::wire).map(|path| format!("/{}", literal(path))).collect();
     let query = search::Query {
@@ -268,7 +268,7 @@ async fn draft(state: &AppState, scope: &Scope, project: &str, title: String, te
     if title.is_empty() || title.chars().count() > drafts::TITLE_CHARS || text.is_empty() || text.chars().count() > drafts::TEXT_CHARS {
         return tool_reply("Provide a short title, and the message the Project's Agent should get.", true);
     }
-    let target = match scope.project(state, project).and_then(|project| root(project).map(|_| project)) {
+    let target = match scope.project(&state.automations.conversations, project).and_then(|project| root(project).map(|_| project)) {
         Ok(target) => target,
         Err(reason) => return tool_reply(reason, true),
     };

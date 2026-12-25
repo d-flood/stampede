@@ -1,5 +1,6 @@
 //! Automations: standing instructions the Host carries out once the user approves them, whether or not the Chat that proposed them is still open.
 
+mod analysis;
 pub mod delivery;
 mod events;
 mod evidence;
@@ -17,14 +18,15 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{
     AppState,
-    assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked}, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
+    assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
     attention::{Attention, Feed, Source, Tab, Why},
-    chats::{self, Chat, Item, sessions::Known, tool_reply},
+    chats::{self, Chat, Item, errand::{Ended, Errand}, sessions::Known, tool_reply},
     epics::Epics,
     files::Failure,
     holder::Owner,
     push::{Push, Undelivered},
 };
+use analysis::{Analysis, Covered, Selected, Window};
 use evidence::{Found, found, proof, receipt};
 use delivery::{Conversations, Delivery, News, Place, Receipt, Target, Wanted};
 use logic::{Job, Logic, Next, Worker};
@@ -34,6 +36,10 @@ use schedule::{Repeat, Trigger, offset, zone};
 pub const TOOL: &str = "project_automation";
 pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__project_automation";
 const MESSAGE_CHARS: usize = 500;
+const PROMPT_CHARS: usize = 4000;
+const REPORT_BYTES: usize = 16 * 1024;
+/// How long an analysis may take before Stampede gives up on it.
+const WRITING: Duration = Duration::from_secs(30 * 60);
 const MINUTE: i64 = 60 * 1000;
 const MAX_MINUTES: i64 = 5 * 366 * 24 * 60;
 /// How long past its time a notification is still worth sending, once the Host is back or the user resumes it.
@@ -55,6 +61,7 @@ const PASSED: &str = "That time has passed. Choose a later one.";
 const INTERRUPTED: &str = "Stampede stopped while sending this, and didn't send it again.";
 const UNHEARD: &str = "Stampede stopped before it heard back, so this may have happened. It wasn't tried again.";
 const NOTHING_BOUND: &str = "This Automation only sends a message.";
+const NARROWED: &str = "What its Assistant may read changed while this was being written, so Stampede stopped it.";
 const UNCONNECTED: &str = "Use an integration only from Home. A Project's Chat can only propose a reminder.";
 
 /// Reads the time from the system, or from a file a test sets.
@@ -93,6 +100,20 @@ enum Step {
     Logic(Box<Logic>),
     /// Runs a program of this Host's, outside that sandbox.
     Program(Box<Program>),
+    /// Starts a Chat that can only read, once there is something new, and reports what its Agent answers.
+    Analysis(Box<Analysis>),
+    /// Sends a conversation a message its Agent answers, as if the user had.
+    Prompt(Box<Prompt>),
+}
+
+/// A message to an Agent, exactly as the user approved it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Prompt {
+    to: Target,
+    text: String,
+    /// Whether the user lets it start the conversation's Agent when that isn't running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reopen: bool,
 }
 
 impl Step {
@@ -106,6 +127,11 @@ impl Step {
 
     fn logic(&self) -> Option<&Logic> {
         if let Self::Logic(logic) = self { Some(logic) } else { None }
+    }
+
+    /// Whether what it makes is only words for the user, which have to go somewhere and can wait longer than an action.
+    fn tells(&self) -> bool {
+        matches!(self, Self::Notify { .. } | Self::Analysis(_))
     }
 }
 
@@ -127,6 +153,8 @@ fn label(steps: &[Step]) -> String {
         (None, Step::Call(call)) => call.label(),
         (None, Step::Logic(logic)) => logic.name.clone(),
         (None, Step::Program(program)) => program.label(),
+        (None, Step::Analysis(analysis)) => analysis.name.clone(),
+        (None, Step::Prompt(prompt)) => format!("Send “{}” a message", prompt.to.title()),
     }
 }
 
@@ -212,6 +240,9 @@ pub struct Automation {
     /// What its logic kept for next time.
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<Value>,
+    /// How far the reports it delivered reach.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    covered_until: Option<i64>,
     /// How many milliseconds past its time it may still start.
     grace: i64,
     /// When what it is due to do, or is doing, can no longer happen.
@@ -263,6 +294,9 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_at: Option<i64>,
     outcome: Outcome,
+    /// What an analysis looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
     /// Whether no Device has shown it yet.
     unseen: bool,
     steps: Vec<Attempt>,
@@ -377,7 +411,7 @@ pub struct Automations {
     clock: Clock,
     attention: Arc<Feed>,
     push: Arc<Push>,
-    conversations: Conversations,
+    pub conversations: Conversations,
     deciding: Semaphore,
     epics: Arc<Epics>,
 }
@@ -568,13 +602,15 @@ impl Automations {
     }
 
     async fn attempt(&self, occurrence: i64, pending: &Pending) -> Result<Settled, Failure> {
-        let Belongs::Assistant(assistant) = &pending.belongs else { return Ok(Settled::failed(UNCONNECTED)) };
         if pending.sent { return self.recover(occurrence, pending, pending.asked, UNHEARD.to_owned()).await; }
+        if let Step::Prompt(prompt) = &pending.steps[pending.step] { return self.prompt(occurrence, &pending.belongs, prompt).await; }
+        let Belongs::Assistant(assistant) = &pending.belongs else { return Ok(Settled::failed(UNCONNECTED)) };
         match &pending.steps[pending.step] {
             Step::Call(call) => self.call(occurrence, assistant, pending, call).await,
             Step::Logic(logic) => self.decide(occurrence, assistant, pending, logic).await,
             Step::Program(program) => self.run(occurrence, assistant, program).await,
-            Step::Notify { .. } => Ok(Settled::failed(GONE)),
+            Step::Analysis(analysis) => self.analyse(occurrence, assistant, analysis).await,
+            Step::Notify { .. } | Step::Prompt(_) => Ok(Settled::failed(GONE)),
         }
     }
 
@@ -710,6 +746,106 @@ impl Automations {
         })
     }
 
+    /// Has what changed since the last delivered report written up, or ends there if nothing did.
+    async fn analyse(&self, occurrence: i64, assistant: &str, analysis: &Analysis) -> Result<Settled, Failure> {
+        if let Some(refused) = self.admit(occurrence, Go::Check).await? { return Ok(refused); }
+        let blocked = |reason: String| Ok(Settled::Blocked { reason, ended: false });
+        if let Some(reason) = self.outstanding(occurrence).await? { return blocked(reason); }
+        let host = &self.conversations;
+        let Some(revision) = host.assistants.list().iter().find(|other| other.id == assistant).map(|assistant| assistant.scope_revision) else { return Ok(Settled::failed(GONE)) };
+        let errand = Errand { revision, project: analysis.only().map(str::to_owned) };
+        let scope = match Scope::errand(host, assistant, &errand).await {
+            Ok(scope) => scope,
+            Err(reason) => return Ok(Settled::failed(reason)),
+        };
+        let now = self.clock.now();
+        let starting = text(&Covered::starting(now));
+        let (automation, covered) = self.write(move |db| Ok(db.query_row("UPDATE automations SET covered = ifnull(covered, ?) WHERE id = (SELECT automation FROM occurrences WHERE id = ?) RETURNING id, covered", params![starting, occurrence],
+            |row| Ok((row.get::<_, String>("id")?, stored::<Covered>(row, "covered")?)))?)).await?;
+        let Selected { window, covers, text: activity, supplied } = match analysis::select(host, &scope, covered, now).await {
+            Ok(selected) => selected,
+            Err(error) => return Ok(Settled::failed(error.to_string())),
+        };
+        let shown = text(&window);
+        let covers = (window.count > 0).then(|| text(&covers));
+        self.write(move |db| Ok(db.execute("UPDATE occurrences SET window = ?, covers = ? WHERE id = ?", params![shown, covers, occurrence])?)).await?;
+        if window.count == 0 { return Ok(Settled::Decided { state: None, notice: None }); }
+
+        if !host.assistants.supply(&scope, supplied).await.map_err(broken)? { return blocked(NARROWED.to_owned()); }
+        let known = host.known().await.map_err(broken)?;
+        let rig = match host.assistants.analyses(assistant, analysis, &known) {
+            Ok(rig) => rig,
+            Err(Barred { reason, stale }) => return Ok(Settled::Blocked { reason, ended: stale }),
+        };
+        let directory = host.assistants.errand_directory(assistant).map_err(broken)?;
+        let chat = match host.chats.start_errand(Owner::Assistant(assistant.to_owned()), &directory, &rig, &automation, errand).await {
+            Ok(chat) => Closing { chats: Arc::clone(&host.chats), id: chat.id },
+            Err(error) => return Ok(Settled::failed(format!("{} couldn't start: {error}", rig.name))),
+        };
+        if let Some(refused) = self.admit(occurrence, Go::Send(None)).await? { return Ok(refused); }
+        let prompt = window.prompt(&analysis.instructions, &activity);
+        let ended = tokio::select! {
+            biased;
+            reason = self.overtaken(occurrence, assistant, revision) => return blocked(reason),
+            ended = tokio::time::timeout(WRITING, host.chats.answer_errand(&chat.id, &prompt)) => ended,
+        };
+        Ok(match ended {
+            Ok(Ended::Answered(report)) => Settled::Done { evidence: cut(&report, REPORT_BYTES), at: None },
+            Ok(Ended::Failed(reason)) => Settled::failed(cut(&reason, MESSAGE_CHARS)),
+            Ok(Ended::Overstepped(wanted)) => Settled::Blocked { reason: format!("Its Agent wanted to {}, which you didn’t approve, so Stampede stopped it.", cut(&wanted, MESSAGE_CHARS)), ended: false },
+            Err(_) => Settled::failed("Its Agent was still writing after 30 minutes, so Stampede stopped it."),
+        })
+    }
+
+    /// Waits for the user to change something an analysis under way depends on, and says what.
+    async fn overtaken(&self, occurrence: i64, assistant: &str, revision: i64) -> String {
+        let (mut listed, mut assistants) = (self.subscribe(), self.conversations.assistants.subscribe());
+        loop {
+            listed.mark_unchanged();
+            if !assistants.borrow_and_update().iter().any(|other| other.id == assistant && other.scope_revision == revision) { return NARROWED.to_owned(); }
+            let ended = self.read(move |db| db.query_row("SELECT a.status = 'cancelled' OR a.approved_revision IS NOT o.revision FROM occurrences o JOIN automations a ON a.id = o.automation WHERE o.id = ?", [occurrence], |row| row.get(0))).await;
+            if ended.unwrap_or(true) { return "You changed or cancelled this while it was being written, so Stampede stopped it.".to_owned(); }
+            tokio::select! {
+                changed = listed.changed() => if changed.is_err() { return std::future::pending().await },
+                changed = assistants.changed() => if changed.is_err() { return std::future::pending().await },
+            }
+        }
+    }
+
+    /// Why an analysis should wait, as its report couldn't arrive or an earlier one still hasn't. That one is tried again first, so nothing
+    /// is written up twice and nothing is skipped.
+    async fn outstanding(&self, occurrence: i64) -> Result<Option<String>, Failure> {
+        let Some(automation) = self.read(move |db| {
+            let id: String = db.query_row("SELECT automation FROM occurrences WHERE id = ?", [occurrence], |row| row.get(0))?;
+            find(db, &id)
+        }).await? else { return Ok(Some(GONE.to_owned())) };
+        let to = match self.conversations.reverify(&automation.belongs, automation.delivery).await {
+            Ok(Delivery::Report { to, .. }) => to,
+            Ok(_) => return Ok(None),
+            Err(reason) => return Ok(Some(format!("{reason} Choose where to deliver."))),
+        };
+        let (id, now) = (automation.id, self.clock.now());
+        let automation = id.clone();
+        let again = self.write(move |db| match delivery::outstanding(db, &automation)? {
+            Some((held, _)) => delivery::retry(db, &automation, held, Some(&to), now),
+            None => Ok(Vec::new()),
+        }).await?;
+        for report in again { self.report(report).await?; }
+        Ok(self.read(move |db| delivery::outstanding(db, &id)).await?.map(|(_, error)| format!("Its last report hasn’t been delivered yet. {}", error.unwrap_or_default()).trim_end().to_owned()))
+    }
+
+    /// Sends a conversation its approved message, once.
+    async fn prompt(&self, occurrence: i64, belongs: &Belongs, prompt: &Prompt) -> Result<Settled, Failure> {
+        if let Some(refused) = self.admit(occurrence, Go::Check).await? { return Ok(refused); }
+        let chat = match self.conversations.addressed(belongs, &prompt.to, prompt.reopen).await {
+            Ok(chat) => chat,
+            Err(reason) => return Ok(Settled::Blocked { reason, ended: false }),
+        };
+        if let Some(refused) = self.admit(occurrence, Go::Send(None)).await? { return Ok(refused); }
+        self.conversations.chats.send(&chat, &prompt.text, true, &[]);
+        Ok(Settled::Done { evidence: String::new(), at: None })
+    }
+
     /// Looks for proof of a call whose answer never came, without making it again.
     async fn recover(&self, occurrence: i64, pending: &Pending, asked: i64, reason: String) -> Result<Settled, Failure> {
         let lost = Settled::Uncertain { reason, evidence: None };
@@ -780,12 +916,13 @@ impl Automations {
             None => None,
         };
         let reviewed = current.as_ref().map(|automation| automation.revision);
-        let work = self.asked(&belongs, here.held().map(str::to_owned), current.as_ref().map_or(&[], |automation| &automation.steps), &mut request).await?;
+        let work = self.asked(&belongs, &here, current.as_ref().map_or(&[], |automation| &automation.steps), &mut request).await?;
         let watch = match request.when.take() {
             Some(_) if request.at.is_some() || request.in_minutes.is_some() || request.repeat.is_some() => return Err((StatusCode::CONFLICT, "Provide either `when` or a time, not both.".to_owned())),
             Some(when) => Some(self.watch_for(&belongs, &origin.chat_id, when, request.time_zone.as_deref()).await?),
             None => None,
         };
+        let analysed = matches!(work.as_deref(), Some([Step::Analysis(_)]));
         self.write(move |db| {
             let current = match &request.automation {
                 Some(id) => match find(db, id)?.filter(|automation| automation.same(&belongs)) {
@@ -817,15 +954,19 @@ impl Automations {
                     }
                 }
             };
+            if matches!(steps[0], Step::Prompt(_)) && matches!(&trigger, Trigger::Event(watch) if watch.chats()) {
+                return refuse("A Chat's events can't send a message to a Chat, as that could set itself off. Use a time, or leave a report instead.");
+            }
             let grace = grace(&trigger, &steps, request.late_minutes, current.as_ref())?;
-            let quiet = matches!(steps[0], Step::Call(_) | Step::Program(_));
+            let quiet = matches!(steps[0], Step::Call(_) | Step::Program(_) | Step::Prompt(_));
             let delivery = match (request.deliver_to, &current) {
                 (Some(DeliverTo::ThisChat), _) => Delivery::Report { to: here, push: false },
-                (None, Some(automation)) => automation.delivery.clone(),
-                (Some(DeliverTo::Nowhere), _) if matches!(steps[0], Step::Notify { .. }) => return refuse("A reminder has to go somewhere."),
+                (None, Some(automation)) if !(steps[0].tells() && automation.delivery == Delivery::Quiet) => automation.delivery.clone(),
+                (None, _) if analysed => Delivery::Report { to: here, push: false },
+                (Some(DeliverTo::Nowhere), _) if steps[0].tells() => return refuse("A reminder or a report has to go somewhere."),
                 (Some(DeliverTo::Nowhere), _) => Delivery::Quiet,
-                (None, None) if quiet => Delivery::Quiet,
-                (Some(DeliverTo::Devices), _) | (None, None) => Delivery::Devices,
+                (None, _) if quiet => Delivery::Quiet,
+                (Some(DeliverTo::Devices), _) | (None, _) => Delivery::Devices,
             };
             let id = current.as_ref().map_or_else(new_id, |automation| automation.id.clone());
             if current.is_none() {
@@ -841,17 +982,21 @@ impl Automations {
 
     /// The work a proposal asks for, bound to what would do it, or nothing if it asks for a reminder. What it leaves out of a change
     /// stays the same.
-    async fn asked(&self, belongs: &Belongs, thread: Option<String>, current: &[Step], request: &mut Proposal) -> Result<Option<Vec<Step>>, Failure> {
+    async fn asked(&self, belongs: &Belongs, here: &Target, current: &[Step], request: &mut Proposal) -> Result<Option<Vec<Step>>, Failure> {
         let works = current.first().is_some_and(|step| !matches!(step, Step::Notify { .. }));
         let changed = request.integration.is_some() || request.tool.is_some() || request.arguments.is_some() || request.target.is_some() || request.warning.is_some();
-        let kinds = [changed, request.logic.is_some(), request.program.is_some()].into_iter().filter(|given| *given).count();
+        let kinds = [changed, request.logic.is_some(), request.program.is_some(), request.analysis.is_some(), request.send.is_some()].into_iter().filter(|given| *given).count();
         if kinds == 0 && request.project.is_none() && (!works || request.message.is_some()) { return Ok(None); }
         let refuse = |reason: &str| Err((StatusCode::CONFLICT, reason.to_owned()));
+        if request.send.is_some() && kinds == 1 && request.message.is_none() && request.project.is_none() { return self.sent(belongs, here, request.send.take()).await; }
+        if kinds == 0 && request.project.is_none() && matches!(current, [Step::Prompt(_)]) { return Ok(None); }
         let Belongs::Assistant(assistant) = belongs else { return refuse(UNCONNECTED) };
         if request.message.is_some() { return refuse("Provide either a reminder's `message` or an `integration` and what to call."); }
-        if kinds > 1 { return refuse("Provide only one of an `integration` to call, `logic` and `program`."); }
+        if kinds > 1 || request.send.is_some() { return refuse("Provide only one of an `integration` to call, `logic`, `program`, `analysis` and `send`, which takes no `project`."); }
+        let thread = here.held().map(str::to_owned);
         let project = request.project.take();
         if let Some(rules) = request.logic.take() { return self.ruled(assistant, rules, project, thread).await.map(Some); }
+        if let Some(wanted) = request.analysis.take() { return self.bind(assistant, vec![Work::Analyse(wanted, project, thread)]).await.map(Some); }
         if let Some(program) = request.program.take() { return self.bind(assistant, vec![Work::Run(program, project, thread)]).await.map(Some); }
         if kinds == 0 && works { return self.bind(assistant, again(current, project, thread)).await.map(Some); }
         if let Some(Warning { find, warn, sign_out }) = request.warning.take() {
@@ -878,6 +1023,19 @@ impl Automations {
         self.bind(assistant, vec![Work::Call(wanted)]).await.map(Some)
     }
 
+    /// A message to one conversation of its owner's, for the user to approve.
+    async fn sent(&self, belongs: &Belongs, here: &Target, send: Option<Message>) -> Result<Option<Vec<Step>>, Failure> {
+        let refuse = |reason: String| (StatusCode::CONFLICT, reason);
+        let Some(Message { to, text, reopen }) = send else { return Ok(None) };
+        let text = text.trim().to_owned();
+        if text.is_empty() || text.chars().count() > PROMPT_CHARS { return Err(refuse(format!("Provide `text` of 1–{PROMPT_CHARS} characters."))); }
+        if text.chars().any(deceptive) { return Err(refuse("The `text` contains hidden or direction-changing characters. Remove them.".to_owned())); }
+        let to = if to == "this" { here.clone() } else {
+            self.conversations.target(belongs, &Place::new(here.kind(), to), None).await.map_err(refuse)?
+        };
+        Ok(Some(vec![Step::Prompt(Box::new(Prompt { to, text, reopen }))]))
+    }
+
     /// Checks logic an Agent wrote as far as that can be done without running it for the user.
     async fn ruled(&self, assistant: &str, rules: Rules, project: Option<String>, thread: Option<String>) -> Result<Vec<Step>, Failure> {
         let Rules { name, code, inputs, actions } = rules;
@@ -901,6 +1059,8 @@ impl Automations {
             steps.push(match work {
                 Work::Decide(logic) => Step::Logic(Box::new(logic)),
                 Work::Call(wanted) => Step::Call(Box::new(self.conversations.assistants.pin(assistant, wanted, &known).await.map_err(conflict)?)),
+                Work::Analyse(wanted, project, thread) => Step::Analysis(Box::new(self.conversations.assistants.pin_analysis(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
+                Work::Send(prompt) => Step::Prompt(prompt),
                 Work::Run(wanted, project, thread) => Step::Program(Box::new(self.conversations.assistants.pin_program(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
             });
         }
@@ -993,7 +1153,7 @@ impl Automations {
                         (true, Some(_)) => return refuse("Ask its Assistant to change what this Automation does."),
                         (_, None) => automation.steps.clone(),
                     };
-                    if !automation.works() && delivery == Delivery::Quiet { return refuse("A reminder has to go somewhere."); }
+                    if steps[0].tells() && delivery == Delivery::Quiet { return refuse("A reminder or a report has to go somewhere."); }
                     standing(&automation)?;
                     let grace = grace(&trigger, &steps, late_minutes, Some(&automation))?;
                     let revision = revise(db, &id, &trigger, &steps, &delivery, grace, now)?;
@@ -1054,6 +1214,9 @@ impl Automations {
         };
         let id = id.to_owned();
         let Some(automation) = self.read(move |db| find(db, &id)).await? else { return Ok((action, None)) };
+        if let Step::Prompt(prompt) = &automation.steps[0] && let Err(reason) = self.conversations.reaches(&automation.belongs, &prompt.to).await {
+            return Ok((action, Some(Err(reason))));
+        }
         let aimed = match wanted {
             Some(wanted) => self.conversations.verify(&automation.belongs, wanted).await,
             None => self.conversations.reverify(&automation.belongs, automation.delivery).await,
@@ -1075,6 +1238,11 @@ impl Automations {
         let claimed = self.write(move |db| delivery::retry(db, &id, occurrence, to.as_ref(), now)).await?;
         for report in claimed { self.report(report).await?; }
         Ok(())
+    }
+
+    /// Follows a Rig the user renamed, which is still the one they approved.
+    pub async fn rename_rig(&self, original: String, name: String) -> Result<(), Failure> {
+        self.write(move |db| Ok(db.execute("UPDATE revisions SET steps = json_set(steps, '$[0].rig', ?) WHERE json_extract(steps, '$[0].kind') = 'analysis' AND json_extract(steps, '$[0].rig') = ?", [name, original]).map(|_| ())?)).await
     }
 
     async fn pause_all(&self, on: bool) -> Result<(), Failure> {
@@ -1187,11 +1355,13 @@ impl Automation {
     fn standing(&self, assistants: &Assistants, known: &[Known]) -> Result<(), Barred> {
         if let Trigger::Event(watch) = &self.trigger { watch.standing(&self.belongs, assistants, known)?; }
         if !self.works() { return Ok(()); }
+        if let Step::Prompt(_) = self.steps[0] { return Ok(()); }
         let Belongs::Assistant(assistant) = &self.belongs else { return Err(Barred { reason: UNCONNECTED.to_owned(), stale: true }) };
         self.steps.iter().try_for_each(|step| match step {
             Step::Call(call) => assistants.standing(assistant, call, known),
             Step::Program(program) => assistants.permits(assistant, program, known),
-            Step::Notify { .. } | Step::Logic(_) => Ok(()),
+            Step::Analysis(analysis) => assistants.analyses(assistant, analysis, known).map(|_| ()),
+            Step::Notify { .. } | Step::Logic(_) | Step::Prompt(_) => Ok(()),
         })
     }
 
@@ -1235,13 +1405,13 @@ fn valid(message: &str) -> Result<String, Error> {
 
 /// How long past its time a rule may start: as asked, as before, or as usual, but never so late that its next time comes first or a call surprises anyone.
 fn grace(trigger: &Trigger, steps: &[Step], minutes: Option<i64>, current: Option<&Automation>) -> Result<i64, Error> {
-    let works = !matches!(steps[0], Step::Notify { .. });
-    let most = if works { CALL_LATE } else { LATE };
+    let acts = !steps[0].tells();
+    let most = if acts { CALL_LATE } else { LATE };
     let wanted = match (minutes, current) {
         (Some(minutes @ 0..=MAX_MINUTES), _) => minutes * MINUTE,
         (Some(_), _) => return refuse("Provide how late it may start as minutes, from 0."),
         (None, Some(current)) if current.trigger.once() == trigger.once() => current.grace,
-        _ if trigger.once() || works => most,
+        _ if trigger.once() || acts => most,
         _ => REPEAT_LATE,
     };
     let most = if let Trigger::Interval { every, .. } = trigger { most.min(every * MINUTE) } else { most };
@@ -1269,6 +1439,9 @@ fn revise(db: &Transaction, id: &str, trigger: &Trigger, steps: &[Step], deliver
     let revision: i64 = db.query_row("UPDATE automations SET revision = revision + 1, approved_revision = NULL, held = NULL, held_unseen = 0, updated = ? WHERE id = ? RETURNING revision", params![now, id], |row| row.get(0))?;
     // What it remembers was meant for the logic that kept it.
     db.execute("UPDATE automations SET state = NULL WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM revisions WHERE automation = ?1 AND revision = ?2 AND json_extract(steps, '$[0]') = json_extract(?3, '$[0]'))", params![id, revision - 1, text(&steps)])?;
+    // Reports on one Project say nothing of what happened in another.
+    db.execute("UPDATE automations SET covered = NULL WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM revisions WHERE automation = ?1 AND revision = ?2
+        AND json_extract(steps, '$[0].kind') = json_extract(?3, '$[0].kind') AND json_extract(steps, '$[0].project') IS json_extract(?3, '$[0].project'))", params![id, revision - 1, text(&steps)])?;
     db.execute("INSERT INTO revisions(automation, revision, trigger, steps, delivery, grace, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
         params![id, revision, text(trigger), text(&steps), text(delivery), grace, now])?;
     release(db, id, now)?;
@@ -1359,12 +1532,27 @@ enum Go {
     Use(usize),
 }
 
+/// Closes a Chat an Automation started, however its use ends.
+struct Closing {
+    chats: Arc<chats::Chats>,
+    id: String,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.chats.end(&self.id);
+    }
+}
+
 /// Work to bind to what would do it now.
 enum Work {
     Call(Asked),
     Decide(Logic),
     /// With the Project it concerns and the Thread that asks, as for a call.
     Run(Command, Option<String>, Option<String>),
+    /// Likewise.
+    Analyse(analysis::Wanted, Option<String>, Option<String>),
+    Send(Box<Prompt>),
 }
 
 /// The work of `steps` again, which concerns `project` and the target of `thread` instead if they are given.
@@ -1373,6 +1561,8 @@ fn again(steps: &[Step], project: Option<String>, thread: Option<String>) -> Vec
         Step::Notify { .. } => return None,
         Step::Call(call) => { let wanted = call.wanted(); Work::Call(Asked { project: project.clone().or(wanted.project), thread: thread.clone().or(wanted.thread), ..wanted }) }
         Step::Logic(logic) => Work::Decide(Logic::clone(logic)),
+        Step::Analysis(analysis) => { let (wanted, only, held) = analysis.wanted(); Work::Analyse(wanted, project.clone().or(only), thread.clone().or(held)) }
+        Step::Prompt(prompt) => Work::Send(prompt.clone()),
         Step::Program(program) => { let (wanted, concerned, held) = program.wanted(); Work::Run(wanted, project.clone().or(concerned), thread.clone().or(held)) }
     })).collect()
 }
@@ -1385,7 +1575,7 @@ fn unsure(reason: &str) -> String {
 enum Settled {
     /// `at` is when a step of a warning says it happened.
     Done { evidence: String, at: Option<i64> },
-    /// Logic ended, with what to keep for next time and what to tell the user, if it said.
+    /// Logic ended, with what to keep for next time and what to tell the user, if it said. Or an analysis found nothing new.
     Decided { state: Option<Value>, notice: Option<String> },
     Failed { reason: String, evidence: Option<String> },
     Uncertain { reason: String, evidence: Option<String> },
@@ -1447,6 +1637,7 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     let Some(Pending { steps, step, login, .. }) = pending(db, occurrence)? else { return Ok(None) };
     let decided = steps[0].logic().is_some();
     let last = decided || step + 1 == steps.len();
+    let resolved = matches!(settled, Settled::Decided { .. });
     let mut kept = None;
     let (mut outcome, error, evidence, at, mut ended) = match settled {
         Settled::Done { evidence, at } => (Outcome::Succeeded, None, Some(evidence), at, false),
@@ -1480,8 +1671,9 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     let Some(automation) = find(db, &id)? else { return refuse(GONE) };
     let done = outcome == Outcome::Succeeded;
     if let Some(state) = kept && automation.steps[0] == steps[0] { db.execute("UPDATE automations SET state = ? WHERE id = ?", params![state.to_string(), id])?; }
-    // Logic with nothing to tell the user leaves only its history.
-    let told = !(decided && done) || evidence.is_some();
+    // What had nothing to tell the user leaves only its history.
+    let told = !resolved || evidence.is_some();
+    if done && told && !matches!(automation.delivery, Delivery::Report { .. }) { delivery::cover(db, occurrence)?; }
     db.execute("UPDATE occurrences SET outcome = ?, finished = ?, unseen = ? WHERE id = ?", params![text(&outcome), now, !done || told && automation.delivery == Delivery::Devices, occurrence])?;
     if automation.revision == revision {
         if ended && !automation.settled() {
@@ -1501,7 +1693,7 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     claim_pushes(db, occurrence, browsers, now)?;
     let prefix = history(db, &id, occurrence + 1, 1)?.pop().map_or("Not done", |occurrence| occurrence.verdict());
     let item = automation.attention(occurrence, now, error);
-    let label = if decided && done { evidence.unwrap_or_default() } else { format!("{prefix}: {}", item.label) };
+    let label = if resolved { evidence.unwrap_or_default() } else { format!("{prefix}: {}", item.label) };
     Ok(Some(Claimed::Push { occurrence, item: Attention { label, ..item }, browsers: browsers.to_vec() }))
 }
 
@@ -1657,13 +1849,21 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 6;")?;
         transaction.commit()?;
     }
+    if version < 7 {
+        // `covered` is how far an analysis's delivered reports reach, and `covers` how far they would with this occurrence's.
+        db.execute_batch("BEGIN;
+            ALTER TABLE automations ADD COLUMN covered TEXT;
+            ALTER TABLE occurrences ADD COLUMN covers TEXT;
+            ALTER TABLE occurrences ADD COLUMN window TEXT;
+            PRAGMA user_version = 7; COMMIT;")?;
+    }
     Ok(db)
 }
 
 /// Automations matching `condition`, which may also order and limit them.
 fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> rusqlite::Result<Vec<Automation>> {
     let mut query = db.prepare(&format!("
-        SELECT a.*, r.trigger, r.steps, r.delivery, r.grace, CASE WHEN a.approved_revision = a.revision THEN r.approved END AS approved,
+        SELECT a.*, nullif(a.covered->>'until', 0) AS covered_until, r.trigger, r.steps, r.delivery, r.grace, CASE WHEN a.approved_revision = a.revision THEN r.approved END AS approved,
             (SELECT COUNT(*) FROM occurrences WHERE automation = a.id) AS occurrences,
             a.held_unseen OR EXISTS (SELECT 1 FROM occurrences WHERE automation = a.id AND unseen = 1) AS unseen
         FROM automations a JOIN revisions r ON r.automation = a.id AND r.revision = a.revision WHERE {condition}"))?;
@@ -1680,6 +1880,7 @@ fn select(db: &Connection, condition: &str, values: impl rusqlite::Params) -> ru
         steps: stored(row, "steps")?,
         delivery: stored(row, "delivery")?,
         state: row.get::<_, Option<String>>("state")?.map(|_| stored(row, "state")).transpose()?,
+        covered_until: row.get("covered_until")?,
         grace: row.get("grace")?,
         expires_at: None,
         next_due: row.get("next_due")?,
@@ -1744,6 +1945,7 @@ fn history(db: &Connection, automation: &str, before: i64, limit: i64) -> rusqli
             finished_at: row.get("finished")?,
             next_at: row.get("wake")?,
             outcome: stored(row, "outcome")?,
+            window: row.get::<_, Option<String>>("window")?.map(|_| stored(row, "window")).transpose()?,
             unseen: row.get("unseen")?,
             steps: attempts.query_map([id], |row| Ok(Attempt {
                 step: steps.get(row.get::<_, u32>("step")? as usize).cloned().ok_or(rusqlite::Error::QueryReturnedNoRows)?,
@@ -1805,7 +2007,7 @@ pub fn tool() -> Value {
             "type": "object", "properties": {
                 "action": { "type": "string", "enum": ["propose", "list"] },
                 "message": { "type": "string", "minLength": 1, "maxLength": MESSAGE_CHARS, "description": "What it says, addressed to the user." },
-                "deliver_to": { "type": "string", "enum": ["devices", "this_chat", "nowhere"], "description": "`devices` notifies the user. `this_chat` leaves the message, or what the tool answered, in this Chat for them to find, without prompting you. `nowhere` keeps what a tool answered in the Automation's history, and only a failure asks for attention. Defaults to `devices` for a message or `logic` and `nowhere` for a tool or program." },
+                "deliver_to": { "type": "string", "enum": ["devices", "this_chat", "nowhere"], "description": "`devices` notifies the user. `this_chat` leaves the message, or what the tool answered, in this Chat for them to find, without prompting you. `nowhere` keeps what a tool answered in the Automation's history, and only a failure asks for attention. Defaults to `devices` for a message or `logic`, `this_chat` for an `analysis` and `nowhere` for the rest." },
                 "at": { "type": "string", "description": "Wall-clock time such as 2026-03-09T09:00, or RFC 3339 with an offset." },
                 "integration": { "type": "string", "minLength": 1, "maxLength": 64, "description": "In Home, instead of `message`: the id of the MCP server to call then." },
                 "tool": { "type": "string", "minLength": 1, "maxLength": 128, "description": "With `integration`: its tool, turned on for Home." },
@@ -1834,7 +2036,23 @@ pub fn tool() -> Value {
                         "requires": { "type": "array", "items": { "type": "string" }, "maxItems": 12, "description": "The names on PATH of other programs it can't work without." },
                     }, "required": ["path"], "additionalProperties": false,
                 },
-                "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "With `tool`, `logic` or `program`: the id of the Project it concerns, if any." },
+                "analysis": {
+                    "type": "object", "description": "In Home, instead of `integration`: have a new Chat report on what changed since the last report that reached the user. It can only read, and nothing runs when nothing changed.",
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "description": "What the user will know it by, such as Weekday briefing." },
+                        "instructions": { "type": "string", "minLength": 1, "maxLength": PROMPT_CHARS, "description": "What to report on and how, in full. The Chat sees nothing of this conversation. Stampede adds what changed." },
+                        "rig": { "type": "string", "minLength": 1, "description": "Only if the user named one. Otherwise it is the one your Assistant starts Threads on." },
+                    }, "required": ["name", "instructions"], "additionalProperties": false,
+                },
+                "send": {
+                    "type": "object", "description": "Instead of `message`, which only the user reads: prompt an Agent, which costs a turn and can act. Use it only when the user asked for that.",
+                    "properties": {
+                        "to": { "type": "string", "minLength": 1, "maxLength": 64, "description": "`this`, or the id of another open Chat of this Project's." },
+                        "text": { "type": "string", "minLength": 1, "maxLength": PROMPT_CHARS },
+                        "reopen": { "type": "boolean", "description": "Whether it may start that Chat's Agent when it isn't running. Defaults to false, and the message then isn't sent." },
+                    }, "required": ["to", "text"], "additionalProperties": false,
+                },
+                "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "With `tool`, `logic`, `program` or `analysis`: the id of the Project it concerns, if any." },
                 "in_minutes": { "type": "integer", "minimum": 1, "description": "Minutes from now, instead of `at`." },
                 "repeat": {
                     "type": "object", "description": "Instead of happening once: either `every_minutes`, counted from `at` if you give it, or a wall-clock `time` on some `days`.",
@@ -1854,7 +2072,7 @@ pub fn tool() -> Value {
                         "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "In Home: the id of one Project." },
                     }, "required": ["event"], "additionalProperties": false,
                 },
-                "late_minutes": { "type": "integer", "minimum": 0, "description": "How many minutes past its time it may still start if the Host was off, paused or busy with it. 0 skips it. A tool, `logic` or `program` never starts more than 15 minutes late." },
+                "late_minutes": { "type": "integer", "minimum": 0, "description": "How many minutes past its time it may still start if the Host was off, paused or busy with it. 0 skips it. A tool, `logic`, `program` or `send` never starts more than 15 minutes late." },
                 "time_zone": { "type": "string", "description": "IANA name. Defaults to the Host's." },
                 "automation": { "type": "string", "description": "id of an Automation to change. What you leave out stays the same." },
             }, "required": ["action"], "additionalProperties": false,
@@ -1883,6 +2101,18 @@ struct Proposal {
     warning: Option<Warning>,
     logic: Option<Rules>,
     program: Option<Command>,
+    analysis: Option<analysis::Wanted>,
+    send: Option<Message>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    /// A conversation's id, or `this`.
+    to: String,
+    text: String,
+    #[serde(default)]
+    reopen: bool,
 }
 
 #[derive(Deserialize)]
@@ -1956,8 +2186,10 @@ fn described(automation: &Automation, now: i64) -> Value {
         "calls": automation.steps.iter().filter_map(Step::call).map(|call| json!({ "integration": call.integration, "tool": call.tool, "arguments": call.arguments })).collect::<Vec<_>>(),
         "logic": automation.steps[0].logic(), "state": automation.state,
         "program": if let Step::Program(program) = &automation.steps[0] { Some(program) } else { None },
+        "analysis": if let Step::Analysis(analysis) = &automation.steps[0] { Some(json!({ "name": analysis.name, "instructions": analysis.instructions, "rig": analysis.rig, "project": analysis.only(), "reported_until": automation.covered_until.map(local) })) } else { None },
+        "sends": if let Step::Prompt(prompt) = &automation.steps[0] { Some(json!({ "to": prompt.to.id(), "text": prompt.text, "reopen": prompt.reopen })) } else { None },
         "signs_out_from": automation.sign_out_at.map(local), "expires": automation.expires_at.map(local), "stopped": automation.held,
-        "last": automation.latest.as_ref().map(|latest| json!({ "cause": latest.cause, "event": latest.event, "stands_for_others": latest.skipped, "outcome": latest.outcome, "at": local(latest.started_at), "error": latest.steps.iter().find_map(|attempt| attempt.error.as_ref()), "answer": latest.steps.iter().rev().find_map(|attempt| attempt.evidence.as_ref()),
+        "last": automation.latest.as_ref().map(|latest| json!({ "cause": latest.cause, "event": latest.event, "stands_for_others": latest.skipped, "outcome": latest.outcome, "at": local(latest.started_at), "error": latest.steps.iter().find_map(|attempt| attempt.error.as_ref()), "answer": latest.steps.iter().rev().filter(|attempt| !matches!(attempt.step, Step::Analysis(_))).find_map(|attempt| attempt.evidence.as_ref()),
             "steps": latest.steps.iter().map(|attempt| json!({ "tool": attempt.step.call().map(|call| &call.tool), "outcome": attempt.outcome, "confirmed": attempt.confirmed_at.map(local) })).collect::<Vec<_>>() })),
     })
 }

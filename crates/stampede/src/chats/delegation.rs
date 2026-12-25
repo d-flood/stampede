@@ -358,6 +358,7 @@ pub async fn dispatch(
     if let Some(reason) = chat_id.as_deref().and_then(|id| chats.get(id)).and_then(|entry| super::html::location_error(&entry.chat.lock().unwrap(), name)) {
         return error(reason);
     }
+    if let Some(reason) = chat_id.as_deref().and_then(|id| chats.overstepped(id, name, &arguments)) { return error(reason); }
     if let Some(tool) = super::scoped::find(name) { return tool.answer(state, chat_id.as_deref(), arguments).await; }
     match name {
         BROWSER_TOOLS => json!({ "tools": stampede_browser.tools().await }),
@@ -434,6 +435,26 @@ fn messages(items: &[Item]) -> Vec<String> {
     }
     messages.reverse();
     messages
+}
+
+/// How a turn with these items ended, and what it leaves to report.
+pub(super) fn concluded(items: &[Item]) -> (Outcome, String) {
+    let noticed = |wanted: &[Notice]| items.iter().any(|item| matches!(item, Item::Notice { notice, .. } if wanted.contains(notice)));
+    let outcome = if noticed(&[Notice::Interrupted]) { Outcome::Stopped } else if noticed(&[Notice::Error, Notice::Limit]) { Outcome::Failed } else { Outcome::Completed };
+    let text = items.iter().filter_map(|item| match item {
+        Item::Text { text, streaming: false, phase: Phase::Final } => Some(text.as_str()),
+        Item::Notice { notice: Notice::Error | Notice::Limit | Notice::Interrupted, text } => Some(text.as_str()), _ => None,
+    }).collect::<Vec<_>>().join("\n\n");
+    (outcome, text)
+}
+
+/// Whether a change can move a Chat's turn on.
+pub(super) fn concerns(change: &Change, id: &str) -> bool {
+    match change {
+        Change::Status(changed, ..) | Change::Activity(changed, _) | Change::Settings(changed, ..) => changed == id,
+        Change::Item { chat_id, .. } | Change::Request { chat_id, .. } | Change::Resolved { chat_id, .. } | Change::Meters { chat_id, .. } => chat_id == id,
+        _ => false,
+    }
 }
 
 impl Chats {
@@ -721,13 +742,9 @@ impl Chats {
             }
             self.delegation_requests(parent, entry, &child, &report.id);
             if finished {
-                report.outcome = Some(if items.iter().any(|item| matches!(item, Item::Notice { notice: Notice::Interrupted, .. })) { Outcome::Stopped }
-                    else if items.iter().any(|item| matches!(item, Item::Notice { notice: Notice::Error | Notice::Limit, .. })) { Outcome::Failed }
-                    else { Outcome::Completed });
-                report.report = Some(items.iter().filter_map(|item| match item {
-                    Item::Text { text, streaming: false, phase: Phase::Final } => Some(text.as_str()),
-                    Item::Notice { notice: Notice::Error | Notice::Limit | Notice::Interrupted, text } => Some(text.as_str()), _ => None,
-                }).collect::<Vec<_>>().join("\n\n"));
+                let (outcome, text) = concluded(&items);
+                report.outcome = Some(outcome);
+                report.report = Some(text);
                 if report.report.as_ref().is_none_or(|text| text.trim().is_empty()) {
                     report.outcome = Some(Outcome::Failed);
                     report.report = Some("The delegated agent ended without a final response.".to_owned());
@@ -742,9 +759,7 @@ impl Chats {
                     break;
                 }
                 match changed {
-                    Ok(Change::Status(id, ..) | Change::Activity(id, _) | Change::Settings(id, ..)) if id == child => break,
-                    Ok(Change::Item { chat_id, .. } | Change::Request { chat_id, .. }
-                        | Change::Resolved { chat_id, .. } | Change::Meters { chat_id, .. }) if chat_id == child => break,
+                    Ok(change) if concerns(&change, &child) => break,
                     Err(broadcast::error::RecvError::Closed) => { stopped = true; break; }
                     Err(broadcast::error::RecvError::Lagged(_)) => break,
                     _ => {},

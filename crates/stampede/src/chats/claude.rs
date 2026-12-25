@@ -235,22 +235,27 @@ async fn launch(
     fork: bool,
     sender: Option<UnboundedSender<Event>>,
 ) -> io::Result<(Frames, OwnedWriteHalf, Transcript, UnboundedReceiver<Event>)> {
-    let Location { data_dir, id, env, routing, .. } = location;
+    let Location { data_dir, id, env, routing, errand } = location;
     let variables = [("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"), ("CLAUDE_CODE_ARTIFACT", "1")].into_iter()
         .chain(env.iter().map(|(name, value)| (name.as_str(), value.as_str())))
         .chain(SDK_ENV);
     let mut config = html::config(data_dir, id);
     config["timeout"] = json!(86400000);
     // A saved prompt would carry the previous interface's instructions across resumes.
-    let tools = ["--append-system-prompt".to_owned(), routing.clone(), "--system-prompt-snapshot".to_owned(), "off".to_owned(),
-        "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(),
-        "--allowedTools".to_owned(), [html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL,
+    let mut tools = vec!["--append-system-prompt".to_owned(), routing.clone(), "--system-prompt-snapshot".to_owned(), "off".to_owned(),
+        "--mcp-config".to_owned(), json!({ "mcpServers": { html::SERVER: config } }).to_string(), "--allowedTools".to_owned()];
+    if *errand {
+        // Nothing the user set up for their own Chats comes along, as any of it could act.
+        tools.extend([crate::assistants::home::CLAUDE_TOOL, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"].map(str::to_owned));
+    } else {
+        tools.extend([[html::CLAUDE_TOOL, crate::media::CLAUDE_TOOL, super::delegation::CLAUDE_LIST, super::delegation::CLAUDE_TOOL,
             super::delegation::CLAUDE_READ, super::delegation::CLAUDE_WAIT, super::questions::CLAUDE_TOOL,
             super::terminal_tools::CLAUDE_STAGE, super::terminal_tools::CLAUDE_READ, &super::scoped::claude_names().collect::<Vec<_>>().join(","), crate::cli::CLAUDE_TOOL, crate::pr_reviews::CLAUDE_TOOL, crate::stampede_browser::CLAUDE_TOOL].join(","),
-        "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
-        "--add-dir".to_owned(), super::folders(data_dir).display().to_string()];
-    let readable = super::readable(data_dir, env).into_iter().flat_map(|directory| ["--add-dir".to_owned(), directory.display().to_string()]);
-    let command = ["claude"].iter().chain(&ARGS).map(|arg| arg.to_string()).chain(settings.claude_flags()).chain(tools).chain(readable);
+            "--disallowedTools".to_owned(), "AskUserQuestion".to_owned(),
+            "--add-dir".to_owned(), super::folders(data_dir).display().to_string()]);
+        tools.extend(super::readable(data_dir, env).into_iter().flat_map(|directory| ["--add-dir".to_owned(), directory.display().to_string()]));
+    }
+    let command = ["claude"].iter().chain(&ARGS).map(|arg| arg.to_string()).chain(settings.claude_flags()).chain(tools);
     let resume = session.into_iter().flat_map(|session| ["--resume".to_owned(), session.to_owned()]);
     let rewind = at.into_iter().flat_map(|at| ["--resume-session-at".to_owned(), at.to_owned()]);
     let fork = (fork && session.is_some()).then(|| "--fork-session".to_owned());
@@ -1412,11 +1417,12 @@ struct Location {
     id: String,
     env: BTreeMap<String, String>,
     routing: String,
+    errand: bool,
 }
 
 impl Location {
     fn new(data_dir: &Path, chat: &Chat, env: &BTreeMap<String, String>) -> Self {
-        Self { data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), routing: html::routing(chat) }
+        Self { data_dir: data_dir.to_owned(), id: chat.id.clone(), env: env.clone(), routing: html::routing(chat), errand: chat.errand.is_some() }
     }
 }
 
@@ -3745,7 +3751,7 @@ mod subagent_tests {
     fn live(files: &Files) -> (Transcript, UnboundedReceiver<Event>) {
         let (events, received) = mpsc::unbounded_channel();
         let mut transcript = Transcript::new(events, Path::new("/project"));
-        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), routing: String::new() });
+        transcript.location = Some(Location { data_dir: files.root.path().to_owned(), id: "chat".to_owned(), env: files.env.clone(), routing: String::new(), errand: false });
         transcript.session = Some("session".to_owned());
         (transcript, received)
     }

@@ -7,7 +7,7 @@
 	import Schedule from '#lib/automations/Schedule.svelte';
 	import Upcoming from '#lib/automations/Upcoming.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { nameOf } from '#lib/assistants.svelte.ts';
+	import { assistants, nameOf } from '#lib/assistants.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
@@ -21,6 +21,8 @@
 	import { untrack } from 'svelte';
 	import Bell from '~icons/ph/bell';
 	import Function from '~icons/ph/function';
+	import Newspaper from '~icons/ph/newspaper';
+	import PaperPlaneTilt from '~icons/ph/paper-plane-tilt';
 	import Plugs from '~icons/ph/plugs';
 	import TerminalWindow from '~icons/ph/terminal-window';
 
@@ -35,13 +37,16 @@
 	const calls = $derived(callsOf(automation));
 	const logic = $derived(automation.steps[0].kind === 'logic' ? automation.steps[0] : undefined);
 	const program = $derived(automation.steps[0].kind === 'program' ? automation.steps[0] : undefined);
-	/** Whether it does more than send a message. */
+	const analysis = $derived(automation.steps[0].kind === 'analysis' ? automation.steps[0] : undefined);
+	const prompt = $derived(automation.steps[0].kind === 'prompt' ? automation.steps[0] : undefined);
+	/** Whether it does more than remind the user. */
 	const works = $derived(automation.steps[0].kind !== 'notify');
+	const rig = $derived(assistants().find(({ id }) => id === automation.assistant)?.defaultRig);
 	const integrations = $derived(calls.filter(({ integration }, index) => calls.findIndex((other) => other.integration === integration) === index));
 	/** Whether its calls warn someone, and then whether they sign them out. */
 	const warning = $derived(!!call?.role);
 	const signing = $derived(signsOut(automation.steps));
-	const project = $derived(automation.project ?? program?.project ?? calls[0]?.project ?? (trigger.kind === 'event' ? trigger.project : undefined));
+	const project = $derived(automation.project ?? program?.project ?? analysis?.project ?? calls[0]?.project ?? (trigger.kind === 'event' ? trigger.project : undefined));
 	/** A call still being made can be cancelled until it is sent, but no longer paused. */
 	const underWay = $derived(works && trigger.kind === 'once' && automation.status === 'scheduled' && automation.nextDue === undefined);
 	const stopped = $derived(automation.status === 'proposed' && !!automation.held);
@@ -88,7 +93,7 @@
 
 	function edit() {
 		error = undefined;
-		draft = { revision: automation.revision, message: works ? undefined : message, was: drafted(automation), schedule: drafted(automation), to: report?.to, quiet: works && automation.delivery.kind === 'quiet', push: report?.push ?? false, aimed: false };
+		draft = { revision: automation.revision, message: works ? undefined : message, was: drafted(automation), schedule: drafted(automation), to: report?.to, quiet: works && !analysis ? automation.delivery.kind === 'quiet' : undefined, push: report?.push ?? false, aimed: false };
 	}
 
 	function save(event: SubmitEvent) {
@@ -142,7 +147,7 @@
 <Card element="div" role="group" aria-labelledby="{id}-message">
 	<div class="automation">
 		<header>
-			<span class="icon">{#if logic}<Function aria-hidden="true" />{:else if program}<TerminalWindow aria-hidden="true" />{:else if call}<Plugs aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
+			<span class="icon">{#if logic}<Function aria-hidden="true" />{:else if program}<TerminalWindow aria-hidden="true" />{:else if call}<Plugs aria-hidden="true" />{:else if analysis}<Newspaper aria-hidden="true" />{:else if prompt}<PaperPlaneTilt aria-hidden="true" />{:else}<Bell aria-hidden="true" />{/if}</span>
 			<h4 id="{id}-message">{message}</h4>
 			<span class={['status', automation.status]}><Badge tone="soft">{automation.latest?.nextAt ? 'Warned' : underWay ? 'Under way' : trigger.kind === 'event' && automation.status === 'scheduled' ? 'Watching' : statuses[automation.status]}</Badge></span>
 		</header>
@@ -152,7 +157,7 @@
 					<label for="{id}-draft">Message</label>
 					<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
 				{:else}
-					<p>To change what it does, ask {nameOf(automation.assistant)}.</p>
+					<p>To change what it does, ask {automation.assistant ? nameOf(automation.assistant) : 'a Chat in this Project'}.</p>
 				{/if}
 				<Schedule {automation} bind:draft={draft.schedule} schedule={changed(draft.was, draft.schedule)} label={warning ? 'Warning time' : 'Time'} />
 				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
@@ -203,8 +208,31 @@
 						{#if report}Leaves its answer in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
 						{:else}Keeps its answer here, and tells you only if something goes wrong.{/if}
+					{:else if analysis}Starts a new Chat to write a report, only if something changed since the last one that reached you. It can read and do nothing else.
+						{#if report}Leaves it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else}It arrives on your Devices.{/if}
+					{:else if prompt}Sends {placeName(prompt.to)} this message as if you had, and its Agent acts on it. {prompt.reopen ? 'Starts that Agent if it isn’t running.' : 'Not sent if that Agent isn’t running.'}
+						{#if report}Notes it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
+						{:else}Tells you only if something goes wrong.{/if}
 					{:else if report}Leaves this in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}. No Agent is prompted.{:else}Notifies you on your Devices{/if}
 				</dd>
+				{#if analysis}
+					<dt>Instructions</dt>
+					<dd class="words">{analysis.instructions}</dd>
+					<dt>Reads</dt>
+					<dd>Only {analysis.project ? `conversations and files of ${basename(analysis.project.path, hostInfo())}` : `what ${nameOf(automation.assistant)} may read`}</dd>
+					<dt>Rig</dt>
+					<dd>{analysis.rig ?? `${rig ? `${rig}, the` : 'The'} one ${nameOf(automation.assistant)} starts Threads on`}</dd>
+					{#if automation.coveredUntil !== undefined}
+						<dt>Reported</dt>
+						<dd>Up to {when(automation.coveredUntil, zone)}</dd>
+					{/if}
+				{/if}
+				{#if prompt}
+					<dt>Message</dt>
+					<dd class="words">{prompt.text}</dd>
+				{/if}
 				{#if call}
 					{#if !warning}
 						<dt>Tool</dt>
@@ -266,7 +294,7 @@
 				<dd>
 					{#if automation.approvedAt !== undefined}Revision {automation.revision}, {when(automation.approvedAt, zone)}
 					{:else if settled}Never approved
-					{:else if works}Nothing runs until you approve exactly {logic ? 'this Python and these tools' : program ? 'this program' : warning ? 'these calls' : 'this call'}
+					{:else if works}Nothing runs until you approve exactly {logic ? 'this Python and these tools' : program ? 'this program' : warning ? 'these calls' : analysis ? 'these instructions' : prompt ? 'this message' : 'this call'}
 					{:else}Nothing is sent until you approve{automation.revision > 1 ? ' this change' : ''}{/if}
 				</dd>
 			</dl>
@@ -389,6 +417,10 @@
 	dd {
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.words {
+		white-space: pre-wrap;
 	}
 
 	.given {

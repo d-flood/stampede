@@ -10,7 +10,7 @@ use std::{
 use async_trait::async_trait;
 use copilot_sdk::{
     Attachment, AutoTier, CapiSessionOptions, Client, ClientMode, CreateSessionOptions, MessageOptions, PermissionRequestData, PermissionRequestKind, RequestId,
-    ResumeSessionOptions, SessionEvent, SessionId, SessionListFilter, SetModelOptions, SystemMessageConfig,
+    ResumeSessionOptions, SessionEvent, SessionId, SessionListFilter, SessionToolOptions, SetModelOptions, SystemMessageConfig, ToolSet,
     handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
     session::Session as CopilotSession,
     rpc::{AutoTierMetadata, CurrentModel, EventsCursorStatus, EventsReadDirection, ModelListRequest, SessionModelList, SessionsDeleteRequest, SessionsForkRequest, SessionsReadPersistedEventsRequest},
@@ -461,11 +461,16 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     server["timeout"] = json!(86400000);
     let servers = serde_json::from_value(json!({ html::SERVER: server }))?;
     let stampede = SystemMessageConfig::new().with_content(html::instructions(data_dir, Some(chat)));
+    let allowed = chat.errand.as_ref().map(|_| ToolSet::new().add_mcp(&format!("{}-{}", html::SERVER, super::errand::TOOL)).map(|tools| tools.to_vec())).transpose().map_err(io::Error::other)?;
+    let tools = |group: SessionToolOptions| match &allowed {
+        Some(allowed) => group.with_available_tools(allowed),
+        None => group.with_excluded_tools(["ask_user"]),
+    };
     let fusion = fusion_preference(client, &chat.settings.chosen).await?;
     if let Some(id) = &chat.agent_session {
         let mut config = ResumeSessionOptions::new(SessionId::new(id))
             .with_working_directory(&chat.cwd).with_filesystem(|group| group.with_additional_directories(readable)).with_events(|group| group.with_streaming(true)).with_mcp(|group| group.with_servers(servers))
-            .with_system_message(stampede).with_tools(|group| group.with_excluded_tools(["ask_user"]))
+            .with_system_message(stampede).with_tools(tools)
             .with_permissions(|group| group.with_on_request(handlers.clone())).with_interaction(|group| group.with_on_user_input_request(handlers));
         if let Some(tier) = fusion {
             config = config.with_model("auto").with_github(|group| group.with_capi(CapiSessionOptions::new().with_auto_tier(AutoTier::Custom(tier))));
@@ -477,7 +482,7 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     } else {
         let mut config = CreateSessionOptions::default()
             .with_working_directory(&chat.cwd).with_filesystem(|group| group.with_additional_directories(readable)).with_events(|group| group.with_streaming(true)).with_mcp(|group| group.with_servers(servers))
-            .with_system_message(stampede).with_tools(|group| group.with_excluded_tools(["ask_user"]))
+            .with_system_message(stampede).with_tools(tools)
             .with_permissions(|group| group.with_on_request(handlers.clone())).with_interaction(|group| group.with_on_user_input_request(handlers));
         if let Some(tier) = fusion {
             config = config.with_model("auto").with_github(|group| group.with_capi(CapiSessionOptions::new().with_auto_tier(AutoTier::Custom(tier))));

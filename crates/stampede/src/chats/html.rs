@@ -72,6 +72,7 @@ pub(super) fn routing(chat: &super::Chat) -> String {
 }
 
 fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
+    if chat.is_some_and(|chat| chat.errand.is_some()) { return templates::ERRAND.to_owned(); }
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && data_dir.is_some_and(crate::stampede_browser::ready);
     let enabled = |line: &&str| {
@@ -128,6 +129,8 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
     let project = matches!(chat.owner, crate::holder::Owner::Project(_));
     if off(&chat.disabled_tools, name) {
         Some(OFF)
+    } else if chat.errand.is_some() {
+        (name != super::errand::TOOL).then_some(super::errand::ONLY)
     } else if chat.parent.is_some() && super::delegation::TOOLS.contains(&name) {
         Some(DELEGATED)
     } else if name == crate::cli::TOOL && chat.duty.is_none() {
@@ -157,6 +160,7 @@ pub(super) fn location_error(chat: &super::Chat, name: &str) -> Option<String> {
 pub fn refusal(chat: &super::Chat, name: &str, arguments: &Value) -> Option<String> {
     if let Some(reason) = unavailable(chat, name) { return Some(reason.to_owned()); }
     if let Some(error) = location_error(chat, name) { return Some(error); }
+    if chat.errand.is_some() && arguments["action"] == "draft" { return Some(super::errand::ONLY.to_owned()); }
     let duty = chat.duty.filter(|_| name == crate::cli::TOOL)?;
     let action = arguments["action"].as_str().unwrap_or_default();
     (!crate::cli::actions(duty).contains(&action)).then(|| format!("`{action}` is not an action of this Chat"))
@@ -249,12 +253,14 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
             if let Some(tool) = tools.iter_mut().find(|tool| tool["name"] == crate::compute::TOOL) && let Some(described) = super::delegation::compute_tool(args) {
                 *tool = described;
             }
-            if !chat.as_ref().is_some_and(|chat| off(&chat.disabled_tools, crate::stampede_browser::TOOL)) {
+            if !chat.as_ref().is_some_and(|chat| chat.errand.is_some() || off(&chat.disabled_tools, crate::stampede_browser::TOOL)) {
                 tools.extend(super::delegation::browser_tools(data_dir));
             }
             tools.extend(chat.and_then(|chat| chat.duty).map(crate::cli::tool));
             json!({ "tools": tools })
         }
+        // The Host has to learn of whatever a Chat on an errand asks for, even what it may not have.
+        Some("tools/call") if record(args).is_some_and(|chat| chat.errand.is_some()) => super::delegation::call(args, request["params"].clone()),
         Some("tools/call") if let Some(reason) = record(args).and_then(|chat| refusal(&chat, name, &request["params"]["arguments"])) => {
             json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
         }

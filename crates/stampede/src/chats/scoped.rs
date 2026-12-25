@@ -38,7 +38,7 @@ pub const SCOPED: [Scoped; 6] = [
     Scoped {
         name: home::TOOL,
         tool: home::tool,
-        refusal: |chat| (chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only Home can look across Projects."),
+        refusal: |chat| (chat.parent.is_some() && chat.errand.is_none() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only Home can look across Projects."),
         call: |state, chat, arguments| Box::pin(home::call(state, chat, arguments)),
     },
     Scoped {

@@ -3,6 +3,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod copilot;
 mod delegation;
+pub(crate) mod errand;
 mod terminal_tools;
 pub(crate) mod holder;
 mod html;
@@ -1248,6 +1249,9 @@ pub struct Chat {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duty: Option<Duty>,
+    /// Set for a Chat an Automation started, whose id is then the `parent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errand: Option<errand::Errand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
     /// Media-store URLs of images waiting in the Composer with `draft`.
@@ -1309,6 +1313,7 @@ struct Seed {
     draft_images: Vec<String>,
     /// The earlier conversation, written to the Chat's scratch directory before its Agent launches.
     context: Option<String>,
+    errand: Option<errand::Errand>,
 }
 
 /// What a Run started a Chat to do, which decides the actions of its `epic` tool.
@@ -1436,6 +1441,8 @@ struct Entry {
     side: Mutex<Side>,
     handoff: Mutex<Side>,
     forgotten: std::sync::atomic::AtomicBool,
+    /// What a Chat on an errand tried to do beyond it.
+    overstep: watch::Sender<Option<String>>,
     /// Takes this entry's place in a restarted Chat, and starts its Agent once this one's has stopped.
     successor: OnceLock<Arc<Entry>>,
     /// Set by the first prompt that waits on a "before" Snapshot; every later prompt follows it in order.
@@ -1459,7 +1466,7 @@ impl Entry {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
         }
     }
 
@@ -1911,8 +1918,12 @@ impl Chats {
 
     /// Starts a Chat in `cwd` with nothing of any earlier conversation, failing unless its Agent gets ready for a message.
     pub async fn create_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        self.start_ready(owner, cwd, rig, Seed::default(), None).await
+    }
+
+    async fn start_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, seed: Seed, parent: Option<String>) -> io::Result<Chat> {
         let mut changed = self.subscribe();
-        let chat = self.start(owner, Some(cwd), rig, None, Seed::default(), None, None).await?;
+        let chat = self.start(owner, Some(cwd), rig, None, seed, parent, None).await?;
         let ready = async {
             while !self.get(&chat.id)?.capabilities.lock().unwrap().ready {
                 if let Err(broadcast::error::RecvError::Closed) = changed.recv().await { return None; }
@@ -2075,7 +2086,7 @@ impl Chats {
         }
         let mut chat = Chat {
             handoff_from: seed.handoff_from, forked_from: seed.forked_from, continued_from: seed.continued_from, draft: seed.draft, draft_images: seed.draft_images,
-            parent, duty, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
+            parent, duty, errand: seed.errand, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
         };
         if let Some(id) = seed.id { chat.id = id; }
         if cwd.is_none() {
@@ -2804,6 +2815,7 @@ impl Chats {
             recalled: BTreeMap::new(),
             parent: None,
             duty: None,
+            errand: None,
             draft,
             draft_images: Vec::new(),
             shell_context: Vec::new(),
@@ -2856,7 +2868,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
         });
         let _ = fs::create_dir_all(folder(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -4383,6 +4395,7 @@ impl Chat {
             recalled: BTreeMap::new(),
             parent: None,
             duty: None,
+            errand: None,
             draft: None,
             draft_images: Vec::new(),
             shell_context: Vec::new(),

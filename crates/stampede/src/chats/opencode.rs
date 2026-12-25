@@ -259,6 +259,7 @@ struct Tools {
     denied: Vec<&'static str>,
     instructions: String,
     side_run: bool,
+    errand: bool,
 }
 
 impl Tools {
@@ -267,13 +268,19 @@ impl Tools {
         if let Some(duty) = chat.duty {
             instructions.push_str(&format!("\n\nYour `epic` tool's actions: {}", crate::cli::description(duty)));
         }
-        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions, side_run: false }
+        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions, side_run: false, errand: chat.errand.is_some() }
     }
 }
 
 /// The Session's own permission rules for a mode, which OpenCode applies after its agent's, the last match winning. A
 /// denied tool is one OpenCode hides from the model.
 fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tools: &Tools) -> Value {
+    if tools.errand {
+        return json!([
+            { "action": "*", "resource": "*", "effect": "deny" },
+            { "action": format!("{}_{}", html::SERVER, super::errand::TOOL), "resource": "*", "effect": "allow" },
+        ]);
+    }
     let mut rules: Vec<Value> = if mode == "full-access" {
         vec![json!({ "action": "*", "resource": "*", "effect": "allow" })]
     } else {
