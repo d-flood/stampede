@@ -51,8 +51,8 @@
 	import { form } from '#lib/form.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
-	import { isAbsolute, join, projectRelative } from '#lib/paths.ts';
-	import { fileLink } from '#lib/links.ts';
+	import { basename, isAbsolute, join, projectRelative } from '#lib/paths.ts';
+	import { fileLink, sourceLink } from '#lib/links.ts';
 	import { afterPaint, painted, warm } from '#lib/paint.svelte.ts';
 	import { turns, type Made } from '#lib/snapshots.ts';
 	import { keep as keepCanvas } from '#lib/artifacts.ts';
@@ -65,7 +65,7 @@
 	import GitFork from '~icons/ph/git-fork';
 	import Plus from '~icons/ph/plus';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, onnewsession, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, onsource, onnewsession, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Opens the conversation a source link names. */ onsource?(id: string): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -78,6 +78,7 @@
 	/** A Thread keeps one Chat, so nothing branches from it. */
 	const branching = $derived(drawerPlace(owner) !== 'Home');
 	const thread = $derived(threadOf(chat.id));
+	const copied = $derived(thread?.copied?.filter(({ current }) => current) ?? []);
 	const earlier = $derived(thread && earlierSessions(thread, chat));
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
@@ -505,6 +506,11 @@
 		};
 		const offs = [
 			on(panel, 'click', (event) => {
+				const cited = onsource && sourceLink((event.target as Element).closest('.text a')?.getAttribute('href'));
+				if (cited) {
+					event.preventDefault();
+					return onsource(cited);
+				}
 				const link = linked(event);
 				if (!link) return;
 				event.preventDefault();
@@ -645,7 +651,7 @@
 				{#if thread && earlier?.sessions.length}
 					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} active={active && !selected} />
 				{/if}
-				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
+				<Transcript bind:this={transcript} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {chats} {onchat} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
 				<Queued queued={chat.queued} disabled={!live} oncancel={(index) => device.send({ type: 'chat.unqueue', chatId: chat.id, index, revision: chat.queueRevision })} />
 			</div>
@@ -720,6 +726,11 @@
 						{@const key = { agent: chat.agent, store: chat.sessionStore, sessionId: chat.agentSession }}
 						<Button size="sm" onclick={() => device.send({ type: 'sessions.dismiss', key })}>Dismiss</Button>
 					{/if}
+				</div>
+			{:else if copied.length}
+				<div class="ended">
+					<InlineWarning>This Session read {copied.map(({ path }) => basename(path, hostInfo())).join(', ')} before you excluded {copied.length > 1 ? 'them' : 'it'}, and may repeat it.</InlineWarning>
+					{#if onnewsession}<Button size="sm" disabled={!live} onclick={onnewsession}>New Session…</Button>{/if}
 				</div>
 			{/if}
 			{#if chat.recovery}

@@ -3202,6 +3202,7 @@ impl Transcript {
         match name {
             super::delegation::CLAUDE_TOOL => { self.delegating.insert(id.to_owned()); }
             crate::media::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::media::TOOL); }
+            crate::assistants::home::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::assistants::home::TOOL); }
             crate::automations::CLAUDE_TOOL => { self.showing.insert(id.to_owned(), crate::automations::TOOL); }
             super::questions::CLAUDE_TOOL => {}
             html::CLAUDE_TOOL => {

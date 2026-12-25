@@ -198,6 +198,14 @@ _Avoid_: Agent, bot, Rig
 The personal Assistant shared across the Projects and Devices of one Host. Each Host has its own Home.
 _Avoid_: global Agent, Home Host, Drawer Chat
 
+**Excluded Project**:
+A Project the user keeps Home from reading, along with its worktrees and any Projects inside it. Its own Chats and the user's History are unaffected, and what a Thread's Session already read can't be taken back.
+_Avoid_: hidden Project, blocked Project
+
+**Chat draft**:
+A message Home suggests for a new Chat in a Project. The user can edit or cancel it; opening it puts it in that Chat's Composer, and nothing starts until the user sends it.
+_Avoid_: Linked Chat, Handoff, task
+
 **Project assistant**:
 The Assistant for a Project, shared across a repository's local worktrees but not across clones.
 _Avoid_: Project Agent, Main, lead Chat

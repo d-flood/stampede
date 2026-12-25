@@ -257,6 +257,11 @@ impl Automations {
         Ok(automations)
     }
 
+    /// The time as this Host's schedules see it.
+    pub fn now(&self) -> i64 {
+        self.clock.now()
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Arc<Listed>> {
         self.listed.subscribe()
     }
@@ -748,10 +753,10 @@ fn described(automation: &Automation) -> Value {
     })
 }
 
-/// Answers a Chat's call for `project`, which the Host read from the Chat itself.
-pub async fn call(state: &AppState, chat: Chat, project: String, mut arguments: Value) -> Value {
+/// Answers a Chat's call for its own Project.
+pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
     let action = arguments.as_object_mut().and_then(|arguments| arguments.remove("action"));
-    let Some(project) = state.projects.list().iter().find(|open| open.id == project).map(|open| Project { id: open.id.clone(), path: open.path.clone() }) else {
+    let Some(project) = state.projects.list().iter().find(|open| Some(open.id.as_str()) == chats::project(&chat)).map(|open| Project { id: open.id.clone(), path: open.path.clone() }) else {
         return tool_reply("This Chat's Project is not open.", true);
     };
     let answered = match action.as_ref().and_then(Value::as_str) {

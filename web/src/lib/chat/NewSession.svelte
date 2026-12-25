@@ -3,6 +3,8 @@
 	import { attach, detach } from '#lib/chat/attachment.svelte.ts';
 	import { agentNames, rigs, runsOn } from '#lib/config.svelte.ts';
 	import type { Chat, Device, ServerMessage } from '#lib/device.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { basename } from '#lib/paths.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -20,7 +22,8 @@
 	const targets = $derived(rigs().filter(({ agent }) => runsOn(agent)));
 	let reviewed = untrack(() => thread.chatId);
 	let rig = $state(untrack(() => (targets.find(({ name }) => name === chat?.rig) ?? targets.find(({ name }) => name === defaultRig) ?? targets[0])?.name ?? ''));
-	let began = $state<Began>('handoff');
+	const copied = $derived(thread.copied?.filter(({ current }) => current) ?? []);
+	let began = $state<Began>(untrack(() => (copied.length ? 'clean' : 'handoff')));
 	let text = $state(untrack(() => (chat?.ended && chat.draft) || ''));
 	let drafting = $state(false);
 	let starting = $state(false);
@@ -105,6 +108,7 @@
 			<label for="{id}-text">Handoff</label>
 			<TextArea id="{id}-text" bind:value={text} rows={7} readonly={drafting || starting} aria-describedby="{id}-hint" placeholder="What should the new Session know?" />
 			<p id="{id}-hint">{lost ? 'The last Session can’t write a Handoff, so write one yourself.' : 'Review and edit it here.'} It’s sent as the new Session’s first message.</p>
+			{#if copied.length}<InlineWarning>A Handoff can repeat what this Session read from {copied.map(({ path }) => basename(path, hostInfo())).join(', ')}, which you excluded from Home.</InlineWarning>{/if}
 			{#if drafting && chat}
 				<div class="draft"><p role="status">{agentNames[chat.agent]} is drafting a Handoff…</p><Button size="sm" onclick={stop}>Stop</Button></div>
 			{:else if drafts && chat && !text.trim()}

@@ -19,7 +19,7 @@ pub(super) fn context(chat: &Chat, transcript: &Transcript, data_dir: &Path) -> 
 
 /// The running turn's items, which a fork cut before them lacks, keeping the newest within the budget.
 pub(super) fn running(agent: Agent, items: &[Item], data_dir: &Path) -> String {
-    render_newest(agent, items, data_dir, SIDE_CONTEXT_CHARS)
+    render_newest(agent, items, data_dir, SIDE_CONTEXT_CHARS).0
 }
 
 pub(super) fn prompt(data_dir: &Path, conversation: &str, history: &[SideQuestion], question: &str) -> String {

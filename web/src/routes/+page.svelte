@@ -3,7 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
-	import { home, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { home, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
 	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
@@ -483,6 +483,7 @@
 	const suggestInstall = (install === 'chrome' || install === 'browser')
 		&& !matchMedia('(display-mode: standalone)').matches && !localStorage.getItem('stampede-install-dismissed');
 	const [queryProject, queryTab] = [query.get('project'), query.get('tab')];
+	let querySource = query.get('source');
 	const launching = sessionStorage.getItem('launched') !== deviceId();
 	sessionStorage.setItem('launched', deviceId());
 	let phoneReady = false;
@@ -862,11 +863,15 @@
 		if (phone && projects.length && !phoneReady) {
 			phoneReady = true;
 			preparingHome = true;
-			void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
+			void initializePhone(!listed && launching && !querySource && !(queryProject && queryTab)).finally(() => (preparingHome = false));
 		}
 		listed = true;
 		if (!projects.length) device.send({ type: 'picker.list' });
 		for (const project of opened) staleGit.add(project.id);
+		if (querySource) {
+			void openSource(querySource);
+			querySource = null;
+		}
 		if (left?.worktree && !projects.some((project) => project.id === left.id)) {
 			const { parent } = left.worktree;
 			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
@@ -1386,11 +1391,21 @@
 	}
 
 	function openChat(chat: Chat) {
-		const owner = ownerKey(chat);
-		if (drawerPlace(owner)) return attend(owner, chat.id);
-		chosen = owner;
-		choose(owner, chat.id);
-		closePanel();
+		attend(ownerKey(chat), chat.id);
+	}
+
+	async function openSource(id: string) {
+		try {
+			const found = await sourceOf(id);
+			if ('session' in found) {
+				if (drawerOpen && found.session.project) drawer?.close();
+				return resume(found.session);
+			}
+			const chat = allChats.find((chat) => chat.id === found.chatId);
+			if (chat) openChat(chat);
+		} catch (error) {
+			openError = (error as Error).message;
+		}
 	}
 
 	function closeChat(chat: Chat, confirmed = false) {
@@ -1995,6 +2010,7 @@
 								chats={allChats}
 								movable={!chat.dormant && !chat.locationError}
 								onchat={openChat}
+								onsource={openSource}
 								items={itemsOf(chat.id)}
 								opened={openSubagents[chat.id] ?? []}
 								bind:scroller={transcripts[chat.id]}
@@ -2221,6 +2237,7 @@
 					onnewsession={threadOf(chat.id) ? () => drawer?.newSession() : undefined}
 					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 					onchat={openChat}
+					onsource={openSource}
 					items={itemsOf(chat.id)}
 					opened={openSubagents[chat.id] ?? []}
 					bind:scroller={transcripts[chat.id]}

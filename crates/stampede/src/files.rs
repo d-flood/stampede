@@ -721,6 +721,11 @@ pub(crate) async fn blocking(
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
+/// What a directory of a Project holds, but for what its repository ignores: each path, and whether it's a directory.
+pub(crate) fn names(dir: &Path, rel: &str) -> io::Result<Vec<(String, bool)>> {
+    Ok(list(dir, rel, false)?.into_iter().map(|entry| (entry.path, entry.dir)).collect())
+}
+
 pub(crate) fn resolve(root: &Path, rel: &str) -> Result<PathBuf, Failure> {
     let outside = || (StatusCode::FORBIDDEN, format!("{rel} is outside the Project"));
     let relative = |component| matches!(component, Component::Normal(_) | Component::CurDir);
@@ -854,7 +859,7 @@ fn contents(bytes: Vec<u8>) -> Value {
     }
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

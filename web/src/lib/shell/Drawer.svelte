@@ -11,7 +11,7 @@
 	import { terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
-	import { loadChatView, loadCloseTerminal, loadEarlierSessions, loadNewSession, loadTerminalView } from '#lib/shell/lazy.ts';
+	import { loadChatView, loadCloseTerminal, loadEarlierSessions, loadHomeProjects, loadNewSession, loadTerminalView } from '#lib/shell/lazy.ts';
 	import { drawerItems, drawerMenu, rigItems } from '#lib/shell/new-tab.ts';
 	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
@@ -29,6 +29,7 @@
 	import ArrowElbowDownLeft from '~icons/ph/arrow-elbow-down-left';
 	import Clipboard from '~icons/ph/clipboard';
 	import Copy from '~icons/ph/copy';
+	import Eye from '~icons/ph/eye';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
 	import X from '~icons/ph/x';
@@ -63,6 +64,7 @@
 	let naming = $state(false);
 	let threadName = $state('');
 	let renewing = $state(false);
+	let choosing = $state(false);
 	const formId = $props.id();
 	let closing = $state<Terminal>();
 	const views = $state<Record<string, TerminalView>>({});
@@ -391,6 +393,9 @@
 			{/if}
 		{/if}
 		<span class="fill"></span>
+		{#if place === 'home' && assistant}
+			<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>
+		{/if}
 		{#if form() === 'desktop' && place === 'tabs' && active && 'terminal' in active && views[active.id]}
 			{@const controls = views[active.id].controls()}
 			{#if controls.ended}
@@ -520,6 +525,10 @@
 	{#await loadNewSession() then { default: NewSession }}
 		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={assistant.defaultRig} />
 	{/await}
+{/if}
+
+{#if choosing}
+	{#await loadHomeProjects() then { default: HomeProjects }}<HomeProjects bind:open={choosing} />{/await}
 {/if}
 
 {#if closing}
