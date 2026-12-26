@@ -508,12 +508,18 @@ pub(crate) async fn login_session(
     mut cancel: tokio::sync::watch::Receiver<bool>,
     mut on_prompt: impl FnMut(crate::toolkit::AuthPrompt),
 ) -> io::Result<()> {
-    let (mut connection, mut proxy) = connect(&crate::home(), env).await?;
+    let home = crate::home();
+    let (mut connection, mut proxy) = tokio::select! {
+        connected = connect(&home, env) => connected?,
+        () = crate::toolkit::auth::cancelled(&mut cancel) => return Err(io::ErrorKind::Interrupted.into()),
+    };
     let outcome = async {
         let params = if device_code { json!({ "type": "chatgptDeviceCode" }) } else { json!({ "type": "chatgpt" }) };
         let login = connection.call("account/login/start", params).await?;
         let login_id = login["loginId"].clone();
-        if device_code {
+        if *cancel.borrow() {
+            // The loop below ends the login Codex has just started.
+        } else if device_code {
             let url = login["verificationUrl"].as_str().filter(|url| url.starts_with("https://"))
                 .ok_or_else(|| io::Error::other("Codex did not return a verification link"))?.to_owned();
             let code = login["userCode"].as_str().filter(|code| !code.is_empty())
@@ -529,13 +535,11 @@ pub(crate) async fn login_session(
         }
         loop {
             tokio::select! {
-                _ = cancel.changed(), if !*cancel.borrow() => {
-                    if *cancel.borrow() {
-                        if let Some(id) = login_id.as_str() {
-                            let _ = timeout(Duration::from_secs(3), connection.call("account/login/cancel", json!({ "loginId": id }))).await;
-                        }
-                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Sign-in was cancelled."));
+                () = crate::toolkit::auth::cancelled(&mut cancel) => {
+                    if let Some(id) = login_id.as_str() {
+                        let _ = timeout(Duration::from_secs(3), connection.call("account/login/cancel", json!({ "loginId": id }))).await;
                     }
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
                 message = connection.next() => {
                     let Some(message) = message else {

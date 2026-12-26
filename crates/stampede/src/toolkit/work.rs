@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{Json, extract::State, http::StatusCode};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
     process::Command,
-    sync::{mpsc, watch},
+    sync::{MutexGuard, RwLock, mpsc, watch},
     time::{Instant, sleep_until, timeout},
 };
 
@@ -49,12 +49,17 @@ pub struct Details {
     error_detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<AuthPrompt>,
+    /// The latest line of output of a running install or update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<u64>,
     unchecked: bool,
     #[serde(skip)]
     checked: Option<Instant>,
 }
 
-struct ActiveAuth {
+struct Job {
     cancel: watch::Sender<bool>,
     code: Option<mpsc::UnboundedSender<String>>,
 }
@@ -62,9 +67,12 @@ struct ActiveAuth {
 #[derive(Default)]
 pub struct Setup {
     entries: watch::Sender<Vec<Entry>>,
-    operation: tokio::sync::Mutex<()>,
+    /// Shared by the Agents being set up, and held alone to inspect them all or to replace Stampede.
+    operation: RwLock<()>,
+    /// Held to install or update an Agent, but not while someone signs in.
+    installer: tokio::sync::Mutex<()>,
     stampede: watch::Sender<Option<(String, Stage)>>,
-    active_auth: Mutex<HashMap<Agent, ActiveAuth>>,
+    jobs: Mutex<HashMap<Agent, Job>>,
 }
 
 impl Setup {
@@ -90,30 +98,13 @@ impl Setup {
         idle
     }
 
-    fn register_auth(&self, agent: Agent, cancel: watch::Sender<bool>, code: Option<mpsc::UnboundedSender<String>>) {
-        let mut active = self.active_auth.lock().unwrap();
-        if let Some(previous) = active.insert(agent, ActiveAuth { cancel, code }) {
-            let _ = previous.cancel.send(true);
-        }
-    }
-
-    fn clear_auth(&self, agent: Agent) {
-        self.active_auth.lock().unwrap().remove(&agent);
-    }
-
-    fn cancel_auth(&self, agent: Agent) -> bool {
-        let active = self.active_auth.lock().unwrap();
-        if let Some(handle) = active.get(&agent) {
-            let _ = handle.cancel.send(true);
-            true
-        } else {
-            false
-        }
+    fn accept_code(&self, agent: Agent, code: Option<mpsc::UnboundedSender<String>>) {
+        if let Some(job) = self.jobs.lock().unwrap().get_mut(&agent) { job.code = code; }
     }
 
     fn submit_code(&self, agent: Agent, code: String) -> bool {
-        let active = self.active_auth.lock().unwrap();
-        active.get(&agent).and_then(|handle| handle.code.as_ref()).is_some_and(|tx| tx.send(code).is_ok())
+        let jobs = self.jobs.lock().unwrap();
+        jobs.get(&agent).and_then(|job| job.code.as_ref()).is_some_and(|tx| tx.send(code).is_ok())
     }
 }
 
@@ -137,7 +128,7 @@ impl From<AuthMode> for Mode {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Request {
     Check,
     Connect {
@@ -176,7 +167,7 @@ pub enum Request {
         agent: Agent,
         code: String,
     },
-    CancelAuth {
+    Cancel {
         agent: Agent,
     },
     Update {
@@ -239,19 +230,17 @@ async fn probe_auth(
                 return (None, None, Vec::new());
             };
             let Some(code) = output.status.code() else { return (None, None, Vec::new()); };
-            let (signed, mut account) = auth::parse_codex_status(&String::from_utf8_lossy(&output.stdout), code);
+            // Codex reports its status on stderr.
+            let (signed, mut account) = auth::parse_codex_status(&String::from_utf8_lossy(&output.stderr), code);
             if signed == Some(true) {
-                let cached = prior.and_then(|entry| entry.account.clone()).filter(|acc| acc.identity.is_some());
-                if deep || cached.is_none() {
-                    if let Ok(Ok(value)) = timeout(Duration::from_secs(5), chats::codex::account(env)).await
-                        && let Some(parsed) = auth::parse_codex_account(&value, env)
-                    {
-                        account = Some(parsed);
-                    } else if let Some(cached) = cached {
-                        account = Some(cached);
-                    }
-                } else {
+                // The account may have changed since `prior`, so a deep probe that fails leaves it unnamed.
+                let cached = prior.and_then(|entry| entry.account.clone()).filter(|acc| !deep && acc.identity.is_some());
+                if cached.is_some() {
                     account = cached;
+                } else if let Ok(Ok(value)) = timeout(Duration::from_secs(5), chats::codex::account(env)).await
+                    && let Some(parsed) = auth::parse_codex_account(&value, env)
+                {
+                    account = Some(parsed);
                 }
             }
             (signed, account, Vec::new())
@@ -407,15 +396,33 @@ fn idle(entries: &[Entry]) -> bool {
     entries.iter().all(|entry| phase(entries, entry.agent).is_none())
 }
 
-/// Queues those of `agents` not already queued, unless Stampede's restart is about to lose them.
-fn queue(state: &AppState, agents: &mut Vec<Agent>) -> bool {
+/// Queues those of `agents` not already queued, each with what cancels it, unless Stampede's restart is about to lose them.
+fn queue(state: &AppState, mut agents: Vec<Agent>) -> Option<Vec<(Agent, watch::Receiver<bool>)>> {
+    let mut queued = None;
     state.work.entries.send_if_modified(|entries| {
         if matches!(&*state.work.stampede.borrow(), Some((_, Stage::Starting))) { return false; }
         agents.retain(|&agent| phase(entries, agent).is_none());
-        mark(entries, agents, "queued");
+        let mut jobs = state.work.jobs.lock().unwrap();
+        queued = Some(agents.iter().map(|&agent| {
+            let (cancel, cancelled) = watch::channel(false);
+            jobs.insert(agent, Job { cancel, code: None });
+            (agent, cancelled)
+        }).collect());
+        mark(entries, &agents, "queued");
         let _ = state.toolkit.send(entries.clone());
         true
-    })
+    });
+    queued
+}
+
+fn cancel(state: &AppState, agent: Agent) {
+    if let Some(job) = state.work.jobs.lock().unwrap().get(&agent) { job.cancel.send_replace(true); }
+    // A cancelled job never starts, so nothing else would clear it from the queue.
+    publish(state, |entries| {
+        if phase(entries, agent) == Some("queued") {
+            entries.iter_mut().find(|entry| entry.agent == agent).unwrap().work.as_mut().unwrap().phase = None;
+        }
+    });
 }
 
 async fn refresh(state: &AppState, force: bool, deep: bool) -> Vec<Entry> {
@@ -444,10 +451,10 @@ pub async fn report(state: &AppState, force: bool) -> Vec<Entry> {
 }
 
 async fn report_with(state: &AppState, force: bool, deep: bool) -> Vec<Entry> {
-    let Ok(_guard) = state.work.operation.try_lock() else {
+    let Ok(_guard) = state.work.operation.try_write() else {
         let entries = state.work.entries.borrow().clone();
         if !entries.is_empty() { return entries; }
-        let _guard = state.work.operation.lock().await;
+        let _guard = state.work.operation.write().await;
         return state.work.entries.borrow().clone();
     };
     refresh(state, force, deep).await
@@ -472,7 +479,7 @@ pub fn schedule(state: &AppState) {
     });
 }
 
-async fn install(agent: Agent, env: &Env) -> Result<(), CommandFailure> {
+async fn install(state: &AppState, agent: Agent, env: &Env, cancel: &mut watch::Receiver<bool>) -> Result<(), CommandFailure> {
     #[cfg(unix)]
     let mut cmd = {
         let script = super::install_command(agent);
@@ -487,7 +494,8 @@ async fn install(agent: Agent, env: &Env) -> Result<(), CommandFailure> {
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
         cmd
     };
-    auth::run_captured(cmd.env("CODEX_NON_INTERACTIVE", "1"), SETUP, "Installation didn’t finish. Try again or open in a Terminal.").await
+    let fallback = "Installation didn’t finish. Try again or open in a Terminal.";
+    auth::run_captured(cmd.env("CODEX_NON_INTERACTIVE", "1"), SETUP, fallback, cancel, |line| set_progress(state, agent, line)).await
 }
 
 fn mark(entries: &mut [Entry], agents: &[Agent], phase: &'static str) {
@@ -497,7 +505,21 @@ fn mark(entries: &mut [Entry], agents: &[Agent], phase: &'static str) {
         details.error = None;
         details.error_detail = None;
         details.auth = None;
+        details.progress = None;
+        details.started_at = matches!(phase, "installing" | "updating").then(now);
     }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+fn set_progress(state: &AppState, agent: Agent, line: String) {
+    publish(state, |entries| {
+        if let Some(details) = entries.iter_mut().find(|entry| entry.agent == agent).and_then(|entry| entry.work.as_mut()) {
+            details.progress = Some(line);
+        }
+    });
 }
 
 fn set_auth_prompt(state: &AppState, agent: Agent, prompt: Option<AuthPrompt>) {
@@ -518,6 +540,8 @@ async fn settle(state: &AppState, agent: Agent, phase: Option<&'static str>, fai
     let details = checked.work.as_mut().unwrap();
     details.phase = phase;
     details.auth = None;
+    details.progress = None;
+    details.started_at = None;
     if let Some(failure) = failure {
         eprintln!("toolkit {} failed: {}", agent.name(), failure.summary);
         details.error = Some(failure.summary);
@@ -563,20 +587,21 @@ async fn run_sign_in(
     mode: Mode,
     integration_id: Option<&str>,
     method_id: Option<&str>,
+    cancel: &watch::Receiver<bool>,
 ) -> Result<(), CommandFailure> {
     let path = executable(agent, env);
     let use_code = auth::use_code_flow(remote, mode);
-    let (cancel_tx, cancel_rx) = watch::channel(false);
     let (code_tx, code_rx) = mpsc::unbounded_channel();
     let needs_code_input = matches!(agent, Agent::Antigravity | Agent::ClaudeCode | Agent::Opencode);
-    state.work.register_auth(agent, cancel_tx, needs_code_input.then_some(code_tx));
+    state.work.accept_code(agent, needs_code_input.then_some(code_tx));
+    let cancel = cancel.clone();
 
     let prompt_state = state.clone();
     let on_prompt = move |prompt: AuthPrompt| set_auth_prompt(&prompt_state, agent, Some(prompt));
 
     let outcome = match agent {
         Agent::Codex => {
-            timeout(SETUP, chats::codex::login_session(env, use_code, cancel_rx, on_prompt)).await
+            timeout(SETUP, chats::codex::login_session(env, use_code, cancel, on_prompt)).await
                 .map_err(|_| CommandFailure {
                     summary: "Codex sign-in timed out. Try again or open in a Terminal.".to_owned(),
                     detail: None,
@@ -588,21 +613,21 @@ async fn run_sign_in(
         }
         Agent::Antigravity | Agent::ClaudeCode | Agent::Copilot => {
             let force_code = if agent == Agent::Antigravity { remote || mode == Mode::Code } else { use_code };
-            auth::cli_login(agent, &path, env, force_code, code_rx, cancel_rx, on_prompt).await
+            auth::cli_login(agent, &path, env, force_code, code_rx, cancel, on_prompt).await
         }
         Agent::Opencode => {
             let (Some(integration_id), Some(method_id)) = (integration_id, method_id) else {
-                state.work.clear_auth(agent);
+                state.work.accept_code(agent, None);
                 return Err(CommandFailure {
                     summary: "Open OpenCode in a Terminal to connect a provider.".to_owned(),
                     detail: None,
                 });
             };
-            auth::opencode_oauth_login(state.chats.data_dir(), env, integration_id, method_id, code_rx, cancel_rx, on_prompt).await
+            auth::opencode_oauth_login(state.chats.data_dir(), env, integration_id, method_id, code_rx, cancel, on_prompt).await
         }
     };
 
-    state.work.clear_auth(agent);
+    state.work.accept_code(agent, None);
     set_auth_prompt(state, agent, None);
     outcome?;
 
@@ -619,19 +644,27 @@ async fn run_sign_in(
     Ok(())
 }
 
-async fn prepare(state: &AppState, agent: Agent, connect: bool, remote: bool, mode: Mode) -> Result<(), CommandFailure> {
+async fn prepare(
+    state: &AppState,
+    agent: Agent,
+    connect: bool,
+    remote: bool,
+    mode: Mode,
+    cancel: &mut watch::Receiver<bool>,
+    installing: MutexGuard<'_, ()>,
+) -> Result<(), CommandFailure> {
     let progress = |phase| publish(state, |entries| mark(entries, &[agent], phase));
     progress("checking");
     let Entry { installed, work, .. } = settle(state, agent, Some("checking"), None).await;
     let target = work.and_then(|details| details.update);
-    if !connect && target.is_none() { return Ok(()); }
+    if *cancel.borrow() || !connect && target.is_none() { return Ok(()); }
     let env = state.config.borrow().rig_for(agent).env;
     if !installed {
         if !connect {
             return Err(CommandFailure { summary: "This Agent is no longer installed.".to_owned(), detail: None });
         }
         progress("installing");
-        let result = install(agent, &env).await;
+        let result = install(state, agent, &env, cancel).await;
         if !super::installed(agent, &env) {
             return Err(match result {
                 Ok(()) => CommandFailure {
@@ -660,7 +693,10 @@ async fn prepare(state: &AppState, agent: Agent, connect: bool, remote: bool, mo
         })?;
         let mut cmd = command(&path, &env);
         cmd.env("CODEX_NON_INTERACTIVE", "1").arg("update");
-        auth::run_captured(&mut cmd, SETUP, "The update didn’t finish. Try again or check how this Agent was installed.").await?;
+        // Ending an update midway could break an Agent that works, so nothing cancels it.
+        let (_running, mut unstoppable) = watch::channel(false);
+        let fallback = "The update didn’t finish. Try again or check how this Agent was installed.";
+        auth::run_captured(&mut cmd, SETUP, fallback, &mut unstoppable, |line| set_progress(state, agent, line)).await?;
         if version(&executable(agent, &env), &env).await.is_none_or(|installed| installed < target) {
             return Err(CommandFailure {
                 summary: "The update didn’t finish. Try again or check how this Agent was installed.".to_owned(),
@@ -668,12 +704,13 @@ async fn prepare(state: &AppState, agent: Agent, connect: bool, remote: bool, mo
             });
         }
     }
-    if !connect { return Ok(()); }
+    drop(installing);
+    if !connect || *cancel.borrow() { return Ok(()); }
     let path = executable(agent, &env);
     let (signed, _, _) = probe_auth(agent, &path, &env, false, None).await;
-    if signed != Some(true) {
+    if signed != Some(true) && agent != Agent::Opencode {
         progress("signingIn");
-        run_sign_in(state, agent, &env, remote, mode, None, None).await?;
+        run_sign_in(state, agent, &env, remote, mode, None, None, cancel).await?;
     } else {
         ensure_starter_rig(state, agent).await?;
     }
@@ -696,6 +733,7 @@ async fn switch_account(
     remote: bool,
     mode: Mode,
     credential_id: Option<&str>,
+    cancel: &watch::Receiver<bool>,
 ) -> Result<(), CommandFailure> {
     let progress = |phase| publish(state, |entries| mark(entries, &[agent], phase));
     let env = state.config.borrow().rig_for(agent).env;
@@ -718,7 +756,7 @@ async fn switch_account(
         state.usage.clear(agent);
     }
     progress("signingIn");
-    run_sign_in(state, agent, &env, remote, mode, None, None).await
+    run_sign_in(state, agent, &env, remote, mode, None, None, cancel).await
 }
 
 /// Updates Stampede as a Device asked, once no Agent is being updated, since the restart would cut that short.
@@ -739,7 +777,7 @@ async fn finish(state: &AppState, version: String, ends_terminals: bool, interru
             enter(Stage::Waiting);
             let _ = busy.wait_for(|active| !*active).await;
         }
-        let guard = state.work.operation.lock().await;
+        let guard = state.work.operation.write().await;
         if patient && *busy.borrow() { continue; }
         if !state.origin.borrow().offers(&version, ends_terminals, interrupts) {
             state.work.stampede.send_replace(None);
@@ -753,14 +791,45 @@ async fn finish(state: &AppState, version: String, ends_terminals: bool, interru
 
 enum Task {
     Prepare { connect: bool, remote: bool, mode: Mode, stampede: Option<String> },
-    SignIn { agent: Agent, remote: bool, mode: Mode, integration_id: Option<String>, method_id: Option<String> },
-    SwitchAccount { agent: Agent, remote: bool, mode: Mode, credential_id: Option<String> },
-    SignOut { agent: Agent, credential_id: Option<String> },
+    SignIn { remote: bool, mode: Mode, integration_id: Option<String>, method_id: Option<String> },
+    SwitchAccount { remote: bool, mode: Mode, credential_id: Option<String> },
+    SignOut { credential_id: Option<String> },
+}
+
+/// Runs one Agent's part of `task`; false when it failed.
+async fn perform(state: &AppState, agent: Agent, task: &Task, mut cancel: watch::Receiver<bool>) -> bool {
+    let installing = match task {
+        Task::Prepare { .. } => tokio::select! {
+            guard = state.work.installer.lock() => Some(guard),
+            () = auth::cancelled(&mut cancel) => None,
+        },
+        _ => None,
+    };
+    if *cancel.borrow() { return true; }
+    let outcome = match task {
+        Task::Prepare { connect, remote, mode, .. } => {
+            let Some(installing) = installing else { return true };
+            prepare(state, agent, *connect, *remote, *mode, &mut cancel, installing).await
+        }
+        Task::SignIn { remote, mode, integration_id, method_id } => {
+            let env = state.config.borrow().rig_for(agent).env;
+            publish(state, |entries| mark(entries, &[agent], "signingIn"));
+            run_sign_in(state, agent, &env, *remote, *mode, integration_id.as_deref(), method_id.as_deref(), &cancel).await
+        }
+        Task::SwitchAccount { remote, mode, credential_id } => {
+            switch_account(state, agent, *remote, *mode, credential_id.as_deref(), &cancel).await
+        }
+        Task::SignOut { credential_id } => sign_out(state, agent, credential_id.as_deref()).await,
+    };
+    let failure = outcome.err().filter(|_| !*cancel.borrow());
+    let succeeded = failure.is_none();
+    settle(state, agent, None, failure).await;
+    succeeded
 }
 
 pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) -> Result<Json<Vec<Entry>>, Failure> {
     let edition = state.config.borrow().edition;
-    match request {
+    let (agents, task) = match request {
         Request::Check => return Ok(Json(report(&state, true).await)),
         Request::SubmitCode { agent, code } => {
             if code.trim().is_empty() {
@@ -771,93 +840,61 @@ pub async fn run(State(state): State<AppState>, Json(request): Json<Request>) ->
             }
             return Ok(Json(state.work.entries.borrow().clone()));
         }
-        Request::CancelAuth { agent } => {
-            let _ = state.work.cancel_auth(agent);
+        Request::Cancel { agent } => {
+            cancel(&state, agent);
             return Ok(Json(state.work.entries.borrow().clone()));
         }
-        other => {
-            let (mut agents, task, restart_auth) = match other {
-                Request::Connect { agent, remote, mode } => {
-                    let switching = state.work.cancel_auth(agent);
-                    (vec![agent], Task::Prepare { connect: true, remote, mode: mode.into(), stampede: None }, switching)
-                }
-                Request::SignIn { agent, remote, mode, integration_id, method_id } => {
-                    let switching = state.work.cancel_auth(agent);
-                    (vec![agent], Task::SignIn { agent, remote, mode: mode.into(), integration_id, method_id }, switching)
-                }
-                Request::SwitchAccount { agent, remote, mode, credential_id } => {
-                    let switching = state.work.cancel_auth(agent);
-                    (vec![agent], Task::SwitchAccount { agent, remote, mode: mode.into(), credential_id }, switching)
-                }
-                Request::SignOut { agent, credential_id } => {
-                    let switching = state.work.cancel_auth(agent);
-                    (vec![agent], Task::SignOut { agent, credential_id }, switching)
-                }
-                Request::Update { agents, stampede } => {
-                    (agents, Task::Prepare { connect: false, remote: false, mode: Mode::Auto, stampede }, false)
-                }
-                Request::Check | Request::SubmitCode { .. } | Request::CancelAuth { .. } => unreachable!(),
-            };
-            if agents.is_empty() || agents.iter().any(|agent| !supported(edition).contains(agent)) {
-                return Err((StatusCode::BAD_REQUEST, "Choose a supported Agent.".into()));
-            }
-            if state.work.entries.borrow().is_empty() { report(&state, false).await; }
-            if restart_auth {
-                // Wait briefly for the cancelled sign-in task to release the operation lock and clear its phase.
-                let mut watch = state.work.entries.subscribe();
-                let target = agents[0];
-                let _ = timeout(Duration::from_secs(3), watch.wait_for(|entries| phase(entries, target).is_none())).await;
-            }
-            if !queue(&state, &mut agents) {
-                return Err((StatusCode::CONFLICT, "Stampede is updating. Try again once it restarts.".into()));
-            }
-            if agents.is_empty() {
-                return Ok(Json(state.work.entries.borrow().clone()));
-            }
-            let stampede = match &task {
-                Task::Prepare { stampede: Some(version), .. }
-                    if state.origin.borrow().applicable(version, false, &[]) && state.work.request(version) => Some(version.clone()),
-                _ => None,
-            };
-            let entries = state.work.entries.borrow().clone();
-            tokio::spawn(async move {
-                let mut failed = false;
-                {
-                    let _guard = state.work.operation.lock().await;
-                    match task {
-                        Task::Prepare { connect, remote, mode, .. } => {
-                            for agent in agents {
-                                let error = prepare(&state, agent, connect, remote, mode).await.err();
-                                failed |= error.is_some();
-                                let error = error.filter(|f| f.summary != "Sign-in was cancelled.");
-                                settle(&state, agent, None, error).await;
-                            }
-                        }
-                        Task::SignIn { agent, remote, mode, integration_id, method_id } => {
-                            let env = state.config.borrow().rig_for(agent).env;
-                            publish(&state, |entries| mark(entries, &[agent], "signingIn"));
-                            let error = run_sign_in(&state, agent, &env, remote, mode, integration_id.as_deref(), method_id.as_deref()).await.err();
-                            let error = error.filter(|f| f.summary != "Sign-in was cancelled.");
-                            settle(&state, agent, None, error).await;
-                        }
-                        Task::SwitchAccount { agent, remote, mode, credential_id } => {
-                            let error = switch_account(&state, agent, remote, mode, credential_id.as_deref()).await.err();
-                            let error = error.filter(|f| f.summary != "Sign-in was cancelled.");
-                            settle(&state, agent, None, error).await;
-                        }
-                        Task::SignOut { agent, credential_id } => {
-                            let error = sign_out(&state, agent, credential_id.as_deref()).await.err();
-                            settle(&state, agent, None, error).await;
-                        }
-                    }
-                }
-                match stampede {
-                    Some(_) if failed => { state.work.stampede.send_replace(None); }
-                    Some(version) => finish(&state, version, false, &[], true).await,
-                    None => {}
-                }
-            });
-            Ok(Json(entries))
+        Request::Connect { agent, remote, mode } => (vec![agent], Task::Prepare { connect: true, remote, mode: mode.into(), stampede: None }),
+        Request::SignIn { agent, remote, mode, integration_id, method_id } => (vec![agent], Task::SignIn { remote, mode: mode.into(), integration_id, method_id }),
+        Request::SwitchAccount { agent, remote, mode, credential_id } => (vec![agent], Task::SwitchAccount { remote, mode: mode.into(), credential_id }),
+        Request::SignOut { agent, credential_id } => (vec![agent], Task::SignOut { credential_id }),
+        Request::Update { agents, stampede } => (agents, Task::Prepare { connect: false, remote: false, mode: Mode::Auto, stampede }),
+    };
+    if agents.is_empty() || agents.iter().any(|agent| !supported(edition).contains(agent)) {
+        return Err((StatusCode::BAD_REQUEST, "Choose a supported Agent.".into()));
+    }
+    if state.work.entries.borrow().is_empty() { report(&state, false).await; }
+    let updating = matches!(task, Task::Prepare { connect: false, .. });
+    let replacing = !updating && phase(&state.work.entries.borrow(), agents[0]) == Some("signingIn");
+    if replacing {
+        cancel(&state, agents[0]);
+        let _ = state.work.entries.subscribe().wait_for(|entries| phase(entries, agents[0]).is_none()).await;
+    }
+    let Some(jobs) = queue(&state, agents) else {
+        return Err((StatusCode::CONFLICT, "Stampede is updating. Try again once it restarts.".into()));
+    };
+    if jobs.is_empty() {
+        if replacing { return Err((StatusCode::CONFLICT, "This Agent is already being set up.".into())); }
+        return Ok(Json(state.work.entries.borrow().clone()));
+    }
+    let stampede = match &task {
+        Task::Prepare { stampede: Some(version), .. }
+            if state.origin.borrow().applicable(version, false, &[]) && state.work.request(version) => Some(version.clone()),
+        _ => None,
+    };
+    let entries = state.work.entries.borrow().clone();
+    tokio::spawn(async move {
+        let mut failed = false;
+        {
+            let _guard = state.work.operation.read().await;
+            for (agent, cancel) in jobs { failed |= !perform(&state, agent, &task, cancel).await; }
         }
+        match stampede {
+            Some(_) if failed => { state.work.stampede.send_replace(None); }
+            Some(version) => finish(&state, version, false, &[], true).await,
+            None => {}
+        }
+    });
+    Ok(Json(entries))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_name_the_opencode_account_a_device_chose() {
+        let request = serde_json::from_str(r#"{"action":"signOut","agent":"opencode","credentialId":"cred-1"}"#).unwrap();
+        assert!(matches!(request, Request::SignOut { credential_id: Some(id), .. } if id == "cred-1"));
     }
 }

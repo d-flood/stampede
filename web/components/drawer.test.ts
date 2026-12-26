@@ -46,7 +46,7 @@ test('an empty Drawer offers its Rigs, and a Terminal beside them or under Advan
 	await drawer.getByRole('group', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Sign in' }).click();
 	updateToolkit([agent('claude-code', true), agent('codex', false, { phase: 'signingIn' })]);
 	await expect.element(drawer.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
-	await expect.element(drawer.getByText(/Finish signing in with your browser/)).toBeVisible();
+	await expect.element(drawer.getByText('Waiting for sign-in…')).toBeVisible();
 	updateToolkit([agent('claude-code', true), agent('codex', false, { error: 'Sign-in didn’t finish.' })]);
 	await expect.element(drawer.getByRole('alert')).toHaveTextContent('Sign-in didn’t finish.');
 	updateToolkit([agent('claude-code', true), agent('codex', true)]);

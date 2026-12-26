@@ -3,7 +3,7 @@
 	import { logos } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import {
-		cancelAuth,
+		cancelSetup,
 		loadToolkit,
 		phaseLabels,
 		ready,
@@ -20,6 +20,7 @@
 		type SetupStep,
 		type ToolkitAgent
 	} from '#lib/toolkit.svelte.ts';
+	import Elapsed from '#lib/chat/Elapsed.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
@@ -55,7 +56,7 @@
 	let codes = $state<Partial<Record<Agent, string>>>({});
 	let codeErrors = $state<Partial<Record<Agent, string>>>({});
 	let copied = $state<Agent | null>(null);
-	let confirmSignOut = $state<ToolkitAgent | null>(null);
+	let confirmSignOut = $state<{ entry: ToolkitAgent; switching: boolean } | null>(null);
 	let confirmOpenCode = $state<{ integration: string; account: IntegrationAccount } | null>(null);
 	const detailsOpen = new SvelteSet<Agent>();
 
@@ -69,10 +70,6 @@
 	const others = $derived(work ? [] : (list ?? []).filter((entry) => !primary.includes(entry)));
 
 	const accounts: Record<string, string> = { codex: 'ChatGPT', 'claude-code': 'Claude', antigravity: 'Google' };
-	const progress = {
-		...phaseLabels,
-		signingIn: 'Finish signing in with your browser on the computer running Stampede Work.'
-	};
 
 	function titleFor(entry: ToolkitAgent) {
 		return work && !settings ? (accounts[entry.agent] ?? entry.name) : entry.name;
@@ -148,14 +145,14 @@
 					icon: ArrowsLeftRight,
 					disabled: stampedeReplacing() || blocked,
 					hint: blocked ? (account?.sourceHint ?? 'Managed externally') : undefined,
-					onselect: () => void switchAccount(agent)
+					onselect: () => (confirmSignOut = { entry, switching: true })
 				});
 				items.push({
 					label: 'Sign out',
 					icon: SignOut,
 					disabled: stampedeReplacing() || blocked,
 					hint: blocked ? (account?.sourceHint ?? 'Managed externally') : undefined,
-					onselect: () => (confirmSignOut = entry)
+					onselect: () => (confirmSignOut = { entry, switching: false })
 				});
 			} else if (onterminal) {
 				items.push({
@@ -182,7 +179,7 @@
 			}
 			if (onterminal) {
 				items.push({
-					label: 'Sign in in Terminal',
+					label: 'Use Terminal to sign in',
 					icon: TerminalWindow,
 					onselect: () => onterminal(agent, 'signin')
 				});
@@ -199,9 +196,9 @@
 
 	function confirmAgentSignOut() {
 		if (!confirmSignOut) return;
-		const agent = confirmSignOut.agent;
+		const { entry, switching } = confirmSignOut;
 		confirmSignOut = null;
-		void signOut(agent);
+		void (switching ? switchAccount(entry.agent) : signOut(entry.agent));
 	}
 
 	function confirmOpenCodeSignOut() {
@@ -233,7 +230,11 @@
 					{#if auth}
 						<p>{auth.kind === 'pasteCode' && auth.submitting ? 'Verifying sign-in…' : auth.kind === 'deviceCode' ? 'Waiting for approval…' : 'Waiting for sign-in…'}</p>
 					{:else}
-						<Loading label={progress[details.phase]} still={!underway(details.phase)} />
+						<div class="progress">
+							<Loading label={phaseLabels[details.phase]} still={!underway(details.phase)} />
+							{#if details.startedAt}<Elapsed startedAt={details.startedAt} />{/if}
+						</div>
+						{#if details.progress}<p class="output">{details.progress}</p>{/if}
 					{/if}
 				{:else if !entry.installed}
 					<p>{settings ? 'Not installed' : 'Install ' + entry.name}</p>
@@ -247,8 +248,8 @@
 			</div>
 			<div class="controls">
 				{#if details?.phase}
-					{#if details.phase === 'signingIn' && !auth}
-						<Button variant="ghost" size="sm" onclick={() => void cancelAuth(agent)}>Cancel</Button>
+					{#if ['queued', 'installing', 'signingIn'].includes(details.phase) && !auth}
+						<Button variant="ghost" size="sm" onclick={() => void cancelSetup(agent)}>Cancel</Button>
 					{/if}
 				{:else if !entry.installed}
 					<Button disabled={stampedeReplacing()} onclick={() => void setUp({ action: 'connect', agent })}>
@@ -282,15 +283,15 @@
 		{#if auth}
 			<div class="auth">
 				{#if auth.kind === 'browser'}
-					<p>{auth.openedOnHost ? 'Finish signing in in the browser window that opened.' : 'Open the link below to sign in.'}</p>
+					<p>{auth.openedOnHost ? 'Finish in the browser window that opened.' : 'Open the link below to sign in.'}</p>
 					<div class="auth-actions">
 						{#if auth.url}
-							<a class="open-link" href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open sign-in page</a>
+							<Button href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open sign-in page</Button>
 						{/if}
 						{#if auth.canUseCode}
 							<Button variant="ghost" size="sm" onclick={() => void signIn(agent, { mode: 'code' })}>Use a code instead</Button>
 						{/if}
-						<Button variant="ghost" size="sm" onclick={() => void cancelAuth(agent)}>Cancel</Button>
+						<Button variant="ghost" size="sm" onclick={() => void cancelSetup(agent)}>Cancel</Button>
 					</div>
 				{:else if auth.kind === 'deviceCode'}
 					<p>Open the sign-in page and enter this code:</p>
@@ -301,13 +302,13 @@
 						</Button>
 					</div>
 					<div class="auth-actions">
-						<a class="open-link" href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open {hostLabel(auth.url)}</a>
-						<Button variant="ghost" size="sm" onclick={() => void cancelAuth(agent)}>Cancel</Button>
+						<Button href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open {hostLabel(auth.url)}</Button>
+						<Button variant="ghost" size="sm" onclick={() => void cancelSetup(agent)}>Cancel</Button>
 					</div>
 				{:else if auth.kind === 'pasteCode'}
 					<p>{auth.prompt}</p>
 					<div class="auth-actions">
-						<a class="open-link" href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open sign-in page</a>
+						<Button href={auth.url} target="_blank" rel="noopener noreferrer"><ArrowSquareOut aria-hidden="true" />Open sign-in page</Button>
 					</div>
 					<form class="code-form" onsubmit={(event) => { event.preventDefault(); void submitCode(agent); }}>
 						<TextField
@@ -323,7 +324,7 @@
 							<Button type="submit" variant="primary" size="sm" disabled={auth.submitting || !codes[agent]?.trim()} busy={auth.submitting}>
 								{auth.submitting ? 'Verifying…' : 'Continue'}
 							</Button>
-							<Button type="button" variant="ghost" size="sm" onclick={() => void cancelAuth(agent)}>Cancel</Button>
+							<Button type="button" variant="ghost" size="sm" onclick={() => void cancelSetup(agent)}>Cancel</Button>
 						</div>
 					</form>
 					{#if codeErrors[agent] || auth.notice}
@@ -429,12 +430,12 @@
 
 <Dialog
 	bind:open={() => !!confirmSignOut, (value) => { if (!value) confirmSignOut = null; }}
-	title="Sign out of {confirmSignOut?.name ?? ''}?"
-	description="Your sign-in will be removed from {confirmSignOut?.name ?? 'this Agent'} on this Host. Active Chats on it may stop working until started again."
+	title="{confirmSignOut?.switching ? 'Switch account for' : 'Sign out of'} {confirmSignOut?.entry.name ?? ''}?"
+	description="{confirmSignOut?.switching ? 'This signs out the current account before you sign in with another. If you don’t finish, you’ll be left signed out.' : 'Your sign-in will be removed from this Host.'} Active Chats may stop working until started again."
 >
 	{#snippet actions()}
 		<Button onclick={() => (confirmSignOut = null)}>Cancel</Button>
-		<Button variant="primary" tone="danger" onclick={confirmAgentSignOut}>Sign out</Button>
+		<Button variant="primary" tone="danger" onclick={confirmAgentSignOut}>{confirmSignOut?.switching ? 'Switch account' : 'Sign out'}</Button>
 	{/snippet}
 </Dialog>
 
@@ -500,8 +501,18 @@
 		font-family: var(--font-mono);
 	}
 
-	.info > :global([role='status']) {
+	.progress {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--font-size-sm);
 		line-height: 1.5;
+	}
+
+	.output {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	strong {
@@ -541,34 +552,6 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
-	}
-
-	.open-link {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-1);
-		min-height: var(--target-min);
-		padding: 0 var(--space-3);
-		border: var(--border-width) solid var(--border-strong);
-		border-radius: var(--radius-sm);
-		background: var(--raised);
-		color: var(--color-fg);
-		font-size: var(--font-size-sm);
-		font-weight: 500;
-		text-decoration: none;
-		transition:
-			background var(--dur-fast),
-			border-color var(--dur-fast);
-	}
-
-	.open-link:hover {
-		border-color: var(--selected-border);
-		background: var(--hover);
-	}
-
-	.open-link:focus-visible {
-		outline: var(--focus-ring);
-		outline-offset: var(--focus-offset);
 	}
 
 	.code-row {

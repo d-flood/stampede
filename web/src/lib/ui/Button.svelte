@@ -2,18 +2,18 @@
 	import ProgressLine from '#lib/ui/ProgressLine.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { mergeProps } from 'bits-ui';
-	import type { HTMLButtonAttributes } from 'svelte/elements';
+	import type { HTMLAnchorAttributes, HTMLButtonAttributes } from 'svelte/elements';
 
-	type Props = HTMLButtonAttributes & { variant?: 'default' | 'primary' | 'outline' | 'ghost' | 'danger' | 'link'; tone?: 'danger'; size?: 'sm' | 'lg'; round?: boolean; tip?: string; busy?: boolean };
+	type Props = HTMLButtonAttributes & Pick<HTMLAnchorAttributes, 'href' | 'target' | 'rel'> & { variant?: 'default' | 'primary' | 'outline' | 'ghost' | 'danger' | 'link'; tone?: 'danger'; size?: 'sm' | 'lg'; round?: boolean; tip?: string; busy?: boolean };
 
 	let { variant = 'default', tone, size, round = false, tip, busy, children: content, ...rest }: Props = $props();
 </script>
 
 {#snippet button(props: HTMLButtonAttributes)}
-	<button class={[variant, tone, size, { round, busy, progress: busy !== undefined }]} aria-busy={busy || undefined} {...props}>
+	<svelte:element this={'href' in props ? 'a' : 'button'} class={[variant, tone, size, { round, busy, progress: busy !== undefined }]} aria-busy={busy || undefined} {...props}>
 		{@render content?.()}
 		{#if busy !== undefined}<ProgressLine active={busy} />{/if}
-	</button>
+	</svelte:element>
 {/snippet}
 
 {#if tip}
@@ -27,7 +27,8 @@
 {/if}
 
 <style>
-	button {
+	:is(button, a) {
+		box-sizing: border-box;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -40,6 +41,7 @@
 		color: var(--color-fg);
 		font: inherit;
 		font-weight: 500;
+		text-decoration: none;
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
@@ -51,22 +53,22 @@
 			translate var(--dur-fast) var(--ease-out);
 	}
 
-	.primary:enabled {
+	.primary:not(:disabled) {
 		box-shadow: var(--shadow-control);
 	}
 
-	.default:enabled:is(:hover, [data-state='open']),
+	.default:not(:disabled):is(:hover, [data-state='open']),
 	.outline:hover:not(:disabled) {
 		border-color: var(--selected-border);
 		background: var(--hover);
 	}
 
-	button:active:not(:disabled) {
+	:is(button, a):active:not(:disabled) {
 		translate: 0 var(--border-width);
 		box-shadow: none;
 	}
 
-	button:focus-visible {
+	:is(button, a):focus-visible {
 		outline: var(--focus-ring);
 		outline-offset: var(--focus-offset);
 	}

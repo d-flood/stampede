@@ -299,6 +299,30 @@ esac
             sleep(Duration::from_millis(30)).await;
         }
     }).await.expect("expected pasteCode prompt for bob");
+
+    // An install runs while that sign-in waits, says what it is doing, and ends its whole process tree when cancelled.
+    std::os::unix::fs::symlink("/bin/bash", bin.path().join("bash")).unwrap();
+    let curl = bin.path().join("curl");
+    fs::write(&curl, "#!/bin/sh\necho 'echo Downloading Claude Code; /bin/sleep 3; : > \"$HOME/outlived\"'\n").unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    post(json!({"action": "connect", "agent": "claude-code"})).await.unwrap().error_for_status().unwrap();
+    let progress = |agents: &[Value]| agents.iter().find(|a| a["agent"] == "claude-code").unwrap()["work"].clone();
+    timeout(Duration::from_secs(10), async {
+        while progress(&toolkit(&server).await)["progress"] != "Downloading Claude Code" { sleep(Duration::from_millis(30)).await; }
+    }).await.expect("the install waited for another Agent's sign-in or hid its progress");
+    post(json!({"action": "cancel", "agent": "claude-code"})).await.unwrap().error_for_status().unwrap();
+    let agents = timeout(Duration::from_secs(10), async {
+        loop {
+            let agents = toolkit(&server).await;
+            if progress(&agents)["phase"].is_null() { return agents; }
+            sleep(Duration::from_millis(30)).await;
+        }
+    }).await.expect("Cancel did not end the install");
+    assert!(progress(&agents)["error"].is_null(), "{agents:?}");
+    assert_eq!(agents.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["auth"]["kind"], "pasteCode");
+    sleep(Duration::from_secs(4)).await;
+    assert!(!server.root.path().join("home/outlived").exists());
+
     post(json!({"action": "submitCode", "agent": "antigravity", "code": "bob-code"})).await.unwrap().error_for_status().unwrap();
     let entries = settled(&server).await;
     let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();

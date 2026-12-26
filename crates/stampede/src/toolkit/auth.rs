@@ -15,7 +15,7 @@ use tokio::{
 };
 
 use super::{Account, AuthPrompt, Integration, IntegrationAccount};
-use crate::{chats, config::Agent};
+use crate::{chats, config::Agent, processes};
 
 type Env = BTreeMap<String, String>;
 
@@ -23,6 +23,8 @@ const MAX_DETAIL_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_LINES: usize = 80;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
+const REPORT_INTERVAL: Duration = Duration::from_millis(300);
+const END_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -215,34 +217,55 @@ pub(crate) fn use_code_flow(remote: bool, mode: Mode) -> bool {
     }
 }
 
-/// Runs a non-interactive command (installer/updater) while capturing its bounded combined output for diagnostics.
-pub(crate) async fn run_captured(command: &mut Command, limit: Duration, fallback: &str) -> Result<(), CommandFailure> {
+/// Resolves once `cancel` is set, including when it already was.
+pub(crate) async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Runs a non-interactive command, reporting its latest line of output as it goes and keeping a bounded tail for diagnostics.
+pub(crate) async fn run_captured(
+    command: &mut Command,
+    limit: Duration,
+    fallback: &str,
+    cancel: &mut watch::Receiver<bool>,
+    mut on_line: impl FnMut(String),
+) -> Result<(), CommandFailure> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| CommandFailure {
+    let mut child = processes::spawn_grouped_async(command, processes::Group::WithoutTerminal).map_err(|error| CommandFailure {
         summary: format!("Could not start command: {error}"),
         detail: None,
     })?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let pid = child.id();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    if let Some(out) = stdout {
+    if let Some(out) = child.stdout.take() {
         tokio::spawn(pump_stream(out, tx.clone()));
     }
-    if let Some(err) = stderr {
+    if let Some(err) = child.stderr.take() {
         tokio::spawn(pump_stream(err, tx.clone()));
     }
     drop(tx);
 
     let mut buffer = OutputBuffer::default();
+    let mut latest = None;
+    let mut open = true;
+    let mut report = tokio::time::interval(REPORT_INTERVAL);
     let deadline = Instant::now() + limit;
     let status = loop {
         tokio::select! {
-            chunk = rx.recv() => match chunk {
-                Some(chunk) => { buffer.push_chunk(&chunk); }
-                None => break timeout(deadline.saturating_duration_since(Instant::now()), child.wait()).await,
+            chunk = rx.recv(), if open => match chunk {
+                Some(chunk) => latest = buffer.push_chunk(&chunk).into_iter().rfind(|line| line.contains(char::is_alphanumeric)).or(latest),
+                None => open = false,
             },
+            _ = report.tick() => if let Some(line) = latest.take() { on_line(truncate(&line, 220)); },
+            status = child.wait() => break status,
+            () = cancelled(cancel) => {
+                processes::end_group(&mut child, pid, END_GRACE).await;
+                return Err(CommandFailure { summary: "Cancelled.".to_owned(), detail: None });
+            }
             () = tokio::time::sleep_until(deadline) => {
-                let _ = child.kill().await;
+                processes::end_group(&mut child, pid, END_GRACE).await;
                 buffer.finish();
                 return Err(CommandFailure {
                     summary: "Timed out before finishing. Try again or open in a Terminal.".to_owned(),
@@ -251,29 +274,28 @@ pub(crate) async fn run_captured(command: &mut Command, limit: Duration, fallbac
             }
         }
     };
-    while let Ok(chunk) = rx.try_recv() {
-        buffer.push_chunk(&chunk);
-    }
+    // A process the command left behind can hold its output open.
+    let _ = timeout(Duration::from_secs(1), async {
+        while let Some(chunk) = rx.recv().await { buffer.push_chunk(&chunk); }
+    }).await;
     buffer.finish();
     match status {
-        Ok(Ok(exit)) if exit.success() => Ok(()),
-        Ok(Ok(exit)) => {
+        Ok(exit) if exit.success() => Ok(()),
+        Ok(exit) => {
             let summary = buffer.summarize(fallback);
             let detail = buffer.detail().or_else(|| exit.code().map(|code| format!("Exited with status {code}")));
             Err(CommandFailure { summary, detail })
         }
-        Ok(Err(error)) => Err(CommandFailure {
+        Err(error) => Err(CommandFailure {
             summary: format!("Command failed: {error}"),
             detail: buffer.detail(),
         }),
-        Err(_) => {
-            let _ = child.kill().await;
-            Err(CommandFailure {
-                summary: "Timed out before finishing. Try again or open in a Terminal.".to_owned(),
-                detail: buffer.detail(),
-            })
-        }
     }
+}
+
+async fn run_logout(command: &mut Command, fallback: &str) -> Result<(), CommandFailure> {
+    let (_running, mut cancel) = watch::channel(false);
+    run_captured(command, LOGOUT_TIMEOUT, fallback, &mut cancel, |_| {}).await
 }
 
 async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(mut reader: R, tx: mpsc::UnboundedSender<String>) {
@@ -611,14 +633,14 @@ pub(crate) async fn logout(agent: Agent, program: &Path, env: &Env, data_dir: &P
             cmd.args(["auth", "logout"]).envs(env).current_dir(crate::home());
             #[cfg(windows)]
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            run_captured(&mut cmd, LOGOUT_TIMEOUT, "Couldn’t sign out of Claude Code.").await
+            run_logout(&mut cmd, "Couldn’t sign out of Claude Code.").await
         }
         Agent::Antigravity => {
             let mut cmd = Command::new(program);
             cmd.arg("logout").envs(env).current_dir(crate::home());
             #[cfg(windows)]
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            run_captured(&mut cmd, LOGOUT_TIMEOUT, "Couldn’t sign out of Google Antigravity.").await
+            run_logout(&mut cmd, "Couldn’t sign out of Google Antigravity.").await
         }
         Agent::Codex => {
             if timeout(LOGOUT_TIMEOUT, chats::codex::logout(env)).await.is_ok_and(|res| res.is_ok()) {
@@ -628,7 +650,7 @@ pub(crate) async fn logout(agent: Agent, program: &Path, env: &Env, data_dir: &P
             cmd.arg("logout").envs(env).current_dir(crate::home());
             #[cfg(windows)]
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            run_captured(&mut cmd, LOGOUT_TIMEOUT, "Couldn’t sign out of Codex.").await
+            run_logout(&mut cmd, "Couldn’t sign out of Codex.").await
         }
         Agent::Copilot => {
             timeout(LOGOUT_TIMEOUT, chats::copilot::logout(env)).await
@@ -751,10 +773,10 @@ pub(crate) fn parse_agy_status(stdout: &str, exit_code: i32) -> (Option<bool>, O
     (Some(true), None)
 }
 
-pub(crate) fn parse_codex_status(stdout: &str, exit_code: i32) -> (Option<bool>, Option<Account>) {
+pub(crate) fn parse_codex_status(output: &str, exit_code: i32) -> (Option<bool>, Option<Account>) {
     match exit_code {
         0 => {
-            let lower = stdout.to_ascii_lowercase();
+            let lower = output.to_ascii_lowercase();
             let account = if lower.contains("chatgpt") {
                 Some(Account { identity: None, detail: Some("ChatGPT".to_owned()), method: "oauth", can_sign_out: true, source_hint: None })
             } else if lower.contains("api key") {
@@ -843,13 +865,17 @@ pub(crate) fn parse_copilot_status(status: &copilot_sdk::GetAuthStatusResponse) 
 
 pub(crate) fn parse_opencode_integrations(items: &[Value]) -> (Option<bool>, Option<Account>, Vec<Integration>) {
     let mut integrations = Vec::new();
+    let mut variables = Vec::new();
     for item in items {
         let Some(id) = item["id"].as_str() else { continue };
         let name = item["name"].as_str().unwrap_or(id).to_owned();
         let connections = item["connections"].as_array().into_iter().flatten();
         let mut accounts = Vec::new();
         for (index, conn) in connections.enumerate() {
-            if conn["type"].as_str() != Some("credential") {
+            if conn["type"] == "env" {
+                variables.push((name.clone(), conn["name"].as_str().unwrap_or("Environment variable").to_owned()));
+            }
+            if conn["type"] != "credential" {
                 continue;
             }
             let Some(cred_id) = conn["id"].as_str() else { continue };
@@ -870,7 +896,20 @@ pub(crate) fn parse_opencode_integrations(items: &[Value]) -> (Option<bool>, Opt
         }
     }
     if integrations.is_empty() {
-        return (Some(false), None, Vec::new());
+        let identity = match variables.as_slice() {
+            // OpenCode offers free models with nothing connected.
+            [] => return (None, None, Vec::new()),
+            [(name, _)] => name.clone(),
+            many => format!("{} providers connected", many.len()),
+        };
+        let source = variables.into_iter().map(|(_, variable)| variable).collect::<Vec<_>>().join(" · ");
+        return (Some(true), Some(Account {
+            identity: Some(identity),
+            detail: Some(source.clone()),
+            method: "env",
+            can_sign_out: false,
+            source_hint: Some(source),
+        }), Vec::new());
     }
     let summary = if integrations.len() == 1 {
         integrations[0].name.clone()
@@ -955,6 +994,17 @@ mod tests {
             extract_device_code("To authenticate, visit https://github.com/login/device and enter code 1156-9B1E"),
             Some("1156-9B1E".to_owned())
         );
+    }
+
+    #[test]
+    fn opencode_is_never_signed_out_since_it_needs_no_account() {
+        assert_eq!(parse_opencode_integrations(&[]), (None, None, Vec::new()));
+        let (signed, account, integrations) = parse_opencode_integrations(&[json!({
+            "id": "anthropic", "name": "Anthropic", "connections": [{ "type": "env", "name": "ANTHROPIC_API_KEY" }]
+        })]);
+        let account = account.unwrap();
+        assert_eq!((signed, account.identity.as_deref(), account.detail.as_deref()), (Some(true), Some("Anthropic"), Some("ANTHROPIC_API_KEY")));
+        assert!(integrations.is_empty());
     }
 
     #[test]

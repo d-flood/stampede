@@ -120,7 +120,7 @@ test('Agent login management shows accounts, interactive code/device sign-in, de
 	const codex = view.getByRole('group', { name: 'Codex', exact: true });
 	await expect.element(codex.getByText('ABCD-1234')).toBeVisible();
 	await codex.getByRole('button', { name: 'Cancel' }).click();
-	expect(posted.at(-1)).toEqual({ action: 'cancelAuth', agent: 'codex' });
+	expect(posted.at(-1)).toEqual({ action: 'cancel', agent: 'codex' });
 
 	// Error detail disclosure & Terminal escape hatch
 	const claude = view.getByRole('group', { name: 'Claude Code', exact: true });
@@ -134,6 +134,13 @@ test('Agent login management shows accounts, interactive code/device sign-in, de
 	const opencode = view.getByRole('group', { name: 'OpenCode', exact: true });
 	await opencode.getByRole('button', { name: 'Use', exact: true }).click();
 	expect(posted.at(-1)).toMatchObject({ action: 'switchAccount', agent: 'opencode', credentialId: 'cred-2' });
+
+	// Switching signs out first, so it asks
+	await agy.getByRole('button', { name: 'More actions for Google Antigravity' }).click();
+	await page.getByRole('menuitem', { name: 'Switch account' }).click();
+	expect(posted.at(-1)).toMatchObject({ agent: 'opencode' });
+	await page.getByRole('dialog', { name: 'Switch account for Google Antigravity?' }).getByRole('button', { name: 'Switch account' }).click();
+	expect(posted.at(-1)).toMatchObject({ action: 'switchAccount', agent: 'antigravity' });
 
 	// Paste-code prompt submits authorization code
 	entries = entries.map((entry) => entry.agent === 'antigravity'

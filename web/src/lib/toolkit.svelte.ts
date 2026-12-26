@@ -42,6 +42,9 @@ export type WorkDetails = {
 	error: string | null;
 	errorDetail?: string | null;
 	auth?: AuthPrompt | null;
+	/** The latest line of output of a running install or update. */
+	progress?: string;
+	startedAt?: number;
 	unchecked: boolean;
 };
 
@@ -64,7 +67,7 @@ type Request =
 	| { action: 'switchAccount'; agent: Agent; remote?: boolean; mode?: AuthMode; credentialId?: string }
 	| { action: 'signOut'; agent: Agent; credentialId?: string }
 	| { action: 'submitCode'; agent: Agent; code: string }
-	| { action: 'cancelAuth'; agent: Agent }
+	| { action: 'cancel'; agent: Agent }
 	| { action: 'update'; agents: Agent[]; stampede?: string }
 	| { action: 'check' };
 
@@ -201,8 +204,8 @@ export async function submitAuthCode(agent: Agent, code: string) {
 	return send({ action: 'submitCode', agent, code });
 }
 
-export async function cancelAuth(agent: Agent) {
-	return send({ action: 'cancelAuth', agent });
+export async function cancelSetup(agent: Agent) {
+	return send({ action: 'cancel', agent });
 }
 
 function connected({ installed, signedIn, work }: ToolkitAgent) {
