@@ -131,8 +131,7 @@ export function turnedOff(): Disabled[] {
 	return disabled;
 }
 
-/** What the Drawer shows under a key it holds, rather than a Project. */
-export function drawerPlace(key: string): string | undefined {
+export function nonProjectLabel(key: string): string | undefined {
 	if (key === DRAWER) return 'Drawer';
 	return assistantOf(key) === undefined ? undefined : 'Home';
 }
@@ -144,6 +143,10 @@ export function revisions(...kinds: ('scopeRevision' | 'drafted' | 'integrated' 
 
 export function assistantOfThread(threadId: string): Assistant | undefined {
 	return listed.find(({ threads }) => threads.some(({ id }) => id === threadId));
+}
+
+export function threadTitle({ title, temporary }: Thread): string {
+	return temporary ? `${title} · Temporary` : title;
 }
 
 export function threadOf(chatId: string): Thread | undefined {

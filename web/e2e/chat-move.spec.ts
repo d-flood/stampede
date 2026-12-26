@@ -202,13 +202,13 @@ test('a Linked Chat and its Thread lead to each other as it works and after it r
 	await typing.fill('Do not disturb');
 	await expect(typing).toBeFocused();
 
-	const drawer = page.getByRole('region', { name: 'Drawer' });
+	const home = page.getByRole('region', { name: 'Home', exact: true });
 	await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'Home', exact: true }).click();
-	await drawer.getByRole('button', { name: 'Fake Linker', exact: true }).click();
-	const composer = drawer.getByRole('textbox', { name: 'Composer' });
+	await home.getByRole('button', { name: 'Fake Linker', exact: true }).click();
+	const composer = home.getByRole('textbox', { name: 'Composer' });
 	await composer.fill('Get the greeting fixed');
-	await drawer.getByRole('button', { name: 'Send', exact: true }).click();
-	const card = drawer.getByRole('group', { name: start.title });
+	await home.getByRole('button', { name: 'Send', exact: true }).click();
+	const card = home.getByRole('group', { name: start.title });
 	await expect(card.getByRole('status')).toHaveText('Working');
 	await expect(composer).toBeFocused();
 	await expect(other.getByRole('tab', { name: /^Say hello in greeting/ })).toHaveAttribute('aria-selected', 'false');
@@ -216,7 +216,7 @@ test('a Linked Chat and its Thread lead to each other as it works and after it r
 
 	const tab = page.getByRole('tab', { name: /^Say hello in greeting/ });
 	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('button', { name: 'Linked from Home · General' }) });
-	await expect(tab).toHaveAttribute('aria-selected', 'false');
+	await expect(tab).toHaveCount(0);
 	await card.getByRole('button', { name: 'Go to Chat' }).click();
 	await expect(tab).toHaveAttribute('aria-selected', 'true');
 	unlinkSync(`${gates}/working`);
@@ -233,7 +233,7 @@ test('a Linked Chat and its Thread lead to each other as it works and after it r
 	await expect(tab).toHaveAttribute('aria-selected', 'true');
 	await expect(panel.getByText('Greeting fixed.')).toBeVisible();
 	await panel.getByRole('button', { name: 'Linked from Home · General' }).click();
-	await drawer.getByRole('button', { name: /^Linked Chats · 1/ }).click();
+	await home.getByRole('button', { name: /^Linked Chats · 1/ }).click();
 	await page.getByRole('menuitem', { name: start.title }).click();
 	await expect(tab).toHaveAttribute('aria-selected', 'true');
 	await expect(typing).toBeFocused();

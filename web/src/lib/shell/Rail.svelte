@@ -1,5 +1,7 @@
 <script lang="ts">
 	import type { Epic, Project } from '#lib/device.svelte.ts';
+	import { home } from '#lib/assistants.svelte.ts';
+	import { HOME } from '#lib/owner.ts';
 	import { hostName } from '#lib/config.svelte.ts';
 	import type { Trunk } from '#lib/git.ts';
 	import type { Tile } from '#lib/projects.ts';
@@ -39,7 +41,7 @@
 		meters?: Snippet;
 		attention?: Snippet;
 		/** The Attention list shown while expanded, given each Project's row to nest its Chats under, in rail order. */
-		list?: Snippet<[Snippet<[Project, Snippet<[string]>, Map<string, number>]>, Project[]]>;
+		list?: Snippet<[Snippet<[Project | undefined, Snippet<[string]>, Map<string, number>]>, Project[]]>;
 		/** Root Projects whose rows in the expanded rail are collapsed. */
 		folded?: string[];
 		/** Fills the phone's Projects sheet, always expanded and never reordering. */
@@ -60,28 +62,29 @@
 	const size = $derived(Math.min(maximum, Math.max(minimum, projectRail.width ?? 288)));
 
 	function fold(id: string, unfolded: boolean) {
-		folded = [...folded.filter((other) => other !== id && projects.some((project) => project.id === other)), ...(unfolded ? [] : [id])];
+		folded = [...folded.filter((other) => other !== id && (other === HOME || projects.some((project) => project.id === other))), ...(unfolded ? [] : [id])];
 	}
 </script>
 
-{#snippet row(project: Project, wide: boolean, rows?: Snippet<[string]>, owned?: Map<string, number>)}
+{#snippet row(project: Project | undefined, wide: boolean, rows?: Snippet<[string]>, owned?: Map<string, number>)}
+	{@const id = project?.id ?? HOME}
 	<ProjectRow
 		{project}
-		label={labels.get(project.id) ?? project.path}
+		label={project ? labels.get(id) ?? project.path : 'Home'}
 		{labels}
-		tiles={worktrees.get(project.id) ?? []}
-		epics={epics[project.id] ?? []}
-		root={roots.has(project.id)}
-		working={working.has(project.id)}
-		background={background.has(project.id)}
-		needs={needs.get(project.id) ?? 0}
-		trunk={trunks[project.id]}
+		tiles={worktrees.get(id) ?? []}
+		epics={epics[id] ?? []}
+		root={roots.has(id)}
+		working={working.has(id)}
+		background={background.has(id)}
+		needs={needs.get(id) ?? 0}
+		trunk={trunks[id]}
 		{focused}
 		{wide}
-		{tabList}
-		shown={!folded.includes(project.id)}
+		tabList={project || home() ? tabList : undefined}
+		shown={!folded.includes(id)}
 		{owned}
-		onfold={(unfolded) => fold(project.id, unfolded)}
+		onfold={(unfolded) => fold(id, unfolded)}
 		{onfocus}
 		{onclose}
 		{ondelete}
@@ -92,7 +95,7 @@
 	/>
 {/snippet}
 
-{#snippet group(project: Project, rows: Snippet<[string]>, owned: Map<string, number>)}
+{#snippet group(project: Project | undefined, rows: Snippet<[string]>, owned: Map<string, number>)}
 	{@render row(project, true, rows, owned)}
 {/snippet}
 
@@ -114,14 +117,13 @@
 			</div>
 		{:else}
 			<div class="top">
-				{#if projects.length}
-					<Counted count={waiting} title="{waiting} {waiting === 1 ? 'needs' : 'need'} attention">
-						<IconButton label="Expand project rail" aria-expanded="false" onclick={() => (open = true)}><CaretDoubleRight /></IconButton>
-					</Counted>
-				{/if}
+				<Counted count={waiting} title="{waiting} {waiting === 1 ? 'needs' : 'need'} attention">
+					<IconButton label="Expand project rail" aria-expanded="false" onclick={() => (open = true)}><CaretDoubleRight /></IconButton>
+				</Counted>
 			</div>
 			{#if actions}<div class="actions">{@render actions()}</div>{/if}
 			<ol {@attach sortable({ onreorder })}>
+				{@render row(undefined, false)}
 				{#each projects as project (project.id)}{@render row(project, false)}{/each}
 			</ol>
 			<button class="add plus squircle" title="Open Project" aria-label="Open Project" onclick={onpick}>

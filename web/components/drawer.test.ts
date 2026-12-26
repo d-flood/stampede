@@ -4,6 +4,7 @@ import { saveRig } from '#lib/config.svelte.ts';
 import type { Chat, Device, ServerMessage } from '#lib/device.svelte.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import { toolkit, updateToolkit } from '#lib/toolkit.svelte.ts';
+import Home from '#lib/shell/Home.svelte';
 import Drawer from '#lib/shell/Drawer.svelte';
 import { createRawSnippet } from 'svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
@@ -85,20 +86,19 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	const device = { connection: 'connected', send, listen: (listener: Parameters<Device['listen']>[0]) => (listeners.add(listener), () => listeners.delete(listener)) } as unknown as Device;
 	const onclosechat = vi.fn();
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device, chats: [], threadChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn() });
-	await view.component.toggle('home');
-	await view.component.toggle('home');
+	const view = await render(Home, { device, showing: true, drawerOpen: false, onshow: vi.fn(), threadChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn() });
+	await view.rerender({ showing: false });
 	expect(send).not.toHaveBeenCalled();
 	expect(onclosechat).not.toHaveBeenCalled();
-	await view.component.toggle('home');
+	await view.rerender({ showing: true });
 	view.component.closeActiveTab();
 	expect(onclosechat).toHaveBeenCalledWith(chat);
 
 	await view.rerender({ threadChats: [] });
 	expect(send).toHaveBeenLastCalledWith({ type: 'thread.open', threadId: 'garden' });
 	hear({ type: 'assistant.error', assistantId: 'home', error: 'That Session can’t resume.' });
-	const drawer = view.getByRole('region', { name: 'Drawer' });
-	await expect.element(drawer.getByRole('alert')).toHaveTextContent('That Session can’t resume.');
+	const home = view.getByRole('region', { name: 'Home' });
+	await expect.element(home.getByRole('alert')).toHaveTextContent('That Session can’t resume.');
 	const reply = (sessionId: string, before: number | null, start: number, texts: string[]) => hear({ type: 'thread.earlier', threadId: 'garden', key: key(sessionId), before, start, items: texts.map((text) => ({ kind: 'text', text, phase: 'final', streaming: false })), answered: [] });
 	const asked = (sessionId: string, before?: number) => expect.poll(() => send.mock.lastCall).toEqual([{ type: 'thread.earlier', threadId: 'garden', key: key(sessionId), before }]);
 	await asked('second');
@@ -112,7 +112,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await expect.poll(history).toEqual(['First', 'Second', 'New Claude Code Session', 'Third', 'Fourth']);
 
 	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 2, threads: [{ ...thread }] }]);
-	await drawer.getByRole('button', { name: 'New Session…' }).click();
+	await home.getByRole('button', { name: 'New Session…' }).click();
 	const dialog = page.getByRole('dialog', { name: 'New Session' });
 	const start = dialog.getByRole('button', { name: 'Start Session' });
 	await expect.element(start).toBeDisabled();
@@ -122,7 +122,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect.element(dialog).not.toBeInTheDocument();
 	expect(send).not.toHaveBeenCalled();
-	await drawer.getByRole('button', { name: 'New Session…' }).click();
+	await home.getByRole('button', { name: 'New Session…' }).click();
 	await dialog.getByRole('combobox', { name: 'Rig' }).selectOptions('Codex');
 	await dialog.getByRole('textbox', { name: 'Handoff' }).fill('Only this.');
 	await start.click();
@@ -179,8 +179,7 @@ test('removing a Thread carries out only the preview the user last saw', async (
 	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }, { id: 'trip', title: 'Trip', default: false, sessions: [] }] }]);
 	onTestFinished(() => updateAssistants([]));
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
-	await view.component.toggle('home');
+	const view = await render(Home, { showing: true, drawerOpen: false, onshow: vi.fn(), device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, threadChats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
 	const remove = async (thread: string) => {
 		await view.getByRole('tab', { name: thread }).click({ button: 'right' });
 		await expect.element(page.getByRole('menuitem', { name: thread === 'General' ? 'Default Rig…' : 'New Session…' })).toBeVisible();

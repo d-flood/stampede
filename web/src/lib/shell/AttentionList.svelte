@@ -2,13 +2,14 @@
 	import { automations } from '#lib/automations.svelte.ts';
 	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { age } from '#lib/chat/sessions.ts';
+	import { tabKey } from '#lib/tabs.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import { ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { assistants, drawerPlace } from '#lib/assistants.svelte.ts';
-	import { assistantKey, DRAWER } from '#lib/owner.ts';
+	import { home, nonProjectLabel } from '#lib/assistants.svelte.ts';
+	import { assistantKey, DRAWER, HOME } from '#lib/owner.ts';
 	import { basename } from '#lib/paths.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
@@ -40,7 +41,7 @@
 		chats: ChatSummary[];
 		/** Root Projects in rail order. */
 		projects: Project[];
-		projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>;
+		projectRow: Snippet<[Project | undefined, Snippet<[string]>, Map<string, number>]>;
 		labels: Map<string, string>;
 		tiles: Map<string, Tile[]>;
 		epics: Record<string, Epic[]>;
@@ -81,7 +82,7 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
-	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? closed(id) ?? id;
+	const named = (id: string) => nonProjectLabel(id) ?? labels.get(id) ?? closed(id) ?? id;
 	/** An Automation outlasts its Project's place in the rail. */
 	const closed = (id: string) => {
 		const path = automations().automations.find(({ project }) => project?.id === id)?.project?.path;
@@ -92,7 +93,19 @@
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
-	const drawerZones = $derived([...assistants().map(({ id }) => assistantKey(id)), DRAWER].map((root) => ({ root, place: drawerPlace(root), rows: zones.others.filter((row) => row.root === root) })).filter(({ rows }) => rows.length));
+	const drawerRows = $derived(zones.others.filter((row) => row.root === DRAWER));
+	const threads = $derived.by(() => {
+		const assistant = home();
+		if (!assistant || !rail?.chats) return [];
+		const projectId = assistantKey(assistant.id);
+		const held = new Map(zones.others.filter((row) => row.root === projectId).map((row) => [row.tab, row]));
+		return assistant.threads.map(({ id, chatId }) => {
+			const tab = chatId ?? id;
+			const identity = tabKey(projectId, tab);
+			const row = held.get(tab) ?? { key: tab, identity, tab, projectId, root: projectId };
+			return { ...row, open: true, active: identity === shown };
+		});
+	});
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
 	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (!sheet || sheet.peek === peeking));
@@ -416,17 +429,25 @@
 			{/each}
 		</div>
 	{/if}
-	{#each drawerZones as { root, place, rows } (root)}
-		<div class="zone" role="group" aria-label={place}>
-			<ListLabel element="h3">{place}</ListLabel>
-			<NavList element="ul" aria-label="Chats in {place}">
-				{#each rows as row, index (row.identity)}
-					{@render item(row, rows, index, true)}
+	{#if drawerRows.length}
+		<div class="zone" role="group" aria-label="Drawer">
+			<ListLabel element="h3">Drawer</ListLabel>
+			<NavList element="ul" aria-label="Chats in Drawer">
+				{#each drawerRows as row, index (row.identity)}
+					{@render item(row, drawerRows, index, true)}
 				{/each}
 			</NavList>
 		</div>
-	{/each}
+	{/if}
 	<ol class="projects">
+		{#snippet homeThreads()}
+			<NavList element="ul" aria-label="Threads in Home">
+				{#each threads as row, index (row.identity)}
+					{@render item(row, threads, index, true)}
+				{/each}
+			</NavList>
+		{/snippet}
+		{@render projectRow(undefined, homeThreads, new Map(threads.length ? [[HOME, threads.length]] : []))}
 		{#each projects as project (project.id)}
 			{@const branch = tree(project)}
 			{#snippet nested(owner: string)}

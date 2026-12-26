@@ -4,7 +4,7 @@
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
-	import { drawerPlace } from '#lib/assistants.svelte.ts';
+	import { nonProjectLabel } from '#lib/assistants.svelte.ts';
 	import { assistantKey } from '#lib/owner.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -214,7 +214,7 @@
 		const groups = new Map<string, { key: string; name: string; place?: string; grants: Grant[] }>();
 		for (const grant of grants ?? []) {
 			const key = JSON.stringify(grant.owner);
-			const group = groups.get(key) ?? { key, name: grant.name, place: grant.assistant ? drawerPlace(assistantKey(grant.assistant)) : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
+			const group = groups.get(key) ?? { key, name: grant.name, place: grant.assistant ? nonProjectLabel(assistantKey(grant.assistant)) : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
 			group.grants.push(grant);
 			groups.set(key, group);
 		}

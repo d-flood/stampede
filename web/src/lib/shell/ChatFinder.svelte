@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Marks } from '#lib/attention.ts';
 	import { ownerKey, type Chat, type FoundSession, type Session } from '#lib/device.svelte.ts';
-	import { drawerPlace } from '#lib/assistants.svelte.ts';
+	import { nonProjectLabel } from '#lib/assistants.svelte.ts';
 	import ChatItem from '#lib/shell/ChatItem.svelte';
 	import SessionPreview from '#lib/shell/SessionPreview.svelte';
 	import { RECENT } from '#lib/shell/new-tab.ts';
@@ -75,7 +75,7 @@
 
 	function chatProject(chat: Chat) {
 		const owner = ownerKey(chat);
-		return drawerPlace(owner) ?? (owner === projectId ? undefined : labels?.get(owner));
+		return nonProjectLabel(owner) ?? (owner === projectId ? undefined : labels?.get(owner));
 	}
 
 	function dismiss(session: Session) {

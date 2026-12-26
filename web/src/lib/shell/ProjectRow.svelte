@@ -4,7 +4,8 @@
 	import { form } from '#lib/form.ts';
 	import { failures, perform, progress } from '#lib/git-busy.svelte.ts';
 	import { pullTrunk, type Trunk } from '#lib/git.ts';
-	import { hue, type Tile } from '#lib/projects.ts';
+	import { HOME } from '#lib/owner.ts';
+	import type { Tile } from '#lib/projects.ts';
 	import { BackgroundMark, WorkingMark } from '#lib/ui/spinners.ts';
 	import ProjectIcon from '#lib/shell/ProjectIcon.svelte';
 	import Caret from '#lib/ui/Caret.svelte';
@@ -18,7 +19,7 @@
 	import ArrowDownBold from '~icons/ph/arrow-down-bold';
 
 	type Props = {
-		project: Project;
+		project?: Project;
 		label: string;
 		labels: Map<string, string>;
 		tiles: Tile[];
@@ -51,14 +52,14 @@
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
-	const active = $derived(project.id === focused || tiles.some((tile) => tile.id === focused));
+	const id = $derived(project?.id ?? HOME);
+	const active = $derived(id === focused || tiles.some((tile) => tile.id === focused));
 	const listed = $derived(tiles.length > 0 && active);
 	const count = $derived([...owned.values()].reduce((sum, rows) => sum + rows, 0));
 	const folds = $derived(wide && (owned.size > 0 || tiles.length > 0));
 	const phone = $derived(form() === 'phone');
-	const tint = $derived(hue(project.path));
-	const pulling = $derived(progress[project.id]?.action === 'trunk');
-	const failed = $derived(failures[project.id]?.action === 'trunk' ? failures[project.id].text : undefined);
+	const pulling = $derived(progress[id]?.action === 'trunk');
+	const failed = $derived(failures[id]?.action === 'trunk' ? failures[id].text : undefined);
 
 	function named<T>(heading: string, items: T[]) {
 		return phone ? [{ heading, items }] : items;
@@ -128,43 +129,46 @@
 	</Menu>
 {/snippet}
 
-<li class:wide class:counted={tiles.length > 0} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
-	<div class="head" class:parent={active && project.id !== focused}>
-		<Menu context items={named(label, [
-			{ label: 'Change project icon…', onselect: () => onicon(project) },
-			...(trunk
-				? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[project.id], onselect: () => perform(project.id, 'trunk', () => pullTrunk(project.id)) }]
-				: []),
-			...(root ? [{ label: 'New worktree…', onselect: () => onworktree(project) }] : []),
-			{ label: 'Close', onselect: () => onclose(project.id) }
-		])} onopen={() => onmenu(project.id)}>
-			{#snippet trigger(props)}
-				<button
-					{...props}
-					tabindex={0}
-					class="project"
-					class:squircle={!wide}
-					class:focused={project.id === focused}
-					style:--hue="var(--ansi-{tint})"
-					aria-label={label}
-					aria-current={project.id === focused}
-					aria-haspopup={!wide && project.id === focused ? 'dialog' : undefined}
-					title={`${label}\n${project.path}`}
-					data-project={project.id}
-					onclick={(event) => select(event, project.id)}
-					onkeydown={key}
-				>
-					<span class="square squircle">
-						<ProjectIcon {project} />
-						{#if needs}<span class="attention" title="{needs} {needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{needs}</span></span>{/if}
-						{#if trunk}<span class="behind" class:pulling class:failed title={failed ?? `${trunk.behind} new on origin/${trunk.branch}`}><ArrowDownBold /></span>{/if}
-						{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
-						{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><BackgroundMark /></span>{/if}
-					</span>
-					{#if wide}<span class="name">{label}</span>{/if}
-				</button>
-			{/snippet}
-		</Menu>
+<li class:wide class:counted={tiles.length > 0} data-flip={wide ? `project:${id}` : undefined} data-sort-id={project?.id} data-sort-label={label}>
+	<div class="head" class:parent={active && id !== focused}>
+		{#snippet tileButton(props: Record<string, unknown>)}
+			<button
+				{...props}
+				tabindex={0}
+				class="project"
+				class:squircle={!wide}
+				class:focused={id === focused}
+				aria-label={label}
+				aria-current={id === focused}
+				aria-haspopup={!wide && id === focused ? 'dialog' : undefined}
+				title={project ? `${label}\n${project.path}` : "Home (Ctrl+Shift+`)"}
+				data-project={project?.id}
+				onclick={(event) => select(event, id)}
+				onkeydown={key}
+			>
+				<span class="square squircle">
+					{#if project}<ProjectIcon {project} />{:else}<img src="/icons/home.svg" alt="" draggable="false" />{/if}
+					{#if needs}<span class="attention" title="{needs} {needs === 1 ? 'needs' : 'need'} attention"><span class="assistive">{needs}</span></span>{/if}
+					{#if trunk}<span class="behind" class:pulling class:failed title={failed ?? `${trunk.behind} new on origin/${trunk.branch}`}><ArrowDownBold /></span>{/if}
+					{#if tiles.length}<span class="count" title="{tiles.length} {tiles.length === 1 ? 'worktree' : 'worktrees'}">{tiles.length}</span>{/if}
+					{#if working}<span class="spinner" title="working"><WorkingMark /></span>{:else if background}<span class="shell" title="background"><BackgroundMark /></span>{/if}
+				</span>
+				{#if wide}<span class="name">{label}</span>{/if}
+			</button>
+		{/snippet}
+		{#if project}
+			{@const folder = project}
+			<Menu context items={named(label, [
+				{ label: 'Change project icon…', onselect: () => onicon(folder) },
+				...(trunk
+					? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[id], onselect: () => perform(id, 'trunk', () => pullTrunk(id)) }]
+					: []),
+				...(root ? [{ label: 'New worktree…', onselect: () => onworktree(folder) }] : []),
+				{ label: 'Close', onselect: () => onclose(id) }
+			])} onopen={() => onmenu(id)} trigger={tileButton} />
+		{:else}
+			{@render tileButton({})}
+		{/if}
 		{#if folds}
 			{#if !shown}{@render resolved()}{/if}
 			{#if !shown && count}<span class="tally" title="{count} hidden">{count}</span>{/if}
@@ -173,7 +177,7 @@
 	</div>
 	{#if wide}
 		<div class="nested" class:shut={!shown}>
-			{#if owned.has(project.id)}{@render children?.(project.id)}{/if}
+			{#if owned.has(id)}{@render children?.(id)}{/if}
 			{#if tiles.length}
 				<div class="branches" role="group" aria-label="Worktrees of {label}">
 					{#each tiles as tile (tile.id)}
@@ -203,7 +207,7 @@
 				if (!outside && (document.activeElement === document.body || document.activeElement?.closest('[role="dialog"]'))) anchor?.focus();
 				anchor = undefined;
 			}}>
-			{#each [project.id, ...tiles.map((tile) => tile.id)] as owner (owner)}
+			{#each [id, ...tiles.map((tile) => tile.id)] as owner (owner)}
 				{@const name = labels.get(owner) ?? label}
 				{#if owner === focused}
 					<ListLabel>{name}</ListLabel>
@@ -361,6 +365,10 @@
 	.worktree:focus-visible {
 		outline: var(--focus-ring);
 		outline-offset: var(--focus-offset);
+	}
+
+	.square img {
+		width: calc(100% - 2 * var(--space-1));
 	}
 
 	.square {

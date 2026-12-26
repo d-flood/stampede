@@ -172,10 +172,11 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	const other = await context.newPage();
 	const devices = [page, other];
 	const drawer = (device: Page) => device.getByRole('region', { name: 'Drawer' });
-	const send = async (device: Page, text: string) => {
-		await drawer(device).getByRole('textbox', { name: 'Composer' }).fill(text);
-		await drawer(device).getByRole('button', { name: 'Send', exact: true }).click();
-		await expect(drawer(device).getByText(/^Hello and welcome!/)).toBeVisible();
+	const main = (device: Page) => device.getByRole('main');
+	const send = async (target: Locator, text: string) => {
+		await target.getByRole('textbox', { name: 'Composer' }).fill(text);
+		await target.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(target.getByText(/^Hello and welcome!/)).toBeVisible();
 	};
 	const openHome = async (device: Page) => {
 		await showProjects(device);
@@ -185,22 +186,23 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	await other.goto('/');
 	for (const device of devices) {
 		await openHome(device);
-		await expect(drawer(device).getByText(/^Everyone with access to this Host/)).toBeVisible();
+		await expect(main(device).getByText(/^Everyone with access to this Host/)).toBeVisible();
 	}
-	await drawer(other).getByRole('button', { name: 'Fake Claude', exact: true }).click();
-	for (const device of devices) await expect(drawer(device).getByRole('tab')).toHaveText(['General']);
+	await main(other).getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	for (const device of devices) await expect(main(device).getByRole('tab')).toHaveText(['General']);
 
-	await drawer(page).getByRole('button', { name: 'New Thread' }).click();
+	await main(page).getByRole('button', { name: 'New Thread' }).click();
 	await page.getByRole('textbox', { name: 'Name' }).fill('Taxes');
 	await page.getByRole('button', { name: 'Create' }).click();
-	await expect(drawer(page).getByRole('tab', { selected: true })).toHaveText('Taxes');
-	await expect(drawer(other).getByRole('tab')).toHaveCount(2);
-	await send(page, 'Find my receipts');
-	await send(other, 'Plan my week');
+	await expect(main(page).getByRole('tab', { selected: true })).toHaveText('Taxes');
+	await expect(main(other).getByRole('tab')).toHaveCount(2);
+	await send(main(page), 'Find my receipts');
+	await send(main(other), 'Plan my week');
 
-	await drawer(page).getByRole('radio', { name: 'Drawer' }).click();
+	await showProjects(page);
+	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
 	await drawer(page).getByRole('button', { name: 'Fake Claude', exact: true }).click();
-	await send(page, 'One quick question');
+	await send(drawer(page), 'One quick question');
 
 	let notification: URLSearchParams | undefined;
 	other.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
@@ -213,17 +215,15 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	}));
 	for (const [device, title, said] of [[page, 'Taxes', 'Find my receipts'], [other, 'General', 'Plan my week']] as const) {
 		await device.reload();
-		await openHome(device);
-		await expect(drawer(device).getByRole('tab', { selected: true })).toHaveText(title);
-		await expect(drawer(device).getByText(said, { exact: true })).toBeVisible();
+		await expect(main(device).getByRole('tab', { selected: true })).toHaveText(title);
+		await expect(main(device).getByText(said, { exact: true })).toBeVisible();
 	}
-	await drawer(page).getByRole('button', { name: 'Close Drawer' }).click();
 	await showProjects(page);
 	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
 	await expect(drawer(page).getByRole('tab')).toHaveCount(1);
 	await expect(drawer(page).getByText('One quick question', { exact: true })).toBeVisible();
 
 	await other.goto('/?' + notification);
-	await expect(drawer(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
-	await expect(drawer(other).getByText('Find my receipts', { exact: true })).toBeVisible();
+	await expect(main(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
+	await expect(main(other).getByText('Find my receipts', { exact: true })).toBeVisible();
 });

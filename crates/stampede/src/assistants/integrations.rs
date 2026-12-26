@@ -26,7 +26,7 @@ const CREDENTIAL: &str = "^[A-Za-z][A-Za-z0-9_-]{0,63}$";
 
 pub const DELEGATED: &str = "Integrations are unavailable in delegated chats. Return your result to the calling agent.";
 const HOME_ONLY: &str = "Only Home can look at or change its integrations. From here you can only propose a new one.";
-const NO_HOME: &str = "Home isn't set up on this Host. The user can set it up from the Drawer.";
+const NO_HOME: &str = "Home isn't set up on this Host. The user can select Home in the Project rail to set it up.";
 pub(super) const UNKNOWN: &str = "Home has no integration with that id.";
 pub(super) const DISABLED: &str = "The user turned that integration off, so it can't be used until they turn it on again.";
 pub(super) const CHANGED: &str = "This proposal changed since you reviewed it. Review it again.";

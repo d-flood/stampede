@@ -3,7 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
-	import { assistants, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { assistants, chooseThread, currentThread, home, sourceOf, threadOf, threadTitle, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { integrationsView } from '#lib/integrations.svelte.ts';
 	import { memoryView, updateMeaning } from '#lib/memory.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
@@ -54,7 +54,7 @@
 	import { afterPaint, warm, warmUp } from '#lib/paint.svelte.ts';
 	import { closePanel, closePhonePeek, initializePhone, openPanel, openPhonePeek, panel as phonePanel, phonePeek } from '#lib/phone.svelte.ts';
 	import { labels, worktrees } from '#lib/projects.ts';
-	import { finePointer, listDensity, projectPlacement, sidebarPosition } from '#lib/sidebar.svelte.ts';
+	import { finePointer, listDensity, projectPlacement, sidebarPosition, tabPlacement } from '#lib/sidebar.svelte.ts';
 	import AttentionList from '#lib/shell/AttentionList.svelte';
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import HistoryButton from '#lib/shell/HistoryButton.svelte';
@@ -64,6 +64,8 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
+	import Home from '#lib/shell/Home.svelte';
+	import HomeSidebar from '#lib/shell/HomeSidebar.svelte';
 	import LazyTab from '#lib/shell/LazyTab.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
@@ -99,7 +101,7 @@
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
-	import { assistantKey, inDrawer, projectOf } from '#lib/owner.ts';
+	import { assistantKey, assistantOf, HOME, outsideProject, projectOf } from '#lib/owner.ts';
 	import { openedFirst, tabKey } from '#lib/tabs.ts';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
@@ -117,7 +119,6 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import Alarm from '~icons/ph/alarm';
 	import Folders from '~icons/ph/folders';
-	import House from '~icons/ph/house';
 	import FilePlus from '~icons/ph/file-plus';
 	import PlusCircle from '~icons/ph/plus-circle';
 	import Plus from '~icons/ph/plus';
@@ -302,6 +303,15 @@
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer = $state<Drawer>();
+	let homeView = $state<Home>();
+	let homeSelected = $state(sessionStorage.getItem('stampede-home-selected') === 'true');
+	const assistant = $derived(home());
+	const atHome = $derived(listed && (homeSelected || (!projects.length && !!assistant)));
+	const thread = $derived(assistant && currentThread(assistant));
+	const homeShown = $derived(homeView?.shownChat());
+	$effect(() => {
+		sessionStorage.setItem('stampede-home-selected', String(homeSelected));
+	});
 	let renameOwner = $state('');
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
@@ -324,22 +334,35 @@
 	const threadChats = $derived(assistants().flatMap(({ id }) => chats[assistantKey(id)] ?? []));
 	const attentionChats = $derived([
 		...projects.flatMap(({ id }) => chats[id] ?? []),
-		...threadChats.map((chat) => ({ ...chat, title: threadOf(chat.id)?.title ?? chat.title })),
+		...threadChats.map((chat) => {
+			const held = threadOf(chat.id);
+			return held ? { ...chat, title: threadTitle(held) } : chat;
+		}),
 		...drawerChats
 	]);
 	const working = $derived(
-		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'working')).map((project) => project.worktree?.parent ?? project.id))
+		new Set([
+			...projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'working')).map((project) => project.worktree?.parent ?? project.id),
+			...(threadChats.some((chat) => chatStatus(chat) === 'working') ? [HOME] : [])
+		])
 	);
 	const background = $derived(
-		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'background')).map((project) => project.worktree?.parent ?? project.id))
+		new Set([
+			...projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'background')).map((project) => project.worktree?.parent ?? project.id),
+			...(threadChats.some((chat) => chatStatus(chat) === 'background') ? [HOME] : [])
+		])
 	);
-	const needs = $derived(attentionList.reduce((map, item) => map.set(placeOf(item), (map.get(placeOf(item)) ?? 0) + 1), new Map<string, number>()));
+	const needs = $derived(attentionList.reduce((map, item) => {
+		const key = item.assistantId && !item.projectId ? HOME : placeOf(item);
+		return map.set(key, (map.get(key) ?? 0) + 1);
+	}, new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
 	const resumed = $derived(new Set(allChats.filter((chat) => chat.status === 'working').map((chat) => chat.id)));
 	// A Chat's status reaches a Device before its attention does, so a resumed Chat drops its mark at once.
 	const marks = $derived(chatMarks(attentionList.filter((item) => !('chatId' in item && resumed.has(item.chatId)))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
-	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
+	const focused = $derived(atHome ? undefined : projects.find((project) => project.id === chosen) ?? projects[0]);
+	const hasSidebar = $derived(atHome ? !!assistant : !!focused);
 	function otherTabs(id: string) {
 		const browser = supports(hostInfo(), 'dev-browser') ? browsers[id] ?? [] : [];
 		return [...(terminals[id] ?? []), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
@@ -366,7 +389,7 @@
 		const open = (id: string) => !closingTabs.has(id);
 		return tabIds.find((id) => id === tabId && open(id)) ?? tabIds.findLast(open);
 	});
-	const shownTab = $derived(focused && activeTab ? tabKey(focused.id, activeTab) : undefined);
+	const shownTab = $derived(atHome && assistant && thread ? tabKey(assistantKey(assistant.id), thread.chatId ?? thread.id) : focused && activeTab ? tabKey(focused.id, activeTab) : undefined);
 	const activeDiff = $derived.by(() => {
 		const open = fileTabs.find((file) => file.id === activeTab);
 		return open instanceof OpenDiff ? open : undefined;
@@ -379,6 +402,9 @@
 	const phone = $derived(form() === 'phone');
 	const placement = $derived(projectPlacement());
 	const railActions = $derived(placement.railActions);
+	const actions = $derived(atHome
+		? assistant && tabPlacement.chats === 'rail' ? homeActions : undefined
+		: railActions && focused ? projectActions : undefined);
 	const strips = $derived(groups.map((group, index) => ({
 		index, active: group.active, tabs: railActions ? placement.strip(group.tabs, chatIds) : group.tabs
 	})).filter(({ tabs }) => !railActions || tabs.length));
@@ -391,6 +417,10 @@
 		focused: focused?.id, groups, side, ...placement.rail,
 		otherIds: (id: string) => [...(backgroundTabs.get(id)?.keys() ?? [])],
 		entry: (owner: string, id: string) => {
+			if (assistant && owner === assistantKey(assistant.id)) {
+				const held = assistant.threads.find((held) => held.chatId === id || held.id === id);
+				return held && homeView?.entry(assistant, held);
+			}
 			const tab = owner === focused?.id ? openTabs.get(id) : backgroundTabs.get(owner)?.get(id) ?? chats[owner]?.find((chat) => chat.id === id);
 			return tab && tabEntry(owner, tab);
 		},
@@ -398,9 +428,9 @@
 	});
 	const foreground = $derived(visible && !(phone && (drawerOpen || preparingHome || panel === 'projects')));
 	const drawerShown = $derived(visible ? drawer?.shownChat() : undefined);
-	const shownChats = $derived(foreground ? chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
+	const shownChats = $derived(foreground ? homeShown ? [homeShown] : chatTabs.filter((chat) => showing(chat.id)).map((chat) => chat.id) : []);
 	const shownEpics = $derived(foreground ? openEpics.filter((epic) => showing(epic.id)).map((epic) => epic.slug) : []);
-	const label = $derived(focused && projectLabels.get(focused.id));
+	const label = $derived(atHome ? 'Home' : focused && projectLabels.get(focused.id));
 	const gitShown = $derived([...(focused ? [focused.id] : []), ...Object.keys(files).filter((projectId) => files[projectId].length)]);
 	const tabActions: Action[] = $derived.by(() => {
 		const items = tabTarget === DRAWER ? (drawer?.menu() ?? []) : tabTarget ? menuItems(newTab(tabTarget)) : [];
@@ -417,7 +447,7 @@
 			}));
 		});
 	});
-	const adjacent = $derived(rail && sidebar && !!focused && sidebarPosition.side === 'left');
+	const adjacent = $derived(rail && sidebar && hasSidebar && sidebarPosition.side === 'left');
 	const focusedGit = $derived(focused && git.get(focused.id));
 	const deviceLayout = $derived(
 		capture({
@@ -443,6 +473,7 @@
 	$effect(() => {
 		const visibleIds = [
 			...(focused ? (split ? [split.left.active, split.right.active].filter((id): id is string => !!id) : activeTab ? [activeTab] : []) : []),
+			...(homeShown ? [homeShown] : []),
 			...(drawerShown ? [drawerShown] : [])
 		];
 		if (!visibleIds.length) return;
@@ -459,7 +490,7 @@
 				let dropped = false;
 				for (const oldId of evicted) {
 					const old = allChats.find((chat) => chat.id === oldId);
-					if (old && !showing(oldId) && drawerShown !== oldId && peeked?.id !== oldId && !old.running?.some(({ kind }) => kind === 'subagent') && !chatViews[oldId]?.hasTransientState()) {
+					if (old && !showing(oldId) && homeShown !== oldId && drawerShown !== oldId && peeked?.id !== oldId && !old.running?.some(({ kind }) => kind === 'subagent') && !chatViews[oldId]?.hasTransientState()) {
 						if (dropChatItems(oldId)) dropped = true;
 					}
 				}
@@ -489,7 +520,7 @@
 	const launching = sessionStorage.getItem('launched') !== deviceId();
 	sessionStorage.setItem('launched', deviceId());
 	let phoneReady = false;
-	let pendingThread = queryProject && inDrawer(queryProject) ? queryTab : null;
+	let pendingThread = queryProject && outsideProject(queryProject) ? queryTab : null;
 	if (!pendingThread && queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
@@ -515,7 +546,7 @@
 
 	function afterMove(from: string | undefined, chat: Chat) {
 		const owner = ownerKey(chat);
-		if (!from || from === owner || inDrawer(from) || inDrawer(owner)) return;
+		if (!from || from === owner || outsideProject(from) || outsideProject(owner)) return;
 		if (focused?.id === from && activeTab === chat.id && !drawerOpen) return () => attend(owner, chat.id);
 		if (showing(chat.id) || movedTo?.id === chat.id) {
 			return () => { movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner }; };
@@ -760,8 +791,8 @@
 				const owner = ownerKey(message.chat);
 				if (message.opened) landings.add(message.chat.id);
 				addChat(owner, message.chat);
-				if (inDrawer(owner)) {
-					void drawer?.show(message.chat.id);
+				if (outsideProject(owner)) {
+					attend(owner, message.chat.id);
 					break;
 				}
 				if (message.opened) focus(owner);
@@ -787,9 +818,8 @@
 				}
 				const owner = ownerKey(message.chat);
 				addChat(owner, message.chat);
-				chosen = owner;
+				focus(owner);
 				choose(owner, message.chat.id);
-				closePanel();
 				break;
 			}
 			case 'chat.open.error':
@@ -984,20 +1014,38 @@
 			openAutomations(id, Number(occurrence));
 			return;
 		}
-		if (inDrawer(projectId)) {
+		if (assistantOf(projectId) !== undefined) return showHome(tabId);
+		if (projectId === DRAWER) {
 			closePanel();
 			void drawer?.show(tabId);
 			return;
 		}
 		if (drawerOpen) drawer?.close();
-		chosen = projectId;
+		focus(projectId);
 		const [kind, , slug] = tabId.split(':');
 		if (kind === 'epic' && slug) openEpic(projectId, slug);
 		else choose(projectId, tabId);
+	}
+
+	function showHome(id?: string) {
+		if (drawerOpen) drawer?.close();
+		if (focused) chosen = focused.id;
+		const held = id && assistant?.threads.find((held) => held.id === id || held.chatId === id);
+		if (assistant && held) chooseThread(assistant.id, held.id);
+		homeSelected = true;
 		closePanel();
 	}
 
+	function toggleHome() {
+		if (atHome && !drawerOpen) {
+			homeSelected = false;
+			closePanel();
+		} else showHome();
+	}
+
 	function focus(projectId: string) {
+		if (projectId === HOME) return showHome();
+		homeSelected = false;
 		chosen = projectId;
 		closePanel();
 	}
@@ -1011,8 +1059,8 @@
 
 	const pullsPanels = swipe({
 		share: 0.25,
-		allow: (event) => !panel && !(event.target as Element).closest('main.bottom > .strip') && !scrolls(event),
-		drag: (distance) => (pull = focused || distance > 0 ? distance : 0),
+		allow: (event) => !panel && !(event.target as Element).closest('main.bottom .strip') && !scrolls(event),
+		drag: (distance) => (pull = hasSidebar || distance > 0 ? distance : 0),
 		release: async (distance, committed) => {
 			if (committed && pull) await openPanel(distance > 0 ? 'projects' : 'sidebar');
 			pull = 0;
@@ -1141,7 +1189,7 @@
 	function reopen(projectId: string, session: Pick<FoundSession, 'key' | 'item'>, query?: string) {
 		void loadChatView();
 		const item = query && 'item' in session ? session.item : undefined;
-		if (projectId === DRAWER) device.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
+		if (projectId === DRAWER || (!projectId && atHome)) device.send({ type: 'chat.open', owner: DRAWER, key: session.key, item, query });
 		else device.send({ type: 'chat.open', projectId, key: session.key, item, query });
 	}
 
@@ -1166,7 +1214,7 @@
 		if (!session.project) return reopen(DRAWER, session, query);
 		const projectId = session.project.id;
 		if (projects.some((project) => project.id === projectId)) {
-			chosen = projectId;
+			focus(projectId);
 			return reopen(projectId, session, query);
 		}
 		const { path } = session.project;
@@ -1178,11 +1226,16 @@
 
 	function launch(rig: Rig, projectId = drawer?.ownsFocus() ? DRAWER : focused?.id) {
 		void loadChatView();
-		if (projectId === DRAWER) device.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
+		if (projectId === DRAWER || (!projectId && atHome)) device.send({ type: 'chat.create', owner: DRAWER, rig: rig.name });
 		else if (projectId) device.send({ type: 'chat.create', projectId, rig: rig.name });
 	}
 
 	function jump(index: number) {
+		if (atHome) {
+			const held = assistant?.threads[index];
+			if (held) showHome(held.id);
+			return;
+		}
 		const tabId = groups.flatMap((group) => group.tabs)[index];
 		if (focused && tabId && !closingTabs.has(tabId)) choose(focused.id, tabId);
 	}
@@ -1355,14 +1408,14 @@
 	}
 
 	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
-		if (target === DRAWER && drawer?.showsThreads()) return drawer.newThread();
+		if (!target && atHome) return homeView?.newThread();
 		tabTarget = target;
 		if (!tabTarget) return;
 		palette = 'tabs';
 	}
 
 	function openTerminal(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
-		if (target === DRAWER) {
+		if (target === DRAWER || (!target && atHome)) {
 			drawer?.newTerminal();
 		} else if (target && supports(hostInfo(), 'terminals')) {
 			void loadTerminalView();
@@ -1380,6 +1433,7 @@
 
 	function closeActiveTab(target: Element | null) {
 		if (drawer?.ownsFocus()) return drawer.closeActiveTab();
+		if (atHome) return homeView?.closeActiveTab();
 		const id = target instanceof HTMLIFrameElement ? target.closest<HTMLElement>('[data-tab-view]')?.dataset.tabView : activeTab;
 		if (id && showing(id)) closeAny(openTabs.get(id));
 	}
@@ -1421,7 +1475,7 @@
 			return;
 		}
 		closingChat = undefined;
-		if (!inDrawer(owner)) leave(owner, chat.id);
+		if (!outsideProject(owner)) leave(owner, chat.id);
 		device.send({ type: 'chat.close', chatId: chat.id });
 	}
 
@@ -1646,19 +1700,14 @@
 	<SchemeToggle />
 	{@render automationsButton()}
 	<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
-	{@render drawerButtons()}
+	{@render drawerButton()}
 {/snippet}
 
-{#snippet homeButton()}
-	<IconButton label="Home" title="Home (Ctrl+Shift+`)" onclick={() => drawer?.toggle('home')}><House /></IconButton>
+{#snippet drawerButton()}
+	<IconButton label="Drawer" title="Drawer (Ctrl+`)" onclick={leavingPanel(() => drawer?.toggle())}><Tray /></IconButton>
 {/snippet}
 
-{#snippet drawerButtons()}
-	{@render homeButton()}
-	<IconButton label="Drawer" title="Drawer (Ctrl+`)" onclick={() => drawer?.toggle()}><Tray /></IconButton>
-{/snippet}
-
-{#snippet list(projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>, order: Project[])}
+{#snippet list(projectRow: Snippet<[Project | undefined, Snippet<[string]>, Map<string, number>]>, order: Project[])}
 	<AttentionList
 		rail={railTabs}
 		items={attentionList}
@@ -1679,7 +1728,7 @@
 			const project = projects.find(({ id }) => id === projectId);
 			const relative = project && projectRelative(project.path, path, hostInfo());
 			if (!relative) return false;
-			chosen = projectId;
+			focus(projectId);
 			openFile(projectId, relative, cursor);
 			return true;
 		}}
@@ -1720,8 +1769,8 @@
 	<Sidebar
 		bind:this={sidebarView}
 		activePath={fileTabs.find((file) => file.id === activeTab)?.path}
-		open={phone || (sidebar && !!focused)}
-		visible={visible && (phone ? panel === 'sidebar' || pull < 0 : sidebar && !!focused)}
+		open={phone || (sidebar && hasSidebar)}
+		visible={visible && (phone ? panel === 'sidebar' || pull < 0 : sidebar && hasSidebar)}
 		project={focused}
 		{label}
 		git={focused && git.get(focused.id)}
@@ -1747,6 +1796,11 @@
 		onfocus={focus}
 	>
 		{#snippet toggle()}{@render sidebarToggle(true)}{/snippet}
+		{#snippet homePanel()}
+			{#if atHome && assistant && homeView}
+				<HomeSidebar {assistant} view={homeView} />
+			{/if}
+		{/snippet}
 	</Sidebar>
 {/snippet}
 
@@ -1781,6 +1835,11 @@
 	</Menu>
 {/snippet}
 
+{#snippet homeActions()}
+	<IconButton label="New Thread" title="New Thread (Ctrl/Cmd+T)" onclick={() => homeView?.newThread()}><Plus /></IconButton>
+	{#if !phone && !sidebar}{@render sidebarToggle(false)}{/if}
+{/snippet}
+
 {#snippet projectActions()}
 	{#if focused}
 		{@const projectId = focused.id}
@@ -1798,6 +1857,17 @@
 {/snippet}
 
 {#snippet tabList(owner: string, dismiss: () => void)}
+	{#if owner === HOME && assistant && homeView}
+		{#each assistant.threads as held (held.id)}
+			{@const action = homeView.entry(assistant, held, dismiss)}
+			<RailTab {action} identity={action.identity} active={held.id === thread?.id} />
+		{/each}
+	{:else}
+		{@render projectTabList(owner, dismiss)}
+	{/if}
+{/snippet}
+
+{#snippet projectTabList(owner: string, dismiss: () => void)}
 	{@const current = owner === focused?.id}
 	{@const tabs = current ? openTabs : projectTabs(owner)}
 	{@const sides = current ? groups : [{ tabs: [...tabs.keys()], active: chosenTabs[owner] }]}
@@ -1822,7 +1892,7 @@
 			`minmax(0, ${split.ratio}fr) var(--border-width) minmax(0, ${1 - split.ratio}fr)`}
 	>
 		<TooltipGroup>
-			{#each focused || phone ? strips : [] as { index, active, tabs } (index)}
+			{#each !atHome && (focused || phone) ? strips : [] as { index, active, tabs } (index)}
 				<div
 					class="strip"
 					class:current={!phone && active === activeTab}
@@ -2017,7 +2087,7 @@
 								movable={!chat.dormant && !chat.locationError}
 								onchat={openChat}
 								onsource={openSource}
-								onthread={(id) => void drawer?.show(id)}
+								onthread={showHome}
 								items={itemsOf(chat.id)}
 								opened={openSubagents[chat.id] ?? []}
 								bind:scroller={transcripts[chat.id]}
@@ -2076,9 +2146,14 @@
 					<div class="zone" class:over={dragging.over === 'right'} style:flex-grow={1 - ratio}></div>
 				</div>
 			{/if}
+			<Home bind:this={homeView} showing={atHome} {drawerOpen} {threadChats} {device} chatView={sharedChat}
+				onshow={showHome} status={chatStatus} {marks} onclosechat={closeChat}
+				onrigs={() => openSettings('rigs')} onsetup={(agent, step) => device.send({ type: `setup.${step}`, agent })}>
+				{#snippet toggle()}{#if !phone && !sidebar}{@render sidebarToggle(false)}{/if}{/snippet}
+			</Home>
 			{#if focused && tabIds.every((id) => closingTabs.has(id))}
 				{@render launchpad(focused)}
-			{:else if !focused && listed && !picking}
+			{:else if !atHome && !focused && listed && !picking}
 				<div class="empty">
 					<div class="brand">
 						<WelcomeMark />
@@ -2113,16 +2188,18 @@
 		<header>
 			<Counted count={attentionList.length} title="{attentionList.length} {attentionList.length === 1 ? 'needs' : 'need'} attention">
 				<IconButton label="Projects" aria-expanded={panel === 'projects'} onclick={() => openPanel('projects')}>
-					{#if focused}<span class="mark-tile squircle"><ProjectIcon project={focused} /></span>{:else}<Folders />{/if}
+					{#if focused}<span class="mark-tile squircle"><ProjectIcon project={focused} /></span>{:else if atHome}<img class="home-icon" src="/icons/home.svg" alt="" />{:else}<Folders />{/if}
 				</IconButton>
 			</Counted>
 			<h1>
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
-			{@render homeButton()}
-			{#if focused}
-				{#key focused.id}<SnapshotStatus projectId={focused.id} {device} />{/key}
+			{#if !atHome}
+				<IconButton label="Home" onclick={() => showHome()}><img class="home-icon" src="/icons/home.svg" alt="" /></IconButton>
+			{/if}
+			{#if hasSidebar}
+				{#if focused}{#key focused.id}<SnapshotStatus projectId={focused.id} {device} />{/key}{/if}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
 					<SidebarSimple style="transform: scaleX(-1)" />
 				</IconButton>
@@ -2139,12 +2216,12 @@
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
 				<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
 				{@render automationsButton()}
-				{@render drawerButtons()}
+				{@render drawerButton()}
 			</div>
 			<Usage readings={usage} {codexResets} />
 			<Rail
 				phone
-				actions={railActions && focused ? projectActions : undefined}
+				{actions}
 				bind:folded
 				projects={ownProjects}
 				labels={projectLabels}
@@ -2153,7 +2230,7 @@
 				{roots}
 				{working}
 				{background}
-				focused={focused?.id}
+				focused={atHome ? HOME : focused?.id}
 				onfocus={focus}
 				onreorder={reorder}
 				onclose={(projectId) => closeProject(projectId)}
@@ -2168,7 +2245,7 @@
 			/>
 		{/if}
 	</Sheet>
-	{#if focused}
+	{#if hasSidebar}
 		<Sheet label="Sidebar" side="right" open={panel === 'sidebar'} pull={Math.max(-pull, 0)} onclose={closePanel}>
 			{#if panel === 'sidebar' || pull < 0 || warm()}
 				<div class="sheet-header">
@@ -2184,7 +2261,7 @@
 		<div class="shell" class:adjacent>
 			<Rail
 				{meters}
-				actions={railActions && focused ? projectActions : undefined}
+				{actions}
 				{tabList}
 				{adjacent}
 				bind:open={rail}
@@ -2196,8 +2273,8 @@
 				{roots}
 				{working}
 				{background}
-				focused={focused?.id}
-				onfocus={(id) => (chosen = id)}
+				focused={atHome ? HOME : focused?.id}
+				onfocus={focus}
 				onreorder={reorder}
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
@@ -2213,51 +2290,51 @@
 			{@render sidebarPanel()}
 			{@render workspace()}
 		</div>
-		{#if !rail && !sidebar && focused}<Usage readings={usage} {codexResets} strip />{/if}
+		{#if !rail && !sidebar && hasSidebar}<Usage readings={usage} {codexResets} strip />{/if}
 	</div>
 	{#if themeBar.choice}{#await loadThemeBar() then { default: ThemeBar }}<ThemeBar choice={themeBar.choice} />{/await}{/if}
 {/if}
 
 <NewEntry bind:this={creator} oncreate={(id, _, path) => openFile(id, path, undefined, true)} />
 
+{#snippet sharedChat(chat: Chat, active: boolean, focused: boolean)}
+	{#if mountChat(chat, active)}
+		{#await loadChatView() then { default: ChatView }}
+			<ChatView
+				bind:this={chatViews[chat.id]}
+				{device}
+				{chat}
+				chats={allChats}
+				movable={false}
+				floatingNav={chat.owner !== DRAWER}
+				onnewsession={threadOf(chat.id)?.default === false ? () => homeView?.newSession() : undefined}
+				onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
+				onchat={openChat}
+				onsource={openSource}
+				items={itemsOf(chat.id)}
+				opened={openSubagents[chat.id] ?? []}
+				bind:scroller={transcripts[chat.id]}
+				onopen={(path) => (openSubagents[chat.id] = path)}
+				{active}
+				{focused}
+				{codexResets}
+			/>
+		{/await}
+	{/if}
+{/snippet}
+
 <Drawer
 	bind:this={drawer}
 	bind:open={drawerOpen}
 	{device}
 	chats={drawerChats}
-	{threadChats}
+	chatView={sharedChat}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
 	onsetup={(agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused?.id }), focused && drawer?.close())}
->
-	{#snippet chatView(chat, active, focused)}
-		{#if mountChat(chat, active)}
-			{#await loadChatView() then { default: ChatView }}
-				<ChatView
-					bind:this={chatViews[chat.id]}
-					{device}
-					{chat}
-					chats={allChats}
-					movable={false}
-					onnewsession={threadOf(chat.id)?.default === false ? () => drawer?.newSession() : undefined}
-					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
-					onchat={openChat}
-					onsource={openSource}
-					items={itemsOf(chat.id)}
-					opened={openSubagents[chat.id] ?? []}
-					bind:scroller={transcripts[chat.id]}
-					onopen={(path) => (openSubagents[chat.id] = path)}
-					{active}
-					{focused}
-					{codexResets}
-				/>
-			{/await}
-		{/if}
-	{/snippet}
-</Drawer>
-
+/>
 
 {#if suggestInstall}
 	{#await import('#lib/shell/InstallApp.svelte') then { default: InstallApp }}
@@ -2320,7 +2397,7 @@
 	onsearch={openSearch}
 	onclose={closeActiveTab}
 	ondrawer={() => drawer?.toggle()}
-	onhome={() => drawer?.toggle('home')}
+	onhome={toggleHome}
 	onpalette={() => openPalette('all')}
 	onrig={launch}
 	onnext={next}
@@ -2368,7 +2445,7 @@
 					{sessions}
 					search={focused && searching(focused.id)}
 					{selectable}
-					onproject={(projectId) => ((chosen = projectId), (palette = undefined))}
+					onproject={(projectId) => (focus(projectId), (palette = undefined))}
 					onrig={(launcher) => (launch(launcher), (palette = undefined))}
 					onfile={(path) => focused && (openFile(focused.id, path), (palette = undefined))}
 					onchat={(chat) => ((afterPalette = () => attend(ownerKey(chat), chat.id)), (palette = undefined))}
@@ -2391,7 +2468,7 @@
 </Dialog>
 
 <Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s integrations">
-	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
+	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), attend(DRAWER, terminalId))} />{/await}
 </Dialog>
 
 <Dialog bind:open={memoryView.open} full={phone} wide title="What Home knows">
@@ -2616,6 +2693,10 @@
 		align-items: center;
 		gap: var(--space-1);
 		padding: var(--space-1);
+	}
+
+	.home-icon {
+		width: var(--control-min);
 	}
 
 	.mark-tile {

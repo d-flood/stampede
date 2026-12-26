@@ -7,8 +7,8 @@
 		display: ComponentProps<typeof Tab>;
 		menu: ComponentProps<typeof Menu>['items'];
 		select(): void;
-		close(): void;
-		keydown(event: KeyboardEvent): void;
+		close?(): void;
+		keydown?(event: KeyboardEvent): void;
 	};
 </script>
 
@@ -59,7 +59,7 @@
 		<div class="target">
 			{#if context}<Menu context items={action.menu} trigger={button} />{:else}{@render button({})}{/if}
 		</div>
-		<span class="close"><IconButton label="{tab.ended ? 'Dismiss' : 'Close'} {tab.label}" onclick={action.close}><X /></IconButton></span>
+		{#if action.close}<span class="close"><IconButton label="{tab.ended ? 'Dismiss' : 'Close'} {tab.label}" onclick={action.close}><X /></IconButton></span>{/if}
 	{/if}
 </div>
 

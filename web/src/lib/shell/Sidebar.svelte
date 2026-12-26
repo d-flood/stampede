@@ -79,6 +79,7 @@
 		onepic(slug: string): void;
 		onfocus(projectId: string): void;
 		toggle?: Snippet;
+		homePanel?: Snippet;
 	};
 
 	let {
@@ -108,7 +109,8 @@
 		onchanges,
 		onepic,
 		onfocus,
-		toggle
+		toggle,
+		homePanel
 	}: Props = $props();
 
 	let switching = $state(false);
@@ -182,6 +184,8 @@
 						{#if visible}
 							{#key project.id}<SnapshotStatus projectId={project.id} {device} />{/key}
 						{/if}
+					{:else if label}
+						<h1>{label}</h1>
 					{/if}
 					{@render toggle?.()}
 				</header>
@@ -228,6 +232,8 @@
 						<Epics epics={epics ?? []} onopen={onepic} />
 					{/await}
 				{/if}
+			{:else}
+				{@render homePanel?.()}
 			{/if}
 			{#if form() === 'desktop'}{@render meters?.()}{/if}
 		</div>

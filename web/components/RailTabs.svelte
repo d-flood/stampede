@@ -18,8 +18,8 @@
 	const projects = [{ id: 'p', path: '/alpha' }, { id: 'q', path: '/beta' }];
 </script>
 
-{#snippet projectRow(project: Project, nested: Snippet<[string]>)}
-	<li>{@render nested(project.id)}</li>
+{#snippet projectRow(project: Project | undefined, nested: Snippet<[string]>)}
+	{#if project}<li>{@render nested(project.id)}</li>{/if}
 {/snippet}
 
 <Tab identity={tabKey('p', chats[0].id)} variant="agent" label={chats[0].rig} />

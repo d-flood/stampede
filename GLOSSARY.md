@@ -67,7 +67,7 @@ A folder on a Host whose subfolders Open Project offers as Projects. The default
 _Avoid_: root, projects folder, search path
 
 **Focused Project**:
-The one open Project a Device is currently showing; every other open Project keeps running in the background.
+The open Project a Device is showing. When it shows Home, all open Projects keep running in the background.
 _Avoid_: active project, current project
 
 **Worktree Project**:
@@ -87,7 +87,7 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel over any Project with direct access to Home, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
+A slide-in panel over Home or any Project for one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
 _Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
@@ -133,7 +133,7 @@ An Agent running its own terminal interface, started by the user in an ordinary 
 _Avoid_: agent, agent terminal
 
 **Chat**:
-An Agent that Stampede drives directly and shows in its own interface, belonging to one Project or the Drawer. Once started, it keeps running when Devices disconnect or Stampede restarts and stops when its Tab is closed.
+An Agent that Stampede drives directly and shows in its own interface, belonging to a Project, a Home Thread or the Drawer. Once started, it keeps running when Devices disconnect or Stampede restarts and stops when its Tab is closed.
 _Avoid_: conversation, thread, session, native agent
 
 **Session**:
@@ -195,7 +195,7 @@ A persistent identity with its own instructions, memories, skills and tools, sha
 _Avoid_: Agent, bot, Rig
 
 **Home**:
-The personal Assistant shared across the Projects and Devices of one Host. Each Host has its own Home.
+The personal Assistant shared across the Projects and Devices of one Host. Its tile comes first in the Project rail and its Threads open in the main window. Each Host has its own Home.
 _Avoid_: global Agent, Home Host, Drawer Chat
 
 **Excluded Project**:
@@ -467,7 +467,7 @@ _Avoid_: reviewed, seen, read
 ### Layout
 
 **Project rail**:
-The column of open Projects, with Worktree Projects nested under their repository, marks for attention and live Runs, and an expanded view with the Attention list and each Project's Tabs according to Tab placement. On a phone it slides in from the left over the current Tab, always expanded.
+The column of Home and open Projects, with Worktree Projects nested under their repository, marks for attention and live Runs, and an expanded view with the Attention list and each Project's Tabs according to Tab placement. On a phone it slides in from the left over the current Tab, always expanded.
 _Avoid_: project list, project sidebar
 
 **Tab placement**:
@@ -475,7 +475,7 @@ The choice of where open Tabs appear, made independently for Chat tabs and all o
 _Avoid_: tab visibility, tab mode
 
 **Tab**:
-One thing open in a Project's main window, such as a Chat, Terminal, file, diff, Epic, Browser or Artifact.
+One thing open in the main window, such as a Thread at Home or a Project’s Chat, Terminal, file, diff, Epic, Browser or Artifact.
 _Avoid_: pane, panel, view
 
 **Chat tab**:
@@ -515,7 +515,7 @@ What a Project's main window shows when it has no Tabs: the ways to open one, su
 _Avoid_: start screen, new tab page, empty state
 
 **Sidebar**:
-The collapsible panel beside the main window, showing one section at a time: Files, Artifacts, Git, Compare, or Epics. A plain folder always offers Artifacts, a repository only while it holds one. On a phone it slides in from the right over the current Tab.
+The collapsible panel beside the main window, showing one section at a time: Files, Artifacts, Git, Compare, or Epics. At Home it holds the Assistant’s controls and Automations. A plain folder always offers Artifacts, a repository only while it holds one. On a phone it slides in from the right over the current Tab.
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
