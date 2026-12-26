@@ -61,6 +61,11 @@ impl Program {
         format!("Run {}", named.path.file_name().unwrap_or(named.path.as_os_str()).to_string_lossy())
     }
 
+    /// The Thread whose target it is held to, if any.
+    pub fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
     /// The same command, the Project it concerns and the Thread whose target it is held to, to be bound to what it would run now.
     pub fn wanted(&self) -> (Wanted, Option<String>, Option<String>) {
         let wanted = Wanted { path: self.program.path.to_string_lossy().into_owned(), arguments: self.arguments.clone(), requires: self.requires.keys().cloned().collect() };

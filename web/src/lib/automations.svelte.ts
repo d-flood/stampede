@@ -194,7 +194,8 @@ export const keeperOf = (threadId: string) => nameOf(assistantOfThread(threadId)
 
 export function placeName({ kind, id, title }: Target): string {
 	if (kind === 'linked') return `the Linked Chat “${title}”`;
-	return kind === 'thread' ? `${keeperOf(id)}’s Thread “${title}”` : `the Chat “${title}”`;
+	if (kind === 'chat') return `the Chat “${title}”`;
+	return assistantOfThread(id) ? `${keeperOf(id)}’s Thread “${title}”` : `the Thread “${title}”`;
 }
 
 export async function pauseAll(paused: boolean): Promise<void> {

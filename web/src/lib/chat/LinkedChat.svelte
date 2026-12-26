@@ -98,7 +98,7 @@
 				<Button variant="ghost" aria-expanded={shown} onclick={toggle}>{shown ? 'Hide opening message' : 'Opening message'}</Button>
 			</div>
 		{:else}
-			<p>Its Thread is no longer kept.</p>
+			<p>Its Thread was removed, or its Assistant is turned off.</p>
 		{/if}
 	</div>
 </Card>

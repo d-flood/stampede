@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Assistant, Assistants, TEMPORARY, briefing, directions::{self, Directed, Direction, Progress}, drafts::{TEXT_CHARS, TITLE_CHARS}, home::{self, CHANGED}, is_id, new_id, now, scope::{self, Scope, Source}, session, target};
+use super::{Assistant, Assistants, TEMPORARY, Thread, briefing, copies, directions::{self, Directed, Direction, Progress}, drafts::{TEXT_CHARS, TITLE_CHARS}, home::{self, CHANGED}, is_id, new_id, now, scope::{self, Scope, Source}, session, target};
 use crate::{AppState, chats::{Chat, Item, Lifecycle, Status, pick, sessions::{Known, Proof, SessionKey}, structured, tool_reply}, config::Rig, files::{self, Failure}, holder::Owner, rigs};
 
 pub const TOOL: &str = "linked_chats";
@@ -350,7 +350,7 @@ impl Assistants {
         self.write(move |db| db.execute("UPDATE linked_chats SET unfinished = ? WHERE chat = ?", params![unfinished, id]).map(|_| ())).await
     }
 
-    async fn trace_all(&self) -> io::Result<()> {
+    pub(super) async fn trace_all(&self) -> io::Result<()> {
         for chat in self.chats.list() { self.trace_chat(&chat).await?; }
         Ok(())
     }
@@ -389,8 +389,7 @@ impl Assistants {
     }
 
     /// Queues a Linked Chat, or refuses if the exclusions changed since its scope was read.
-    async fn queue(&self, scope: &Scope, linked: Linked, opening: String) -> io::Result<bool> {
-        let Some((thread, revision)) = scope.asker() else { return Ok(false) };
+    async fn queue(&self, thread: &str, revision: i64, linked: Linked, opening: String) -> io::Result<bool> {
         let (thread, proof) = (thread.to_owned(), linked.proof.as_ref().map(target::text));
         self.write(move |db| {
             if !scope::unchanged(db, &thread, revision)? { return Ok(false); }
@@ -475,14 +474,16 @@ enum Ask {
     Summarize { group: Vec<String>, text: String },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Task {
+pub struct Task {
     project: String,
     title: String,
     text: String,
     rig: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
 }
 
@@ -495,8 +496,9 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
         Ok(scope) => scope,
         Err(reason) => return tool_reply(reason, true),
     };
-    if scope.temporary() { return tool_reply(TEMPORARY, true); }
     let answered = match ask {
+        Ask::Start(task) if scope.temporary() => offer(state, &scope, task).await,
+        _ if scope.temporary() => Err(TEMPORARY.to_owned()),
         Ask::List {} => Ok(tool_reply(list(state, &scope), false)),
         Ask::Inspect { linked, before } => read(state, &scope, &linked, before).await,
         Ask::Start(task) => start(state, &scope, task).await,
@@ -571,15 +573,15 @@ async fn read(state: &AppState, scope: &Scope, id: &str, before: Option<usize>) 
     Ok(tool_reply(text, false))
 }
 
-async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, String> {
+/// Checks a task as far as that can be done before its Chat exists. `target` is where the Thread that starts it works, if that is fixed.
+async fn prepare(state: &AppState, scope: &Scope, target: Option<&target::Target>, task: Task) -> Result<(Linked, String), String> {
     let (title, text) = (task.title.split_whitespace().collect::<Vec<_>>().join(" "), task.text.trim().to_owned());
     if title.is_empty() || title.chars().count() > TITLE_CHARS || text.is_empty() || text.chars().count() > TEXT_CHARS {
         return Err("Provide a short title, and the opening message the Project's Agent should get.".to_owned());
     }
     let project = scope.project(&state.automations.conversations, &task.project)?;
     let root = scope::root(project)?;
-    let held = scope.asker().and_then(|(thread, _)| state.assistants.thread(thread)).and_then(|(_, thread)| thread.target);
-    if held.is_some_and(|held| held.project != project.id) {
+    if target.is_some_and(|held| held.project != project.id) {
         return Err("This Thread can only start Linked Chats in its own target. The user can start a Thread in the other checkout.".to_owned());
     }
     let rig = state.assistants.rig(&task.rig).map_err(|error| error.to_string())?;
@@ -589,13 +591,48 @@ async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, Str
         id: new_id(), title, project: project.id.clone(), path: project.path.clone(), checkout: None, rig: rig.name, model, effort, state: State::Queued, problem: None,
         direction: Direction::Assistant, directions: Vec::new(), unfinished: None, authority: 0, refused: None, chat_id: None, sessions: Vec::new(), source: None, created: now(), owner: project.owner().to_owned(), proof: Some(proof),
     };
-    let id = linked.id.clone();
-    if !state.assistants.queue(scope, linked, text).await.map_err(|error| error.to_string())? { return Err(CHANGED.to_owned()); }
-    let mut changed = state.assistants.subscribe();
-    if let Err(reason) = state.projects.open(&project.path) {
+    Ok((linked, text))
+}
+
+/// Queues a prepared Linked Chat, unless what its Assistant may read changed, and starts it if there is room.
+async fn begin(state: &AppState, thread: &str, revision: i64, linked: Linked, text: String) -> Result<(), String> {
+    let (id, path) = (linked.id.clone(), linked.path.clone());
+    if !state.assistants.queue(thread, revision, linked, text).await.map_err(|error| error.to_string())? { return Err(CHANGED.to_owned()); }
+    if let Err(reason) = state.projects.open(&path) {
         state.assistants.advance(&id, State::Queued, State::Failed, Some(reason)).await.map_err(|error| error.to_string())?;
     }
-    state.assistants.admit().await.map_err(|error| error.to_string())?;
+    state.assistants.admit().await.map_err(|error| error.to_string())
+}
+
+/// The target of the Thread that is asking.
+fn aimed(state: &AppState, scope: &Scope) -> Option<target::Target> {
+    state.assistants.thread(scope.asker()?.0)?.1.target
+}
+
+/// Offers what a Temporary Thread would start for the user to review.
+async fn offer(state: &AppState, scope: &Scope, task: Task) -> Result<Value, String> {
+    let (linked, text) = prepare(state, scope, aimed(state, scope).as_ref(), task).await?;
+    let task = Task { project: linked.project, title: linked.title, text, rig: linked.rig, model: linked.model, effort: linked.effort };
+    let value = copies::offer(&copies::Task::Linked { path: linked.path, task });
+    Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
+}
+
+/// Starts what the user accepted from a Temporary Thread for an ordinary one, as if that had asked for it.
+pub async fn keep(state: &AppState, id: String, assistant: &Assistant, thread: &Thread, path: &str, task: Task) -> Result<(), String> {
+    let scope = state.assistants.whole(assistant).await?;
+    let (linked, text) = prepare(state, &scope, thread.target.as_ref(), task).await?;
+    if linked.path != path { return Err("That Project moved since you saw this. Ask again.".to_owned()); }
+    // One Device at a time, so that two can't both start it.
+    let _opening = state.assistants.opening.lock().await;
+    if state.assistants.consult(|db| db.query_row("SELECT EXISTS (SELECT 1 FROM linked_chats WHERE id = ?)", [&id], |row| row.get(0))).map_err(|error| error.to_string())? { return Err(copies::KEPT.to_owned()); }
+    begin(state, &thread.id, assistant.scope_revision, Linked { id, ..linked }, text).await
+}
+
+async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, String> {
+    let (linked, text) = prepare(state, scope, aimed(state, scope).as_ref(), task).await?;
+    let (id, (thread, revision)) = (linked.id.clone(), scope.asker().ok_or(scope::UNHELD)?);
+    let mut changed = state.assistants.subscribe();
+    begin(state, thread, revision, linked, text).await?;
     let linked = loop {
         let linked = find(state, scope, &id)?;
         if !matches!(linked.state, State::Starting | State::Opening) { break linked; }
@@ -659,7 +696,7 @@ async fn watch(state: &AppState, scope: &Scope, caller: &Chat, only: Option<Stri
 pub fn item(result: &Value) -> Option<Item> {
     #[derive(Deserialize)]
     struct Shown { linked: String, title: String }
-    let Shown { linked: id, title } = structured(result)?;
+    let Some(Shown { linked: id, title }) = structured(result) else { return copies::item(result) };
     is_id(&id).then_some(Item::Linked { id, title })
 }
 

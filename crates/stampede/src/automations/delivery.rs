@@ -68,6 +68,12 @@ pub struct Place {
     id: String,
 }
 
+impl Wanted {
+    pub fn at(to: Option<Place>, push: bool) -> Self {
+        Self { to, push, quiet: false }
+    }
+}
+
 impl Place {
     pub fn new(kind: Kind, id: String) -> Self {
         Self { kind, id }
@@ -105,6 +111,11 @@ impl Target {
 
     pub fn id(&self) -> &str {
         &self.place.id
+    }
+
+    /// What finds it among an Assistant's conversations.
+    pub fn named(&self) -> (&str, Option<&SessionKey>) {
+        (&self.place.id, self.session.as_ref())
     }
 
     pub fn title(&self) -> &str {
@@ -177,7 +188,7 @@ impl Conversations {
                 Ok(Found::Chat(Box::new(chat)))
             }
             Kind::Thread => {
-                let (assistant, thread) = self.assistants.thread(id).ok_or("That Thread no longer exists.")?;
+                let (assistant, thread) = self.assistants.thread(id).ok_or_else(|| self.assistants.missing(id))?;
                 if thread.temporary { return Err("A Temporary Thread can't take reports.".to_owned()); }
                 match belongs {
                     Belongs::Project(project) if assistant.excludes(&own(&known, project)) => return Err("You excluded this Project from Home.".to_owned()),
@@ -188,7 +199,7 @@ impl Conversations {
                 Ok(Found::Thread(thread))
             }
             Kind::Linked => {
-                let (assistant, linked) = self.assistants.linked(id).ok_or("That Linked Chat is no longer recorded.")?;
+                let (assistant, linked) = self.assistants.linked(id).ok_or_else(|| self.assistants.parted(id, None).unwrap_or_else(|| "That Linked Chat is no longer recorded.".to_owned()))?;
                 if !matches!(belongs, Belongs::Assistant(id) if *id == assistant.id) { return Err("That Linked Chat belongs to another Assistant.".to_owned()); }
                 Ok(Found::Linked(Box::new(linked)))
             }

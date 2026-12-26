@@ -85,7 +85,7 @@
 		{@const agent = agentNames[key.agent]}
 		<section aria-label="Earlier {agent} Session">
 			{#if session}
-				<Transcript items={session.items} answered={session.answered} reports={reports?.get(id)} agent={key.agent} {active} hidden={!active} />
+				<Transcript thread={threadId} items={session.items} answered={session.answered} reports={reports?.get(id)} agent={key.agent} {active} hidden={!active} />
 			{:else if missing.has(id)}
 				<div class="missing"><p>These {agent} messages couldn’t be read.</p><Button size="sm" onclick={() => retry(id)}>Try again</Button></div>
 			{:else}

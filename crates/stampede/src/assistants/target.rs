@@ -72,6 +72,11 @@ pub(super) fn scope(proof: &Proof) -> String {
     format!("{FAMILY}{}", proof.family())
 }
 
+/// Every scope under which a Project's assistant may be set up.
+pub(super) fn scopes(proof: &Proof) -> Vec<String> {
+    std::iter::once(scope(proof)).chain(proof.origin().map(|origin| format!("{FAMILY}{origin}"))).collect()
+}
+
 impl Assistants {
     pub(super) fn host(&self) -> &str {
         self.sessions.host()
@@ -112,7 +117,7 @@ impl Assistants {
     }
 
     async fn candidates(&self, thread: &str) -> io::Result<(Thread, Proof, Vec<Proof>)> {
-        let (assistant, thread) = self.thread(thread).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        let (assistant, thread) = self.thread(thread).ok_or_else(|| io::Error::other(self.missing(thread)))?;
         let (Some(family), Some(target)) = (assistant.family(), &thread.target) else { return Err(io::Error::other("Home's Threads have no target.")) };
         let proof = target.proof.clone();
         let found = self.sessions.relatives(family, &proof).await;
@@ -156,13 +161,14 @@ fn conflict(error: io::Error) -> Failure {
 pub struct Located {
     /// Its repository's main checkout, or the folder itself.
     path: String,
+    /// The user may have turned it off.
     assistant: Option<String>,
 }
 
 pub async fn locate(State(state): State<AppState>, Param(project): Param<String>) -> Result<Json<Located>, Failure> {
-    let path = state.assistants.prove(&project).await.map_err(conflict)?.main().to_string_lossy().into_owned();
+    let proof = state.assistants.prove(&project).await.map_err(conflict)?;
     let found = state.assistants.locate(&project).await.map_err(conflict)?;
-    Ok(Json(Located { path, assistant: found.map(|assistant| assistant.id) }))
+    Ok(Json(Located { path: proof.main().to_string_lossy().into_owned(), assistant: found.map(|assistant| assistant.id).or_else(|| state.assistants.away(&proof)) }))
 }
 
 /// A checkout the user may point a Thread at.

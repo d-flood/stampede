@@ -185,6 +185,9 @@ pub(super) struct Heard {
     pub(super) id: String,
     pub(super) label: String,
     at: i64,
+    /// The user removed the Thread it was heard in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
 }
 
 /// What a memory said until a correction.
@@ -250,7 +253,7 @@ pub(super) fn facts(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Fa
                 WHERE w.fact = f.id AND w.revision >= c.revision)
         FROM facts f JOIN fact_contents c ON c.fact = f.id AND c.superseded IS NULL
         WHERE f.assistant = ?1 AND f.status = 'active' ORDER BY f.pinned DESC, c.importance DESC, c.created DESC, f.rowid DESC", scope::within("f", "e.project", "e.path", "?2"), scope::within("s", "e.project", "e.path", "?2")))?;
-    let mut sources = db.prepare_cached("SELECT source, label, MAX(created) FROM fact_evidence WHERE fact = ? GROUP BY source, message ORDER BY MAX(created) DESC, MAX(rowid) DESC")?;
+    let mut sources = db.prepare_cached("SELECT source, label, MAX(created), EXISTS (SELECT 1 FROM threads WHERE id = thread AND removed IS NOT NULL) FROM fact_evidence WHERE fact = ? GROUP BY source, message ORDER BY MAX(created) DESC, MAX(rowid) DESC")?;
     let mut earlier = db.prepare_cached("SELECT content, superseded FROM fact_contents WHERE fact = ? AND superseded IS NOT NULL ORDER BY revision DESC")?;
     let mut left = CORE_CHARS;
     query.query_map(params![assistant, std::path::MAIN_SEPARATOR_STR], |row| {
@@ -258,7 +261,7 @@ pub(super) fn facts(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Fa
         let project = row.get::<_, Option<String>>(3)?.zip(row.get(4)?);
         let excluded: bool = row.get(11)?;
         Ok(Fact {
-            sources: sources.query_map([&id], |row| Ok(Heard { id: row.get(0)?, label: row.get(1)?, at: row.get(2)? }))?.collect::<rusqlite::Result<_>>()?,
+            sources: sources.query_map([&id], |row| Ok(Heard { id: row.get(0)?, label: row.get(1)?, at: row.get(2)?, gone: row.get(3)? }))?.collect::<rusqlite::Result<_>>()?,
             earlier: earlier.query_map([&id], |row| Ok(Earlier { content: row.get(0)?, until: row.get(1)? }))?.collect::<rusqlite::Result<_>>()?,
             id, revision: row.get(1)?, pinned: row.get(2)?, core: false, withheld: excluded || row.get(12)?, project: project.map(|(id, path)| About { id, path, excluded }),
             created_at: row.get(5)?, content: row.get(6)?, category: row.get(7)?, importance: row.get(8)?, origin: Origin::named(&row.get::<_, String>(9)?), updated_at: row.get(10)?,

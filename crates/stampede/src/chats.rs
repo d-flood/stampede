@@ -98,6 +98,8 @@ pub enum Item {
     Draft { id: String, title: String },
     /// A Linked Chat an Assistant started or queued.
     Linked { id: String, title: String },
+    /// What a Temporary Thread offers to keep, all of which is here as nothing else has it.
+    Copy { id: String, task: crate::assistants::copies::Task },
     /// An integration the Agent proposed or offered, shown live from the Host's record of it.
     Integration { id: String, name: String },
     /// Something Home remembered or offered, shown live from the Host's record of it. `revision` is the save it can undo.
@@ -4674,6 +4676,7 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
             Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
             Item::Linked { title, .. } => (false, vec![format!("- Started or queued a Linked Chat: {title}")]),
+            Item::Copy { .. } => (false, vec!["- Offered a task to keep outside this Temporary Thread".to_owned()]),
             Item::Memory { .. } => (false, vec!["- Showed one of Home's memories".to_owned()]),
             Item::Identity { .. } => (false, vec!["- Proposed a change to Home's identity".to_owned()]),
             Item::Integration { name, .. } => (false, vec![format!("- Showed an integration for Home: {name}")]),

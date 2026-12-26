@@ -310,7 +310,7 @@ pub(super) fn within(row: &str, project: &str, root: &str, separator: &str) -> S
 }
 
 pub(super) fn unchanged(db: &Transaction, thread: &str, revision: i64) -> rusqlite::Result<bool> {
-    db.query_row("SELECT EXISTS (SELECT 1 FROM threads t JOIN assistants a ON a.id = t.assistant WHERE t.id = ? AND a.enabled = 1 AND a.scope_revision = ?)", params![thread, revision], |row| row.get(0))
+    db.query_row("SELECT EXISTS (SELECT 1 FROM threads t JOIN assistants a ON a.id = t.assistant WHERE t.id = ? AND t.removed IS NULL AND a.enabled = 1 AND a.scope_revision = ?)", params![thread, revision], |row| row.get(0))
 }
 
 pub(super) fn excluded(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Excluded>> {
@@ -383,6 +383,7 @@ pub async fn source(State(state): State<AppState>, Param(id): Param<String>) -> 
         }
         Source::Session(key) => key,
     };
+    if let Some(reason) = state.assistants.parted("", Some(&session)) { return Err((StatusCode::NOT_FOUND, reason)); }
     if let Some(chat) = state.chats.driving(&session) { return Ok(Json(serde_json::json!({ "chatId": chat.id }))); }
     let session = state.sessions.listed(&session).await.map_err(files::failure)?.ok_or_else(gone)?;
     Ok(Json(serde_json::json!({ "session": session })))

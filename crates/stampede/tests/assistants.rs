@@ -1,4 +1,4 @@
-use crate::{automations::{MINUTE, NINE, prompts, put, set_clock, writer}, common};
+use crate::{automations::{self, MINUTE, NINE, act, arrange, prompts, put, set_clock, writer}, common, linked_chats::{Host, hold, set_up}};
 
 use std::{collections::HashMap, fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
@@ -797,6 +797,136 @@ async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_t
     assert_eq!(until(&server, &|view| view["status"] == "off").await["waiting"], 0);
 }
 
+/// A daily reminder at nine.
+fn daily(message: &str, deliver_to: &str) -> Value {
+    json!({ "action": "propose", "message": message, "repeat": { "time": "09:00" }, "time_zone": "America/New_York", "deliver_to": deliver_to })
+}
+
+/// Hosts Home and its Chat beside a Project, some time before nine on the Host's clock.
+async fn early() -> (Host, Socket, String, String) {
+    let mut host = Host::new().await;
+    set_clock(host.server.root.path(), NINE - 60 * MINUTE);
+    host.server.restart().await;
+    let (mut socket, _) = host.connect("laptop").await;
+    let alpha = host.server.root.path().join("home/alpha");
+    let (projects, general) = set_up(&host, &mut socket, &[&alpha], json!({ "type": "assistant.enable", "rig": "two" })).await;
+    (host, socket, projects[0].clone(), general)
+}
+
+#[tokio::test]
+async fn removing_a_thread_ends_only_what_the_user_last_saw_depend_on_it() {
+    let (mut host, mut socket, project, _) = early().await;
+    let home = host.hello().await["assistants"][0].clone();
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Taxes" })).await;
+    let thread = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    let taxes = hold(&mut socket, &thread).await;
+    let (one, _) = host.start(&taxes, &project, "one").await;
+    let (asks, _) = host.start(&taxes, &project, "asks").await;
+    host.start(&taxes, &project, "four").await;
+    host.reached("one").await;
+    host.answered(&taxes, json!({ "action": "follow_up", "linked": one, "text": "Never sent." })).await;
+    let fact = saved(call(&host.server, &taxes, "home_memory", json!({ "action": "remember", "text": "Files in April." })).await);
+    let pauses = arrange(&host.server, &taxes, daily("Find receipts", "this_chat")).await;
+    let moves = arrange(&host.server, &taxes, daily("Pay taxes", "this_chat")).await;
+    let stays = arrange(&host.server, &taxes, daily("Stretch", "devices")).await;
+
+    let path = format!("../threads/{}/removal", thread.as_str().unwrap());
+    let seen = host.http("GET", &path, Value::Null).await.1;
+    let effects = |seen: &Value| seen["automations"].as_array().unwrap().iter().map(|rule| (rule["id"].as_str().unwrap().to_owned(), rule["effect"].as_str().unwrap().to_owned(), rule["redirectable"] == true)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let mut expected = [&pauses, &moves].map(|id| (id.clone(), "pauses".to_owned(), true));
+    expected.sort();
+    assert_eq!(effects(&seen), expected);
+    assert_eq!(seen["linked"].as_array().unwrap().iter().map(|linked| (linked["title"].as_str().unwrap(), linked["cancelled"] == true)).collect::<Vec<_>>(), [("Task one", false), ("Task asks", false), ("Task four", true)]);
+    assert_eq!((&seen["name"], &seen["facts"], &seen["directions"][0]["text"]), (&json!("Taxes"), &json!(1), &json!("Never sent.")));
+    assert_eq!(host.hello().await["assistants"][0]["threads"].as_array().unwrap().len(), 2, "looking removed it");
+
+    // Another Device changes one of the rules before the user confirms.
+    act(&host.server, &pauses, json!({ "action": "edit", "revision": 1, "message": "Find every receipt" })).await.unwrap();
+    let decide = |seen: &Value| json!({ "token": seen["token"], "redirects": { &moves: null } });
+    let (status, _) = host.http("POST", &path, decide(&seen)).await;
+    let hello = host.hello().await;
+    assert_eq!((status, hello["assistants"][0]["threads"].as_array().unwrap().len()), (409, 2));
+    assert_eq!(automations::get(&host.server, &moves).await["revision"], 1);
+    let seen = host.http("GET", &path, Value::Null).await.1;
+    assert!(seen["automations"].as_array().unwrap().iter().any(|rule| rule["label"] == "Find every receipt"), "{seen}");
+    let (laptop, phone) = tokio::join!(host.http("POST", &path, decide(&seen)), host.http("POST", &path, decide(&seen)));
+    let mut answers = [laptop.0, phone.0];
+    answers.sort();
+    assert_eq!(answers, [204, 409]);
+
+    let hello = host.hello().await;
+    assert_eq!(hello["assistants"][0]["threads"].as_array().unwrap().iter().map(|thread| &thread["title"]).collect::<Vec<_>>(), ["General"]);
+    assert_eq!(hello["chats"].as_array().unwrap().iter().filter(|chat| chat["owner"]["project"] == json!(project)).count(), 2, "{hello}");
+    let paused = automations::get(&host.server, &pauses).await;
+    assert_eq!((&paused["status"], &paused["held"]), (&json!("paused"), &json!("You removed the Thread “Taxes”.")));
+    assert_eq!(act(&host.server, &pauses, json!({ "action": "resume", "revision": 2 })).await, Err("You removed the Thread “Taxes”.".into()));
+    let source = ask(&host.server, "GET", &format!("memory/facts/{fact}"), Value::Null).await["fact"]["sources"][0].clone();
+    assert_eq!(source["gone"], true, "{source}");
+    let (status, reason) = request(&host.server, "GET", &format!("sources/{}", source["id"].as_str().unwrap()), Value::Null).await;
+    assert_eq!(status, 404, "{reason}");
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    assert_eq!(next_control(&mut socket, "assistant.error").await["error"], "You removed the Thread “Taxes”.");
+
+    host.server.restart().await;
+    set_clock(host.server.root.path(), NINE + MINUTE);
+    for rule in [&moves, &stays] { automations::fired(&host.server, rule, "succeeded").await; }
+    assert_eq!(automations::get(&host.server, &pauses).await["occurrences"], 0);
+    assert!(host.received("four").is_empty(), "a Linked Chat started after its Thread was removed");
+    assert_eq!(host.received("one"), ["Do one"]);
+    assert!(!host.hello().await.to_string().contains(&asks), "a removed Thread's Linked Chat is still listed");
+
+    act(&host.server, &pauses, json!({ "action": "edit", "revision": 2, "delivery": { "to": null } })).await.unwrap();
+    act(&host.server, &pauses, json!({ "action": "resume", "revision": 3 })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_assistant_turned_off_mid_work_keeps_everything_and_resumes_nothing_by_itself() {
+    let (mut host, mut socket, project, general) = early().await;
+    let home = host.hello().await["assistants"][0].clone();
+    let (one, _) = host.start(&general, &project, "one").await;
+    host.start(&general, &project, "asks").await;
+    let (four, _) = host.start(&general, &project, "four").await;
+    host.reached("one").await;
+    host.answered(&general, json!({ "action": "follow_up", "linked": one, "text": "Never sent." })).await;
+    saved(call(&host.server, &general, "home_memory", json!({ "action": "remember", "text": "Prefers tea." })).await);
+    let rule = arrange(&host.server, &general, daily("Stretch", "devices")).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": general, "text": "Do two" })).await;
+    host.reached("two").await;
+
+    let path = format!("../assistants/{}/off", home["id"].as_str().unwrap());
+    let seen = host.http("GET", &path, Value::Null).await.1;
+    assert_eq!((&seen["chats"][0]["working"], &seen["facts"], &seen["automations"][0]["effect"], &seen["automations"][0]["redirectable"]), (&json!(true), &json!(1), &json!("pauses"), &json!(false)), "{seen}");
+    assert_eq!(host.http("POST", &path, json!({ "token": seen["token"] })).await.0, 204);
+    let settled = async |host: &Host| {
+        let hello = host.hello().await;
+        assert_eq!((&hello["assistants"], &hello["disabledAssistants"]), (&json!([]), &json!([{ "id": home["id"] }])));
+        let rule = automations::get(&host.server, &rule).await;
+        assert_eq!((&rule["status"], &rule["held"], &rule["occurrences"]), (&json!("paused"), &json!("Home is turned off."), &json!(0)));
+        hello
+    };
+    settled(&host).await;
+    host.server.restart().await;
+    set_clock(host.server.root.path(), NINE + MINUTE);
+    host.release("one");
+    sleep(Duration::from_millis(500)).await;
+    let hello = settled(&host).await;
+    assert_eq!(hello["chats"].as_array().unwrap().iter().filter(|chat| chat["owner"]["project"] == json!(project)).count(), 2, "{hello}");
+    assert_eq!(act(&host.server, &rule, json!({ "action": "resume", "revision": 1 })).await, Err("Home is turned off.".into()));
+
+    assert_eq!(host.http("POST", &path.replace("/off", "/on"), Value::Null).await.0, 204);
+    let resting = automations::until(&host.server, &rule, |rule| rule["held"].is_null()).await;
+    assert_eq!((&resting["status"], &resting["occurrences"]), (&json!("paused"), &json!(0)));
+    assert!(export(&host.server).await.contains("Prefers tea."));
+    assert_eq!(host.linked(&four, |_| true).await["state"], "cancelled");
+    let linked = host.linked(&one, |_| true).await;
+    assert_eq!((&linked["direction"], &linked["directions"]), (&json!("user"), &Value::Null));
+    let listed = host.hello().await["assistants"][0]["threads"][0].clone();
+    assert_eq!((&listed["id"], listed["sessions"].as_array().unwrap().len()), (&home["threads"][0]["id"], 1));
+    sleep(Duration::from_millis(500)).await;
+    assert!(host.received("four").is_empty());
+    assert_eq!((host.received("one"), host.received("two").len()), (vec!["Do one".to_owned()], 1));
+}
+
 #[tokio::test]
 async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
     const SENTINEL: &str = "zanzibar";
@@ -806,7 +936,8 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
     write_fixture(Path::new(&path("other.jsonl")), &answers("other", 1));
     write_fixture(Path::new(&path("temporary.jsonl")), &said("temporary", &[("Plan the zanzibar surprise.", "A zanzibar surprise it is.")]));
     let rig = |name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{}', STAMPEDE_FAKE_RECEIVED = '{}' }}\n", path(&format!("{name}.jsonl")), path(name));
-    let mut server = Server::with_config("assistants-temporary", &["general", "other", "temporary"].map(rig).concat()).await;
+    write_fixture(Path::new(&path("kept.jsonl")), &answers("kept", 1));
+    let mut server = Server::with_config("assistants-temporary", &["general", "other", "temporary", "kept"].map(rig).concat()).await;
     let project = server.root.path().join("home/garden");
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("notes.txt"), "Plant heliotrope by the gate.").unwrap();
@@ -849,9 +980,35 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
     ];
     for (tool, arguments) in &lasting { refused(call(&server, &chat, tool, arguments.clone()).await); }
 
+    // What it offers to keep is recorded nowhere, until the user accepts their own wording of it.
+    let offers = [
+        ("project_automation", json!({ "action": "propose", "message": "Book the zanzibar surprise.", "repeat": { "time": "09:00" } })),
+        ("linked_chats", json!({ "action": "start", "project": project, "title": "zanzibar", "text": "Plan zanzibar.", "rig": "kept" })),
+    ];
+    let mut copies = Vec::new();
+    for (tool, arguments) in offers { copies.push(call(&server, &chat, tool, arguments).await["structuredContent"].clone()); }
+    let declined = connect(server.port, "observer").await.1;
+    assert_eq!((&declined["automations"]["automations"], &declined["assistants"][0]["threads"][0]["linked"]), (&json!([]), &Value::Null));
+    let [reminder, linked] = &mut copies[..] else { unreachable!() };
+    reminder["task"]["message"] = json!("Order flowers.");
+    (linked["task"]["task"]["title"], linked["task"]["task"]["text"]) = (json!("Order flowers"), json!("Order flowers for Friday."));
+    let accept = async |offer: &Value, thread: &Value| request(&server, "POST", &format!("../copies/{}", offer["copy"].as_str().unwrap()), json!({ "assistant": home["id"], "thread": thread, "task": offer["task"] })).await;
+    assert_eq!(accept(linked, &thread).await.0, 409, "a Temporary Thread kept a Linked Chat");
+    for offer in [&*reminder, &*linked] {
+        let (laptop, phone) = tokio::join!(accept(offer, &general), accept(offer, &general));
+        assert_eq!(laptop.0 + phone.0, 200 + 409, "{} {}", laptop.1, phone.1);
+    }
+    let kept = connect(server.port, "observer").await.1;
+    let rule = &kept["automations"]["automations"][0];
+    assert_eq!((&rule["status"], &rule["steps"][0]["message"], &rule["delivery"]["to"]["id"], &rule["origin"]["chatId"]), (&json!("proposed"), &json!("Order flowers."), &general, &json!("")));
+    assert_eq!(kept["assistants"][0]["threads"][0]["linked"][0]["title"], "Order flowers");
+    timeout(Duration::from_secs(20), async { while !fs::exists(path("kept")).unwrap() || received(&path("kept")).is_empty() { sleep(Duration::from_millis(25)).await; } }).await.expect("the kept task never started");
+    assert_eq!(received(&path("kept")), ["Order flowers for Friday."]);
+    let copies: Vec<_> = copies.iter().map(|offer| offer["copy"].as_str().unwrap().to_owned()).collect();
+
     control(&mut socket, json!({ "type": "chat.close", "chatId": chat })).await;
     timeout(Duration::from_secs(10), async {
-        while next_control(&mut socket, "chats.changed").await["chats"].as_array().unwrap().iter().any(|other| other["id"] == chat) {}
+        while { let changed = next_control(&mut socket, "chats.changed").await; changed["assistantId"] != home["id"] || changed["chats"].as_array().unwrap().iter().any(|other| other["id"] == chat) } {}
     }).await.expect("the Chat never closed");
     server.restart().await;
     let (mut socket, _) = connect(server.port, "device").await;
@@ -891,9 +1048,11 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
         assert!(!found("home_projects", json!({ "action": "briefing" })).await.contains(query));
     }
     server.stop().await;
-    for name in ["assistants.sqlite", "assistants.sqlite-wal"] {
-        let kept = fs::read(server.root.path().join("data/assistants").join(name)).unwrap_or_default();
-        assert!(!kept.windows(SENTINEL.len()).any(|bytes| bytes == SENTINEL.as_bytes()), "{name} kept what a Temporary Thread said");
+    for name in ["assistants/assistants.sqlite", "assistants/assistants.sqlite-wal", "automations/automations.sqlite", "automations/automations.sqlite-wal"] {
+        let kept = fs::read(server.root.path().join("data").join(name)).unwrap_or_default();
+        for text in copies.iter().map(String::as_str).chain([SENTINEL]) {
+            assert!(!kept.windows(text.len()).any(|bytes| bytes == text.as_bytes()), "{name} kept {text} from a Temporary Thread");
+        }
     }
 }
 

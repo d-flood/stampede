@@ -11,9 +11,9 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Rigs named for the first task each gets, which works until its gate opens. `asks` stops for the user instead, and `five` also has a gate before it is ready.
 /// Every further turn has a gate of its own, and `moves` first takes Main to `tree` and then to `stranger`.
-struct Host {
-    server: Server,
-    scratch: tempfile::TempDir,
+pub struct Host {
+    pub server: Server,
+    pub scratch: tempfile::TempDir,
 }
 
 const RIGS: [&str; 6] = ["one", "two", "asks", "four", "five", "moves"];
@@ -45,7 +45,7 @@ fn enter(session: &str, checkout: &Path) -> [Value; 2] {
 }
 
 impl Host {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let checkouts = stampede::paths::canonicalize(scratch.path()).unwrap();
         let path = |name: String| scratch.path().join(name).display().to_string();
@@ -88,14 +88,14 @@ impl Host {
         Self { server, scratch }
     }
 
-    async fn connect(&self, device: &str) -> (Socket, Value) {
+    pub async fn connect(&self, device: &str) -> (Socket, Value) {
         let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", self.server.port)).await.unwrap();
         control(&mut socket, json!({ "type": "hello", "deviceId": device })).await;
         let hello = next_control(&mut socket, "hello").await;
         (socket, hello)
     }
 
-    async fn hello(&self) -> Value {
+    pub async fn hello(&self) -> Value {
         self.connect("observer").await.1
     }
 
@@ -121,34 +121,34 @@ impl Host {
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
-    async fn answered(&self, chat: &str, arguments: Value) -> String {
+    pub async fn answered(&self, chat: &str, arguments: Value) -> String {
         let result = self.call(chat, arguments).await;
         assert_eq!(result["isError"], false, "{result}");
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
     /// Starts the task for `rig`, giving the Linked Chat's id and what the Agent was told of it.
-    async fn start(&self, chat: &str, project: &str, rig: &str) -> (String, String) {
+    pub async fn start(&self, chat: &str, project: &str, rig: &str) -> (String, String) {
         let result = self.call(chat, task(project, rig)).await;
         assert_eq!(result["isError"], false, "{result}");
         let text = |key: &str| result["structuredContent"][key].as_str().unwrap().to_owned();
         (text("linked"), text("status"))
     }
 
-    async fn http(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn http(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let request = reqwest::Client::new().request(method.parse().unwrap(), format!("http://127.0.0.1:{}/api/home/{path}", self.server.port));
         let response = request.header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
         (response.status().as_u16(), serde_json::from_str(&response.text().await.unwrap()).unwrap_or_default())
     }
 
     /// The messages a Rig's Agents received.
-    fn received(&self, rig: &str) -> Vec<String> {
+    pub fn received(&self, rig: &str) -> Vec<String> {
         fs::read_to_string(self.scratch.path().join(format!("{rig}.received"))).unwrap_or_default().lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|message| message["type"] == "user").map(|message| message["message"]["content"].as_str().unwrap().to_owned()).collect()
     }
 
     /// Waits until a Linked Chat's record satisfies `expected`.
-    async fn linked(&self, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
+    pub async fn linked(&self, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
         let mut last = Value::Null;
         for _ in 0..200 {
             last = linked(&self.hello().await, id);
@@ -158,7 +158,7 @@ impl Host {
         panic!("{last} never changed as expected")
     }
 
-    async fn reached(&self, gate: &str) {
+    pub async fn reached(&self, gate: &str) {
         for _ in 0..400 {
             if self.scratch.path().join(gate).exists() { return; }
             sleep(Duration::from_millis(25)).await;
@@ -166,7 +166,7 @@ impl Host {
         panic!("{gate} never started working")
     }
 
-    fn release(&self, gate: &str) {
+    pub fn release(&self, gate: &str) {
         fs::remove_file(self.scratch.path().join(gate)).unwrap();
     }
 }
@@ -181,7 +181,7 @@ fn linked(hello: &Value, id: &str) -> Value {
 }
 
 /// Opens a Thread and gives the Chat that holds it.
-async fn hold(socket: &mut Socket, thread: &Value) -> String {
+pub async fn hold(socket: &mut Socket, thread: &Value) -> String {
     control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
     timeout(Duration::from_secs(10), async {
         loop {
@@ -218,7 +218,7 @@ async fn linked_chats_start_within_a_shared_limit_and_get_their_message_once() {
     assert!(host.refused(&general, with("rig", "absent")).await.contains("no longer configured"));
     assert!(host.refused(&general, with("mode", "bypassPermissions")).await.contains("unknown field `mode`"));
     assert!(host.refused(&general, with("project", "absent")).await.contains("knows no Project"));
-    assert!(host.refused(&passing, task(alpha, "one")).await.contains("Temporary Thread"));
+    assert!(host.refused(&passing, json!({ "action": "list" })).await.contains("Temporary Thread"));
     assert!(host.start(&general, alpha, "broken").await.1.starts_with("never started: "));
     let hello = host.hello().await;
     assert_eq!((hello["projects"].as_array().unwrap().len(), hello["chats"].as_array().unwrap().len()), (1, 3), "a refused task opened something: {hello}");
@@ -309,7 +309,7 @@ async fn linked_chats_start_within_a_shared_limit_and_get_their_message_once() {
 }
 
 /// Opens Projects and an Assistant's first Thread, giving the Projects' ids and the Thread's Chat.
-async fn set_up(host: &Host, socket: &mut Socket, projects: &[&Path], enable: Value) -> (Vec<String>, String) {
+pub async fn set_up(host: &Host, socket: &mut Socket, projects: &[&Path], enable: Value) -> (Vec<String>, String) {
     let mut opened = Vec::new();
     for project in projects {
         control(socket, json!({ "type": "project.open", "path": project })).await;

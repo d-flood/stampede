@@ -51,6 +51,11 @@ impl Analysis {
         (wanted, self.only().map(str::to_owned), self.thread.clone())
     }
 
+    /// The Thread whose target it is held to, if any.
+    pub fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
     /// The Project it is limited to. A Project assistant's reads its whole repository, whichever checkout its Thread works in.
     pub fn only(&self) -> Option<&str> {
         self.project.as_ref().filter(|_| self.thread.is_none()).map(Concern::id)

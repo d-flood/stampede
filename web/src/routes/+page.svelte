@@ -544,7 +544,7 @@
 					else turning.delete(chat.id);
 				}
 				chats = chatsOwned;
-				updateAssistants(message.assistants ?? []);
+				updateAssistants(message.assistants ?? [], message.disabledAssistants);
 				if (message.automations) updateAutomations(message.automations);
 				for (const project of projects) {
 					invalidate(project.id);
@@ -563,7 +563,7 @@
 				break;
 			}
 			case 'assistants.changed':
-				updateAssistants(message.assistants);
+				updateAssistants(message.assistants, message.disabled);
 				break;
 			case 'automations.changed':
 				updateAutomations(message.listed);

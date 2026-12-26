@@ -138,7 +138,7 @@ struct Earlier {
 fn earlier(db: &Connection, assistant: &str) -> rusqlite::Result<HashMap<SessionKey, Earlier>> {
     let mut sessions = db.prepare(&format!("
         SELECT s.agent, s.store, s.session_id, t.id, t.title, s.epoch, s.began IS 'handoff' FROM sessions s JOIN threads t ON t.id = s.thread
-        WHERE t.assistant = ?1 AND t.temporary = 0 AND NOT EXISTS (
+        WHERE t.assistant = ?1 AND t.temporary = 0 AND t.removed IS NULL AND NOT EXISTS (
             SELECT 1 FROM evidence e JOIN exclusions x ON x.assistant = t.assistant AND {}
             WHERE e.thread = t.id AND (s.epoch IS NULL OR e.epoch = s.epoch))", scope::within("e", "x.project", "x.path", "?2")))?;
     let rows = sessions.query_map(params![assistant, std::path::MAIN_SEPARATOR_STR], |row| {
