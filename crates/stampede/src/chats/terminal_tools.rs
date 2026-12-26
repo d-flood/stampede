@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Chats;
-use crate::terminals::Terminals;
+use crate::{holder::Owner, terminals::Terminals};
 
 pub const STAGE: &str = "stage_command";
 pub const READ: &str = "read_terminal";
@@ -78,7 +78,8 @@ pub async fn call(chats: &Chats, terminals: &Arc<Terminals>, chat_id: Option<Str
                 _ => return error("Provide only a nonempty command up to 64 KiB, without terminal control characters."),
             };
             let chat = entry.chat.lock().unwrap().clone();
-            match terminals.stage(chat.owner, &chat.cwd, &chat_id, input.command, scrollback).await {
+            let owner = match chat.owner { Owner::Assistant(_) => Owner::Drawer, owner => owner };
+            match terminals.stage(owner, &chat.cwd, Some(&chat_id), input.command, scrollback).await {
                 Ok(terminal) => result(json!({ "terminal_id": terminal.id, "pending": true, "cwd": chat.cwd })),
                 Err(cause) => error(format!("Could not stage the command: {cause}")),
             }

@@ -4,7 +4,7 @@
 	import Kbd from '#lib/ui/Kbd.svelte';
 	import GitBranch from '~icons/ph/git-branch';
 
-	let { rig, agent, project, branch, files = true }: { rig: string; agent: Agent; project?: string; branch?: string; files?: boolean } = $props();
+	let { rig, agent, project, branch, note, files = true }: { rig: string; agent: Agent; project?: string; branch?: string; note?: string; files?: boolean } = $props();
 	const Logo = $derived(logos[agent]);
 	const hints = $derived([
 		['/', 'Commands'],
@@ -22,6 +22,7 @@
 			{#if branch}<span class="branch"><GitBranch role="img" aria-label="Branch" />{branch}</span>{/if}
 		</p>
 	{/if}
+	{#if note}<p class="note">{note}</p>{/if}
 	<ul class="hints" aria-label="Input hints">
 		{#each hints as [key, label] (key)}<li><Kbd>{key}</Kbd>{label}</li>{/each}
 	</ul>
@@ -61,6 +62,11 @@
 	p {
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.note {
+		max-width: 40ch;
+		line-height: 1.5;
 	}
 
 	.where {

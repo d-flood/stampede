@@ -201,8 +201,9 @@ if '--mcp-config' in args:
         fail('Stampede enabled Agent file checkpoints')
     if os.environ.get('CLAUDE_CODE_ARTIFACT') != '1':
         fail('CLAUDE_CODE_ARTIFACT is not 1')
-    if '--append-system-prompt' not in args or "Claude's native Artifact tool" not in args[args.index('--append-system-prompt') + 1]:
-        fail('missing Stampede guidance for Claude Artifacts')
+    errand = '--tools' in args
+    if '--append-system-prompt' not in args or not any(line in args[args.index('--append-system-prompt') + 1] for line in (['Your only tool is `home_projects`', 'You have no tools'] if errand else ["Claude's native Artifact tool"])):
+        fail('missing Stampede guidance')
     if '--system-prompt-snapshot' not in args or args[args.index('--system-prompt-snapshot') + 1] != 'off':
         fail('a resumed session could reuse an earlier system prompt')
     if '--mcp-config' not in args or '--allowedTools' not in args:
@@ -210,12 +211,19 @@ if '--mcp-config' in args:
     mcp = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['stampede_chat']
     if not Path(mcp['command']).is_file() or mcp['args'][:2] != ['chat-tools', '--data-dir'] or len(mcp['args']) != 5 or mcp['args'][3] != '--chat-id' or not mcp['args'][4] or not Path(mcp['args'][2]).is_absolute():
         fail(f'invalid chat HTML server: {mcp}')
-    if args[args.index('--allowedTools') + 1] != 'mcp__stampede_chat__render_html,mcp__stampede_chat__render_media,mcp__stampede_chat__list_rigs,mcp__stampede_chat__delegate_to_rig,mcp__stampede_chat__read_subagent,mcp__stampede_chat__wait_for_subagent,mcp__stampede_chat__ask_questions,mcp__stampede_chat__stage_command,mcp__stampede_chat__read_terminal,mcp__stampede_chat__search_project,mcp__stampede_chat__epic,mcp__stampede_chat__pr_review,mcp__stampede_chat__browser_*':
-        fail('chat HTML tool is not allowed')
-    if '--disallowedTools' not in args or args[args.index('--disallowedTools') + 1] != 'AskUserQuestion':
-        fail('built-in question tool is not disallowed')
-    if '--add-dir' not in args or args[args.index('--add-dir') + 1] != str(Path(mcp['args'][2]) / 'canvases'):
-        fail(f'chat folders are not writable: {args}')
+    if errand:
+        allowed = '' if 'You have no tools' in args[args.index('--append-system-prompt') + 1] else 'mcp__stampede_chat__home_projects'
+        if args[args.index('--allowedTools') + 1] != allowed or [args[args.index(flag) + 1] for flag in ['--tools', '--setting-sources']] != ['', '']:
+            fail(f'an errand may use more than one tool: {args}')
+        if '--strict-mcp-config' not in args or '--disable-slash-commands' not in args or '--add-dir' in args or args[args.index('--permission-mode') + 1] != 'default':
+            fail(f'an errand has more than its one tool: {args}')
+    else:
+        if args[args.index('--allowedTools') + 1] != 'mcp__stampede_chat__render_html,mcp__stampede_chat__render_media,mcp__stampede_chat__list_rigs,mcp__stampede_chat__delegate_to_rig,mcp__stampede_chat__read_subagent,mcp__stampede_chat__wait_for_subagent,mcp__stampede_chat__ask_questions,mcp__stampede_chat__stage_command,mcp__stampede_chat__read_terminal,mcp__stampede_chat__search_project,mcp__stampede_chat__project_automation,mcp__stampede_chat__home_projects,mcp__stampede_chat__linked_chats,mcp__stampede_chat__home_memory,mcp__stampede_chat__assistant_integrations,mcp__stampede_chat__use_integration,mcp__stampede_chat__epic,mcp__stampede_chat__pr_review,mcp__stampede_chat__browser_*':
+            fail('chat HTML tool is not allowed')
+        if '--disallowedTools' not in args or args[args.index('--disallowedTools') + 1] != 'AskUserQuestion':
+            fail('built-in question tool is not disallowed')
+        if '--add-dir' not in args or args[args.index('--add-dir') + 1] != str(Path(mcp['args'][2]) / 'canvases'):
+            fail(f'chat folders are not writable: {args}')
 
 entries = [json.loads(line) for line in fixture().read_text().splitlines()]
 start = 0
@@ -253,6 +261,12 @@ for entry in entries[start:]:
     elif 'delegate' in entry or 'relay' in entry:
         result = delegate(mcp, entry['delegate']) if 'delegate' in entry else call(mcp, 'delegate_to_rig', entry['relay'], timeout=120)
         print(json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'rig-review', 'content': result['content'], 'is_error': result['isError']}]}}), flush=True)
+    elif 'automate' in entry:
+        result = call(mcp, 'project_automation', entry['automate'])
+        print(json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'reminder', 'content': result['content'], 'is_error': result['isError']}]}}), flush=True)
+    elif 'home' in entry:
+        result = call(mcp, entry.get('tool', 'home_projects'), entry['home'])
+        print(json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'home', 'content': result['content'], 'is_error': result['isError']}]}}), flush=True)
     elif 'args' in entry:
         expected = entry['args']
         if not any(args[i:i + len(expected)] == expected for i in range(len(args))):

@@ -1,10 +1,14 @@
+import type { Assistant, Disabled } from '#lib/assistants.svelte.ts';
 import type { Attention } from '#lib/attention.ts';
+import type { Listed } from '#lib/automations.svelte.ts';
+import type { CopyTask } from '#lib/chat/copies.ts';
 import type { Owner } from '#lib/owner.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import type { HostInfo } from '#lib/paths.ts';
 import { loadConfig, type Agent } from '#lib/config.svelte.ts';
 import type { State } from '#lib/editor/lsp.svelte.ts';
 import type { Trunk, Update } from '#lib/git.ts';
+import type { Meaning } from '#lib/memory.svelte.ts';
 import type { PrReview } from '#lib/pr-reviews.ts';
 import type { ToolkitAgent } from '#lib/toolkit.svelte.ts';
 import { on } from 'svelte/events';
@@ -32,7 +36,6 @@ export type Terminal = {
 	state: 'live' | 'closing' | 'ended';
 	running?: string[];
 	pending?: string;
-	onOffer?: boolean;
 };
 
 export type ToolCall = { kind: 'read' | 'search' | 'fetch' | 'web' | 'mcp' | 'approval' | 'swarm' | 'other'; name: string; detail: string; rationale?: string; status?: 'running' | 'ok' | 'failed' };
@@ -67,6 +70,14 @@ export type Item =
 	| { kind: 'tools'; calls: ToolCall[] }
 	| { kind: 'html'; title: string; html: string; elided?: true }
 	| { kind: 'media'; title: string; asset: string }
+	| { kind: 'automation'; id: string; message: string }
+	| { kind: 'draft'; id: string; title: string }
+	| { kind: 'linked'; id: string; title: string }
+	| { kind: 'integration'; id: string; name: string }
+	| { kind: 'copy'; id: string; task: CopyTask }
+	/** `revision` is of the save it offers to undo. */
+	| { kind: 'memory'; id: string; revision?: number }
+	| { kind: 'identity'; id: string }
 	| Subagent
 	| { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; elided?: true }
 	| { kind: 'canvas'; canvas: string; added: number; removed: number; write?: true; missing?: true }
@@ -279,9 +290,9 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; cloudRecovery?: CloudRecovery | null }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; disabledAssistants?: Disabled[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
-	| { type: 'terminal.create.error'; projectId?: string; drawer?: true; error: string }
+	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
 	| { type: 'terminals.changed'; projectId?: string; drawer?: true; terminals: Terminal[] }
 	| { type: 'terminal.title'; terminalId: string; label: string }
@@ -289,6 +300,7 @@ export type ServerMessage =
 	| { type: 'terminal.resized'; terminalId: string; cols: number; rows: number }
 	| { type: 'chat.created'; chat: Chat; opened?: boolean }
 	| { type: 'chat.handoff.error'; chatId: string; error: string }
+	| { type: 'chat.handoff.drafted'; chatId: string; text: string }
 	| { type: 'chat.open.error'; projectId?: string; error: string }
 	| { type: 'chat.fork.error'; chatId: string; error: string }
 	| { type: 'chat.restart.error'; chatId: string; error: string }
@@ -296,7 +308,16 @@ export type ServerMessage =
 	| { type: 'chat.relocated'; from: string; chat: Chat }
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
-	| { type: 'chats.changed'; projectId?: string; drawer?: true; chats: Chat[] }
+	| { type: 'chats.changed'; projectId?: string; assistantId?: string; drawer?: true; chats: Chat[] }
+	| { type: 'assistants.changed'; assistants: Assistant[]; disabled?: Disabled[] }
+	| { type: 'automations.changed'; listed: Listed }
+	| { type: 'assistant.error'; assistantId?: string | null; error: string }
+	| { type: 'thread.created'; assistantId: string; threadId: string }
+	| { type: 'thread.renewed'; threadId: string }
+	| { type: 'thread.renew.error'; threadId: string; error: string }
+	/** A page of a Session the Thread held, ending at the `before` it answers. */
+	| { type: 'thread.earlier'; threadId: string; key: SessionKey; before: number | null; start: number; items: Item[]; answered: AnsweredQuestions[] }
+	| { type: 'thread.earlier.error'; threadId: string; key: SessionKey; error: string }
 	/** A transcript's latest page. `outline` has the items before `start` that show outside the transcript, by index. */
 	| { type: 'chat.items'; chatId: string; items: Item[]; start?: number; outline?: [number, Item][] }
 	| { type: 'chat.earlier'; chatId: string; start: number; items: Item[] }
@@ -326,12 +347,14 @@ export type ServerMessage =
 	| { type: 'pong' }
 	| { type: 'projects.changed'; projects: Project[] }
 	| { type: 'cloud.recovery'; recovery: CloudRecovery | null }
+	| { type: 'terminal.notice'; due: boolean }
 	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
 	| { type: 'picker.listed'; directories: string[] }
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true; overflow?: true }
 	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
+	| { type: 'meaning.changed'; meaning: Meaning }
 	| { type: 'usage.changed'; readings: Reading[]; codexResets?: ResetCredits | null }
 	| { type: 'git.changed'; projectId: string }
 	| { type: 'origin.changed'; trunks: Record<string, Trunk>; update?: Update }
@@ -350,6 +373,7 @@ export type ServerMessage =
 export type ClientMessage =
 	| { type: 'hello'; deviceId: string; browserId: string }
 	| { type: 'cloud.recovery.acknowledge' }
+	| { type: 'terminal.notice.acknowledge' }
 	| { type: 'terminal.create'; projectId: string }
 	| { type: 'terminal.create'; owner: 'drawer' }
 	| { type: 'setup.install' | 'setup.signin'; agent: Agent; projectId: string }
@@ -361,6 +385,13 @@ export type ClientMessage =
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.create'; owner: 'drawer'; rig: string }
+	| { type: 'assistant.enable'; rig: string; /** The Project it is for, instead of Home. */ projectId?: string }
+	| { type: 'assistant.rig'; assistantId: string; rig: string; revision: number }
+	| { type: 'thread.create'; assistantId: string; title: string; temporary?: boolean; /** The checkout it works in, unless it is Home's. */ projectId?: string }
+	| { type: 'thread.open'; threadId: string }
+	/** Replaces the Chat the Thread has, `chatId`, with one in a new Session that gets only `handoff`. */
+	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string }
+	| { type: 'thread.earlier'; threadId: string; key: SessionKey; before?: number }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.handoff.cancel'; chatId: string }
 	| { type: 'chat.move.project'; chatId: string; projectId: string }

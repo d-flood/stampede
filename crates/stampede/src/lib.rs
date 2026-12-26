@@ -1,6 +1,8 @@
 mod addresses;
 mod artifacts;
+mod assistants;
 mod attention;
+mod automations;
 mod browser;
 mod canvas;
 mod chats;
@@ -21,6 +23,7 @@ mod holder;
 mod install;
 pub mod ipc;
 mod language_servers;
+mod mcp_client;
 mod converter;
 mod layouts;
 mod media;
@@ -38,10 +41,12 @@ mod release;
 mod runs;
 mod rigs;
 mod search;
+mod secrets;
 mod snapshots;
 mod stampede_browser;
 mod storage;
 mod templates;
+mod terminal_notice;
 mod terminals;
 mod themes;
 mod toolkit;
@@ -74,6 +79,7 @@ use config::{Agent, Config, Edition, Editor, Font, FontRole, Keybar, Rig, Tool};
 use epics::{Author, Epics, Event, Pause};
 pub use chats::{ChatToolsArgs, HoldChatArgs, hold_chat, chat_tools};
 pub use cli::{CliCommand, cli};
+pub use assistants::{integrations::{RunScriptArgs, run_script}, runtimes::{GetUvArgs, get_uv}};
 pub use holder::{HoldArgs, hold};
 pub use install::tray::run as tray;
 #[cfg(not(target_os = "linux"))]
@@ -87,6 +93,7 @@ use runs::Runs;
 use terminals::Terminals;
 use themes::Theme;
 use usage::Usage;
+pub use automations::logic::run_logic;
 pub use search::extract::print_pdf_text;
 pub use toolkit::{SetupStepArgs, setup_step};
 pub use update::{UpdateArgs, update};
@@ -117,9 +124,12 @@ struct AppState {
     snapshots: Arc<snapshots::Snapshots>,
     terminals: Arc<Terminals>,
     chats: Arc<Chats>,
+    assistants: Arc<assistants::Assistants>,
+    automations: Arc<automations::Automations>,
     sessions: Arc<chats::sessions::Sessions>,
     attention: Arc<Feed>,
     recovery: Arc<cloud_records::CloudRecovery>,
+    terminal_notice: Arc<terminal_notice::TerminalNotice>,
     usage: Arc<Usage>,
     projects: Arc<Projects>,
     config: watch::Receiver<Arc<Config>>,
@@ -220,6 +230,41 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/project-icons/{asset}", get(project_icons::read))
         .route("/api/project-icons/website", post(project_icons::website))
         .route("/api/push/key", get(push::key))
+        .route("/api/automations", get(automations::earlier))
+        .route("/api/automations/paused", put(automations::pause_all))
+        .route("/api/automations/reports/{chat}", get(automations::delivery::reports))
+        .route("/api/automations/{id}/destinations", get(automations::delivery::destinations))
+        .route("/api/automations/{id}", get(automations::inspect).post(automations::act))
+        .route("/api/automations/{id}/history", get(automations::occurrences))
+        .route("/api/automations/{id}/preview", post(automations::preview))
+        .route("/api/home/projects", get(assistants::scope::choices))
+        .route("/api/home/projects/{id}", put(assistants::scope::choose))
+        .route("/api/home/sources/{id}", get(assistants::scope::source))
+        .route("/api/home/linked/{id}", get(assistants::linked::inspect).post(assistants::linked::act))
+        .route("/api/home/summaries/{id}", axum::routing::delete(assistants::summaries::cancel))
+        .route("/api/home/drafts/{id}", get(assistants::drafts::inspect).post(assistants::drafts::act))
+        .route("/api/copies/{id}", get(assistants::copies::inspect).post(assistants::copies::keep))
+        .route("/api/projects/{id}/assistant", get(assistants::target::locate))
+        .route("/api/threads/{id}/targets", get(assistants::target::choices).post(assistants::target::choose))
+        .route("/api/threads/{id}/removal", get(automations::retire::removal).post(automations::retire::remove))
+        .route("/api/assistants/{id}/off", get(automations::retire::turning_off).post(automations::retire::turn_off))
+        .route("/api/assistants/{id}/on", post(automations::retire::turn_on))
+        .route("/api/home/memory", get(assistants::memory::inspect))
+        .route("/api/home/memory/export", get(assistants::memory::export))
+        .route("/api/home/memory/file", post(assistants::memory::reconcile))
+        .route("/api/home/memory/meaning", put(assistants::meaning::choose))
+        .route("/api/home/memory/consolidation", get(assistants::consolidation::inspect).post(assistants::consolidation::choose))
+        .route("/api/home/memory/suggestions/{id}", post(assistants::consolidation::decide))
+        .route("/api/home/memory/facts/{id}", get(assistants::memory::find).post(assistants::memory::act))
+        .route("/api/home/identity/{role}", put(assistants::identity::save))
+        .route("/api/home/identity/proposals/{id}", get(assistants::identity::inspect).post(assistants::identity::decide))
+        .route("/api/home/integrations", get(assistants::integrations::list))
+        .route("/api/home/integrations/{id}", get(assistants::integrations::inspect).post(assistants::integrations::act))
+        .route("/api/home/integrations/{id}/run", post(assistants::integrations::run))
+        .route("/api/home/integrations/{id}/check", post(assistants::servers::check))
+        .route("/api/home/integrations/{id}/tools", post(assistants::servers::choose))
+        .route("/api/home/integrations/{id}/setup", post(assistants::runtimes::begin))
+        .route("/api/home/integrations/{id}/credentials", post(assistants::credentials::enter))
         .route("/api/attention/calls/{browser_id}", get(attention::calls))
         .route("/api/push/subscribe", post(push::subscribe).delete(push::unsubscribe))
         .route("/api/devices/{id}/layout", get(layouts::read).put(layouts::write))
@@ -331,6 +376,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let push = Arc::new(Push::load(&args.data_dir)?);
     let languages = Arc::new(LanguageServers::load(&args.data_dir)?);
     let converter = Arc::new(converter::Converter::new(&args.data_dir)?);
+    let terminal_notice = Arc::new(terminal_notice::TerminalNotice::load(&args.data_dir, config.borrow().edition)?);
     let layouts = Arc::new(Layouts::load(&args.data_dir)?);
     let browsers = Arc::new(browser::Browsers::new(port));
     let addresses = addresses::Addresses::new(port, config.clone());
@@ -360,6 +406,10 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let destinations = Arc::new(destinations::Destinations::load(&args.data_dir));
     let compute = compute::Compute::load(&args.data_dir, &host_id, Arc::clone(&chats), Arc::clone(&destinations)).await;
     sessions.follow(chats.clone());
+    let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions), Arc::clone(&terminals)).await?;
+    let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push),
+        automations::delivery::Conversations { chats: Arc::clone(&chats), assistants: Arc::clone(&assistants), sessions: Arc::clone(&sessions) }, Arc::clone(&epics))?;
+    assistants::consolidation::follow(Arc::clone(&automations)).await?;
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),
@@ -391,7 +441,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let work = Arc::<toolkit::work::Setup>::default();
     let (origin, release_checks) = origin::spawn(projects.subscribe(), Arc::clone(&chats), terminals.subscribe(), config.clone(), devices.subscribe(), work.requested(), git.clone(), &args.data_dir)?;
     std::fs::create_dir_all(chats::folders(&args.data_dir))?;
-    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, sessions, attention, recovery, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
+    let state = AppState { media_dir: args.data_dir.join("media"), snapshots, terminals, chats, assistants, automations, sessions, attention, recovery, terminal_notice, usage, projects, config, config_path: args.config, disk, opened, search_index, git, push, languages, converter, layouts, browsers, stampede_browser, compute, destinations, artifact_server, artifacts, epics, pr_reviews, runs, devices, origin, release_checks, toolkit: broadcast::Sender::new(8), work };
     toolkit::work::schedule(&state);
     chats::listen_delegations(delegations, state.clone());
     let listener = listener.tap_io(|stream| {

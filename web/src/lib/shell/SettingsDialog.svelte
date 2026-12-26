@@ -4,12 +4,15 @@
 	import type { Device, WebsiteLevel } from '#lib/device.svelte.ts';
 	import type { ReleaseState, Update } from '#lib/git.ts';
 	import { cloudRecovery, rescue } from '#lib/cloud-recovery.svelte.ts';
+	import { drawerPlace } from '#lib/assistants.svelte.ts';
+	import { assistantKey } from '#lib/owner.ts';
 	import { ago } from '#lib/chat/sessions.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename, shortenHome, type Edition } from '#lib/paths.ts';
 	import { form } from '#lib/form.ts';
 	import { colorScheme, selectScheme, type Scheme } from '#lib/scheme.svelte.ts';
 	import { finePointer, listDensity, selectCompactLists, selectPlacement, selectSidebarSide, sidebarPosition, tabPlacement, type Placement, type SidebarSide } from '#lib/sidebar.svelte.ts';
+	import { promoteTerminal, terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { checkToolkit, loadToolkit, phaseLabels, ready, setUp, setupBusy, setupError, stampedeReplacing, toolkit, underway } from '#lib/toolkit.svelte.ts';
@@ -201,7 +204,7 @@
 		}
 	}
 
-	type Grant = { owner: { project: string } | { chat: string }; name: string; website: string; level: WebsiteLevel };
+	type Grant = { owner: { project: string } | { chat: string }; assistant?: string; name: string; website: string; level: WebsiteLevel };
 	let grants = $state<Grant[]>();
 	let grantRefusal = $state<string | null>(null);
 	const levels: { value: WebsiteLevel; label: string }[] = [
@@ -209,10 +212,10 @@
 		{ value: 'act', label: 'Acting' }
 	];
 	const grantGroups = $derived.by(() => {
-		const groups = new Map<string, { key: string; name: string; drawer: boolean; grants: Grant[] }>();
+		const groups = new Map<string, { key: string; name: string; place?: string; grants: Grant[] }>();
 		for (const grant of grants ?? []) {
 			const key = JSON.stringify(grant.owner);
-			const group = groups.get(key) ?? { key, name: grant.name, drawer: 'chat' in grant.owner, grants: [] };
+			const group = groups.get(key) ?? { key, name: grant.name, place: grant.assistant ? drawerPlace(assistantKey(grant.assistant)) : 'chat' in grant.owner ? 'Drawer Chat' : undefined, grants: [] };
 			group.grants.push(grant);
 			groups.set(key, group);
 		}
@@ -904,11 +907,20 @@
 						<section class="row" aria-labelledby="edition-label">
 							<div class="text">
 								<span class="label" id="edition-label">Edition</span>{@render scope(true)}
-								<p id="edition-help">Stampede Work leaves out Terminals, language servers and the dev-server Browser.</p>
+								<p id="edition-help">Stampede Work leaves out language servers and the dev-server Browser, and lists New Terminal under Advanced.</p>
 								{#if editionRefusal}<p role="alert">{editionRefusal}</p>{/if}
 							</div>
 							<div class="control">
 								<Segmented aria-labelledby="edition-label" aria-describedby="edition-help" options={editions} bind:value={edition, chooseEdition} />
+							</div>
+						</section>
+						<section class="row" aria-labelledby="terminal-launcher-label">
+							<div class="text">
+								<span class="label" id="terminal-launcher-label">Terminal in New Tab</span>{@render scope(false)}
+								<p id="terminal-launcher-help">Offers Terminal beside your Rigs in either Edition. When off, New Terminal is under Advanced.</p>
+							</div>
+							<div class="control">
+								<Toggle aria-labelledby="terminal-launcher-label" aria-describedby="terminal-launcher-help" bind:checked={terminalPromoted, promoteTerminal} />
 							</div>
 						</section>
 						{#if settingsState.push !== 'unsupported'}
@@ -1356,7 +1368,7 @@
 						<section class="group grants" aria-label={group.name}>
 							<div class="row owner">
 								<span class="label">{group.name}</span>
-								{#if group.drawer}<Badge tone="soft">Drawer Chat</Badge>{/if}
+								{#if group.place}<Badge tone="soft">{group.place}</Badge>{/if}
 							</div>
 							{#each group.grants as grant (grant.website)}
 								<section class="row location" aria-label={grant.website}>

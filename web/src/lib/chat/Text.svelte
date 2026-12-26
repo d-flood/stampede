@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { copyFromClick, hasCopyDelegate } from '#lib/chat/copy-delegate.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { renderCopyable, renderStreaming } from '#lib/chat/markdown.ts';
+	import { renderCopyable, renderStreaming, renderUnattended } from '#lib/chat/markdown.ts';
 	import type { Item } from '#lib/device.svelte.ts';
 	import { untrack } from 'svelte';
 	import { on } from 'svelte/events';
 
-	let { item, active = true }: { item: Extract<Item, { kind: 'text' }>; active?: boolean } = $props();
+	let { item, active = true, unattended = false }: { item: Extract<Item, { kind: 'text' }>; active?: boolean; /** Whether its Agent wrote it with nobody watching. */ unattended?: boolean } = $props();
 
 	const STREAM_INTERVAL_MS = 66;
 	let framed = $state.raw(untrack(() => ({ text: item.text, streaming: item.streaming })));
@@ -43,7 +43,7 @@
 	const streamPrefix = $derived(streamed?.prefix ?? '');
 	const streamPlain = $derived(streamed?.plainTail ?? '');
 	const streamTail = $derived(streamed?.tail ?? '');
-	const html = $derived(framed.streaming ? '' : renderCopyable(framed.text, true, hostInfo()));
+	const html = $derived(framed.streaming ? '' : unattended ? renderUnattended(framed.text) : renderCopyable(framed.text, true, hostInfo()));
 
 	function attachCopy(node: HTMLElement) {
 		if (delegated) return;

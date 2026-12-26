@@ -179,14 +179,14 @@ impl Grants {
         changed
     }
 
-    /// Deletes a Drawer Chat's grants when it closes, unless it has reopened by then.
+    /// Deletes the grants of a Chat outside Projects when it closes, unless it has reopened by then.
     pub fn follow(self: &Arc<Self>, chats: &Arc<Chats>) {
         let mut lifecycle = chats.lifecycle();
         let (grants, chats) = (Arc::clone(self), Arc::clone(chats));
         tokio::spawn(async move {
             loop {
                 match lifecycle.recv().await {
-                    Ok(Lifecycle::Ended(chat)) if chat.owner == holder::Owner::Drawer && chats.session_chat(&chat.id).is_none() => grants.forget(&chat.id),
+                    Ok(Lifecycle::Ended(chat)) if !matches!(chat.owner, holder::Owner::Project(_)) && chats.session_chat(&chat.id).is_none() => grants.forget(&chat.id),
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 }
@@ -204,6 +204,9 @@ fn save(file: &Path, grants: &[Grant]) -> io::Result<()> {
 #[derive(Serialize)]
 pub struct Listed {
     owner: Owner,
+    /// The Assistant whose Thread its Chat holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assistant: Option<String>,
     name: String,
     website: String,
     level: Level,
@@ -222,7 +225,14 @@ pub async fn list(State(state): State<AppState>) -> Json<Vec<Listed>> {
                 }
                 Owner::Chat(id) => state.chats.title(id).unwrap_or_else(|| "Drawer Chat".to_owned()),
             };
-            Listed { owner: grant.owner, name, website: grant.website, level: grant.level }
+            let assistant = match &grant.owner {
+                Owner::Chat(id) => state.chats.session_chat(id).and_then(|chat| match chat.owner {
+                    holder::Owner::Assistant(id) => Some(id),
+                    _ => None,
+                }),
+                Owner::Project(_) => None,
+            };
+            Listed { owner: grant.owner, assistant, name, website: grant.website, level: grant.level }
         })
         .collect();
     listed.sort_by(|a, b| (matches!(a.owner, Owner::Chat(_)), &a.name, &a.website).cmp(&(matches!(b.owner, Owner::Chat(_)), &b.name, &b.website)));

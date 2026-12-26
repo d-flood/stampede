@@ -1,16 +1,25 @@
+<script lang="ts" module>
+	/** What Stampede sends later without the user writing it. */
+	export type Waiting = { id: string; label: string; text: string; problem?: string; cancel: string; oncancel(): void };
+</script>
+
 <script lang="ts">
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { fly } from 'svelte/transition';
 	import X from '~icons/ph/x';
 
-	let { queued, disabled, oncancel }: { queued: string[]; disabled: boolean; oncancel(index: number): void } = $props();
+	let { queued, waiting = [], disabled, oncancel }: { queued: string[]; waiting?: Waiting[]; disabled: boolean; oncancel(index: number): void } = $props();
 </script>
 
-{#if queued.length}
+{#if queued.length || waiting.length}
 	<ol aria-label="Queued">
 		{#each queued as text, index (index)}
-			<li in:fly|global={{ y: prefersReducedMotion.current ? 0 : 12, duration: 250 }}><span class="remove"><IconButton type="button" label="Cancel queued message" title="Return to composer" {disabled} onclick={() => oncancel(index)}><X /></IconButton></span>{text}</li>
+			<li data-label="Queued" in:fly|global={{ y: prefersReducedMotion.current ? 0 : 12, duration: 250 }}><span class="remove"><IconButton type="button" label="Cancel queued message" title="Return to composer" {disabled} onclick={() => oncancel(index)}><X /></IconButton></span>{text}</li>
+		{/each}
+		{#each waiting as { id, label, text, problem, cancel, oncancel } (id)}
+			<li data-label={label} in:fly|global={{ y: prefersReducedMotion.current ? 0 : 12, duration: 250 }}><span class="remove"><IconButton type="button" label={cancel} title={cancel} {disabled} onclick={oncancel}><X /></IconButton></span>{text}{#if problem}<InlineWarning>{problem}</InlineWarning>{/if}</li>
 		{/each}
 	</ol>
 {/if}
@@ -40,7 +49,7 @@
 	}
 
 	li::before {
-		content: 'Queued';
+		content: attr(data-label);
 		display: block;
 		font-size: var(--font-size-sm);
 	}

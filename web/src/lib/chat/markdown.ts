@@ -3,7 +3,7 @@ import { codeLines, fenceParser } from '#lib/chat/highlight.ts';
 import { registerMarkdownClearer } from '#lib/chat/markdown-cache.ts';
 import { highlight } from '#lib/editor/theme.ts';
 import { fileIcon } from '#lib/editor/file-icon.ts';
-import { fileLink } from '#lib/links.ts';
+import { fileLink, sourceLink } from '#lib/links.ts';
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import { StyleModule } from 'style-mod';
@@ -34,12 +34,20 @@ function highlighted(code: string, info: string): string {
 		.join('\n');
 }
 
+const image = rules.image!;
+rules.image = (tokens, index, options, env, self) => {
+	if (!env?.unattended) return image(tokens, index, options, env, self);
+	const { escapeHtml } = markdown.utils;
+	const source = String(tokens[index].attrGet('src'));
+	return `<a href="${escapeHtml(source)}" target="_blank" rel="noreferrer">${escapeHtml(tokens[index].content || source)}</a>`;
+};
+
 rules.link_open = (tokens, index, options, env, self) => {
 	const token = tokens[index];
 	token.attrSet('target', '_blank');
 	token.attrSet('rel', 'noreferrer');
 	const href = token.attrGet('href');
-	const file = env?.files && typeof href === 'string' ? fileLink(href, renderingHost) : undefined;
+	const file = env?.files && typeof href === 'string' && !sourceLink(href) ? fileLink(href, renderingHost) : undefined;
 	if (!file) return self.renderToken(tokens, index, options);
 	token.attrJoin('class', 'file');
 	return `${self.renderToken(tokens, index, options)}<span>${fileIcon(file.path)}</span>`;
@@ -160,6 +168,8 @@ export const renderDocument = cached((text) => {
 		markdown.disable(footnotes);
 	}
 });
+/** Links to images instead of loading them, as showing one tells its server whatever the address says. */
+export const renderUnattended = cached((text) => markdown.render(text, { copy: true, unattended: true }));
 const copyable = Object.fromEntries((['linux', 'macos', 'windows'] as const).map((os) => [os, cached((text) => {
 	const host: HostPath = { os, home: '' };
 	const previous = renderingHost;

@@ -60,11 +60,75 @@ pub fn continued(path: &Path, typed: &str) -> String {
     }
 }
 
+const DIRECTED: &str = include_str!("templates/directed.md").trim_ascii_end();
+
+/// An Assistant's message for a Linked Chat, which names who sent it.
+pub fn directed(from: &str, text: &str) -> String {
+    format!("{}\n\n{text}", DIRECTED.replace("{from}", from))
+}
+
+const SUMMARY: &str = include_str!("templates/summary.md").trim_ascii_end();
+
+/// Asks a Thread's Agent for the summary the user requested, now that `settled` lists how each Linked Chat came to rest.
+pub fn summary(request: &str, settled: &str) -> String {
+    format!("{SUMMARY}\n\n{settled}\n\n{request}")
+}
+
+/// Who sent a Linked Chat's message, and what it says.
+fn direction(text: &str) -> Option<(&str, &str)> {
+    let (before, after) = DIRECTED.split_once("{from}")?;
+    let (head, typed) = text.split_once("\n\n")?;
+    Some((head.strip_prefix(before)?.strip_suffix(after)?, typed))
+}
+
+fn concluded(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix(SUMMARY)?.strip_prefix("\n\n")?.split_once("\n\n")
+}
+
+/// What an Assistant or the user asked for in a message Stampede sent for them.
+pub fn sent(text: &str) -> Option<&str> {
+    direction(text).or_else(|| concluded(text)).map(|(_, asked)| asked)
+}
+
 const RENDER_ERRORS: &str = include_str!("templates/render-errors.md").trim_ascii_end();
 
 pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
     let errors = serde_json::to_string(reports).expect("serialize render errors");
     format!("{text}\n\n{RENDER_ERRORS}\n{errors}")
+}
+
+/// What the Agent of a Chat that an Automation started is told beyond the user's own instructions.
+pub const ERRAND: &str = include_str!("templates/errand.md").trim_ascii_end();
+
+/// What the Agent of a memory consolidation is told, its message being only the data.
+pub const CONSOLIDATION: &str = include_str!("templates/consolidation.md").trim_ascii_end();
+
+const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
+
+/// What the user approved for an Assistant, given as JSON, to follow a prompt.
+pub fn taught(aimed: bool, lesson: &str) -> String {
+    format!("{TAUGHT}{}\n{lesson}", aim(aimed))
+}
+
+/// Like `taught`, for a Temporary Thread.
+pub fn temporary(aimed: bool, lesson: &str) -> String {
+    format!("{}{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end(), aim(aimed))
+}
+
+/// What a Project's assistant is told that Home isn't.
+fn aim(aimed: bool) -> &'static str {
+    if aimed { concat!(" ", include_str!("templates/target.md")).trim_ascii_end() } else { "" }
+}
+
+/// What a prompt brings to an Assistant's mind, given as JSON, to follow it.
+pub fn recalled(recollection: &str) -> String {
+    format!("{}\n{recollection}", include_str!("templates/recalled.md").trim_ascii_end())
+}
+
+/// What was typed before anything an Assistant was given, all of which opens alike, even if an Agent's copy of the prompt cuts that short or runs its lines together.
+pub fn untaught(text: &str) -> Option<&str> {
+    const OPENING: usize = 60;
+    text.find(&TAUGHT[..OPENING]).map(|at| text[..at].trim_end())
 }
 
 pub const STAMPEDE: &str = include_str!("templates/stampede.md").trim_ascii_end();
@@ -83,6 +147,13 @@ pub mod tools {
     pub const ASK_QUESTIONS: &str = include_str!("templates/tools/ask_questions.md").trim_ascii_end();
     pub const STAGE_COMMAND: &str = include_str!("templates/tools/stage_command.md").trim_ascii_end();
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
+    pub const PROJECT_AUTOMATION: &str = include_str!("templates/tools/project_automation.md").trim_ascii_end();
+    pub const READ_PROJECTS: &str = include_str!("templates/tools/home_projects.md").trim_ascii_end();
+    pub const HOME_PROJECTS: &str = concat!(include_str!("templates/tools/home_projects.md"), "\n", include_str!("templates/tools/draft.md")).trim_ascii_end();
+    pub const LINKED_CHATS: &str = include_str!("templates/tools/linked_chats.md").trim_ascii_end();
+    pub const HOME_MEMORY: &str = include_str!("templates/tools/home_memory.md").trim_ascii_end();
+    pub const ASSISTANT_INTEGRATIONS: &str = include_str!("templates/tools/assistant_integrations.md").trim_ascii_end();
+    pub const USE_INTEGRATION: &str = include_str!("templates/tools/use_integration.md").trim_ascii_end();
     pub const READ_TERMINAL: &str = include_str!("templates/tools/read_terminal.md").trim_ascii_end();
     pub const RUN_COMPUTE: &str = include_str!("templates/tools/run_compute.md").trim_ascii_end();
     pub const LIST_RIGS: &str = include_str!("templates/tools/list_rigs.md").trim_ascii_end();
@@ -163,6 +234,8 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
         let typed = typed.map(|typed| recognize(typed, data_dir).map_or_else(|| typed.to_owned(), |(_, typed)| typed));
         return Some(("continued", typed.map_or_else(|| "/continued".to_owned(), |typed| format!("/continued {typed}"))));
     }
+    if let Some((from, typed)) = direction(text) { return Some(("directed", format!("/directed {from}\n{typed}"))); }
+    if let Some((settled, request)) = concluded(text) { return Some(("summary", format!("/summary {}\n{request}", settled.lines().count()))); }
     TEMPLATES.iter().chain([&TICKETS, &TICKET, &RESOLVER, &REVIEWER, &REMEDIATOR, &HANDOFF]).find_map(|template| {
         let opening = template.opening(data_dir);
         let typed = text.strip_prefix(&opening);
@@ -184,6 +257,7 @@ pub fn typed<'a>(text: &'a str, template: Option<&str>) -> &'a str {
     let text = match template {
         Some("render-errors") => text.strip_prefix("/render-errors ").unwrap_or(text),
         Some("continued") => text,
+        Some("directed" | "summary") => return text.split_once('\n').map_or("", |(_, typed)| typed),
         _ => return text,
     };
     if text == "/continued" { "" } else { text.strip_prefix("/continued ").unwrap_or(text) }

@@ -79,7 +79,7 @@ fn format(terminal: &Terminal, format: Format) -> String {
 pub struct Server {
     pub port: u16,
     pub root: TempDir,
-    env: Vec<(&'static str, OsString)>,
+    pub env: Vec<(&'static str, OsString)>,
     child: Child,
 }
 
@@ -127,6 +127,7 @@ impl Server {
 async fn spawn(root: &Path, port: u16, env: &[(&str, OsString)]) -> (Child, u16) {
     let mut host = command(env!("CARGO_BIN_EXE_stampede"), root);
     host.envs(env.iter().map(|(name, value)| (name, value)));
+    if let Ok(log) = fs::OpenOptions::new().append(true).open(root.join("host.log")) { host.stderr(log); }
     spawn_host(root, port, host).await
 }
 
@@ -203,6 +204,8 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
         .env_remove("STAMPEDE_SCRATCH")
         .env_remove("STAMPEDE_CACHE")
         .env_remove("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING")
+        // Keeps tests out of the real login keyring.
+        .env("STAMPEDE_GATE_SECRETS", root.join("secrets"))
         .env("STAMPEDE_TEST_ROOT", root)
         .env("STAMPEDE_TEST_OWNER", format!("{pid}:{started}"))
         // Tests run gate builds, which check for Releases; refuse those checks unless a test serves Releases.
@@ -649,6 +652,7 @@ pub fn init(root: &Path, name: &str) -> PathBuf {
     stampede::paths::canonicalize(repo).unwrap()
 }
 
+/// Receives the pushes for `browsers`, answering all but one named "stalled".
 pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedReceiver<(String, Value)> {
     let secret = SecretKey::from_slice(&[7; 32]).unwrap();
     let auth = Auth::clone_from_slice(&[9; 16]);
@@ -661,7 +665,9 @@ pub async fn subscribe(server: &Server, browsers: &[&str]) -> mpsc::UnboundedRec
         let (secret, auth, sender) = (secret.clone(), auth, sender.clone());
         async move {
             let payload = decrypt(body.to_vec(), &secret, &auth).unwrap();
+            let stalled = browser == "stalled";
             sender.send((browser, serde_json::from_slice(&payload).unwrap())).unwrap();
+            if stalled { std::future::pending::<()>().await; }
             StatusCode::CREATED
         }
     };

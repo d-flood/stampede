@@ -21,27 +21,37 @@ pub async fn options(State(state): State<AppState>, Query(selection): Query<Sele
             None => (config.rig_for(selection.agent).env, AgentSettings::default()),
         }
     };
+    let (models, settings) = offered(state.chats.data_dir(), selection.agent, &env, &settings).await
+        .map_err(|error| (if error.kind() == io::ErrorKind::TimedOut { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }, error.to_string()))?;
+    let available = state.config.borrow().available_modes(selection.agent);
+    let modes: Vec<Choice> = selection.agent.modes().iter().filter(|mode| available.contains(mode)).map(|mode| Choice::mode(mode)).collect();
+    Ok(Json(json!({ "models": models, "modes": modes, "settings": settings })))
+}
+
+/// A model an Agent offers, with what can be chosen for it.
+#[derive(Serialize)]
+pub struct ModelOption {
+    #[serde(flatten)]
+    pub choice: Choice,
+    pub efforts: Vec<String>,
+    speeds: Vec<Choice>,
+    ultracode: bool,
+}
+
+/// The models an Agent offers under `env`, and what `settings` resolve to there.
+pub async fn offered(data_dir: &Path, agent: Agent, env: &BTreeMap<String, String>, settings: &AgentSettings) -> io::Result<(Vec<ModelOption>, AgentSettings)> {
     let cwd = crate::home();
     let (listed, settings) = tokio::time::timeout(Duration::from_secs(15), async {
-        match selection.agent {
-            Agent::ClaudeCode => claude::options(&cwd, &env, &settings).await,
-            Agent::Codex => codex::options(&cwd, &env, &settings).await,
-            Agent::Copilot => copilot::options(&cwd, &env, &settings).await,
-            Agent::Antigravity => antigravity::options(&cwd, &env, &settings).await,
-            Agent::Opencode => opencode::options(state.chats.data_dir(), &cwd, &env, &settings).await,
+        match agent {
+            Agent::ClaudeCode => claude::options(&cwd, env, settings).await,
+            Agent::Codex => codex::options(&cwd, env, settings).await,
+            Agent::Copilot => copilot::options(&cwd, env, settings).await,
+            Agent::Antigravity => antigravity::options(&cwd, env, settings).await,
+            Agent::Opencode => opencode::options(data_dir, &cwd, env, settings).await,
         }
-    }).await.map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Provider took too long to list models. Try again.".to_owned()))?
-        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
-    #[derive(Serialize)]
-    struct ModelOption<'a> {
-        #[serde(flatten)]
-        choice: Choice,
-        efforts: Vec<&'a str>,
-        speeds: Vec<Choice>,
-        ultracode: bool,
-    }
-    let models: Vec<ModelOption<'_>> = listed.iter().filter_map(|model| {
-        let (choice, efforts, speeds) = match selection.agent {
+    }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Provider took too long to list models. Try again."))??;
+    let models = listed.iter().filter_map(|model| {
+        let (choice, efforts, speeds) = match agent {
             Agent::ClaudeCode => (
                 claude::model_choice(&listed, model)?,
                 model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>(),
@@ -64,12 +74,10 @@ pub async fn options(State(state): State<AppState>, Query(selection): Query<Sele
             ),
             Agent::Opencode => (opencode::model_choice(model)?, opencode::efforts(model), opencode::speeds(model)),
         };
-        let ultracode = selection.agent == Agent::ClaudeCode && efforts.contains(&"xhigh");
-        Some(ModelOption { choice, efforts, speeds, ultracode })
+        let ultracode = agent == Agent::ClaudeCode && efforts.contains(&"xhigh");
+        Some(ModelOption { choice, efforts: efforts.into_iter().map(str::to_owned).collect(), speeds, ultracode })
     }).collect();
-    let available = state.config.borrow().available_modes(selection.agent);
-    let modes: Vec<Choice> = selection.agent.modes().iter().filter(|mode| available.contains(mode)).map(|mode| Choice::mode(mode)).collect();
-    Ok(Json(json!({ "models": models, "modes": modes, "settings": settings })))
+    Ok((models, settings))
 }
 
 #[derive(Deserialize)]
@@ -103,6 +111,9 @@ pub async fn save(State(state): State<AppState>, Json(mut save): Json<Save>) -> 
     if let Some(original) = original.filter(|original| *original != name) {
         state.chats.rename_rig(&original, &name)
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        state.assistants.rename_rig(original.clone(), name.clone()).await
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        state.automations.rename_rig(original.clone(), name.clone()).await?;
         state.epics.rename_rig(&original, &name)
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }

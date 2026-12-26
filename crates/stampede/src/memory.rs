@@ -1,4 +1,58 @@
+use std::{alloc::{GlobalAlloc, Layout, System}, ptr, sync::atomic::{AtomicUsize, Ordering}};
+
+use monty_types::{BASELINE_MEMORY, LIVE_MEMORY};
 use tokio::{sync::watch, time::Instant};
+
+/// Caps the heap of a child process that called `cap`; elsewhere it stays zero and each allocation costs one relaxed load.
+static BUDGET: AtomicUsize = AtomicUsize::new(0);
+/// More than a child holds before it calls `cap`, since freeing that later must not take the count below zero.
+const UNCOUNTED: usize = 64 * 1024 * 1024;
+
+#[global_allocator]
+static ALLOCATOR: Budgeted = Budgeted;
+
+struct Budgeted;
+
+/// Refuses this process any more than `heap` bytes from now on, which ends it unless it handles that. Call it before starting threads.
+pub(crate) fn cap(heap: usize) {
+    // Counts in Monty's own statics, which its softer limit reads.
+    LIVE_MEMORY.store(UNCOUNTED, Ordering::Relaxed);
+    BASELINE_MEMORY.store(UNCOUNTED, Ordering::Relaxed);
+    BUDGET.store(UNCOUNTED + heap, Ordering::Relaxed);
+}
+
+fn admit(size: usize) -> bool {
+    let budget = BUDGET.load(Ordering::Relaxed);
+    if budget == 0 || LIVE_MEMORY.fetch_add(size, Ordering::Relaxed).saturating_add(size) <= budget { return true; }
+    LIVE_MEMORY.fetch_sub(size, Ordering::Relaxed);
+    false
+}
+
+fn release(size: usize) {
+    if BUDGET.load(Ordering::Relaxed) != 0 { LIVE_MEMORY.fetch_sub(size, Ordering::Relaxed); }
+}
+
+unsafe impl GlobalAlloc for Budgeted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if admit(layout.size()) { unsafe { System.alloc(layout) } } else { ptr::null_mut() }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if admit(layout.size()) { unsafe { System.alloc_zeroed(layout) } } else { ptr::null_mut() }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+        release(layout.size());
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if !admit(new_size) { return ptr::null_mut(); }
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        release(if moved.is_null() { new_size } else { layout.size() });
+        moved
+    }
+}
 
 /// Cap glibc malloc arenas and disable dynamic mmap threshold escalation so multi-threaded bursts
 /// don't pin dozens of fragmented 64 MiB arenas. Must run early in `main` before spawning threads.

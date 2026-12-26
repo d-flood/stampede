@@ -2,6 +2,8 @@ mod common;
 
 mod addresses;
 mod artifacts;
+mod assistants;
+mod automations;
 mod browser;
 mod chat_antigravity;
 mod chat_attention;
@@ -41,7 +43,9 @@ mod fonts;
 mod git;
 mod host_name;
 mod install;
+mod integrations;
 mod language_servers;
+mod linked_chats;
 mod loop_cli;
 mod loop_epics;
 mod loop_landing;

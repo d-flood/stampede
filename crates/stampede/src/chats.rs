@@ -3,12 +3,14 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod copilot;
 mod delegation;
+pub(crate) mod errand;
 mod terminal_tools;
 pub(crate) mod holder;
 mod html;
 pub(crate) mod opencode;
 pub(crate) mod protocol;
 mod questions;
+mod scoped;
 mod project_search;
 pub(crate) mod shell;
 mod side_run;
@@ -16,6 +18,9 @@ mod spill;
 mod websites;
 pub(crate) mod sessions;
 
+pub use html::structured;
+pub(crate) use delegation::pick;
+pub use scoped::{project, reply as tool_reply};
 pub use spill::Stored;
 
 use std::{
@@ -58,6 +63,8 @@ const LATEST_PAGE: usize = 128 << 10;
 const EARLIER_PAGE: usize = 512 << 10;
 
 const CLOSING: Duration = Duration::from_secs(5);
+const STARTING: Duration = Duration::from_secs(60);
+const ONE_CHAT: &str = "A Thread keeps one Chat. Start a new Session in it, or a new Thread, instead.";
 /// How long an Agent may take to resume after its last shell finishes before its Chat counts as done.
 const RESUMING: Duration = Duration::from_millis(1500);
 
@@ -85,6 +92,20 @@ pub enum Item {
     Tools { calls: Vec<ToolCall> },
     Html { title: String, html: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] elided: bool },
     Media { title: String, asset: String },
+    /// A proposed Automation, shown live from the Host's record of it.
+    Automation { id: String, message: String },
+    /// A Chat Home drafted, shown live from the Host's record of it.
+    Draft { id: String, title: String },
+    /// A Linked Chat an Assistant started or queued.
+    Linked { id: String, title: String },
+    /// What a Temporary Thread offers to keep, all of which is here as nothing else has it.
+    Copy { id: String, task: crate::assistants::copies::Task },
+    /// An integration the Agent proposed or offered, shown live from the Host's record of it.
+    Integration { id: String, name: String },
+    /// Something Home remembered or offered, shown live from the Host's record of it. `revision` is the save it can undo.
+    Memory { id: String, #[serde(default, skip_serializing_if = "Option::is_none")] revision: Option<i64> },
+    /// A change Home proposed to what it is, shown live from the Host's record of it.
+    Identity { id: String },
     Edit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -244,7 +265,7 @@ pub enum Phase {
 
 /// Text just before a call to one of these tools addresses the user.
 fn presents(server: &str, tool: &str) -> bool {
-    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, terminal_tools::STAGE].contains(&tool)
+    server == html::SERVER && [questions::TOOL, html::TOOL, crate::media::TOOL, crate::automations::TOOL, crate::assistants::home::TOOL, crate::assistants::linked::TOOL, crate::assistants::memory::TOOL, crate::assistants::integrations::TOOL, terminal_tools::STAGE].contains(&tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,6 +297,7 @@ fn transform_item(data: &Path, cwd: &Path, item: &mut Item) {
     }
     crate::media::cache_images(data, item);
     crate::canvas::recognize(data, cwd, item);
+    if let Item::User { text, .. } = item && let Some(typed) = templates::untaught(text) { *text = typed.to_owned(); }
     if let Item::User { text, template, .. } = item
         && let Some((name, typed)) = templates::recognize(text, data)
     {
@@ -391,7 +413,7 @@ fn relative(cwd: &Path, path: &str) -> String {
     Path::new(path).strip_prefix(cwd).ok().and_then(crate::paths::wire).unwrap_or_else(|| path.to_owned())
 }
 
-fn unified(old: &str, new: &str) -> String {
+pub(crate) fn unified(old: &str, new: &str) -> String {
     if old == new {
         return String::new();
     }
@@ -701,6 +723,13 @@ pub enum Answer {
     Redirect { responses: HashMap<String, questions::Response>, instead: String, images: Vec<Image> },
     Grant(crate::website_access::Level),
     Deny { instead: Option<String> },
+}
+
+impl Answer {
+    /// Whether it tells the Agent what to do beyond what it asked.
+    pub fn instructs(&self) -> bool {
+        matches!(self, Answer::Redirect { instead, .. } | Answer::Deny { instead: Some(instead) } if !instead.trim().is_empty())
+    }
 }
 
 #[derive(Deserialize)]
@@ -1163,6 +1192,9 @@ pub struct Chat {
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub compute: Vec<crate::compute::Job>,
     pub viewed_since_done: bool,
+    /// What it last told the user of, waiting or done, and since when, so a listener that missed that can still learn of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<(Status, u64)>,
     #[serde(default)]
     pub context: Option<Context>,
     #[serde(default)]
@@ -1219,10 +1251,19 @@ pub struct Chat {
     pub continuation: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing: Option<Landing>,
+    /// The digest of what its Session was last given of its Assistant's identity and memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taught: Option<String>,
+    /// The memories its Session was given beyond that, each with the revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recalled: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duty: Option<Duty>,
+    /// Set for a Chat an Automation started, whose id is then the `parent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errand: Option<errand::Errand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
     /// Media-store URLs of images waiting in the Composer with `draft`.
@@ -1284,6 +1325,7 @@ struct Seed {
     draft_images: Vec<String>,
     /// The earlier conversation, written to the Chat's scratch directory before its Agent launches.
     context: Option<String>,
+    errand: Option<errand::Errand>,
 }
 
 /// What a Run started a Chat to do, which decides the actions of its `epic` tool.
@@ -1366,13 +1408,19 @@ pub enum Lifecycle {
     Ended(Box<Chat>),
     /// A Dormant Chat's Agent has no history of its Session.
     Missing(String, sessions::SessionKey),
+    /// The Chat waits on the user, or finished a turn with nothing of it still running, as `called` says.
+    Called(Box<Chat>),
+    /// A message waits because the checkout its Thread works in is gone or was replaced.
+    Adrift(String),
+    /// Main's checkout changed, or couldn't be verified.
+    Moved(String),
 }
 
 impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
-            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) => chat,
-            Lifecycle::Ended(chat) => &chat.id,
+            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::Adrift(chat) | Lifecycle::Moved(chat) => chat,
+            Lifecycle::Ended(chat) | Lifecycle::Called(chat) => &chat.id,
         }
     }
 }
@@ -1407,6 +1455,8 @@ struct Entry {
     side: Mutex<Side>,
     handoff: Mutex<Side>,
     forgotten: std::sync::atomic::AtomicBool,
+    /// What a Chat on an errand tried to do beyond it.
+    overstep: watch::Sender<Option<String>>,
     /// Takes this entry's place in a restarted Chat, and starts its Agent once this one's has stopped.
     successor: OnceLock<Arc<Entry>>,
     /// Set by the first prompt that waits on a "before" Snapshot; every later prompt follows it in order.
@@ -1430,7 +1480,7 @@ impl Entry {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
         }
     }
 
@@ -1476,6 +1526,20 @@ impl Driver for Inert {
     fn delegated(&self, _: Item) {}
     fn shell(&self, _: &str, _: Option<Vec<String>>) {}
     fn checkpoint(&self, _: usize, _: oneshot::Sender<Option<String>>) {}
+}
+
+/// The newest turns of `items` before `before` as Markdown within `budget` characters, and where they start.
+pub fn rendered(agent: Agent, items: &[Item], data_dir: &Path, before: Option<usize>, budget: usize) -> (String, usize) {
+    render_newest(agent, &items[..before.unwrap_or(usize::MAX).min(items.len())], data_dir, budget)
+}
+
+/// The page of a closed Session's `items` that ends at `before`, or its latest, and where that page starts.
+pub fn session_page(items: Vec<Item>, before: Option<usize>) -> (usize, Vec<Item>) {
+    let mut transcript = Transcript::new(Status::Done);
+    transcript.replace_all(items);
+    let end = before.unwrap_or(usize::MAX).min(transcript.items.len());
+    let start = transcript.page_start(end, end, if before.is_some() { EARLIER_PAGE } else { LATEST_PAGE });
+    (start, (start..end).filter_map(|index| transcript.brief_item(index)).collect())
 }
 
 /// Serialized items of a transcript from `start`, as they were at `seq`.
@@ -1724,6 +1788,45 @@ impl Chats {
         self.get(id).map(|entry| entry.chat.lock().unwrap().clone())
     }
 
+    /// An open Chat and its transcript so far, with the newest turns before `before` rendered within `budget` characters and where those start.
+    pub fn excerpt(&self, id: &str, before: Option<usize>, budget: usize) -> Option<(Chat, String, usize)> {
+        let entry = self.get(id)?;
+        let items = entry.transcript.lock().unwrap().full_items();
+        let chat = entry.chat.lock().unwrap().clone();
+        let (text, start) = rendered(chat.agent, &items, &self.data_dir, before, budget);
+        Some((chat, text, start))
+    }
+
+    /// How many items an open Chat's transcript has so far.
+    pub fn length(&self, id: &str) -> Option<usize> {
+        self.get(id).map(|entry| entry.transcript.lock().unwrap().items.len())
+    }
+
+    /// What the user of an open Chat asked last.
+    pub fn asked(&self, id: &str) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        transcript.items.iter().rev().find_map(|item| if let Item::User { text, .. } = item { Some(text.clone()) } else { None })
+    }
+
+    /// The latest message the user of an open Chat sent that `matches`, leaving out the first `skipped`.
+    pub fn said(&self, id: &str, skipped: usize, matches: impl Fn(&str) -> bool) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        let said = transcript.items.iter().filter_map(|item| match item {
+            Item::User { text, template, .. } => Some((text, template.as_deref())),
+            _ => None,
+        }).skip(skipped);
+        said.filter_map(|(text, template)| {
+            if matches!(template, Some("directed" | "summary")) { return None; }
+            if matches!(template, Some("continued" | "render-errors")) {
+                let typed = templates::typed(text, template);
+                if typed.starts_with("/directed ") || typed.starts_with("/summary ") { return None; }
+            }
+            matches(text).then_some(text)
+        }).last().cloned()
+    }
+
     /// A Dormant Chat and the transcript it shows.
     pub(crate) fn dormant(&self, id: &str) -> Option<(Chat, Vec<Item>)> {
         let entry = self.get(id)?;
@@ -1806,6 +1909,113 @@ impl Chats {
         self.start(Owner::Drawer, None, rig, None, Seed::default(), None, None).await
     }
 
+    /// Opens a Dormant Chat with no Session yet, whose first message starts its Agent.
+    pub async fn create_dormant(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        let cloned = rig.clone();
+        let store = tokio::task::spawn_blocking(move || sessions::store(cloned.agent, &cloned.env)).await.map_err(io::Error::other)?;
+        let chat = Chat { dormant: true, ..Chat::new(owner, cwd, rig, store, None)? };
+        fs::create_dir_all(self.data_dir.join("chats"))?;
+        write_record(&self.data_dir, &chat)?;
+        self.adopt_dormant(chat.clone(), Vec::new());
+        let _ = self.changed.send(Change::Chats(chat.owner.clone()));
+        Ok(chat)
+    }
+
+    /// Moves a Dormant Chat that has no Session onto `rig`, whatever its Agent.
+    pub async fn refit(&self, id: &str, rig: &Rig) -> io::Result<()> {
+        let Some(entry) = self.get(id) else { return Ok(()) };
+        let cloned = rig.clone();
+        let store = tokio::task::spawn_blocking(move || sessions::store(cloned.agent, &cloned.env)).await.map_err(io::Error::other)?;
+        let transcript = entry.transcript.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
+        if !chat.dormant || chat.agent_session.is_some() || transcript.starting { return Ok(()); }
+        chat.rig.clone_from(&rig.name);
+        chat.agent = rig.agent;
+        chat.session_store = store;
+        chat.settings = Settings { chosen: rig.settings(), pending: Vec::new() };
+        chat.disabled_tools.clone_from(&rig.disabled_tools);
+        let owner = chat.owner.clone();
+        self.save(&entry, chat);
+        let _ = self.changed.send(Change::Chats(owner));
+        Ok(())
+    }
+
+    /// Starts a Chat in `cwd` with nothing of any earlier conversation, failing unless its Agent gets ready for a message.
+    pub async fn create_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        self.start_ready(owner, cwd, rig, Seed::default(), None).await
+    }
+
+    /// Starts a Project's Chat like `create_ready`, under an `id` its caller has already recorded.
+    pub async fn create_linked(self: &Arc<Self>, id: String, project: String, cwd: &Path, rig: &Rig) -> io::Result<Chat> {
+        self.start_ready(Owner::Project(project), cwd, rig, Seed { id: Some(id), ..Seed::default() }, None).await
+    }
+
+    async fn start_ready(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, seed: Seed, parent: Option<String>) -> io::Result<Chat> {
+        let mut changed = self.subscribe();
+        let chat = self.start(owner, Some(cwd), rig, None, seed, parent, None).await?;
+        let ready = async {
+            while !self.get(&chat.id)?.capabilities.lock().unwrap().ready {
+                if let Err(broadcast::error::RecvError::Closed) = changed.recv().await { return None; }
+            }
+            self.get(&chat.id)
+        };
+        // Most Agents launch after their Chat opens, so a failure shows only as an error in it.
+        let failure = match tokio::time::timeout(STARTING, ready).await {
+            Ok(Some(entry)) => entry.transcript.lock().unwrap().items.iter().find_map(|item| match item {
+                Item::Notice { notice: Notice::Error, text } => Some(text.clone()),
+                _ => None,
+            }),
+            Ok(None) => Some(format!("{} stopped before it was ready.", rig.name)),
+            Err(_) => Some(format!("{} took too long to start.", rig.name)),
+        };
+        let Some(failure) = failure else { return Ok(chat) };
+        self.end(&chat.id);
+        Err(io::Error::other(failure))
+    }
+
+    /// Whether an open Chat has never been sent a message.
+    pub fn unused(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            let chat = entry.chat.lock().unwrap();
+            // A restored Chat still replaying its Session has no items yet, but has kept its title.
+            chat.title.is_none() && chat.queued.is_empty() && chat.unread.is_empty()
+                && !transcript.items.iter().any(|item| matches!(item, Item::User { .. }))
+        })
+    }
+
+    pub fn idle(&self, id: &str) -> bool {
+        self.get(id).is_none_or(|entry| Self::settled(&entry, &entry.transcript.lock().unwrap()))
+    }
+
+    /// Closes a Chat only if that cuts nothing short.
+    pub fn close_idle(&self, id: &str) -> bool {
+        let Some(entry) = self.get(id) else { return true };
+        // Sending takes this lock first, so no message slips in before the Chat closes.
+        let transcript = entry.transcript.lock().unwrap();
+        if !Self::settled(&entry, &transcript) { return false; }
+        if entry.driver.get().is_some() {
+            self.close(id);
+            return true;
+        }
+        entry.chat.lock().unwrap().closing = true;
+        // Forgetting a Dormant Chat takes the lock again.
+        drop(transcript);
+        self.close(id);
+        true
+    }
+
+    fn settled(entry: &Entry, transcript: &Transcript) -> bool {
+        let chat = entry.chat.lock().unwrap();
+        !transcript.starting && transcript.reported == Status::Done && transcript.requests.is_empty()
+            && !working(chat.status, chat.background) && chat.queued.is_empty() && chat.unread.is_empty()
+    }
+
+    /// Starts a Chat with `text` waiting in its Composer for the user to send.
+    pub async fn create_drafted(self: &Arc<Self>, project: String, cwd: &Path, rig: &Rig, text: String) -> io::Result<Chat> {
+        self.start(Owner::Project(project), Some(cwd), rig, None, Seed { draft: Some(text), ..Seed::default() }, None, None).await
+    }
+
     /// Starts a Chat beside `source`, with its owner and working directory, from a brief of it.
     pub async fn create_handoff(self: &Arc<Self>, source: &Chat, rig: &Rig, text: String) -> io::Result<Chat> {
         self.start(source.owner.clone(), Some(&source.cwd), rig, None, Seed { handoff_from: Some(source.id.clone()), draft: Some(text), ..Seed::default() }, None, None).await
@@ -1884,6 +2094,7 @@ impl Chats {
                 let project = if gone { project.worktree.as_ref().and_then(|worktree| projects.iter().find(|other| other.id == worktree.parent)).unwrap_or(project) } else { project };
                 (Owner::Project(project.id.clone()), if gone { PathBuf::from(&project.path) } else { source.cwd.clone() })
             }
+            Owner::Assistant(_) => return Err(io::Error::other(ONE_CHAT)),
             Owner::Drawer => {
                 fs::create_dir_all(&source.cwd)?;
                 (Owner::Drawer, source.cwd.clone())
@@ -1904,7 +2115,7 @@ impl Chats {
         }
         let mut chat = Chat {
             handoff_from: seed.handoff_from, forked_from: seed.forked_from, continued_from: seed.continued_from, draft: seed.draft, draft_images: seed.draft_images,
-            parent, duty, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
+            parent, duty, errand: seed.errand, ..Chat::new(owner, cwd.unwrap_or(Path::new("")), rig, session_store, session)?
         };
         if let Some(id) = seed.id { chat.id = id; }
         if cwd.is_none() {
@@ -2090,7 +2301,8 @@ impl Chats {
                 return;
             }
             let index = transcript.items.len();
-            let item = Item::Notice { notice: Notice::Error, text: format!("Couldn't resume this Session: {error}") };
+            let failed = if entry.chat.lock().unwrap().agent_session.is_some() { "Couldn't resume this Session" } else { "Couldn't start the Agent" };
+            let item = Item::Notice { notice: Notice::Error, text: format!("{failed}: {error}") };
             transcript.items.push(item.clone());
             transcript.seq += 1;
             let _ = chats.changed.send(Change::Item { chat_id: id, seq: transcript.seq, index, item: Arc::new(item), stored: Stored::InMemory });
@@ -2138,6 +2350,9 @@ impl Chats {
         let (agent, store, name) = (source.agent, source.session_store.clone(), source.rig.clone());
         let rig = tokio::task::spawn_blocking(move || sessions::matching_rig(&rigs, agent, &store, Some(&name))).await.map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
+        if let Owner::Assistant(_) = source.owner && rig.name != source.rig {
+            return Err(io::Error::other(format!("The Rig {} is no longer configured. Choose another Rig.", source.rig)));
+        }
         if rig.name != source.rig {
             let mut chat = entry.chat.lock().unwrap();
             chat.rig.clone_from(&rig.name);
@@ -2212,12 +2427,54 @@ impl Chats {
     fn send_if_idle(&self, entry: &Arc<Entry>, transcript: &mut Transcript) {
         if transcript.reported != Status::Done || !transcript.requests.is_empty() { return; }
         let mut chat = entry.chat.lock().unwrap();
-        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() {
+        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() && !self.adrift(&chat) {
             let text = chat.queued.remove(0);
             let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
             self.queued(entry, chat);
             self.send_prompt(entry, transcript, &text, &images, true);
         }
+    }
+
+    /// Whether a Chat holds a Thread whose checkout is gone or was replaced, so nothing may reach its Agent until the user chooses another.
+    fn adrift(&self, chat: &Chat) -> bool {
+        if chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_)) { return false; }
+        let adrift = self.catalogue().and_then(|sessions| crate::assistants::target::lost(&self.data_dir, sessions.host(), &chat.id).map_err(io::Error::other))
+            .unwrap_or_else(|error| { eprintln!("cannot check a Thread's target: {error}"); true });
+        if adrift { let _ = self.lifecycle.send(Lifecycle::Adrift(chat.id.clone())); }
+        adrift
+    }
+
+    /// Sends what waited for a Thread's checkout.
+    pub fn release(self: &Arc<Self>, id: &str) {
+        let Some(entry) = self.get(id) else { return };
+        let mut transcript = entry.transcript.lock().unwrap();
+        let dormant = {
+            let chat = entry.chat.lock().unwrap();
+            if chat.closing || chat.ended.is_some() || chat.gone || chat.queued.is_empty() || self.adrift(&chat) { return; }
+            chat.dormant
+        };
+        if !dormant { return self.send_if_idle(&entry, &mut transcript); }
+        if Self::begin(&entry, &mut transcript) {
+            drop(transcript);
+            self.wake(entry);
+        }
+    }
+
+    /// Whether an open Chat's Agent is in a turn or about to be.
+    pub fn running(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            transcript.starting || transcript.reported != Status::Done
+        })
+    }
+
+    /// Whether an open Chat has work under way or stopped for the user's answer. Messages an interrupted turn left queued don't count.
+    pub fn engaged(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| {
+            let transcript = entry.transcript.lock().unwrap();
+            let chat = entry.chat.lock().unwrap();
+            transcript.starting || !chat.dormant && (transcript.reported != Status::Done || !transcript.requests.is_empty() || working(chat.status, chat.background))
+        })
     }
 
     /// The Chat driving a Session, if any.
@@ -2274,6 +2531,11 @@ impl Chats {
                 write_record(&self.data_dir, &chat)?;
             }
             sessions::apply_store(chat.agent, &chat.session_store, &mut env);
+            if let Owner::Assistant(_) = chat.owner && !chat.closing && !chat.dormant && chat.parent.is_none() && !rigs.iter().any(|rig| rig.name == chat.rig) {
+                (chat.dormant, chat.status) = (true, Status::Done);
+                if let Err(error) = holder::end(&self.data_dir, &chat.id).await { eprintln!("cannot stop the Agent of chat {}: {error}", chat.id); }
+                write_record(&self.data_dir, &chat)?;
+            }
             if !chat.closing && !chat.dormant && chat.agent == Agent::ClaudeCode && chat.location_error.is_some() {
                 let storage = match crate::storage::Storage::new(&self.data_dir).prepare(&chat.id, &chat.cwd, &env).await {
                     Ok(storage) => storage,
@@ -2302,7 +2564,10 @@ impl Chats {
                 write_record(&self.data_dir, &chat)?;
             }
             if chat.dormant {
-                let Some(key) = chat.session_key() else { continue };
+                let Some(key) = chat.session_key() else {
+                    if let Owner::Assistant(_) = chat.owner { self.adopt_dormant(chat, Vec::new()); }
+                    continue;
+                };
                 if chat.ended.is_none() && !chat.gone {
                     let (rigs, agent, store, current) = (rigs.to_vec(), chat.agent, chat.session_store.clone(), chat.rig.clone());
                     chat.rigs = tokio::task::spawn_blocking(move || sessions::eligible_rigs(&rigs, agent, &store, &current)).await.map_err(io::Error::other)?;
@@ -2463,6 +2728,7 @@ impl Chats {
             created,
             status_since: (created / 1_000_000) as u64,
             viewed_since_done: true,
+            called: None,
             handoff_from: None,
             draft: Some(draft),
             side_runs: Vec::new(),
@@ -2499,6 +2765,7 @@ impl Chats {
         let (agent, current) = {
             let chat = entry.chat.lock().unwrap();
             if let Some(error) = &chat.location_error { return Err(io::Error::other(error.clone())); }
+            if let Owner::Assistant(_) = chat.owner { return Err(io::Error::other(ONE_CHAT)); }
             (chat.agent, chat.rig.clone())
         };
         let target = match rig.filter(|name| *name != current) {
@@ -2558,6 +2825,7 @@ impl Chats {
             running: Vec::new(),
             compute: Vec::new(),
             viewed_since_done: true,
+            called: None,
             context: None,
             tokens: None,
             settings: Settings { chosen: source.settings.chosen.clone(), pending: Vec::new() },
@@ -2581,8 +2849,11 @@ impl Chats {
             gone: false,
             continuation: None,
             landing: None,
+            taught: None,
+            recalled: BTreeMap::new(),
             parent: None,
             duty: None,
+            errand: None,
             draft,
             draft_images: Vec::new(),
             shell_context: Vec::new(),
@@ -2635,7 +2906,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
         });
         let _ = fs::create_dir_all(folder(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -2689,6 +2960,7 @@ impl Chats {
         let record = Arc::new(chat.clone());
         self.save(entry, chat);
         let _ = self.changed.send(Change::Relocated { from, chat: record.clone() });
+        let _ = self.lifecycle.send(Lifecycle::Moved(record.id.clone()));
         if recheck && !transcript.websites.is_empty() {
             for id in transcript.websites.keys().cloned().collect::<Vec<_>>() {
                 self.resolve(&mut transcript, &record.id, &id);
@@ -2777,6 +3049,7 @@ impl Chats {
                 Event::SessionCleared => {
                     let mut chat = entry.chat.lock().unwrap();
                     chat.agent_session = None;
+                    chat.unteach();
                     chat.resume_at = None;
                     chat.forking = false;
                     let owner = chat.owner.clone();
@@ -2842,7 +3115,7 @@ impl Chats {
                         transcript.items.last(),
                         Some(Item::Notice { notice: Notice::Interrupted | Notice::Limit, .. })
                     );
-                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off {
+                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off && !self.adrift(&chat) {
                         let text = chat.queued.remove(0);
                         let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
                         self.queued(&entry, chat);
@@ -2947,6 +3220,11 @@ impl Chats {
                     } else {
                         None
                     };
+                    // A summary of the conversation can drop what its Agent was given.
+                    if index >= transcript.items.len() && matches!(item, Item::Notice { notice: Notice::Compacted, .. }) {
+                        let mut chat = entry.chat.lock().unwrap();
+                        if chat.unteach() { self.save(&entry, chat); }
+                    }
                     let stored = transcript.put(index, item);
                     if let Some(notice) = new_notice {
                         let _ = self.lifecycle.send(Lifecycle::Notice(id.clone(), notice));
@@ -2965,6 +3243,7 @@ impl Chats {
                     let mut transcript = entry.transcript.lock().unwrap();
                     let mut chat = entry.chat.lock().unwrap();
                     chat.create_epic = None;
+                    chat.unteach();
                     self.save(&entry, chat);
                     transcript.recoverable = false;
                     transcript.truncate(len);
@@ -3101,13 +3380,13 @@ impl Chats {
         if status == Status::Done {
             chat.viewed_since_done = self.shown(&id);
         }
-        let item = (chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background)).then(|| (chat.attention(), chat.title.clone()));
+        let calls = status != Status::Working && chat.parent.is_none() && !chat.closing && !(status == Status::Done && chat.background);
+        if calls { chat.called = Some((status, since)); }
+        let called = calls.then(|| Box::new(chat.clone()));
         self.save(entry, chat);
         let _ = self.changed.send(Change::Status(id.clone(), status, since));
         let _ = self.lifecycle.send(Lifecycle::Status(id.clone(), status));
-        if status != Status::Working && let Some((item, title)) = item {
-            self.attention.call(item, self.showing(&id), title);
-        }
+        if let Some(chat) = called { self.announce(chat); }
         self.refresh();
     }
 
@@ -3341,6 +3620,48 @@ impl Chats {
         self.send_message(id, text, false, &[], false);
     }
 
+    /// Whether a running Agent has nothing under way or waiting that a further message would have to follow.
+    pub fn takes_turn(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| Self::free(&entry, &entry.transcript.lock().unwrap()))
+    }
+
+    fn free(entry: &Entry, transcript: &Transcript) -> bool {
+        let chat = entry.chat.lock().unwrap();
+        !chat.dormant && !chat.closing && chat.location_error.is_none() && chat.status == Status::Done && !transcript.starting && transcript.reported == Status::Done
+            && transcript.requests.is_empty() && chat.queued.is_empty() && chat.unread.is_empty()
+    }
+
+    /// Sends `text` only if that starts a turn at once where `seen` found the Chat, leaving the user's draft alone.
+    pub fn send_turn(&self, seen: &Chat, text: &str) -> bool {
+        let Some(entry) = self.get(&seen.id) else { return false };
+        let mut transcript = entry.transcript.lock().unwrap();
+        if !Self::free(&entry, &transcript) { return false; }
+        {
+            let chat = entry.chat.lock().unwrap();
+            if chat.owner != seen.owner || chat.cwd != seen.cwd || self.adrift(&chat) { return false; }
+        }
+        self.send_prompt(&entry, &mut transcript, text, &[], false);
+        true
+    }
+
+    /// Starts a Dormant Chat's Agent without a message, and waits until it runs or can't.
+    pub async fn rouse(self: &Arc<Self>, id: &str) -> io::Result<()> {
+        let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
+        self.wake_to_fork(&entry, None).await.map(|_| ())
+    }
+
+    /// Why a Chat's latest turn ended before its Agent was done, if it did.
+    pub fn cut_short(&self, id: &str) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        transcript.items.iter().rev().take_while(|item| !matches!(item, Item::User { .. })).find_map(|item| match item {
+            Item::Notice { notice: Notice::Interrupted, .. } => Some("It was stopped before it finished.".to_owned()),
+            Item::Notice { notice: Notice::Limit, .. } => Some("It reached a usage limit.".to_owned()),
+            Item::Notice { notice: Notice::Error, text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     fn send_message(self: &Arc<Self>, id: &str, text: &str, queue: bool, images: &[Image], relay_errors: bool) {
         if !Image::all_valid(images) || (text.trim().is_empty() && images.is_empty()) { return; }
         let Some(entry) = self.get(id) else { return };
@@ -3352,8 +3673,9 @@ impl Chats {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
+            let adrift = self.adrift(&chat);
             self.queued(&entry, chat);
-            if Self::begin(&entry, &mut transcript) {
+            if !adrift && Self::begin(&entry, &mut transcript) {
                 drop(transcript);
                 self.wake(entry);
             }
@@ -3365,7 +3687,7 @@ impl Chats {
             let _ = self.changed.send(Change::Chats(owner));
             chat = entry.chat.lock().unwrap();
         }
-        if chat.location_error.is_some() || queue && chat.status != Status::Done {
+        if chat.location_error.is_some() || queue && chat.status != Status::Done || self.adrift(&chat) {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
@@ -3378,7 +3700,8 @@ impl Chats {
 
     fn send_prompt(&self, entry: &Arc<Entry>, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
         let mut chat = entry.chat.lock().unwrap();
-        chat.unread.push(Unread { text: text.to_owned(), images: images.len(), delivered: false });
+        let shown = templates::sent(text).unwrap_or(text);
+        chat.unread.push(Unread { text: shown.to_owned(), images: images.len(), delivered: false });
         let _ = self.changed.send(Change::Unread(chat.id.clone(), chat.unread.clone()));
         chat.create_epic = text.strip_prefix("/create-epic")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());
@@ -3386,10 +3709,6 @@ impl Chats {
         let errors = if relay_errors { std::mem::take(&mut chat.pending_render_errors) } else { Vec::new() };
         let (owner, cwd) = (chat.owner.clone(), chat.cwd.clone());
         let turn = crate::snapshots::Turn { chat: chat.id.clone(), title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), turn: Some(transcript.items.len()), session: chat.session_key() };
-        self.save(entry, chat);
-        if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
-        transcript.reported = Status::Working;
-        transcript.recoverable = false;
         let expanded = templates::expand(text, &self.data_dir);
         let expanded = match continuation {
             Some(path) => std::borrow::Cow::Owned(templates::continued(&path, &expanded)),
@@ -3399,6 +3718,14 @@ impl Chats {
             let reports: Vec<_> = errors.iter().map(|error| (&error.title, &error.message)).collect();
             std::borrow::Cow::Owned(templates::render_errors(&expanded, &reports))
         };
+        let prompt = match crate::assistants::identity::taught(&self.data_dir, &mut chat, &prompt) {
+            Some(prompt) => std::borrow::Cow::Owned(prompt),
+            None => prompt,
+        };
+        self.save(entry, chat);
+        if transcript.reported == Status::Done { transcript.settled = Some(transcript.items.len()); }
+        transcript.reported = Status::Working;
+        transcript.recoverable = false;
         let before = match owner {
             Owner::Project(project) => Some((project, cwd, turn)),
             _ => None,
@@ -3439,7 +3766,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) && entry.chat.lock().unwrap().location_error.is_none() { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
+        if let Some(entry) = self.get(id) && { let chat = entry.chat.lock().unwrap(); chat.location_error.is_none() && !self.adrift(&chat) } { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.
@@ -3769,6 +4096,7 @@ impl Chats {
     }
 
     pub fn answer(&self, id: &str, request_id: &str, answer: Answer) {
+        if !matches!(answer, Answer::Deny { .. }) && self.get(id).is_some_and(|entry| self.adrift(&entry.chat.lock().unwrap())) { return; }
         if let Some((child, request)) = request_id.split_once('/')
             && self.get(child).is_some_and(|entry| entry.chat.lock().unwrap().parent.as_deref() == Some(id))
         {
@@ -4010,13 +4338,19 @@ impl Chats {
         if entry.transcript.lock().unwrap().turns != turns {
             return;
         }
-        let chat = entry.chat.lock().unwrap();
+        let mut chat = entry.chat.lock().unwrap();
         if chat.status != Status::Done || chat.background || chat.parent.is_some() || chat.closing || chat.dormant {
             return;
         }
-        let (item, id, title) = (chat.attention(), chat.id.clone(), chat.title.clone());
-        drop(chat);
-        self.attention.call(item, self.showing(&id), title);
+        chat.called = Some((Status::Done, chat.status_since));
+        let called = Box::new(chat.clone());
+        self.save(entry, chat);
+        self.announce(called);
+    }
+
+    fn announce(&self, chat: Box<Chat>) {
+        self.attention.call(chat.attention(), self.showing(&chat.id), chat.title.clone());
+        let _ = self.lifecycle.send(Lifecycle::Called(chat));
     }
 
     fn refresh(&self) {
@@ -4076,7 +4410,13 @@ impl Chat {
     pub(crate) fn for_device(mut self) -> Self {
         self.reported_renders.clear();
         self.pending_render_errors.clear();
+        self.unteach();
         self
+    }
+
+    /// Drops the record of what its Assistant gave its Session, which may no longer hold it. Tells whether there was any.
+    fn unteach(&mut self) -> bool {
+        self.taught.take().is_some() | !std::mem::take(&mut self.recalled).is_empty()
     }
 
     fn new(owner: Owner, cwd: &Path, rig: &Rig, session_store: String, session: Option<&str>) -> io::Result<Self> {
@@ -4108,6 +4448,7 @@ impl Chat {
             running: Vec::new(),
             compute: Vec::new(),
             viewed_since_done: true,
+            called: None,
             context: None,
             tokens: None,
             settings: Settings { chosen: rig.settings(), pending: Vec::new() },
@@ -4132,8 +4473,11 @@ impl Chat {
             continued_from: None,
             continuation: None,
             landing: None,
+            taught: None,
+            recalled: BTreeMap::new(),
             parent: None,
             duty: None,
+            errand: None,
             draft: None,
             draft_images: Vec::new(),
             shell_context: Vec::new(),
@@ -4147,6 +4491,15 @@ impl Chat {
         Some(sessions::SessionKey { agent: self.agent, store: self.session_store.clone(), session_id: self.agent_session.clone()? })
     }
 
+    /// What it's waiting on, or why its last turn failed.
+    pub fn why(&self) -> Option<String> {
+        self.attention_why.as_ref().map(|why| why.code.as_ref().map_or_else(|| why.text.clone(), |code| format!("{} {code}", why.text)))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.attention_failed
+    }
+
     fn needs_attention(&self) -> bool {
         !self.closing && !self.dormant && match self.status {
             Status::Waiting => true,
@@ -4157,7 +4510,8 @@ impl Chat {
 
     fn attention(&self) -> Attention {
         Attention {
-            project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None },
+            project_id: match &self.owner { Owner::Project(id) => Some(id.clone()), _ => None },
+            assistant_id: match &self.owner { Owner::Assistant(id) => Some(id.clone()), _ => None },
             tab: Tab::Chat { chat_id: self.id.clone() },
             label: self.rig.clone(),
             status: self.status,
@@ -4268,13 +4622,13 @@ fn context(title: &str, agent: Agent, items: &[Item], data_dir: &Path) -> String
 fn render_context(title: &str, agent: Agent, items: &[Item], data_dir: &Path, budget: Option<usize>) -> String {
     let heading = format!("# {title}\n");
     match budget {
-        Some(budget) => { let rest = budget.saturating_sub(heading.chars().count()); heading + &render_newest(agent, items, data_dir, rest) }
+        Some(budget) => { let rest = budget.saturating_sub(heading.chars().count()); heading + &render_newest(agent, items, data_dir, rest).0 }
         None => heading + &render_items(agent, items, data_dir, false),
     }
 }
 
-/// `items` rendered with tool output, keeping the newest turns within `budget` characters.
-fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -> String {
+/// `items` rendered with tool output, keeping the newest turns within `budget` characters, and the index of the first kept.
+fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -> (String, usize) {
     let mut remaining = budget;
     let mut turns = Vec::new();
     let mut end = items.len();
@@ -4285,6 +4639,7 @@ fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -
         if size > remaining {
             if turns.is_empty() {
                 turns.push(turn.chars().skip(size - remaining).collect());
+                end = start;
             }
             break;
         }
@@ -4293,7 +4648,7 @@ fn render_newest(agent: Agent, items: &[Item], data_dir: &Path, budget: usize) -
         end = start;
     }
     turns.reverse();
-    turns.concat()
+    (turns.concat(), end)
 }
 
 fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool) -> String {
@@ -4328,6 +4683,13 @@ fn render_items(agent: Agent, items: &[Item], data_dir: &Path, tool_output: bool
             },
             Item::Media { title, asset } => (false, vec![format!("- Showed {title}: {}", media.join(asset).display())]),
             Item::Html { title, .. } => (false, vec![format!("- Rendered {title}")]),
+            Item::Automation { message, .. } => (false, vec![format!("- Proposed an Automation: {message}")]),
+            Item::Draft { title, .. } => (false, vec![format!("- Drafted a Chat for review: {title}")]),
+            Item::Linked { title, .. } => (false, vec![format!("- Started or queued a Linked Chat: {title}")]),
+            Item::Copy { .. } => (false, vec!["- Offered a task to keep outside this Temporary Thread".to_owned()]),
+            Item::Memory { .. } => (false, vec!["- Showed one of Home's memories".to_owned()]),
+            Item::Identity { .. } => (false, vec!["- Proposed a change to Home's identity".to_owned()]),
+            Item::Integration { name, .. } => (false, vec![format!("- Showed an integration for Home: {name}")]),
             Item::Subagent { task, name, .. } => (false, vec![format!("- Subagent: {}", if task.is_empty() { name.as_deref().unwrap_or("Subagent") } else { task })]),
             Item::Notice { text, .. } => (false, vec![format!("- {text}")]),
             Item::Thinking { .. } => continue,

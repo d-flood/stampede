@@ -11,9 +11,11 @@ use crate::chats::Status;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attention {
-    /// None for a Chat in the Drawer.
+    /// None for a Chat in the Drawer or an Assistant's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_id: Option<String>,
     #[serde(flatten)]
     pub tab: Tab,
     pub label: String,
@@ -47,12 +49,18 @@ pub enum Tab {
         #[serde(rename = "terminalId")]
         terminal_id: String,
     },
+    Automation {
+        #[serde(rename = "automationId")]
+        automation_id: String,
+        occurrence: i64,
+    },
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     Chats,
     Epics,
+    Automations,
 }
 
 #[derive(Clone)]

@@ -1,4 +1,5 @@
 import type { Attention, Chat, Epic, Project, Status } from '#lib/device.svelte.ts';
+import { assistantKey } from '#lib/owner.ts';
 import type { Tile } from '#lib/projects.ts';
 import { arrange, nextAttention, railRows, steady } from '#lib/shell/attention-list.ts';
 import { tabKey } from '#lib/tabs.ts';
@@ -79,4 +80,19 @@ test('a live Run shares the Epic tab position, stays out of counts and survives 
 	const top = railRows('a', 'a', others, { ...layout, others: false });
 	expect(top.map((row) => row.tab)).toEqual([id]);
 	expect(top[0].run?.slug).toBe('tiles');
+});
+
+test('what an Automation could not deliver is listed by its owner and Occurrence without an open Tab', () => {
+	const held = { status: 'waiting', failed: true, automationId: 'briefing' } as const;
+	const items: Attention[] = [
+		{ ...held, projectId: 'a', occurrence: 4, label: 'Briefing', since: 2 },
+		{ ...held, projectId: 'a', occurrence: 9, label: 'Briefing', since: 3 },
+		{ ...held, automationId: 'lights', assistantId: 'home', occurrence: 5, label: 'Lights', since: 1 }
+	];
+	const sources = { items, chats: [], projects: [{ id: 'a', path: '/a' }], tiles: new Map<string, Tile[]>() };
+	expect(arrange(sources).attention.map((group) => [group.projectId, group.rows.map(({ tab }) => tab)])).toEqual([
+		['a', ['automation:briefing:4', 'automation:briefing:9']],
+		[assistantKey('home'), ['automation:lights:5']]
+	]);
+	expect(nextAttention(sources)?.tab).toBe('automation:lights:5');
 });

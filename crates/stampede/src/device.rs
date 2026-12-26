@@ -83,8 +83,22 @@ enum Control {
     SetupSignIn { agent: Agent, project_id: String },
     #[serde(rename = "cloud.recovery.acknowledge")]
     AcknowledgeRecovery,
+    #[serde(rename = "terminal.notice.acknowledge")]
+    AcknowledgeTerminalNotice,
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
+    #[serde(rename = "assistant.enable")]
+    EnableAssistant { rig: String, project_id: Option<String> },
+    #[serde(rename = "assistant.rig")]
+    RigAssistant { assistant_id: String, rig: String, revision: i64 },
+    #[serde(rename = "thread.create")]
+    CreateThread { assistant_id: String, title: String, #[serde(default)] temporary: bool, project_id: Option<String> },
+    #[serde(rename = "thread.open")]
+    OpenThread { thread_id: String },
+    #[serde(rename = "thread.renew")]
+    RenewThread { thread_id: String, chat_id: Option<String>, rig: String, handoff: Option<String> },
+    #[serde(rename = "thread.earlier")]
+    EarlierThread { thread_id: String, key: SessionKey, before: Option<usize> },
     #[serde(rename = "chat.handoff")]
     HandoffChat { chat_id: String, rig: String, #[serde(default)] focus: String },
     #[serde(rename = "chat.handoff.cancel")]
@@ -281,6 +295,7 @@ struct Device {
     projects: Arc<Projects>,
     artifact_server: Arc<ArtifactServer>,
     recovery: watch::Receiver<Option<Recovery>>,
+    terminal_notice: watch::Receiver<bool>,
     config: watch::Receiver<Arc<Config>>,
     outgoing: Outgoing,
     resyncs: mpsc::UnboundedSender<u32>,
@@ -301,7 +316,7 @@ struct Device {
 }
 
 async fn connect(socket: WebSocket, app: AppState, local: bool) {
-    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
+    let AppState { terminals, chats, sessions, attention, usage, projects, artifact_server, recovery, terminal_notice, mut config, disk, snapshots, search_index, git, languages, epics, pr_reviews, runs, devices, mut origin, toolkit, .. } = app.clone();
     let _connected = devices.connect();
     let (mut sink, mut stream) = socket.split();
     let (outgoing, mut pending) = Outgoing::new();
@@ -318,9 +333,13 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
     let mut heard = Instant::now();
     let mut list = projects.subscribe();
     let mut recovered = recovery.subscribe();
+    let mut noticed = terminal_notice.subscribe();
     let mut changes = terminals.subscribe();
     let mut titles = terminals.subscribe_titles();
     let mut chat_changes = chats.subscribe();
+    let mut assistant_changes = app.assistants.subscribe();
+    let mut meaning_changes = app.assistants.subscribe_meaning();
+    let mut automation_changes = app.automations.subscribe();
     let mut attention_changes = attention.subscribe();
     let mut usage_changes = usage.subscribe();
     let mut disk = disk.subscribe();
@@ -347,6 +366,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
         projects,
         artifact_server,
         recovery: recovered.clone(),
+        terminal_notice: noticed.clone(),
         config: config.clone(),
         outgoing,
         resyncs,
@@ -413,6 +433,9 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
             }
             Ok(()) = recovered.changed() => {
                 send(&device.outgoing, json!({ "type": "cloud.recovery", "recovery": &*recovered.borrow_and_update() }));
+            }
+            Ok(()) = noticed.changed() => {
+                send(&device.outgoing, json!({ "type": "terminal.notice", "due": *noticed.borrow_and_update() }));
             }
             changed = changes.recv() => match changed {
                 Ok(owner) => device.terminals_changed(&owner),
@@ -535,12 +558,24 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
                         device.chats_changed(&Owner::Project(project.id.clone()));
                     }
                     device.chats_changed(&Owner::Drawer);
+                    for assistant in device.app.assistants.list().iter() {
+                        device.chats_changed(&Owner::Assistant(assistant.id.clone()));
+                    }
                     for (chat_id, from) in device.attached.iter().map(|(chat_id, attached)| (chat_id.clone(), attached.from)).collect::<Vec<_>>() {
                         device.attach_chat(chat_id, from);
                     }
                 }
                 Err(RecvError::Closed) => break,
             },
+            Ok(()) = assistant_changes.changed() => {
+                let assistants = assistant_changes.borrow_and_update().clone();
+                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants, "disabled": device.app.assistants.disabled() }));
+            }
+            Ok(()) = meaning_changes.changed() => device.meaning_changed(),
+            Ok(()) = automation_changes.changed() => {
+                let listed = automation_changes.borrow_and_update().clone();
+                send(&device.outgoing, json!({ "type": "automations.changed", "listed": *listed }));
+            }
             Ok(()) = attention_changes.changed() => {
                 let items = attention_changes.borrow_and_update().clone();
                 device.attention_changed(&items);
@@ -607,6 +642,7 @@ impl Device {
             "home": crate::home(),
             "edition": edition,
             "tools": edition.tools(),
+            "launchers": edition.launchers(),
             "local": self.local,
         })
     }
@@ -626,27 +662,20 @@ impl Device {
                     "projects": self.projects_json(),
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
+                    "assistants": *self.app.assistants.list(),
+                    "disabledAssistants": self.app.assistants.disabled(),
+                    "automations": *self.app.automations.list(),
                     "cloudRecovery": &*self.recovery.borrow(),
+                    "terminalNotice": *self.terminal_notice.borrow(),
                 });
                 send(&self.outgoing, hello);
                 self.attention_changed(&self.attention.items());
                 self.usage_changed(&self.usage.snapshot());
+                self.meaning_changed();
                 send(&self.outgoing, json!(*self.origin.borrow()));
                 if self.config.borrow().edition.has(Tool::LanguageServers) {
                     self.send_switches();
                 }
-            }
-            Control::Create { project_id, owner } if !self.config.borrow().edition.has(Tool::Terminals) => {
-                let mut error = json!({
-                    "type": "terminal.create.error",
-                    "error": "Terminals are not available in Stampede Work.",
-                });
-                if let Some(project_id) = project_id {
-                    error["projectId"] = json!(project_id);
-                } else if owner == Some(Owner::Drawer) {
-                    error["drawer"] = json!(true);
-                }
-                send(&self.outgoing, error);
             }
             Control::Create { project_id, owner } => {
                 let projects = self.projects.list();
@@ -671,6 +700,11 @@ impl Device {
             Control::AcknowledgeRecovery => {
                 if let Err(error) = self.app.recovery.acknowledge() {
                     eprintln!("cannot acknowledge the Cloud Host recovery notice: {error}");
+                }
+            }
+            Control::AcknowledgeTerminalNotice => {
+                if let Err(error) = self.app.terminal_notice.acknowledge() {
+                    eprintln!("cannot acknowledge the Terminal notice: {error}");
                 }
             }
             Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,
@@ -718,6 +752,45 @@ impl Device {
                     }
                 });
             }
+            Control::EnableAssistant { rig, project_id } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(None, async move { assistants.enable(&rig, project_id.as_deref()).await.map(|()| None) });
+            }
+            Control::RigAssistant { assistant_id, rig, revision } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(Some(assistant_id.clone()), async move { assistants.choose_rig(&assistant_id, &rig, revision).await.map(|()| None) });
+            }
+            Control::CreateThread { assistant_id, title, temporary, project_id } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(Some(assistant_id.clone()), async move {
+                    let thread_id = assistants.create_thread(&assistant_id, &title, temporary, project_id.as_deref()).await?;
+                    Ok(Some(json!({ "type": "thread.created", "assistantId": assistant_id, "threadId": thread_id })))
+                });
+            }
+            Control::OpenThread { thread_id } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                self.assist(assistants.owner(&thread_id), async move { assistants.open(&thread_id).await.map(|_| None) });
+            }
+            Control::RenewThread { thread_id, chat_id, rig, handoff } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match assistants.renew(&thread_id, chat_id.as_deref(), &rig, handoff.as_deref()).await {
+                        Ok(()) => send(&outgoing, json!({ "type": "thread.renewed", "threadId": thread_id })),
+                        Err(error) => send(&outgoing, json!({ "type": "thread.renew.error", "threadId": thread_id, "error": error.to_string() })),
+                    }
+                });
+            }
+            Control::EarlierThread { thread_id, key, before } => {
+                let assistants = Arc::clone(&self.app.assistants);
+                let outgoing = self.outgoing.clone();
+                tokio::spawn(async move {
+                    match assistants.earlier(&thread_id, &key, before).await {
+                        Ok((start, items, answered)) => send(&outgoing, json!({ "type": "thread.earlier", "threadId": thread_id, "key": key, "before": before, "start": start, "items": items, "answered": answered })),
+                        Err(error) => send(&outgoing, json!({ "type": "thread.earlier.error", "threadId": thread_id, "key": key, "error": error.to_string() })),
+                    }
+                });
+            }
             Control::HandoffChat { chat_id, rig, focus } => {
                 let result = self.config.borrow().rigs.iter().find(|other| other.name == rig).cloned()
                     .ok_or_else(|| std::io::Error::other("The target Rig is no longer configured."))
@@ -740,16 +813,21 @@ impl Device {
                         if let Owner::Project(id) = &source.owner && !projects.list().iter().any(|project| project.id == *id) {
                             return Err(std::io::Error::other("The source Project is no longer open."));
                         }
-                        chats.create_handoff(&source, &rig, text).await
+                        // A Thread changes Session only once the user has reviewed the brief.
+                        if let Owner::Assistant(_) = source.owner { return Ok(json!({ "type": "chat.handoff.drafted", "chatId": source.id, "text": text })); }
+                        chats.create_handoff(&source, &rig, text).await.map(|chat| json!({ "type": "chat.created", "chat": chat.for_device() }))
                     }.await;
                     match result {
-                        Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device() })),
+                        Ok(message) => send(&outgoing, message),
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => send(&outgoing, json!({ "type": "chat.handoff.error", "chatId": chat_id, "error": error.to_string() })),
                     }
                 });
             }
             Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
+            Control::MoveChat { chat_id, .. } | Control::MoveChatToProject { chat_id, .. } if self.app.assistants.awaited(&chat_id) => {
+                send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": "An Assistant’s message waits for this Chat. Let it go out or discard it before moving the Chat." }));
+            }
             Control::MoveChat { chat_id, branch, move_changes } => {
                 let runs = Arc::clone(&self.runs);
                 let outgoing = self.outgoing.clone();
@@ -825,10 +903,15 @@ impl Device {
                 let sessions = self.sessions.clone();
                 let chats = self.chats.clone();
                 let outgoing = self.outgoing.clone();
+                let assistants = Arc::clone(&self.app.assistants);
                 let landing = (item.is_some() || query.is_some()).then_some(chats::Landing { item, query });
                 tokio::spawn(async move {
-                    let project_id = match &owner { Owner::Project(id) => Some(id.clone()), Owner::Drawer => None };
-                    match sessions.open(key, owner, landing, chats).await {
+                    let project_id = match &owner { Owner::Project(id) => Some(id.clone()), _ => None };
+                    let opened = match assistants.thread_of(&key).filter(|_| owner == Owner::Drawer) {
+                        Some(thread) => assistants.open(&thread).await,
+                        None => sessions.open(key, owner, landing, chats).await,
+                    };
+                    match opened {
                         Ok(chat) => send(&outgoing, json!({ "type": "chat.created", "chat": chat.for_device(), "opened": true })),
                         Err(error) => send(&outgoing, json!({ "type": "chat.open.error", "projectId": project_id, "error": error.to_string() })),
                     }
@@ -861,9 +944,16 @@ impl Device {
                     send(&outgoing, json!({ "type": "sessions.preview", "previewId": preview_id, "key": key, "items": items, "focus": focus }));
                 });
             }
-            Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
+            Control::SendChat { chat_id, text, queue, images } => {
+                self.app.assistants.note(&chat_id, &text, self.app.automations.now());
+                let _directing = if text.trim().is_empty() && images.is_empty() { None } else { self.app.assistants.instruct(&chat_id).await };
+                self.chats.send(&chat_id, &text, queue, &images);
+            }
             Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list(), &self.artifact_server),
-            Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
+            Control::InterruptChat { chat_id } => {
+                let _directing = self.app.assistants.halt(&chat_id).await;
+                self.chats.interrupt(&chat_id);
+            }
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
             Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),
             Control::DismissSideQuestions { chat_id } => self.chats.dismiss_side_questions(&chat_id),
@@ -873,9 +963,21 @@ impl Device {
                 }
             }
             Control::ShellChat { chat_id, command } => self.chats.shell(&chat_id, &command),
-            Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
-            Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
-            Control::CloseChat { chat_id } => self.chats.close(&chat_id),
+            Control::AnswerChat { chat_id, request_id, answer } => {
+                let _directing = if answer.instructs() { self.app.assistants.instruct(&chat_id).await } else { None };
+                self.chats.answer(&chat_id, &request_id, answer);
+            }
+            Control::RunChat { chat_id, builtin } => {
+                let _directing = if matches!(builtin, chats::Builtin::Rewind(_)) { self.app.assistants.instruct(&chat_id).await } else { None };
+                self.chats.run(&chat_id, builtin);
+            }
+            Control::CloseChat { chat_id } => match self.chats.session_chat(&chat_id).map(|chat| chat.owner) {
+                Some(Owner::Assistant(id)) => {
+                    let assistants = Arc::clone(&self.app.assistants);
+                    self.assist(Some(id), async move { assistants.close(&chat_id).await.map(|()| None) });
+                }
+                _ => self.chats.close(&chat_id),
+            },
             Control::CancelCompute { chat_id, job_id } => self.app.compute.cancel(&chat_id, &job_id, "Cancelled by the user."),
             Control::ResolveCompute { chat_id, job_id } => self.app.compute.resolve(&chat_id, &job_id),
             Control::AttachChat { chat_id, from } => self.attach_chat(chat_id, from),
@@ -1228,6 +1330,18 @@ impl Device {
         }
     }
 
+    /// Answers this Device alone with the outcome of `action`.
+    fn assist(&self, assistant_id: Option<String>, action: impl Future<Output = std::io::Result<Option<Value>>> + Send + 'static) {
+        let outgoing = self.outgoing.clone();
+        tokio::spawn(async move {
+            match action.await {
+                Ok(Some(reply)) => send(&outgoing, reply),
+                Ok(None) => {}
+                Err(error) => send(&outgoing, json!({ "type": "assistant.error", "assistantId": assistant_id, "error": error.to_string() })),
+            }
+        });
+    }
+
     fn terminals_changed(&self, owner: &Owner) {
         let terminals = self.terminals.owned(owner);
         let changed = match owner {
@@ -1236,6 +1350,7 @@ impl Device {
                 "projectId": project_id,
                 "terminals": terminals,
             }),
+            Owner::Assistant(_) => return,
             Owner::Drawer => json!({
                 "type": "terminals.changed",
                 "drawer": true,
@@ -1328,6 +1443,7 @@ impl Device {
         let chats: Vec<_> = self.chats.owned(owner).into_iter().map(chats::Chat::for_device).collect();
         let changed = match owner {
             Owner::Project(project_id) => json!({ "type": "chats.changed", "projectId": project_id, "chats": chats }),
+            Owner::Assistant(id) => json!({ "type": "chats.changed", "assistantId": id, "chats": chats }),
             Owner::Drawer => json!({ "type": "chats.changed", "drawer": true, "chats": chats }),
         };
         send(&self.outgoing, changed);
@@ -1399,6 +1515,10 @@ impl Device {
 
     fn attention_changed(&self, items: &[Attention]) {
         send(&self.outgoing, json!({ "type": "attention.changed", "items": items }));
+    }
+
+    fn meaning_changed(&self) {
+        send(&self.outgoing, json!({ "type": "meaning.changed", "meaning": self.app.assistants.meaning() }));
     }
 
     fn usage_changed(&self, snapshot: &Snapshot) {

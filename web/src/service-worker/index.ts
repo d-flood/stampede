@@ -1,11 +1,11 @@
 import { self } from '$app/service-worker';
-import { tabOf, type Attention } from '#lib/attention.ts';
+import { placeOf, tabOf, type Attention } from '#lib/attention.ts';
 
 self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('push', (event) => {
 	const item: Attention = event.data?.json();
-	event.waitUntil(self.registration.showNotification(`${item.label} — ${item.status}`, { data: item }));
+	event.waitUntil(self.registration.showNotification('automationId' in item ? item.label : `${item.label} — ${item.status}`, { data: item }));
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -18,7 +18,7 @@ async function open(item: Attention) {
 	if (!client) {
 		const tab = tabOf(item);
 		const query = new URLSearchParams({ tab });
-		if (item.projectId) query.set('project', item.projectId);
+		if (item.projectId || item.assistantId) query.set('project', placeOf(item));
 		await self.clients.openWindow(`/?${query}`);
 		return;
 	}

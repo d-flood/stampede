@@ -1448,7 +1448,7 @@ pub async fn install(State(state): State<AppState>) -> Result<Json<Value>, Failu
     let scrollback = state.config.borrow().scrollback;
     let terminal = state
         .terminals
-        .stage(Owner::Drawer, &crate::home(), "", INSTALL_COMMAND.to_owned(), scrollback)
+        .stage(Owner::Drawer, &crate::home(), None, INSTALL_COMMAND.to_owned(), scrollback)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not stage install command: {error}")))?;
     Ok(Json(json!({ "terminalId": terminal.id })))

@@ -166,3 +166,86 @@ test('phone Tab strip switches without the keyboard and closes Tabs dragged up u
 	await expect(file).toBeVisible();
 	expect((await file.boundingBox())!.y).toBeGreaterThanOrEqual((await tabs.boundingBox())!.y - 1);
 });
+
+test('two Devices share one Home and each returns to its own Thread, apart from the Drawer', { tag: '@phone' }, async ({ page, context }) => {
+	test.slow();
+	const other = await context.newPage();
+	const devices = [page, other];
+	const drawer = (device: Page) => device.getByRole('region', { name: 'Drawer' });
+	const send = async (device: Page, text: string) => {
+		await drawer(device).getByRole('textbox', { name: 'Composer' }).fill(text);
+		await drawer(device).getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(drawer(device).getByText(/^Hello and welcome!/)).toBeVisible();
+	};
+	const openHome = async (device: Page) => {
+		await showProjects(device);
+		await device.getByRole('region', { name: 'Projects' }).getByRole('button', { name: 'Home', exact: true }).click();
+	};
+	await openProject(page, 'alpha');
+	await other.goto('/');
+	for (const device of devices) {
+		await openHome(device);
+		await expect(drawer(device).getByText(/^Everyone with access to this Host/)).toBeVisible();
+	}
+	await drawer(other).getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	for (const device of devices) await expect(drawer(device).getByRole('tab')).toHaveText(['General']);
+
+	await drawer(page).getByRole('button', { name: 'New Thread' }).click();
+	await page.getByRole('textbox', { name: 'Name' }).fill('Taxes');
+	await page.getByRole('button', { name: 'Create' }).click();
+	await expect(drawer(page).getByRole('tab', { selected: true })).toHaveText('Taxes');
+	await expect(drawer(other).getByRole('tab')).toHaveCount(2);
+	await send(page, 'Find my receipts');
+	await send(other, 'Plan my week');
+
+	await drawer(page).getByRole('radio', { name: 'Drawer' }).click();
+	await drawer(page).getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	await send(page, 'One quick question');
+
+	let notification: URLSearchParams | undefined;
+	other.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+		if (typeof payload !== 'string') return;
+		const message: ServerMessage = JSON.parse(payload);
+		if (message.type !== 'hello') return;
+		const home = message.assistants?.find((assistant) => !assistant.project);
+		const tab = home?.threads.find((thread) => thread.title === 'Taxes')?.chatId;
+		if (home && tab) notification = new URLSearchParams({ project: 'assistant:' + home.id, tab });
+	}));
+	for (const [device, title, said] of [[page, 'Taxes', 'Find my receipts'], [other, 'General', 'Plan my week']] as const) {
+		await device.reload();
+		await openHome(device);
+		await expect(drawer(device).getByRole('tab', { selected: true })).toHaveText(title);
+		await expect(drawer(device).getByText(said, { exact: true })).toBeVisible();
+	}
+	await drawer(page).getByRole('button', { name: 'Close Drawer' }).click();
+	await showProjects(page);
+	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
+	await expect(drawer(page).getByRole('tab')).toHaveCount(1);
+	await expect(drawer(page).getByText('One quick question', { exact: true })).toBeVisible();
+
+	await other.goto('/?' + notification);
+	await expect(drawer(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
+	await expect(drawer(other).getByText('Find my receipts', { exact: true })).toBeVisible();
+});
+
+test('the rail and the Drawer open the same Project assistant, without a Tab', { tag: '@phone' }, async ({ page }) => {
+	await openProject(page, 'alpha');
+	const drawer = page.getByRole('region', { name: 'Drawer' });
+	const item = page.getByRole('menuitem', { name: 'Project assistant' });
+	await longPress((await showProjects(page)).getByRole('button', { name: 'alpha', exact: true }), async () => { await expect(item).toBeVisible(); });
+	await item.click();
+	await drawer.getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	await expect(drawer.getByRole('group', { name: 'Target' })).toContainText('Works in alpha');
+	await drawer.getByRole('button', { name: 'New Thread' }).click();
+	await page.getByRole('textbox', { name: 'Name' }).fill('Release');
+	await page.getByRole('button', { name: 'Create' }).click();
+	await expect(drawer.getByRole('tab', { selected: true })).toHaveText('Release');
+	await drawer.getByRole('button', { name: 'Close Drawer' }).click();
+
+	await showProjects(page);
+	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
+	await drawer.getByRole('radio', { name: 'Project' }).click();
+	await expect(drawer.getByRole('tab', { selected: true })).toHaveText('Release');
+	await drawer.getByRole('button', { name: 'Close Drawer' }).click();
+	await expect(page.getByRole('tab')).toHaveCount(0);
+});

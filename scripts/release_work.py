@@ -60,7 +60,7 @@ def build(out, store_directory=None):
     binaries.mkdir(parents=True)
     tray = "stampede-work.exe" if windows else "stampede-work"
     shutil.copy2(app / "target" / target / "release" / tray, binaries / tray)
-    names = ("stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt") if windows else ("stampede",)
+    names = ("stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt") if windows else ("stampede",)
     with tarfile.open(out / f"stampede-{arch}-{platform}.tar.gz") as archive:
         for name in names:
             archive.extract(name, binaries, filter="data")
@@ -73,6 +73,7 @@ def build(out, store_directory=None):
     else:
         contents = application / "Contents"
         (contents / "Resources").mkdir()
+        shutil.copy2(ROOT / "licenses/Monty.txt", contents / "Resources/Monty-LICENSE.txt")
         shutil.copy2(app / "icons/icon.icns", contents / "Resources/icon.icns")
         with (contents / "Info.plist").open("wb") as file:
             plistlib.dump(dict(CFBundleIdentifier="com.stampede.work", CFBundleExecutable=tray,

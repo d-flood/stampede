@@ -130,18 +130,18 @@ env = { STAMPEDE_FAKE_FIXTURE = "FIXTURES/claude-code/no-session.synthetic.jsonl
 const SESSION: &str = "5678b8c0-71a1-4040-8ccc-e6bcaf84f90e";
 
 /// A test server with an Epic `work` in a fresh repository, its Setup Command set, and a Device watching it.
-struct Loop {
-    server: Server,
-    root: PathBuf,
+pub struct Loop {
+    pub server: Server,
+    pub root: PathBuf,
     cli: Cli,
     repo: PathBuf,
-    socket: Socket,
-    project_id: String,
+    pub socket: Socket,
+    pub project_id: String,
     hello: Value,
 }
 
 impl Loop {
-    async fn new(prefix: &str, tickets: &[(u32, &str)]) -> Self {
+    pub async fn new(prefix: &str, tickets: &[(u32, &str)]) -> Self {
         Self::with_rigs(prefix, tickets, RIGS).await
     }
 
@@ -186,7 +186,7 @@ impl Loop {
         self.cli.ok(&self.repo, args, stdin)
     }
 
-    async fn restart(&mut self) {
+    pub async fn restart(&mut self) {
         self.server.restart().await;
         (self.socket, self.project_id, self.hello) = connect(self.server.port, &self.repo).await;
     }
@@ -203,7 +203,7 @@ impl Loop {
         if response.status().is_success() { Ok(()) } else { Err(response.text().await.unwrap()) }
     }
 
-    async fn run(&self, rig: &str, parallel: u32) {
+    pub async fn run(&self, rig: &str, parallel: u32) {
         self.record(json!({ "kind": "run.started", "rig": rig, "parallel": parallel })).await.unwrap();
     }
 
@@ -307,7 +307,7 @@ impl Loop {
         update["items"].as_array().unwrap().iter().find(|item| matches(item)).unwrap().clone()
     }
 
-    async fn finished(&self, runs: usize) {
+    pub async fn finished(&self, runs: usize) {
         self.until("the Run to finish", |lp| lp.entries("run.finished").len() == runs).await;
     }
 

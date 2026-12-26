@@ -3,7 +3,11 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
-	import { chatMarks } from '#lib/attention.ts';
+	import { assistants, nameOf, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { integrationsView } from '#lib/integrations.svelte.ts';
+	import { memoryView, updateMeaning } from '#lib/memory.svelte.ts';
+	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
+	import { chatMarks, placeOf } from '#lib/attention.ts';
 	import { same, subagents, unfinished } from '#lib/chat/agents.ts';
 	import { clearMarkdownCache } from '#lib/chat/markdown-cache.ts';
 	import { setHtmlPreview, type HtmlItem } from '#lib/chat/html.ts';
@@ -60,6 +64,7 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
+	import TargetCheck from '#lib/shell/TargetCheck.svelte';
 	import LazyTab from '#lib/shell/LazyTab.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
@@ -73,6 +78,8 @@
 		loadHtml,
 		loadMoveToProject,
 		loadNewWorktree,
+		loadAutomations,
+		loadIntegrations, loadMemory,
 		loadPalette,
 		loadPicker,
 		loadProjectIconPicker,
@@ -93,6 +100,7 @@
 	import SnapshotStatus from '#lib/shell/SnapshotStatus.svelte';
 	import NewEntry from '#lib/shell/NewEntry.svelte';
 	import Usage from '#lib/shell/Usage.svelte';
+	import { assistantKey, inDrawer, projectOf } from '#lib/owner.ts';
 	import { openedFirst, tabKey } from '#lib/tabs.ts';
 	import { arrange, neighbor, type Side, type Split } from '#lib/split.ts';
 	import { scrolls, settleInto, swipe } from '#lib/swipe.ts';
@@ -108,7 +116,9 @@
 	import TooltipGroup from '#lib/ui/TooltipGroup.svelte';
 	import { onMount, tick, untrack, type ComponentProps, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import Alarm from '~icons/ph/alarm';
 	import Folders from '~icons/ph/folders';
+	import House from '~icons/ph/house';
 	import FilePlus from '~icons/ph/file-plus';
 	import PlusCircle from '~icons/ph/plus-circle';
 	import Plus from '~icons/ph/plus';
@@ -116,6 +126,7 @@
 	import SidebarSimple from '~icons/ph/sidebar-simple';
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import Swatches from '~icons/ph/swatches';
+	import TerminalWindow from '~icons/ph/terminal-window';
 	import Tray from '~icons/ph/tray';
 	import X from '~icons/ph/x';
 	import WifiSlash from '~icons/ph/wifi-slash';
@@ -214,6 +225,7 @@
 		return () => clearTimeout(timer);
 	});
 	let terminalError = $state<string>();
+	let terminalNotice = $state(false);
 	let attentionList = $state<Attention[]>([]);
 	/** The Chat a Peek shows, which counts as viewed like a shown Tab. */
 	let peeked = $state<ChatSummary>();
@@ -292,6 +304,7 @@
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer = $state<Drawer>();
+	let targetCheck = $state<TargetCheck>();
 	let renameOwner = $state('');
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
@@ -311,8 +324,10 @@
 	const roots = $derived(new Set(projects.filter((project) => git.get(project.id)?.isRoot).map((project) => project.id)));
 	const allChats = $derived(Object.values(chats).flat());
 	const drawerChats = $derived(chats[DRAWER] ?? []);
+	const threadChats = $derived(assistants().flatMap(({ id }) => chats[assistantKey(id)] ?? []));
 	const attentionChats = $derived([
 		...projects.flatMap(({ id }) => chats[id] ?? []),
+		...threadChats.map((chat) => ({ ...chat, title: threadOf(chat.id)?.title ?? chat.title })),
 		...drawerChats
 	]);
 	const working = $derived(
@@ -321,20 +336,16 @@
 	const background = $derived(
 		new Set(projects.filter((project) => chats[project.id]?.some((chat) => chatStatus(chat) === 'background')).map((project) => project.worktree?.parent ?? project.id))
 	);
-	const needs = $derived(attentionList.reduce((map, item) => map.set(item.projectId ?? DRAWER, (map.get(item.projectId ?? DRAWER) ?? 0) + 1), new Map<string, number>()));
+	const needs = $derived(attentionList.reduce((map, item) => map.set(placeOf(item), (map.get(placeOf(item)) ?? 0) + 1), new Map<string, number>()));
 	const waitingChats = $derived(new Set(attentionList.flatMap((item) => ('chatId' in item ? [item.chatId] : []))));
 	const resumed = $derived(new Set(allChats.filter((chat) => chat.status === 'working').map((chat) => chat.id)));
 	// A Chat's status reaches a Device before its attention does, so a resumed Chat drops its mark at once.
 	const marks = $derived(chatMarks(attentionList.filter((item) => !('chatId' in item && resumed.has(item.chatId)))));
 	const nested = $derived(worktrees(projects, epics, attentionChats, chatStatus, needs));
 	const focused = $derived(projects.find((project) => project.id === chosen) ?? projects[0]);
-	function visibleTerminals(projectId: string) {
-		const owned = terminals[projectId] ?? [];
-		return supports(hostInfo(), 'terminals') ? owned : owned.filter((terminal) => terminal.onOffer === false);
-	}
 	function otherTabs(id: string) {
 		const browser = supports(hostInfo(), 'dev-browser') ? browsers[id] ?? [] : [];
-		return [...visibleTerminals(id), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
+		return [...(terminals[id] ?? []), ...browser, ...(openArtifacts[id] ?? []), ...(epicTabs[id] ?? []), ...(files[id] ?? [])];
 	}
 
 	function projectTabs(id: string) {
@@ -477,17 +488,19 @@
 	const suggestInstall = (install === 'chrome' || install === 'browser')
 		&& !matchMedia('(display-mode: standalone)').matches && !localStorage.getItem('stampede-install-dismissed');
 	const [queryProject, queryTab] = [query.get('project'), query.get('tab')];
+	let querySource = query.get('source');
 	const launching = sessionStorage.getItem('launched') !== deviceId();
 	sessionStorage.setItem('launched', deviceId());
 	let phoneReady = false;
-	if (queryProject && queryTab) attend(queryProject, queryTab);
+	let pendingThread = queryProject && inDrawer(queryProject) ? queryTab : null;
+	if (!pendingThread && queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
 		// Restoring Tabs can fail after mount. Keep the guard until they've had time to render.
 		const stable = sessionStorage.getItem('reloadAfterError') ? setTimeout(() => sessionStorage.removeItem('reloadAfterError'), 10_000) : undefined;
 		if (!queryProject && queryTab) attend(DRAWER, queryTab);
 		const unlisten = device.listen({ message: (heard) => message(heard) });
-		const notified = ({ data }: MessageEvent<Attention>) => attend(data.projectId ?? DRAWER, tabOf(data));
+		const notified = ({ data }: MessageEvent<Attention>) => attend(placeOf(data), tabOf(data));
 		navigator.serviceWorker?.addEventListener('message', notified);
 		return () => {
 			if (appendFrame) cancelAnimationFrame(appendFrame);
@@ -505,7 +518,7 @@
 
 	function afterMove(from: string | undefined, chat: Chat) {
 		const owner = ownerKey(chat);
-		if (!from || from === owner || from === DRAWER || owner === DRAWER) return;
+		if (!from || from === owner || inDrawer(from) || inDrawer(owner)) return;
 		if (focused?.id === from && activeTab === chat.id && !drawerOpen) return () => attend(owner, chat.id);
 		if (showing(chat.id) || movedTo?.id === chat.id) {
 			return () => { movedTo = { id: chat.id, label: projectLabels.get(owner) ?? chat.cwd ?? owner }; };
@@ -521,7 +534,8 @@
 				readingSessions = {};
 				const owned: Record<string, Terminal[]> = Object.fromEntries(projects.map(({ id }) => [id, []]));
 				for (const terminal of message.terminals) {
-					if (terminal.owner !== 'drawer') (owned[terminal.owner.project] ??= []).push(terminal);
+					const projectId = projectOf(terminal);
+					if (projectId) (owned[projectId] ??= []).push(terminal);
 				}
 				terminals = owned;
 				const chatsOwned: Record<string, Chat[]> = {};
@@ -531,6 +545,8 @@
 					else turning.delete(chat.id);
 				}
 				chats = chatsOwned;
+				updateAssistants(message.assistants ?? [], message.disabledAssistants);
+				if (message.automations) updateAutomations(message.automations);
 				for (const project of projects) {
 					invalidate(project.id);
 					staleGit.add(project.id);
@@ -541,16 +557,29 @@
 				runningVersion = { version: message.version, released: message.released, bundled: message.bundled };
 				updateAvailable = (message.buildId ?? message.version) !== version;
 				cloudRecovery.current = message.cloudRecovery ?? null;
+				terminalNotice = message.terminalNotice ?? false;
 				subscribed.clear();
 				if (message.projects) applyProjects(message.projects);
 				else device.send({ type: 'projects.list' });
 				break;
 			}
+			case 'assistants.changed':
+				updateAssistants(message.assistants, message.disabled);
+				break;
+			case 'automations.changed':
+				updateAutomations(message.listed);
+				break;
 			case 'attention.changed':
 				attentionList = message.items;
 				break;
 			case 'cloud.recovery':
 				cloudRecovery.current = message.recovery;
+				break;
+			case 'terminal.notice':
+				terminalNotice = message.due;
+				break;
+			case 'meaning.changed':
+				updateMeaning(message.meaning);
 				break;
 			case 'usage.changed':
 				usage = message.readings;
@@ -569,14 +598,15 @@
 				}
 				break;
 			case 'terminal.created': {
-				const { owner, id } = message.terminal;
-				if (owner !== 'drawer') {
-					terminals[owner.project] ??= [];
-					const owned = terminals[owner.project];
+				const { id } = message.terminal;
+				const projectId = projectOf(message.terminal);
+				if (projectId) {
+					terminals[projectId] ??= [];
+					const owned = terminals[projectId];
 					if (!owned.some((terminal) => terminal.id === id)) owned.push(message.terminal);
-					place(owner.project, id);
-					choose(owner.project, id);
-					if (owner.project === focused?.id) closePanel();
+					place(projectId, id);
+					choose(projectId, id);
+					if (projectId === focused?.id) closePanel();
 				}
 				break;
 			}
@@ -590,7 +620,7 @@
 				updateToolkit(message.agents);
 				break;
 			case 'chats.changed': {
-				const owner = message.projectId ?? DRAWER;
+				const owner = message.projectId ?? (message.assistantId ? assistantKey(message.assistantId) : DRAWER);
 				const selected = activeTab;
 				if (selected && focused?.worktree?.parent === owner && message.chats.some(({ id }) => id === selected)) {
 					chosenTabs[owner] = selected;
@@ -730,7 +760,7 @@
 				const owner = ownerKey(message.chat);
 				if (message.opened) landings.add(message.chat.id);
 				addChat(owner, message.chat);
-				if (owner === DRAWER) {
+				if (inDrawer(owner)) {
 					void drawer?.show(message.chat.id);
 					break;
 				}
@@ -842,11 +872,20 @@
 		if (phone && projects.length && !phoneReady) {
 			phoneReady = true;
 			preparingHome = true;
-			void initializePhone(!listed && launching && !(queryProject && queryTab)).finally(() => (preparingHome = false));
+			void initializePhone(!listed && launching && !querySource && !(queryProject && queryTab)).finally(() => (preparingHome = false));
 		}
 		listed = true;
 		if (!projects.length) device.send({ type: 'picker.list' });
 		for (const project of opened) staleGit.add(project.id);
+		if (pendingThread) {
+			const tab = pendingThread;
+			pendingThread = null;
+			void tick().then(() => attend(queryProject!, tab));
+		}
+		if (querySource) {
+			void openSource(querySource);
+			querySource = null;
+		}
 		if (left?.worktree && !projects.some((project) => project.id === left.id)) {
 			const { parent } = left.worktree;
 			if (selected && chats[left.id]?.some(({ id }) => id === selected)) adopting = { projectId: parent, tabId: selected };
@@ -946,12 +985,18 @@
 	}
 
 	function attend(projectId: string, tabId: string) {
-		if (projectId === DRAWER) {
+		if (tabId.startsWith('automation:')) {
+			closePanel();
+			const [, id, occurrence] = tabId.split(':');
+			openAutomations(id, Number(occurrence));
+			return;
+		}
+		if (inDrawer(projectId)) {
 			closePanel();
 			void drawer?.show(tabId);
 			return;
 		}
-		if (drawerOpen) drawer?.toggle();
+		if (drawerOpen) drawer?.close();
 		chosen = projectId;
 		const [kind, , slug] = tabId.split(':');
 		if (kind === 'epic' && slug) openEpic(projectId, slug);
@@ -963,6 +1008,13 @@
 		chosen = projectId;
 		closePanel();
 	}
+
+	function openAssistant(projectId: string) {
+		focus(projectId);
+		void drawer?.showProject();
+	}
+
+	const divert = (chatId: string, proceed: () => void) => !!targetCheck?.divert(chatId, proceed);
 
 	function leavingPanel(action: () => void) {
 		return async () => {
@@ -1154,6 +1206,7 @@
 	function openPalette(scope: Scope) {
 		if (focused) listing(focused.id).refresh();
 		if (scope === 'all') for (const project of projects) readSessions(project.id);
+		tabTarget = drawer?.ownsFocus() ? DRAWER : focused?.id;
 		palette = scope;
 	}
 
@@ -1293,7 +1346,7 @@
 			select: () => {
 				if (dragged) return;
 				dismiss?.();
-				if (drawerOpen) drawer?.toggle();
+				if (drawerOpen) drawer?.close();
 				if (projectId !== focused?.id) focus(projectId);
 				choose(projectId, tab.id);
 				closePanel();
@@ -1318,17 +1371,18 @@
 	}
 
 	function openTabPicker(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		if (target === DRAWER && drawer?.showsThreads()) return drawer.newThread();
 		tabTarget = target;
 		if (!tabTarget) return;
 		palette = 'tabs';
 	}
 
-	function openTerminal() {
-		if (drawer?.ownsFocus()) {
-			drawer.newTerminal();
-		} else if (focused && supports(hostInfo(), 'terminals')) {
+	function openTerminal(target = drawer?.ownsFocus() ? DRAWER : focused?.id) {
+		if (target === DRAWER) {
+			drawer?.newTerminal();
+		} else if (target && supports(hostInfo(), 'terminals')) {
 			void loadTerminalView();
-			device.send({ type: 'terminal.create', projectId: focused.id });
+			device.send({ type: 'terminal.create', projectId: target });
 		}
 	}
 
@@ -1359,11 +1413,21 @@
 	}
 
 	function openChat(chat: Chat) {
-		const owner = ownerKey(chat);
-		if (owner === DRAWER) return attend(DRAWER, chat.id);
-		chosen = owner;
-		choose(owner, chat.id);
-		closePanel();
+		attend(ownerKey(chat), chat.id);
+	}
+
+	async function openSource(id: string) {
+		try {
+			const found = await sourceOf(id);
+			if ('session' in found) {
+				if (drawerOpen && found.session.project) drawer?.close();
+				return resume(found.session);
+			}
+			const chat = allChats.find((chat) => chat.id === found.chatId);
+			if (chat) openChat(chat);
+		} catch (error) {
+			openError = (error as Error).message;
+		}
 	}
 
 	function closeChat(chat: Chat, confirmed = false) {
@@ -1373,7 +1437,7 @@
 			return;
 		}
 		closingChat = undefined;
-		if (owner !== DRAWER) leave(owner, chat.id);
+		if (!inDrawer(owner)) leave(owner, chat.id);
 		device.send({ type: 'chat.close', chatId: chat.id });
 	}
 
@@ -1431,8 +1495,8 @@
 	function follow(chatId: string, index: number, before: Item | undefined, item: Item) {
 		const paths = edited(item);
 		const chat = paths.length ? allChats.find((chat) => chat.id === chatId) : undefined;
-		if (!chat || chat.owner === 'drawer') return;
-		const projectId = chat.owner.project;
+		const projectId = chat && projectOf(chat);
+		if (!projectId) return;
 		const root = projects.find((project) => project.id === projectId)?.path;
 		if (!root) return;
 		const relative = (path: string) => projectRelative(root, path, hostInfo());
@@ -1590,10 +1654,24 @@
 
 <svelte:window onpagehide={() => sendClosing(deviceLayout)} />
 
+{#snippet automationsButton()}
+	<IconButton label="Automations" title="Automations" aria-haspopup="dialog" aria-expanded={automationsView.open} onclick={() => openAutomations()}><Alarm /></IconButton>
+{/snippet}
+
 {#snippet attention()}
 	<SchemeToggle />
+	{@render automationsButton()}
 	<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
-	<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
+	{@render drawerButtons()}
+{/snippet}
+
+{#snippet homeButton()}
+	<IconButton label="Home" title="Home (Ctrl+Shift+`)" onclick={() => drawer?.toggle('home')}><House /></IconButton>
+{/snippet}
+
+{#snippet drawerButtons()}
+	{@render homeButton()}
+	<IconButton label="Drawer" title="Drawer (Ctrl+`)" onclick={() => drawer?.toggle()}><Tray /></IconButton>
 {/snippet}
 
 {#snippet list(projectRow: Snippet<[Project, Snippet<[string]>, Map<string, number>]>, order: Project[])}
@@ -1622,6 +1700,7 @@
 			return true;
 		}}
 		onpeek={(chat) => (peeked = chat)}
+		{divert}
 	/>
 {/snippet}
 
@@ -1899,7 +1978,7 @@
 			{/each}
 			{#each Object.keys(terminals) as projectId (projectId)}
 				{@const project = projects.find((project) => project.id === projectId)}
-				{#each visibleTerminals(projectId) as terminal (terminal.id)}
+				{#each terminals[projectId] as terminal (terminal.id)}
 					{@const ended = terminal.state === 'ended'}
 					<div
 						class="view"
@@ -1935,7 +2014,7 @@
 					</div>
 				{/each}
 			{/each}
-			{#each allChats.filter((chat) => chat.owner !== 'drawer').sort(openedFirst) as chat (chat.id)}
+			{#each allChats.filter((chat) => projectOf(chat)).sort(openedFirst) as chat (chat.id)}
 				{@const projectId = ownerKey(chat)}
 				<div
 					class="view"
@@ -1954,6 +2033,8 @@
 								chats={allChats}
 								movable={!chat.dormant && !chat.locationError}
 								onchat={openChat}
+								onsource={openSource}
+								onthread={(id) => void drawer?.show(id)}
 								items={itemsOf(chat.id)}
 								opened={openSubagents[chat.id] ?? []}
 								bind:scroller={transcripts[chat.id]}
@@ -2056,6 +2137,7 @@
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
+			{@render homeButton()}
 			{#if focused}
 				{#key focused.id}<SnapshotStatus projectId={focused.id} {device} />{/key}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
@@ -2073,7 +2155,8 @@
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
 				<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
-				<IconButton label="Drawer" onclick={() => drawer?.toggle()}><Tray /></IconButton>
+				{@render automationsButton()}
+				{@render drawerButtons()}
 			</div>
 			<Usage readings={usage} {codexResets} />
 			<Rail
@@ -2093,6 +2176,7 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
+				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2136,6 +2220,7 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
+				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2159,11 +2244,16 @@
 	bind:open={drawerOpen}
 	{device}
 	chats={drawerChats}
+	{threadChats}
+	project={focused}
+	labels={projectLabels}
+	ontarget={(thread) => targetCheck?.choose(thread)}
+	divert={(thread, proceed) => !!targetCheck?.divert(thread, proceed)}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
-	onsetup={focused ? (agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.toggle()) : undefined}
+	onsetup={focused ? (agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.close()) : undefined}
 >
 	{#snippet chatView(chat, active, focused)}
 		{#if mountChat(chat, active)}
@@ -2174,8 +2264,11 @@
 					{chat}
 					chats={allChats}
 					movable={false}
-					onmoveproject={() => (movingDrawerChat = chat.id)}
+					onnewsession={threadOf(chat.id) ? () => drawer?.newSession() : undefined}
+					divert={(proceed) => divert(chat.id, proceed)}
+					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 					onchat={openChat}
+					onsource={openSource}
 					items={itemsOf(chat.id)}
 					opened={openSubagents[chat.id] ?? []}
 					bind:scroller={transcripts[chat.id]}
@@ -2188,6 +2281,8 @@
 		{/if}
 	{/snippet}
 </Drawer>
+
+<TargetCheck bind:this={targetCheck} focused={focused?.id} labels={projectLabels} onnewthread={() => drawer?.showProject(true)} />
 
 {#if suggestInstall}
 	{#await import('#lib/shell/InstallApp.svelte') then { default: InstallApp }}
@@ -2234,6 +2329,12 @@
 		<Button onclick={() => openSettings('cloud-hosts')}>Review</Button>
 		<IconButton label="Dismiss" title="Settings › Cloud Hosts keeps these records" onclick={() => device.send({ type: 'cloud.recovery.acknowledge' })}><X /></IconButton>
 	</FloatingBar>
+{:else if terminalNotice && work && !(phone && (panel || drawerOpen))}
+	<FloatingBar edge="top" role="status" aria-label="Terminals in Stampede Work" belowDialogs>
+		<span>Terminals are now in New Tab, under Advanced.</span>
+		<Button onclick={() => (device.send({ type: 'terminal.notice.acknowledge' }), openSettings('general'))}>Settings</Button>
+		<IconButton label="Dismiss" onclick={() => device.send({ type: 'terminal.notice.acknowledge' })}><X /></IconButton>
+	</FloatingBar>
 {/if}
 
 <Leader
@@ -2244,6 +2345,7 @@
 	onsearch={openSearch}
 	onclose={closeActiveTab}
 	ondrawer={() => drawer?.toggle()}
+	onhome={() => drawer?.toggle('home')}
 	onpalette={() => openPalette('all')}
 	onrig={launch}
 	onnext={next}
@@ -2284,7 +2386,7 @@
 					{projects}
 					labels={projectLabels}
 					{focused}
-					actions={palette === 'tabs' ? tabActions : [{ label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
+					actions={palette === 'tabs' ? tabActions : [...(tabTarget ? [{ label: 'New Terminal', icon: TerminalWindow, shortcut: 'Ctrl+Shift+T', run: () => ((afterPalette = () => openTerminal(tabTarget)), (palette = undefined)) }] : []), { label: 'Next needing attention', run: () => ((afterPalette = next), (palette = undefined)) }, { label: 'Automations', icon: Alarm, run: () => ((afterPalette = () => openAutomations()), (palette = undefined)) }, { label: 'Open config', icon: SlidersHorizontal, run: openConfig }, { label: 'Preview themes', icon: Swatches, run: () => ((afterPalette = previewThemes), (palette = undefined)) }]}
 					chats={allChats.filter((chat) => !chat.closing)}
 					status={chatStatus}
 					{marks}
@@ -2307,6 +2409,18 @@
 	{#snippet actions()}
 		<Button variant="primary" onclick={() => (unfocused = false)}>OK</Button>
 	{/snippet}
+</Dialog>
+
+<Dialog bind:open={automationsView.open} full={phone} wide title="Automations">
+	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
+</Dialog>
+
+<Dialog bind:open={integrationsView.open} full={phone} wide title="{nameOf(integrationsView.assistant)}’s integrations">
+	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
+</Dialog>
+
+<Dialog bind:open={memoryView.open} full={phone} wide title="What {nameOf(memoryView.assistant)} knows">
+	{#await loadMemory() then { default: Memory }}<Memory onsource={(id) => ((memoryView.open = false), openSource(id))} />{/await}
 </Dialog>
 
 <Dialog bind:open={picking} full={phone} title="Open Project">
@@ -2358,7 +2472,7 @@
 	title="Close {closingChat?.rig}?"
 	description={closingTicket
 		? `It holds ${closingTicket}. Closing the Chat stops its Agent and gives ${closingTicket} back to not started, keeping its worktree and session.`
-		: `${closingWork}Closing the Chat stops its Agent and everything it started.`}
+		: `${closingWork}Closing the Chat stops its Agent and everything it started.${closingChat && threadOf(closingChat.id) ? ' Its Thread keeps the messages.' : ''}`}
 >
 	{#if closingChat}{#await loadStopping() then { default: Stopping }}<Stopping items={closingChat.running ?? []} />{/await}{/if}
 	{#snippet actions()}
@@ -2393,7 +2507,7 @@
 
 {#if closingTerminal}
 	{#await loadCloseTerminal() then { default: CloseTerminal }}
-		<CloseTerminal bind:terminal={closingTerminal} onclose={(terminal) => terminal.owner !== 'drawer' && closeTab(terminal.owner.project, terminal.id, true)} />
+		<CloseTerminal bind:terminal={closingTerminal} onclose={(terminal) => closeTab(ownerKey(terminal), terminal.id, true)} />
 	{/await}
 {/if}
 

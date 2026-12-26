@@ -5,7 +5,7 @@
 	import RequestCard from '#lib/chat/RequestCard.svelte';
 	import { agentNames, logos } from '#lib/chat/sessions.ts';
 	import Text from '#lib/chat/Text.svelte';
-	import type { ChatSummary, Device, Item } from '#lib/device.svelte.ts';
+	import type { Answer, ChatSummary, Device, Item } from '#lib/device.svelte.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { fileLink } from '#lib/links.ts';
@@ -32,9 +32,11 @@
 		onopen(): void;
 		onclose(): void;
 		onfile(path: string, cursor?: Cursor): void;
+		/** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */
+		divert?(proceed: () => void): boolean;
 	};
 
-	let { device, chat, items, status, failed, project, age, lead, onopen, onclose, onfile }: Props = $props();
+	let { device, chat, items, status, failed, project, age, lead, onopen, onclose, onfile, divert }: Props = $props();
 
 	const id = untrack(() => chat.id);
 	const heldDevice = untrack(() => device);
@@ -43,6 +45,7 @@
 	onMount(() => heldDevice.listen({ message: (message) => message.type === 'chat.resolved' && message.chatId === id && onclose() }));
 
 	let card = $state<HTMLElement>();
+	let composer = $state<Composer>();
 	const Logo = $derived(logos[chat.agent]);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	const live = $derived(device.connection === 'connected');
@@ -68,9 +71,15 @@
 
 	function reply(text: string) {
 		if (!text.trim() || !live) return false;
+		if (divert?.(() => reply(text) && composer?.clear())) return false;
 		heldDevice.send({ type: 'chat.send', chatId: id, text, queue: false });
 		onclose();
 		return true;
+	}
+
+	function answer(requestId: string, answer: Answer) {
+		const respond = () => heldDevice.send({ type: 'chat.answer', chatId: id, requestId, answer });
+		if (('allow' in answer && !answer.allow) || !divert?.(respond)) respond();
 	}
 
 	function openLink(event: MouseEvent) {
@@ -102,12 +111,12 @@
 		{#if notice}<p class="notice" class:failed={notice.notice === 'error'}>{notice.text}</p>{/if}
 		{#if request}
 			{#key request.id}
-				<RequestCard {request} {agent} {asker} disabled={!live} onanswer={(answer) => heldDevice.send({ type: 'chat.answer', chatId: id, requestId: request.id, answer })} />
+				<RequestCard {request} {agent} {asker} disabled={!live} onanswer={(chosen) => answer(request.id, chosen)} />
 			{/key}
 		{:else if chat.status !== 'done'}
 			<Activity status={chat.status} activity={chat.activity} />
 		{:else if !chat.dormant}
-			<Composer id="peek:{chat.id}" placeholder="Reply to {agent}" clips={false} line disabled={!live} onsend={reply}>
+			<Composer bind:this={composer} id="peek:{chat.id}" placeholder="Reply to {agent}" clips={false} line disabled={!live} onsend={reply}>
 				{#snippet actions(text, clear)}
 					<Button variant="primary" round aria-label="Send" disabled={!text.trim() || !live} onmousedown={(event) => event.preventDefault()} onclick={() => reply(text) && clear()}><ArrowUp /></Button>
 				{/snippet}

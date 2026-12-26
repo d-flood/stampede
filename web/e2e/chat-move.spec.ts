@@ -1,8 +1,10 @@
 import { normalize } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures.ts';
-import { newTab, openProject, pinned, showSidebar } from './shell.ts';
+import { closePinned, newTab, openProject, pinned, showSidebar } from './shell.ts';
 
 const alpha = () => `${process.env.STAMPEDE_E2E_ROOT}/projects/alpha`;
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trimEnd();
@@ -148,4 +150,163 @@ test('only the Device focused on Main follows its checkout through a Split', { t
 	await expect(typing).toBeFocused();
 	await expect(typing).toHaveValue('Do not disturb');
 	await other.close();
+});
+
+test('a Project assistant is one across worktrees and Devices, and its Thread keeps its checkout until the user chooses another', { tag: '@desktop' }, async ({ page, context }) => {
+	git(alpha(), 'worktree', 'add', '-q', '-b', 'feature', '../feature');
+	await openProject(page, 'feature');
+	await openProject(page, 'alpha');
+	const drawer = (device: Page) => device.getByRole('region', { name: 'Drawer' });
+	const target = (device: Page) => drawer(device).getByRole('group', { name: 'Target' });
+	const send = async (device: Page, text: string) => {
+		await drawer(device).getByRole('textbox', { name: 'Composer' }).fill(text);
+		await drawer(device).getByRole('button', { name: 'Send', exact: true }).click();
+	};
+	const rail = (device: Page, name: string) => device.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true });
+
+	await rail(page, 'alpha').click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Project assistant' }).click();
+	await drawer(page).getByRole('button', { name: 'Fake Claude', exact: true }).click();
+	await expect(target(page)).toContainText('Works in alpha');
+	await send(page, 'Decide on tabs');
+	await expect(drawer(page).getByText(/^Hello and welcome!/)).toBeVisible();
+
+	const other = await context.newPage();
+	await other.goto('/');
+	await rail(other, 'feature').click();
+	await newTab(other, 'Fake Claude');
+	await newTab(other, 'Fake Codex');
+	await expect(other.getByRole('tab', { name: /^Fake Codex/ })).toHaveAttribute('aria-selected', 'true');
+	await other.keyboard.press('Control+;');
+	await other.keyboard.press('s');
+	await expect(other.getByRole('tablist', { name: 'Right Tabs' })).toBeVisible();
+	await other.keyboard.press('Control+Backquote');
+	await drawer(other).getByRole('radio', { name: 'Project' }).click();
+	await expect(drawer(other).getByText('Decide on tabs', { exact: true })).toBeVisible();
+	await expect(target(other)).toContainText('Works in alpha, while you’re in feature');
+	await expect(target(page)).not.toContainText('while');
+	await expect(other.getByRole('tab', { name: /^General/ })).toHaveCount(1);
+
+	const ask = other.getByRole('dialog', { name: 'Continue in alpha?' });
+	await other.getByRole('tab', { name: /^General/ }).click({ button: 'right' });
+	await other.getByRole('menuitem', { name: 'New Session…' }).click();
+	const session = other.getByRole('dialog', { name: 'New Session' });
+	const handoff = session.getByRole('textbox', { name: 'Handoff' });
+	await handoff.fill('Keep the same checkout');
+	await session.getByRole('button', { name: 'Start Session' }).click();
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	await expect(handoff).toHaveValue('Keep the same checkout');
+	await session.getByRole('button', { name: 'Cancel' }).click();
+
+	await send(other, 'Carry on here');
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	await expect(drawer(other).getByRole('textbox', { name: 'Composer' })).toHaveValue('Carry on here');
+	await expect(drawer(page).getByText('Carry on here', { exact: true })).toHaveCount(0);
+	await drawer(other).getByRole('button', { name: 'Send', exact: true }).click();
+	await ask.getByRole('button', { name: 'New Thread in feature' }).click();
+	await other.getByRole('textbox', { name: 'Name' }).fill('Feature work');
+	await other.getByRole('button', { name: 'Create' }).click();
+	await expect(target(other)).toContainText('Works in feature');
+	await expect(drawer(other).getByRole('region', { name: 'New Chat' })).toBeVisible();
+	await expect(target(page)).toContainText('Works in alpha');
+
+	git(alpha(), 'worktree', 'remove', '--force', '../feature');
+	git(alpha(), 'worktree', 'add', '-q', '-b', 'impostor', '../feature');
+	await send(other, 'Wait for me');
+	await expect(target(other).getByRole('alert')).toContainText('so this Thread is paused');
+	await expect(drawer(other).getByRole('list', { name: 'Queued' })).toContainText('Wait for me');
+	await target(other).getByRole('button', { name: 'Choose target…' }).click();
+	const choose = other.getByRole('dialog', { name: 'Choose target' });
+	await choose.getByRole('combobox', { name: 'Checkout' }).selectOption({ label: 'alpha' });
+	await choose.getByRole('button', { name: 'Use checkout' }).click();
+	await expect(target(other)).toContainText('Works in alpha');
+	await expect(drawer(other).getByText(/^Hello and welcome!/)).toBeVisible();
+});
+
+test('a Linked Chat and its Thread lead to each other as it works and after it reopens, without moving another Device', { tag: '@desktop' }, async ({ page, context, request }) => {
+	const root = process.env.STAMPEDE_E2E_ROOT!;
+	const session = 'linked-chat';
+	const lines = (entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n');
+	const begin = (id: string) => [
+		{ stdin: { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } } },
+		{ stdout: { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: { models: [], commands: [] } } } },
+		{ stdin: { type: 'user' } },
+		{ stdout: { type: 'system', subtype: 'init', session_id: id } }
+	];
+	const says = (text: string) => [
+		{ type: 'message_start', message: { id: 'reply' } },
+		{ type: 'content_block_start', index: 0, content_block: { type: 'text', text } },
+		{ type: 'content_block_stop', index: 0 }
+	].map((event) => ({ stdout: { type: 'stream_event', event } }));
+	const end = { stdout: { type: 'result', subtype: 'success' } };
+	const gates = `${root}/linked`;
+	mkdirSync(gates);
+	const start = { action: 'start', project: createHash('sha256').update(normalize(alpha())).digest('hex').slice(0, 12), title: 'Fix the greeting', text: 'Say hello in greeting.ts.', rig: 'Fake Linked' };
+	writeFileSync(`${gates}/home.jsonl`, lines([
+		...begin('linking'),
+		{ stdout: { type: 'assistant', message: { id: 'start', content: [{ type: 'tool_use', id: 'home', name: 'mcp__stampede_chat__linked_chats', input: start }] } } },
+		{ home: start, tool: 'linked_chats' },
+		end
+	]));
+	const kept = { sessionId: session, cwd: '/tmp/stampede-chat' };
+	writeFileSync(`${gates}/linked.jsonl`, lines([
+		...begin(session),
+		{ gate: 'working' },
+		...says('Greeting fixed.'),
+		{ session: { ...kept, type: 'user', uuid: 'user', parentUuid: null, message: { role: 'user', content: start.text } } },
+		{ session: { ...kept, type: 'assistant', uuid: 'assistant', parentUuid: 'user', message: { role: 'assistant', id: 'reply', content: [{ type: 'text', text: 'Greeting fixed.' }] } } },
+		end
+	]));
+	for (const [name, fixture] of [['Fake Linker', 'home'], ['Fake Linked', 'linked']]) {
+		appendFileSync(`${root}/config.toml`, `\n[[rig]]\nname = "${name}"\nagent = "claude-code"\nenv = { CLAUDE_CONFIG_DIR = '${root}/claude', STAMPEDE_FAKE_FIXTURE = '${gates}/${fixture}.jsonl', STAMPEDE_FAKE_GATES = '${gates}' }\n`);
+	}
+	await expect.poll(async () => (await (await request.get('/api/rigs')).json()).some((rig: { name: string }) => rig.name === 'Fake Linked')).toBe(true);
+
+	await openProject(page, 'alpha');
+	const other = await context.newPage();
+	await other.goto('/');
+	const rail = other.getByRole('navigation', { name: 'Projects' });
+	await rail.getByRole('button', { name: 'alpha', exact: true }).click();
+	await rail.getByRole('button', { name: 'Expand project rail' }).click();
+	await newTab(other, 'Fake Claude');
+	const typing = other.getByRole('textbox', { name: 'Composer' });
+	await typing.fill('Do not disturb');
+	await expect(typing).toBeFocused();
+
+	const drawer = page.getByRole('region', { name: 'Drawer' });
+	await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'Home', exact: true }).click();
+	await drawer.getByRole('button', { name: 'Fake Linker', exact: true }).click();
+	const composer = drawer.getByRole('textbox', { name: 'Composer' });
+	await composer.fill('Get the greeting fixed');
+	await drawer.getByRole('button', { name: 'Send', exact: true }).click();
+	const card = drawer.getByRole('group', { name: start.title });
+	await expect(card.getByRole('status')).toHaveText('Working');
+	await expect(composer).toBeFocused();
+	await expect(other.getByRole('tab', { name: /^Say hello in greeting/ })).toHaveAttribute('aria-selected', 'false');
+	await expect(typing).toBeFocused();
+
+	const tab = page.getByRole('tab', { name: /^Say hello in greeting/ });
+	const panel = page.getByRole('tabpanel').filter({ has: page.getByRole('button', { name: 'Linked from Home · General' }) });
+	await expect(tab).toHaveAttribute('aria-selected', 'false');
+	await card.getByRole('button', { name: 'Go to Chat' }).click();
+	await expect(tab).toHaveAttribute('aria-selected', 'true');
+	unlinkSync(`${gates}/working`);
+	await expect(panel.getByText('Greeting fixed.')).toBeVisible();
+	await panel.getByRole('button', { name: 'Linked from Home · General' }).click();
+	await expect(card.getByRole('status')).toHaveText('Turn ended');
+
+	await page.keyboard.press('Control+Shift+Backquote');
+	await closePinned(tab);
+	await expect(tab).toHaveCount(0);
+	await page.keyboard.press('Control+Shift+Backquote');
+	await expect(card.getByRole('status')).toHaveText('Closed');
+	await card.getByRole('button', { name: 'Reopen Chat' }).click();
+	await expect(tab).toHaveAttribute('aria-selected', 'true');
+	await expect(panel.getByText('Greeting fixed.')).toBeVisible();
+	await panel.getByRole('button', { name: 'Linked from Home · General' }).click();
+	await drawer.getByRole('button', { name: /^Linked Chats · 1/ }).click();
+	await page.getByRole('menuitem', { name: start.title }).click();
+	await expect(tab).toHaveAttribute('aria-selected', 'true');
+	await expect(typing).toBeFocused();
+	await expect(typing).toHaveValue('Do not disturb');
 });

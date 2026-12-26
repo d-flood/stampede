@@ -1,6 +1,8 @@
+import { updateAssistants, type Linked } from '#lib/assistants.svelte.ts';
 import MessageNav from '#lib/chat/MessageNav.svelte';
 import Transcript from '#lib/chat/Transcript.svelte';
-import type { Item } from '#lib/device.svelte.ts';
+import { saveRig } from '#lib/config.svelte.ts';
+import type { Chat, Item } from '#lib/device.svelte.ts';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -398,4 +400,101 @@ test('a turn cut off by a page keeps its elements when the rest loads, and a rev
 	expect(view.getByText('Three', { exact: true }).element()).toBe(three);
 	await expect.poll(() => land.mock.calls[0]?.[0].textContent).toContain('One');
 	await expect.element(view.getByText('Loading earlier messages…')).not.toBeInTheDocument();
+});
+
+test('a Chat draft keeps the user’s edit through changes elsewhere, and leads to its Chat once that opens', async () => {
+	const draft = { id: 'draft', project: 'beta', path: '/home/me/beta', title: 'Fix the bug', text: 'Fix it.', status: 'open' };
+	const requests: unknown[] = [];
+	const host = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }]));
+	await saveRig({ name: 'Claude', agent: 'claude-code', mode: 'default', disabled_tools: [] });
+	host.mockImplementation(async (url, init) => {
+		if (init?.method !== 'POST') return Response.json(draft);
+		requests.push([url, JSON.parse(String(init.body))]);
+		return requests.length === 1 ? new Response('beta is no longer a directory on this Host.', { status: 409 }) : Response.json({ ...draft, status: 'opened', chatId: 'new' });
+	});
+	const project = (drafted: number) => updateAssistants([{ id: 'beta', scope: 'project', project: '/home/me/beta', defaultRig: 'Claude', revision: 1, drafted, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }] }]);
+	project(1);
+	onTestFinished(() => updateAssistants([]));
+	const onchat = vi.fn();
+	const items: Item[] = [{ kind: 'draft', id: 'draft', title: 'Fix the bug' }];
+	const view = await render(Transcript, { thread: 'general', items, chats: [], onchat, onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const message = view.getByRole('textbox', { name: 'Message' });
+	await expect.element(message).toHaveValue('Fix it.');
+	await message.fill('Fix it, please.');
+	const asked = host.mock.calls.length;
+	project(2);
+	await expect.poll(() => host.mock.calls.length).toBeGreaterThan(asked);
+	const open = view.getByRole('button', { name: 'Open in beta' });
+	await open.click();
+	await expect.element(view.getByRole('alert')).toMatchTextContent('no longer a directory');
+	await expect.element(message).toHaveValue('Fix it, please.');
+	await open.click();
+	await expect.element(view.getByText('Opened', { exact: true })).toBeVisible();
+	expect(requests.at(-1)).toEqual(['/api/home/drafts/draft', { action: 'open', rig: 'Claude', text: 'Fix it, please.' }]);
+	expect(onchat).not.toHaveBeenCalled();
+	const chat: Chat = {
+		id: 'new', owner: { project: 'beta' }, rig: 'Claude', agent: 'claude-code', status: 'done', created: 0,
+		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
+	};
+	await view.rerender({ chats: [chat] });
+	await expect.poll(() => onchat.mock.calls).toEqual([[chat]]);
+});
+
+test('a Temporary Thread’s task is kept only once accepted, as the user last worded it', async () => {
+	const host = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }]));
+	onTestFinished(() => host.mockRestore());
+	await saveRig({ name: 'Claude', agent: 'claude-code', mode: 'default', disabled_tools: [] });
+	const kept: unknown[] = [];
+	host.mockImplementation(async (url, init) => {
+		if (init?.method !== 'POST') return Response.json(null);
+		kept.push([url, JSON.parse(String(init.body))]);
+		return Response.json({ linked: 'fix' });
+	});
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }, { id: 'secret', title: 'Secret', default: false, temporary: true, sessions: [] }] }]);
+	onTestFinished(() => updateAssistants([]));
+	const task = { project: 'beta', title: 'Fix the bug', text: 'Fix it.', rig: 'Claude', effort: 'high' };
+	const items: Item[] = [{ kind: 'copy', id: 'offer', task: { kind: 'linked', path: '/beta', fingerprint: 'verified', task } }];
+	const view = await render(Transcript, { thread: 'secret', items, chats: [], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const card = view.getByRole('group', { name: 'Start a Linked Chat in beta?' });
+	await expect.element(card.getByRole('combobox', { name: 'Keep it with' })).toHaveValue('general');
+	expect(card.getByRole('option', { name: 'Secret' }).query()).toBeNull();
+	await card.getByRole('textbox', { name: 'Opening message' }).fill('Fix it, please.');
+	await card.getByRole('button', { name: 'Don’t keep' }).click();
+	await expect.element(card.getByText('Nothing was kept or started.')).toBeVisible();
+	expect(kept).toEqual([]);
+	await card.getByRole('button', { name: 'Review again' }).click();
+	await card.getByRole('button', { name: 'Start in beta' }).click();
+	await expect.element(view.getByRole('group', { name: 'Fix the bug' })).toBeVisible();
+	expect(kept).toEqual([['/api/copies/offer', { assistant: 'home', thread: 'general', task: { kind: 'linked', path: '/beta', fingerprint: 'verified', task: { ...task, text: 'Fix it, please.' } } }]]);
+});
+
+test('a Linked Chat shows whose message it got and asks before reopening for another', async () => {
+	const host = vi.spyOn(globalThis, 'fetch');
+	onTestFinished(() => host.mockRestore());
+	const requests: unknown[] = [];
+	host.mockImplementation(async (url, init) => {
+		requests.push([url, JSON.parse(String(init?.body))]);
+		return requests.length === 1 ? new Response('Its Session can’t resume, so it takes no more messages.', { status: 409 }) : new Response(null, { status: 204 });
+	});
+	const show = (linked: Partial<Linked>) => updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{
+		id: 'general', title: 'General', default: true, sessions: [], linked: [{ id: 'fix', title: 'Fix the bug', project: 'beta', path: '/beta', rig: 'Claude', state: 'started', direction: 'assistant', sessions: [], ...linked }]
+	}] }]);
+	const asking = { id: 'again', from: 'Home · General', text: 'Lint it too.', state: 'asking', created: 1 } as const;
+	show({ directions: [asking] });
+	onTestFinished(() => updateAssistants([]));
+	const items: Item[] = [{ kind: 'user', template: 'directed', text: '/directed Home · General\nRun the tests.', images: 0 }, { kind: 'linked', id: 'fix', title: 'Fix the bug' }];
+	const view = await render(Transcript, { items, chats: [], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	await expect.element(view.getByRole('region', { name: 'User message 1' })).toHaveTextContent('From Home · General Run the tests.');
+	const card = view.getByRole('group', { name: 'Fix the bug' });
+	await expect.element(card.getByText('Lint it too.')).toBeVisible();
+	const reopen = card.getByRole('button', { name: 'Reopen and send' });
+	await reopen.click();
+	await expect.element(card.getByRole('alert')).toMatchTextContent('can’t resume');
+	await reopen.click();
+	await card.getByRole('button', { name: 'Take over' }).click();
+	show({ direction: 'user' });
+	await expect.element(reopen).not.toBeInTheDocument();
+	await card.getByRole('button', { name: 'Hand back' }).click();
+	const allow = ['/api/home/linked/fix', { action: 'allow', direction: 'again' }];
+	await expect.poll(() => requests).toEqual([allow, allow, ['/api/home/linked/fix', { action: 'direct', to: 'user' }], ['/api/home/linked/fix', { action: 'direct', to: 'assistant' }]]);
 });

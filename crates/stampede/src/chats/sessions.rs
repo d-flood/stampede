@@ -22,7 +22,10 @@ const DRAWER: &str = "drawer";
 #[cfg_attr(windows, path = "sessions/windows.rs")]
 mod platform;
 mod checkout;
+mod evidence;
 pub(super) use checkout::Recovery;
+pub use checkout::{Lost, Proof};
+pub use evidence::{Admitted, Known, Past, Place};
 use platform::fingerprint;
 
 const VERSION: i32 = 3;
@@ -97,6 +100,16 @@ pub struct Session {
     ended: Option<String>,
 }
 
+impl Session {
+    pub fn has_ended(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project.as_ref().map(|project| project.id.as_str())
+    }
+}
+
 #[derive(Serialize)]
 pub struct Found {
     #[serde(flatten)]
@@ -138,6 +151,11 @@ struct KnownProject {
     common_dir: Option<String>,
 }
 
+/// A title without what Stampede added to the first message it came from.
+fn typed(title: &str) -> &str {
+    crate::templates::untaught(title).unwrap_or(title)
+}
+
 #[derive(Clone)]
 struct Row {
     session_id: String,
@@ -172,7 +190,7 @@ pub struct Sessions {
     // Exclude fork creation and removal from concurrent native catalogue reads.
     side_forks: tokio::sync::Mutex<()>,
     side_runs: Arc<Mutex<HashSet<SessionKey>>>,
-    projects: Arc<Projects>,
+    pub(crate) projects: Arc<Projects>,
     epics: Arc<Epics>,
     config: watch::Receiver<Arc<Config>>,
 }
@@ -435,6 +453,11 @@ impl Sessions {
         let (reply, result) = oneshot::channel();
         self.writer.send(Box::new(move |index, archive| { let _ = reply.send(job(index, archive)); })).map_err(|_| io::Error::other("Session writer stopped"))?;
         result.await.map_err(io::Error::other)?
+    }
+
+    /// The open Projects, as they change.
+    pub fn opened(&self) -> watch::Receiver<crate::projects::List> {
+        self.projects.subscribe()
     }
 
     pub(super) fn remember_selection(&self, chat: &Chat) {
@@ -708,8 +731,9 @@ impl Sessions {
         let data = self.dir.parent().unwrap();
         let known = known_projects(&read_connection(&self.dir.join("archive.sqlite"))?)?;
         let previous = current(&read_connection(&self.dir.join("index.sqlite"))?, &key)?;
-        let drawer = fs::read_dir(data.join("drawer")).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path().to_str()?.to_owned()));
-        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(drawer).collect();
+        let children = |dir: &str| fs::read_dir(data.join(dir)).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path()));
+        let private = children("drawer").chain(crate::assistants::workspaces(data)).filter_map(|path| Some(path.to_str()?.to_owned()));
+        let directories: HashSet<String> = known.iter().map(|project| project.path.clone()).chain(previous.values().map(|row| row.directory.clone())).chain(private).collect();
         enum Catalogue { Copilot(copilot::Catalogue), Antigravity(antigravity::Catalogue), OpenCode(opencode::Catalogue) }
         let mut catalogue = match key.0 {
             // Listing no directories needs no daemon.
@@ -734,7 +758,7 @@ impl Sessions {
                 if target.is_some_and(|target| target != session.session_id) { return None; }
                 let directory = canonical(Path::new(&session.directory)).to_string_lossy().into_owned();
                 let project = attribute(&directory, &known, data, &self.epics);
-                Some(Row { session_id: session.session_id, directory, project, title: session.title,
+                Some(Row { session_id: session.session_id, directory, project, title: typed(&session.title).to_owned(),
                     updated_at: session.updated_at as i64, revision: session.updated_at.to_string() })
             }).collect();
             let scope = key.clone();
@@ -803,7 +827,7 @@ impl Sessions {
                     .or_else(|| thread["preview"].as_str().filter(|preview| !preview.trim().is_empty()));
                 let Some(title) = title else { continue };
                 let updated = thread["updatedAt"].as_i64().ok_or_else(|| io::Error::other("Thread without updatedAt"))?;
-                rows.push(Row { session_id: id.to_owned(), directory, project, title: title.chars().take(200).collect(), updated_at: updated * 1000, revision: updated.to_string() });
+                rows.push(Row { session_id: id.to_owned(), directory, project, title: typed(title).chars().take(200).collect(), updated_at: updated * 1000, revision: updated.to_string() });
             }
             let scope = key.clone();
             let filter = target.map(str::to_owned);
@@ -868,7 +892,7 @@ impl Sessions {
         }
         let snapshot = self.open_snapshot(&key).await?;
         let projects = self.projects.list();
-        let project = match &owner { Owner::Project(id) => id.clone(), Owner::Drawer => DRAWER.to_owned() };
+        let project = match &owner { Owner::Project(id) => id.clone(), Owner::Assistant(_) | Owner::Drawer => DRAWER.to_owned() };
         if snapshot.project != project && !projects.iter().any(|entry| entry.id == project && entry.path == snapshot.directory
             && snapshot.project != DRAWER && entry.worktree.as_ref().is_none_or(|worktree| worktree.parent == snapshot.project)) {
             return Err(io::Error::other("Session is not in the catalogue."));
@@ -891,12 +915,13 @@ impl Sessions {
             let cwd = PathBuf::from(directory);
             let gone = !cwd.is_dir();
             let resumable = ended.is_none() && !gone;
-            let rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
+            let mut rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
                 .or_else(|| (!resumable).then(|| config.rigs.iter().find(|rig| rig.agent == agent).cloned().unwrap_or_else(|| Rig::starter(agent))))
                 .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
             let rigs = if resumable { eligible_rigs(&config.rigs, agent, &store, &rig.name) } else { Vec::new() };
+            if let (Owner::Assistant(_), Some(name)) = (&owner, preferred) { rig.name = name; }
             let owner = match owner {
-                Owner::Drawer => Owner::Drawer,
+                Owner::Assistant(_) | Owner::Drawer => owner,
                 Owner::Project(_) => projects.iter().find(|entry| entry.path == cwd.to_string_lossy())
                     .or_else(|| projects.iter().find(|entry| entry.id == project))
                     .map(|project| Owner::Project(project.id.clone()))
@@ -979,14 +1004,17 @@ impl Sessions {
         let mut refreshed = false;
         loop {
             updated.mark_unchanged();
-            let (dir, read) = (self.dir.clone(), key.clone());
-            let snapshot = tokio::task::spawn_blocking(move || stored(&dir, &read)).await.map_err(io::Error::other)??
-                .ok_or_else(|| io::Error::other("Session is not in the catalogue."))?;
             let store = (key.agent, key.store.clone());
-            if snapshot.current || tokio::time::Instant::now() >= deadline || refreshed && !self.running.lock().unwrap().contains_key(&store) {
-                return Ok(snapshot);
+            let last = tokio::time::Instant::now() >= deadline || refreshed && !self.running.lock().unwrap().contains_key(&store);
+            let (dir, read) = (self.dir.clone(), key.clone());
+            let snapshot = tokio::task::spawn_blocking(move || stored(&dir, &read)).await.map_err(io::Error::other)??;
+            let known = snapshot.is_some();
+            match snapshot {
+                Some(snapshot) if snapshot.current || last => return Ok(snapshot),
+                None if last => return Err(io::Error::new(io::ErrorKind::NotFound, "Session is not in the catalogue.")),
+                _ => {}
             }
-            if !built {
+            if known && !built {
                 built = true;
                 // Replay is read-only and save_snapshot rechecks the revision, so racing the store's flight is safe.
                 if let Err(error) = self.index_snapshots(&store, Some(&key.session_id)).await { eprintln!("cannot snapshot Session {}: {error}", key.session_id); }
@@ -1003,6 +1031,13 @@ impl Sessions {
             }
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), updated.changed()).await;
         }
+    }
+
+    /// What a Session that no Chat is on shows, read without starting its Agent.
+    pub async fn history(self: &Arc<Self>, key: &SessionKey) -> io::Result<(Vec<Item>, Vec<super::AnsweredQuestions>)> {
+        let snapshot = self.open_snapshot(key).await?;
+        if snapshot.items.is_empty() && !snapshot.current { return Err(io::Error::other("The Session's messages haven't been read yet.")); }
+        Ok((snapshot.items, snapshot.answered))
     }
 
     /// The Session's items as already indexed or archived, without rebuilding them; with `current`, only once they are up to date.
@@ -1192,7 +1227,7 @@ fn known_projects(archive: &Connection) -> io::Result<Vec<KnownProject>> {
 }
 
 fn attribute(directory: &str, known: &[KnownProject], data: &Path, epics: &Epics) -> Option<String> {
-    if Path::new(directory).starts_with(data.join("drawer")) {
+    if ["drawer", crate::assistants::DIR].iter().any(|dir| Path::new(directory).starts_with(data.join(dir))) {
         return Some(DRAWER.to_owned());
     }
     if let Some(project) = known.iter().find(|project| project.path == directory) {
@@ -1264,7 +1299,8 @@ fn claude_rows(store: &str, known: &[KnownProject], data: &Path, epics: &Epics, 
             let project = attribute(&directory, known, data, epics);
             if project.is_none() && !recorded.contains_key(id) { continue; }
             let Some(title) = claude::catalogue_title(&path)? else { continue };
-            let title = crate::templates::recognize(&title, data).map_or(title, |(_, typed)| typed);
+            let title = typed(&title);
+            let title = crate::templates::recognize(title, data).map_or_else(|| title.to_owned(), |(_, typed)| typed);
             if fingerprint(&path, &fs::metadata(&path)?) != revision {
                 if let Some(old) = previous.get(id) {
                     rows.push(Row { project: attribute(&old.directory, known, data, epics), ..old.clone() });
@@ -1395,7 +1431,7 @@ fn archive_dormant(archive: &mut Connection, key: &SessionKey, chat: &Chat, item
     let directory = chat.cwd.to_string_lossy().into_owned();
     let project = attribute(&directory, &known_projects(archive)?, data, epics).unwrap_or_else(|| match &chat.owner {
         Owner::Project(id) => id.clone(),
-        Owner::Drawer => DRAWER.to_owned(),
+        Owner::Assistant(_) | Owner::Drawer => DRAWER.to_owned(),
     });
     let encoded = serde_json::to_vec(items).map_err(io::Error::other)?;
     let now = super::now() as i64;
@@ -1537,7 +1573,32 @@ struct Hit {
     best: Option<(i64, usize)>,
 }
 
-fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
+/// Reads agent, store, session_id, project, title, updated_at, ended and directory, naming the checkout the Session ran in as its Project.
+fn listed(row: &rusqlite::Row, known: &[KnownProject]) -> rusqlite::Result<Session> {
+    let name: String = row.get(0)?;
+    let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut project: String = row.get(3)?;
+    let directory: String = row.get(7)?;
+    if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
+        project.clone_from(&checkout.id);
+    }
+    Ok(Session {
+        key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
+        project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
+        title: row.get(4)?, updated_at: row.get(5)?, chat_id: None, ended: row.get(6)?,
+    })
+}
+
+/// The message `message` with each match of `query` marked, and who wrote it.
+fn highlighted(db: &Connection, query: &str, message: i64) -> io::Result<(String, String)> {
+    db.query_row(
+        "SELECT messages.role, highlight(messages_fts, 0, ?, ?) FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid
+         WHERE messages_fts MATCH ? AND messages_fts.rowid=?",
+        params![OPEN_MARK.to_string(), CLOSE_MARK.to_string(), query, message], |row| Ok((row.get(0)?, row.get(1)?))).map_err(io::Error::other)
+}
+
+/// Scores the Sessions that match `query` among those `admits` allows.
+fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: bool, admits: impl Fn(&SessionKey) -> bool) -> io::Result<Vec<(Found, f64, Option<i64>)>> {
     let mut hits = HashMap::<i64, Hit>::new();
     let mut titles = db.prepare("SELECT rowid, bm25(titles_fts) FROM titles_fts WHERE titles_fts MATCH ?").map_err(io::Error::other)?;
     let rows = titles.query_map([query], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))).map_err(io::Error::other)?;
@@ -1561,20 +1622,8 @@ fn search_db(db: &Connection, known: &[KnownProject], query: &str, archived: boo
     let mut session = db.prepare(&format!("SELECT agent, store, session_id, project, title, updated_at, {ended}, directory FROM sessions WHERE id=?")).map_err(io::Error::other)?;
     let mut found = Vec::new();
     for (id, hit) in hits {
-        let row = session.query_row([id], |row| {
-            let name: String = row.get(0)?;
-            let agent = Agent::ALL.into_iter().find(|agent| agent.name() == name).ok_or(rusqlite::Error::InvalidQuery)?;
-            let mut project: String = row.get(3)?;
-            let directory: String = row.get(7)?;
-            if project != DRAWER && let Some(checkout) = known.iter().find(|entry| entry.path == directory && entry.parent.as_ref().is_none_or(|parent| parent == &project)) {
-                project.clone_from(&checkout.id);
-            }
-            Ok(Session {
-                key: SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? },
-                project: (project != DRAWER).then(|| SessionProject { path: known.iter().find(|known| known.id == project).map(|known| known.path.clone()).unwrap_or_default(), id: project }),
-                title: row.get(4)?, updated_at: row.get(5)?, chat_id: None, ended: row.get(6)?,
-            })
-        }).map_err(io::Error::other)?;
+        let row = session.query_row([id], |row| listed(row, known)).map_err(io::Error::other)?;
+        if !admits(&row.key) { continue; }
         let age = (super::now() as i64 - row.updated_at).max(0) as f64 / 86_400_000.0;
         let score = (TITLE_WEIGHT * hit.title + MESSAGE_WEIGHT * hit.message) / (1.0 + age.ln_1p());
         let (message, item) = hit.best.map_or((None, None), |(message, item)| (Some(message), Some(item)));
@@ -1599,10 +1648,10 @@ impl Sessions {
             index.query_row("SELECT id FROM sessions LIMIT 1", [], |row| row.get::<_, i64>(0)).optional().map_err(io::Error::other)?;
             archive.execute_batch("BEGIN").map_err(io::Error::other)?;
             let known = known_projects(&archive)?;
-            let mut found = search_db(&index, &known, &query, false)?;
+            let mut found = search_db(&index, &known, &query, false, |_| true)?;
             // Prefer the native Session if an archive-first move was interrupted.
             let native: HashSet<_> = found.iter().map(|(found, _, _)| found.session.key.clone()).collect();
-            found.extend(search_db(&archive, &known, &query, true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
+            found.extend(search_db(&archive, &known, &query, true, |_| true)?.into_iter().filter(|(found, _, _)| !native.contains(&found.session.key)));
             let live = chats.session_keys();
             let top: HashMap<_, _> = chats.list().into_iter().filter_map(|chat| Some((chat.session_key()?, chat.id))).collect();
             found.retain_mut(|(found, _, _)| {
@@ -1618,10 +1667,7 @@ impl Sessions {
             for (mut found, _, message) in found.into_iter().take(50) {
                 if let Some(message) = message {
                     let db = if found.session.ended.is_some() { &archive } else { &index };
-                    let (who, highlighted): (String, String) = db.query_row(
-                        "SELECT messages.role, highlight(messages_fts, 0, ?, ?) FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid
-                         WHERE messages_fts MATCH ? AND messages_fts.rowid=?",
-                        params![OPEN_MARK.to_string(), CLOSE_MARK.to_string(), query, message], |row| Ok((row.get(0)?, row.get(1)?))).map_err(io::Error::other)?;
+                    let (who, highlighted) = highlighted(db, &query, message)?;
                     found.excerpt = Some(excerpt(who, &highlighted));
                 }
                 results.push(found);

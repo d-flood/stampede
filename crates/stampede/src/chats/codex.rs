@@ -838,11 +838,12 @@ fn readings(snapshot: &Value) -> Vec<Reading> {
 struct ChatTools {
     chat_id: String,
     routing: String,
+    errand: Option<super::errand::Errand>,
 }
 
 impl ChatTools {
     fn new(chat: &Chat) -> Self {
-        Self { chat_id: chat.id.clone(), routing: html::routing(chat) }
+        Self { chat_id: chat.id.clone(), routing: html::routing(chat), errand: chat.errand.clone() }
     }
 
     async fn connect(&self, data_dir: &Path, cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child, Value)> {
@@ -851,8 +852,25 @@ impl ChatTools {
         let mut instructions = config["developer_instructions"].as_str().unwrap_or_default().to_owned();
         if !instructions.is_empty() { instructions.push_str("\n\n"); }
         instructions.push_str(&self.routing);
-        let params = json!({ "cwd": cwd, "config": tool_config(data_dir, &self.chat_id, env), "developerInstructions": instructions });
+        let mut params = json!({ "cwd": cwd, "config": tool_config(data_dir, &self.chat_id, env), "developerInstructions": instructions });
+        if let Some(errand) = &self.errand { confine(&mut params, &config, errand.alone); }
         Ok((connection, proxy, params))
+    }
+}
+
+/// Leaves a thread nothing but Stampede's own tools: no directory to work in, no server or plugin of the user's, and no tool that acts.
+fn confine(params: &mut Value, config: &Value, alone: bool) {
+    if alone {
+        params["config"]["mcp_servers.stampede_chat"]["enabled"] = json!(false);
+        params["config"]["tools.update_plan"]["enabled"] = json!(false);
+    }
+    params["environments"] = json!([]);
+    params["config"]["web_search"] = json!("disabled");
+    for feature in ["apps", "plugins", "hooks", "shell_tool", "multi_agent", "image_generation", "browser_use", "browser_use_external", "computer_use", "goals", "tool_suggest"] {
+        params["config"][format!("features.{feature}")] = json!(false);
+    }
+    for server in config["mcp_servers"].as_object().into_iter().flat_map(|servers| servers.keys()).filter(|server| *server != html::SERVER) {
+        params["config"][format!("mcp_servers.{server}.enabled")] = json!(false);
     }
 }
 
@@ -2019,8 +2037,8 @@ impl Transcript {
                     && item["status"] == "completed" && item["result"]["isError"] != true
                     && let Some(snippet) = match item["tool"].as_str() {
                         Some(html::TOOL) => html::item(&item["arguments"]),
-                        Some(crate::media::TOOL) => crate::media::item(&item["result"]),
-                        _ => None,
+                        Some(tool) => html::shown(tool, &item["result"]),
+                        None => None,
                     }
                 {
                     self.push(snippet);

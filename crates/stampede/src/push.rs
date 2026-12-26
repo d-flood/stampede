@@ -4,6 +4,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{Json, extract::State, http::StatusCode};
@@ -23,6 +24,7 @@ use crate::{
     attention::{Attention, Feed},
 };
 
+const TIMEOUT: Duration = Duration::from_secs(30);
 const CONTACT: &str = "mailto:stampede@localhost";
 
 pub struct Push {
@@ -73,7 +75,7 @@ impl Push {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             bytes => serde_json::from_slice(&bytes?)?,
         };
-        Ok(Self { file, key, subscriptions: Mutex::new(subscriptions), client: reqwest::Client::new() })
+        Ok(Self { file, key, subscriptions: Mutex::new(subscriptions), client: reqwest::Client::builder().timeout(TIMEOUT).build().map_err(io::Error::other)? })
     }
 
     fn public_key(&self) -> String {
@@ -118,26 +120,43 @@ impl Push {
             .map(|subscription| subscription.subscription.clone())
             .collect();
         for target in targets {
-            let Some(builder) = target.builder() else { continue };
-            let mut request = match builder.with_vapid(&self.key, CONTACT).build(payload.clone()) {
-                Ok(request) => request,
-                Err(error) => {
-                    eprintln!("cannot build a push to {}: {error}", target.endpoint);
-                    continue;
-                }
-            };
-            request.headers_mut().insert("urgency", HeaderValue::from_static("high"));
-            let sent = match reqwest::Request::try_from(request) {
-                Ok(request) => self.client.execute(request).await,
-                Err(error) => Err(error),
-            };
-            match sent.map(|response| response.status()) {
-                Ok(status) if status.is_success() => {}
-                Ok(status) => eprintln!("push to {} failed: {status}", target.endpoint),
-                Err(error) => eprintln!("push to {} failed: {error}", target.endpoint),
+            if let Err(Undelivered::Refused(error) | Undelivered::Unknown(error)) = self.post(&target, payload.clone()).await {
+                eprintln!("push to {} failed: {error}", target.endpoint);
             }
         }
     }
+
+    /// The browsers with notifications on.
+    pub fn browsers(&self) -> Vec<String> {
+        self.subscriptions.lock().unwrap().iter().map(|subscription| subscription.browser_id.clone()).collect()
+    }
+
+    /// Pushes to one browser, once.
+    pub async fn deliver(&self, item: &Attention, browser: &str) -> Result<(), Undelivered> {
+        let target = self.subscriptions.lock().unwrap().iter().find(|subscription| subscription.browser_id == browser).map(|subscription| subscription.subscription.clone());
+        let Some(target) = target else { return Err(Undelivered::Refused("Notifications were turned off.".to_owned())) };
+        self.post(&target, serde_json::to_vec(item).unwrap()).await
+    }
+
+    async fn post(&self, target: &Target, payload: Vec<u8>) -> Result<(), Undelivered> {
+        let refused = |error: &dyn std::fmt::Display| Undelivered::Refused(error.to_string());
+        let builder = target.builder().ok_or_else(|| refused(&"Its subscription is unreadable."))?;
+        let mut request = builder.with_vapid(&self.key, CONTACT).build(payload).map_err(|error| refused(&error))?;
+        request.headers_mut().insert("urgency", HeaderValue::from_static("high"));
+        let request = reqwest::Request::try_from(request).map_err(|error| refused(&error))?;
+        match self.client.execute(request).await.map(|response| response.status()) {
+            Ok(status) if status.is_success() => Ok(()),
+            Ok(status) => Err(refused(&format!("The push service answered {status}."))),
+            Err(error) if error.is_connect() || error.is_builder() => Err(refused(&"The push service couldn't be reached.")),
+            Err(_) => Err(Undelivered::Unknown("The push service didn't confirm it.".to_owned())),
+        }
+    }
+}
+
+/// Why a push has no confirmation: it can't have arrived, or it may have.
+pub enum Undelivered {
+    Refused(String),
+    Unknown(String),
 }
 
 impl Target {

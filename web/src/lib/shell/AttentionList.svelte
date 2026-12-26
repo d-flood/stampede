@@ -1,10 +1,15 @@
 <script lang="ts">
+	import { automations } from '#lib/automations.svelte.ts';
 	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import { age } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
-	import { DRAWER, ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
+	import { ownerKey, type Attention, type ChatSummary, type Device, type Epic, type Item, type Project } from '#lib/device.svelte.ts';
 	import Progress from '#lib/epics/Progress.svelte';
 	import { counts } from '#lib/epics.svelte.ts';
+	import { hostInfo } from '#lib/host-info.svelte.ts';
+	import { assistants, drawerPlace } from '#lib/assistants.svelte.ts';
+	import { assistantKey, DRAWER } from '#lib/owner.ts';
+	import { basename } from '#lib/paths.ts';
 	import type { Tile } from '#lib/projects.ts';
 	import type { Cursor } from '#lib/files.svelte.ts';
 	import { arrange, railRows, steady, type RailLayout, type Row, type Status, type Zones } from '#lib/shell/attention-list.ts';
@@ -23,6 +28,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import Article from '~icons/ph/article';
+	import Bell from '~icons/ph/bell';
 
 	type Props = {
 		rail?: RailLayout & {
@@ -50,9 +56,11 @@
 		onfile?(projectId: string, path: string, cursor?: Cursor): boolean;
 		/** Reports the Chat a Peek shows, or none once it closes. */
 		onpeek?(chat?: ChatSummary): void;
+		/** Whether the user must first settle where the Thread a Chat holds acts. Runs `proceed` once they have. */
+		divert?(chatId: string, proceed: () => void): boolean;
 	};
 
-	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
+	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile, divert }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -75,13 +83,18 @@
 	let anchor = $state<HTMLElement>();
 	let card = $state<Peek>();
 
-	const named = (id: string) => (id === DRAWER ? 'Drawer' : (labels.get(id) ?? id));
+	const named = (id: string) => drawerPlace(id) ?? labels.get(id) ?? closed(id) ?? id;
+	/** An Automation outlasts its Project's place in the rail. */
+	const closed = (id: string) => {
+		const path = automations().automations.find(({ project }) => project?.id === id)?.project?.path;
+		return path && basename(path, hostInfo());
+	};
 	const phone = $derived(!!sheet);
 	const arrangement = () => arrange({ items, chats, projects, tiles, epics, includeWaitingRuns: !phone });
 	const live = $derived(visible ? arrangement() : untrack(arrangement));
 	const zones = $derived(held ? steady(held, live) : live);
 	const rows = $derived([...zones.attention.flatMap((group) => group.rows), ...zones.others]);
-	const drawerRows = $derived(zones.others.filter((row) => row.root === DRAWER));
+	const drawerZones = $derived([...assistants().map(({ id }) => assistantKey(id)), DRAWER].map((root) => ({ root, place: drawerPlace(root), rows: zones.others.filter((row) => row.root === root) })).filter(({ rows }) => rows.length));
 	const peeked = $derived(showing === undefined ? undefined : rows.find((row) => row.tab === showing));
 	const peekedChat = $derived(chats.find(({ id }) => id === showing));
 	const open = $derived(peeking !== undefined && peekedChat?.id === peeking && (!sheet || sheet.peek === peeking));
@@ -294,6 +307,7 @@
 	{@const why = nested ? undefined : row.item?.why}
 	{@const peekable = !!chat}
 	{@const isEpic = row.item && 'epic' in row.item}
+	{@const isAutomation = row.item && 'automationId' in row.item}
 	{@const title = chat ? (chat.title ?? chat.rig) : row.item && 'terminalId' in row.item ? (labels.get(row.projectId) ?? row.item.label) : row.item!.label}
 	{@const tied = !!row.tile && rows[index - 1]?.tile?.id === row.tile.id}
 	{@const continues = !!row.tile && rows[index + 1]?.tile?.id === row.tile.id}
@@ -308,13 +322,14 @@
 		{/if}
 	{/snippet}
 	{#snippet epic()}<Article />{/snippet}
+	{#snippet automation()}<Bell />{/snippet}
 	<ChatItem
 		{trigger}
 		disabled={action?.display.closing}
 		plain
 		value={row.tab}
-		agent={chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
-		lead={isEpic ? epic : row.tile && !nested ? worktree : undefined}
+		agent={isAutomation ? undefined : chat?.agent ?? rigs().find(({ name }) => name === row.item?.label)?.agent}
+		lead={isEpic ? epic : isAutomation ? automation : row.tile && !nested ? worktree : undefined}
 		{title}
 		project={nested ? undefined : named(row.root)}
 		detail={why?.text ?? (mark === 'working' ? activityLabel(chat?.activity || 'Working…') : undefined)}
@@ -403,16 +418,16 @@
 			{/each}
 		</div>
 	{/if}
-	{#if drawerRows.length}
-		<div class="zone" role="group" aria-label="Drawer">
-			<ListLabel element="h3">Drawer</ListLabel>
-			<NavList element="ul" aria-label="Chats in Drawer">
-				{#each drawerRows as row, index (row.identity)}
-					{@render item(row, drawerRows, index, true)}
+	{#each drawerZones as { root, place, rows } (root)}
+		<div class="zone" role="group" aria-label={place}>
+			<ListLabel element="h3">{place}</ListLabel>
+			<NavList element="ul" aria-label="Chats in {place}">
+				{#each rows as row, index (row.identity)}
+					{@render item(row, rows, index, true)}
 				{/each}
 			</NavList>
 		</div>
-	{/if}
+	{/each}
 	<ol class="projects">
 		{#each projects as project (project.id)}
 			{@const branch = tree(project)}
@@ -455,6 +470,7 @@
 			lead={row.tile ? worktree : undefined}
 			onopen={() => attend(row)}
 			onclose={unpeek}
+			divert={(proceed) => !!divert?.(peekedChat.id, proceed)}
 			onfile={(path, cursor) => {
 				if (peekedChat && !peekedChat.locationError && onfile?.(ownerKey(peekedChat), path, cursor)) peeking = undefined;
 			}}

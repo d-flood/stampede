@@ -1,16 +1,14 @@
 <script lang="ts">
 	import { leader, rigs, runsOn, type Rig } from '#lib/config.svelte.ts';
 	import { form } from '#lib/form.ts';
-	import { supports } from '#lib/host-features.ts';
-	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { chord, followup, frameShortcuts, shortcut, type Command, type Pending } from '#lib/shell/shortcuts.ts';
 	import FloatingBar from '#lib/ui/FloatingBar.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
 	import { onMount } from 'svelte';
 
-	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
+	type Props = { ontab(index: number): void; onnew(): void; onterminal(): void; onfiles(): void; onsearch(): void; onclose(target: Element | null): void; ondrawer(): void; onhome(): void; onpalette(): void; onrig(rig: Rig): void; onsplit(): void; onnext(): void };
 
-	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onpalette, onrig, onsplit, onnext }: Props = $props();
+	let { ontab, onnew, onterminal, onfiles, onsearch, onclose, ondrawer, onhome, onpalette, onrig, onsplit, onnext }: Props = $props();
 
 	const modifiers = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'];
 	let pending = $state<Pending>();
@@ -27,6 +25,7 @@
 			case 'close': return onclose(target);
 			case 'palette': return onpalette();
 			case 'drawer': return ondrawer();
+			case 'home': return onhome();
 			case 'leader': pending = 'leader'; return;
 			case 'rig':
 				if (shortcuts.length) pending = 'rig';
@@ -38,8 +37,7 @@
 			case 'files': return onfiles();
 			case 'search': return onsearch();
 			case 'terminal':
-				if (supports(hostInfo(), 'terminals')) onterminal();
-				return;
+				return onterminal();
 			default: {
 				if ('tab' in command) return ontab(command.tab);
 				const rig = typeof command.rig === 'number' ? rigs()[command.rig] : shortcuts.find((rig) => rig.shortcut === command.rig);

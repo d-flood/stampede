@@ -153,7 +153,7 @@ A new Chat that continues an earlier conversation from before one of its user me
 _Avoid_: branch, clone, copy
 
 **Handoff**:
-A new Chat on any Rig that starts from a brief of an earlier Chat. The source Agent writes the brief as a Side question, and it waits in the new Chat's Composer.
+A new Chat on any Rig that starts from a brief of an earlier Chat. The source Agent writes the brief as a Side question, and it waits in the new Chat's Composer. In a Thread, a Handoff instead begins the Thread's next Session, as its first message, once the user has reviewed it or written it themselves.
 _Avoid_: transfer, summary, continuation
 
 **Side question**:
@@ -191,12 +191,20 @@ _Avoid_: ultra effort
 ### Assistants
 
 **Assistant**:
-A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes.
+A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes. Turned off, it keeps all of these and does nothing until the user turns it on; what paused stays paused.
 _Avoid_: Agent, bot, Rig
 
 **Home**:
 The personal Assistant shared across the Projects and Devices of one Host. Each Host has its own Home.
 _Avoid_: global Agent, Home Host, Drawer Chat
+
+**Excluded Project**:
+A Project the user keeps Home from reading, along with its worktrees and any Projects inside it. Its own Chats and the user's History are unaffected, and what a Thread's Session already read can't be taken back.
+_Avoid_: hidden Project, blocked Project
+
+**Chat draft**:
+A message Home suggests for a new Chat in a Project. The user can edit or cancel it; opening it puts it in that Chat's Composer, and nothing starts until the user sends it.
+_Avoid_: Linked Chat, Handoff, task
 
 **Project assistant**:
 The Assistant for a Project, shared across a repository's local worktrees but not across clones.
@@ -206,12 +214,32 @@ _Avoid_: Project Agent, Main, lead Chat
 A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at the destination Assistant. Approval to install is distinct from making tools available or authorizing unattended actions.
 _Avoid_: hook, installation command
 
+**Skill**:
+Instructions an Assistant reads when a task calls for them. It names every approved Skill to its Agent but gives the text only on request, and a Skill grants no permission.
+_Avoid_: Template, Clip, script
+
+**Script**:
+One executable file kept for an Assistant, which only the user can run, in a Terminal, as the exact revision they approved.
+_Avoid_: Automation, Skill, staged command
+
+**MCP server**:
+A local program or remote service that gives an Assistant tools. Approving one lets Stampede connect and list its tools. The Assistant may use only those the user turns on, and only for as long as their definitions stay the same. An update keeps the revision it replaces until it works, and a server turned off is neither used nor contacted.
+_Avoid_: plugin, connector, extension
+
+**Setup**:
+Installing one program an MCP server needs and the Host lacks, started once for each approval, in a Terminal. Stampede never repeats it by itself; it only looks again for the program.
+_Avoid_: dependency manager, Automation
+
+**Secret**:
+A value an MCP server can't work without, such as an API key, which the user enters for one approved revision of it. The Host keeps it in the operating system's protected storage and gives it to that server alone. Removing the server deletes it unless the user keeps it to delete later.
+_Avoid_: credential in a Chat, setting
+
 **Thread**:
-One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. A Project assistant's Thread has its own target Project, independent of the Focused Project.
+One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project. The user can remove any but an Assistant's first, which leaves its Linked Chats, memories and History in place.
 _Avoid_: Session, Subagent
 
 **Temporary Thread**:
-A Thread that uses the Assistant's identity but neither draws on nor contributes to personal memory. It is excluded from Assistant searches, not necessarily from the Agent's native history.
+A Thread that keeps the Assistant's personality and operating instructions but gets none of the user's preferences or memories and adds none. It is excluded from Assistant searches, not from History or the Agent's native history. A reminder or Linked Chat it suggests outlasts it only if the user reviews and keeps that exact text, with nothing that leads back to it.
 _Avoid_: private Chat, incognito Session
 
 **Linked Chat**:
@@ -222,13 +250,25 @@ _Avoid_: child Agent, Subagent, Thread
 The transfer of direction of a Linked Chat from its Assistant to the user, explicitly or with the user's first direct instruction. The Assistant can follow progress but cannot direct the Chat again until the user hands it back.
 _Avoid_: Handoff, Fork
 
+**Assistant identity**:
+An Assistant's personality, the user's preferences and its operating instructions, each written or approved by the user and kept apart from its memories. It shapes how the Assistant works and grants no permission.
+_Avoid_: system prompt, Rig settings
+
 **Core memory**:
 The small set of facts and preferences an Assistant brings to each non-temporary Thread.
 _Avoid_: context window, history
 
 **Long-term memory**:
-What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from.
+What an Assistant has learned and can recall when relevant, distinct from the conversations it learned from. Its own guesses stay here, marked as such, until the user confirms them.
 _Avoid_: Session history, transcript
+
+**Recall by meaning**:
+An option, off until the user turns it on, for Home to find memories that say something in other words, besides those that share words with a message. A small model on the Host does it, and turning it off removes the model without touching any memory.
+_Avoid_: semantic search, embeddings, vector database
+
+**Memory consolidation**:
+An option, off until the user turns it on for an Assistant with a Rig and a limit of turns, to learn in the background from what they wrote in its Threads since. Each pass is one turn without tools, starts only for new messages and leaves anything the user settled for them to decide.
+_Avoid_: training, heartbeat, dreaming
 
 **Forgotten memory**:
 A memory removed from an Assistant's knowledge and excluded from automatic recall and relearning from its known sources. Forgetting does not erase the original conversations from History.
@@ -238,8 +278,32 @@ _Avoid_: deleted Session, erased history
 A standing instruction for Stampede to act once or repeatedly at a given time or in response to an event, with or without an Agent. It outlives the Chat that created it.
 _Avoid_: Run, Workflow, cron job
 
+**Logic**:
+Short Python in an Automation that decides, from what approved read-only tools answer and what it kept last time, whether to use other approved tools or tell the user something. Stampede evaluates it itself within fixed limits, and it can reach nothing on the Host.
+_Avoid_: script, code step, sandbox
+
+**Host program**:
+A program already on the Host that an Automation runs outside those limits, with the user's own access, because they chose it. Its approval names the exact program, arguments, files and other programs it needs.
+_Avoid_: script, command, shell step
+
+**Analysis**:
+A Report on what changed since the last one that reached the user, written in a new Chat that can only read what its Assistant may. An Automation starts it only when something did change, and what it covered counts as reported only once the Report is delivered.
+_Avoid_: digest, heartbeat, summary job
+
+**Occurrence**:
+One time an Automation acted, or missed its time, on schedule, on an event or because the user ran it. It may stand for earlier times or events that started nothing of their own. Stampede records it before it acts and never repeats it, even when the outcome is uncertain. One whose approval no longer holds is blocked: it goes no further and says why.
+_Avoid_: Run, execution, job
+
+**Warning**:
+An Automation's notice on the screen of one named person's sign-in, which may be followed by signing out that same sign-in. The sign-out waits five full minutes from when the Host has proof the Warning was displayed, and is dropped without that proof, after its expiry, or if the sign-in changed. Extending one drops the pending sign-out and starts over with a new Warning.
+_Avoid_: notification, timer, countdown
+
+**Report**:
+What an Automation leaves in the Thread or Chat its user chose, shown there to the user and never sent to its Agent. Its delivery is recorded apart from what the Automation did, so a failed one can be retried alone.
+_Avoid_: message, prompt, result
+
 **Automation approval**:
-The user's revocable authorization for an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access.
+The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes. For Logic it also names the Python, and for a Host program every file it pins. An Assistant needs separate approval for unattended use.
 _Avoid_: Desktop access, Rig permission
 
 ### Pages
@@ -455,7 +519,7 @@ The collapsible panel beside the main window, showing one section at a time: Fil
 _Avoid_: explorer, wing, panel; never call its sections "tabs"
 
 **Needs attention**:
-True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker.
+True of a Tab whose Agent is waiting, or is done and not yet viewed on any Device; of an Epic whose Run paused or finished or whose Landing was refused; and of an Automation with a failure or blocker, or a notification no Device has shown. Reports held up for one reason need it once, until they are delivered or dismissed.
 _Avoid_: unread, alert
 
 **Attention list**:
