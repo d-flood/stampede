@@ -10,7 +10,9 @@ for (const name of ['first', 'second']) {
 		writeFileSync(`${process.env.STAMPEDE_E2E_ROOT}/isolation.marker`, 'owned', { flag: 'wx' });
 		await page.goto('/');
 		const projects = await showProjects(page);
-		await expect(projects.getByRole('listitem', { includeHidden: true })).toHaveCount(0);
+		const tiles = projects.getByRole('listitem', { includeHidden: true });
+		await expect(tiles).toHaveCount(1);
+		await expect(tiles.getByRole('button', { name: 'Home', exact: true })).toBeVisible();
 		await projects.getByRole('button', { name: 'Open Project' }).click();
 		await page.getByRole('option', { name: /[/\\]alpha$/ }).click();
 		await expect(projects.getByRole('button', { name: 'alpha', exact: true })).toBeVisible();

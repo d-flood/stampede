@@ -172,6 +172,9 @@ impl Assistants {
     pub async fn load(data_dir: &Path, config: watch::Receiver<Arc<Config>>, chats: Arc<Chats>, sessions: Arc<Sessions>, terminals: Arc<Terminals>) -> io::Result<Arc<Self>> {
         let dir = data_dir.join(DIR);
         private_dir(&dir)?;
+        // Sessions are matched to Home by their canonical directory.
+        #[cfg(windows)]
+        let dir = crate::paths::canonicalize(dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db).map_err(io::Error::other)?;
         let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), admitting: Default::default(), directing: Default::default(), rules: OnceLock::new(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
