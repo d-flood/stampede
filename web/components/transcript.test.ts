@@ -1,4 +1,4 @@
-import { updateAssistants } from '#lib/assistants.svelte.ts';
+import { updateAssistants, type Linked } from '#lib/assistants.svelte.ts';
 import MessageNav from '#lib/chat/MessageNav.svelte';
 import Transcript from '#lib/chat/Transcript.svelte';
 import { saveRig } from '#lib/config.svelte.ts';
@@ -438,4 +438,35 @@ test('a Chat draft keeps the user’s edit through changes elsewhere, and leads 
 	};
 	await view.rerender({ chats: [chat] });
 	await expect.poll(() => onchat.mock.calls).toEqual([[chat]]);
+});
+
+test('a Linked Chat shows whose message it got and asks before reopening for another', async () => {
+	const host = vi.spyOn(globalThis, 'fetch');
+	onTestFinished(() => host.mockRestore());
+	const requests: unknown[] = [];
+	host.mockImplementation(async (url, init) => {
+		requests.push([url, JSON.parse(String(init?.body))]);
+		return requests.length === 1 ? new Response('Its Session can’t resume, so it takes no more messages.', { status: 409 }) : new Response(null, { status: 204 });
+	});
+	const show = (linked: Partial<Linked>) => updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{
+		id: 'general', title: 'General', default: true, sessions: [], linked: [{ id: 'fix', title: 'Fix the bug', project: 'beta', path: '/beta', rig: 'Claude', state: 'started', direction: 'assistant', sessions: [], ...linked }]
+	}] }]);
+	const asking = { id: 'again', from: 'Home · General', text: 'Lint it too.', state: 'asking', created: 1 } as const;
+	show({ directions: [asking] });
+	onTestFinished(() => updateAssistants([]));
+	const items: Item[] = [{ kind: 'user', template: 'directed', text: '/directed Home · General\nRun the tests.', images: 0 }, { kind: 'linked', id: 'fix', title: 'Fix the bug' }];
+	const view = await render(Transcript, { items, chats: [], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	await expect.element(view.getByRole('region', { name: 'User message 1' })).toHaveTextContent('From Home · General Run the tests.');
+	const card = view.getByRole('group', { name: 'Fix the bug' });
+	await expect.element(card.getByText('Lint it too.')).toBeVisible();
+	const reopen = card.getByRole('button', { name: 'Reopen and send' });
+	await reopen.click();
+	await expect.element(card.getByRole('alert')).toMatchTextContent('can’t resume');
+	await reopen.click();
+	await card.getByRole('button', { name: 'Take over' }).click();
+	show({ direction: 'user' });
+	await expect.element(reopen).not.toBeInTheDocument();
+	await card.getByRole('button', { name: 'Hand back' }).click();
+	const allow = ['/api/home/linked/fix', { action: 'allow', direction: 'again' }];
+	await expect.poll(() => requests).toEqual([allow, allow, ['/api/home/linked/fix', { action: 'direct', to: 'user' }], ['/api/home/linked/fix', { action: 'direct', to: 'assistant' }]]);
 });

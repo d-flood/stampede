@@ -18,7 +18,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{
     AppState,
-    assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
+    assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, directions::Rule, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
     attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Item, errand::{Ended, Errand}, sessions::Known, tool_reply},
     epics::Epics,
@@ -433,6 +433,8 @@ impl Automations {
         automations.follow();
         automations.watch();
         automations.listen(lifecycle);
+        let db = Arc::clone(&automations.db);
+        automations.conversations.assistants.follow_rules(move |rule| stands(&db.lock().unwrap(), rule).unwrap_or_else(|error| { eprintln!("cannot check an Automation: {error}"); false }));
         Ok(automations)
     }
 
@@ -837,6 +839,7 @@ impl Automations {
     /// Sends a conversation its approved message, once.
     async fn prompt(&self, occurrence: i64, belongs: &Belongs, prompt: &Prompt) -> Result<Settled, Failure> {
         if let Some(refused) = self.admit(occurrence, Go::Check).await? { return Ok(refused); }
+        if prompt.to.kind() == delivery::Kind::Linked { return self.instruct(occurrence, belongs, prompt).await; }
         let chat = match self.conversations.addressed(belongs, &prompt.to, prompt.reopen).await {
             Ok(chat) => chat,
             Err(reason) => return Ok(Settled::Blocked { reason, ended: false }),
@@ -844,6 +847,18 @@ impl Automations {
         if let Some(refused) = self.admit(occurrence, Go::Send(None)).await? { return Ok(refused); }
         self.conversations.chats.send(&chat, &prompt.text, true, &[]);
         Ok(Settled::Done { evidence: String::new(), at: None })
+    }
+
+    /// Hands a Linked Chat its approved message, which waits there behind whatever that Chat has to do first.
+    async fn instruct(&self, occurrence: i64, belongs: &Belongs, prompt: &Prompt) -> Result<Settled, Failure> {
+        let blocked = |reason| Ok(Settled::Blocked { reason, ended: false });
+        if let Err(reason) = self.conversations.directs(belongs, &prompt.to, prompt.reopen).await { return blocked(reason); }
+        if let Some(refused) = self.admit(occurrence, Go::Send(None)).await? { return Ok(refused); }
+        let (automation, revision) = self.read(move |db| db.query_row("SELECT automation, revision FROM occurrences WHERE id = ?", [occurrence], |row| Ok((row.get(0)?, row.get(1)?)))).await?;
+        match self.conversations.assistants.schedule(prompt.to.id(), Rule { automation, revision }, &prompt.text, prompt.reopen).await {
+            Ok(evidence) => Ok(Settled::Done { evidence, at: None }),
+            Err(reason) => blocked(reason),
+        }
     }
 
     /// Looks for proof of a call whose answer never came, without making it again.
@@ -1031,7 +1046,7 @@ impl Automations {
         if text.is_empty() || text.chars().count() > PROMPT_CHARS { return Err(refuse(format!("Provide `text` of 1–{PROMPT_CHARS} characters."))); }
         if text.chars().any(deceptive) { return Err(refuse("The `text` contains hidden or direction-changing characters. Remove them.".to_owned())); }
         let to = if to == "this" { here.clone() } else {
-            self.conversations.target(belongs, &Place::new(here.kind(), to), None).await.map_err(refuse)?
+            self.conversations.target(belongs, &self.conversations.place(here, to), None).await.map_err(refuse)?
         };
         Ok(Some(vec![Step::Prompt(Box::new(Prompt { to, text, reopen }))]))
     }
@@ -1202,6 +1217,7 @@ impl Automations {
             Ok(None)
         }).await?;
         if let Some(claimed) = claimed { self.perform(claimed); }
+        self.conversations.assistants.admit_or_log().await;
         Ok(())
     }
 
@@ -1256,7 +1272,9 @@ impl Automations {
                 if automation.trigger.repeats() { db.execute("UPDATE automations SET next_due = ? WHERE id = ?", params![automation.resumed(now)?, automation.id])?; }
             }
             Ok(())
-        }).await
+        }).await?;
+        self.conversations.assistants.admit_or_log().await;
+        Ok(())
     }
 
     /// The next times a schedule would come due, before anyone approves it.
@@ -1417,6 +1435,13 @@ fn grace(trigger: &Trigger, steps: &[Step], minutes: Option<i64>, current: Optio
     let most = if let Trigger::Interval { every, .. } = trigger { most.min(every * MINUTE) } else { most };
     // A Host that wakes from sleep needs a moment to notice the time.
     Ok(wanted.clamp(MINUTE, most))
+}
+
+/// Whether what a rule sent may still go out.
+fn stands(db: &Connection, rule: &Rule) -> rusqlite::Result<bool> {
+    if paused(db)? { return Ok(false); }
+    let approved = db.query_row("SELECT approved_revision IS ? AND status NOT IN ('proposed', 'paused', 'cancelled') FROM automations WHERE id = ?", params![rule.revision, rule.automation], |row| row.get(0)).optional()?;
+    Ok(approved.unwrap_or_default())
 }
 
 fn paused(db: &Connection) -> rusqlite::Result<bool> {
@@ -2047,9 +2072,9 @@ pub fn tool() -> Value {
                 "send": {
                     "type": "object", "description": "Instead of `message`, which only the user reads: prompt an Agent, which costs a turn and can act. Use it only when the user asked for that.",
                     "properties": {
-                        "to": { "type": "string", "minLength": 1, "maxLength": 64, "description": "`this`, or the id of another open Chat of this Project's." },
+                        "to": { "type": "string", "minLength": 1, "maxLength": 64, "description": "`this`, or the id of another open Chat of this Project's. In an Assistant's Thread, `this`, another Thread or one of its Linked Chats." },
                         "text": { "type": "string", "minLength": 1, "maxLength": PROMPT_CHARS },
-                        "reopen": { "type": "boolean", "description": "Whether it may start that Chat's Agent when it isn't running. Defaults to false, and the message then isn't sent." },
+                        "reopen": { "type": "boolean", "description": "Whether it may start that Chat's Agent when it isn't running, and reopen a closed Linked Chat. Defaults to false, and the message then isn't sent." },
                     }, "required": ["to", "text"], "additionalProperties": false,
                 },
                 "project": { "type": "string", "minLength": 1, "maxLength": 64, "description": "With `tool`, `logic`, `program` or `analysis`: the id of the Project it concerns, if any." },
@@ -2220,7 +2245,9 @@ pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
         Some("propose") => match serde_json::from_value::<Proposal>(arguments) {
             Ok(proposal) => {
                 let origin = Origin { chat_id: chat.id, title: chat.title.unwrap_or(chat.rig) };
-                state.automations.propose(belongs, origin, here, proposal).await.map(|automation| described(&automation, now))
+                let proposed = state.automations.propose(belongs, origin, here, proposal).await;
+                state.assistants.admit_or_log().await;
+                proposed.map(|automation| described(&automation, now))
             }
             Err(error) => Err((StatusCode::BAD_REQUEST, format!("Invalid proposal: {error}"))),
         },

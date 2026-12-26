@@ -32,7 +32,13 @@ export type Thread = {
 	target?: Target;
 	/** The Linked Chats it started or queued, oldest first. */
 	linked?: Linked[];
+	/** The summaries it owes the user once some of those settle. */
+	summaries?: Summary[];
 };
+/** One answer the user wants about several Linked Chats, asked of the Thread's Agent once all of them settle. */
+export type Summary = { id: string; request: string; linked: string[]; /** Whether a restart left open if the Agent was asked. */ uncertain: boolean; problem?: string };
+/** A message for a Linked Chat that hasn't certainly reached it. One that is `asking` needs the user to reopen its Chat. */
+export type Directed = { id: string; /** The Assistant and its Thread or Automation. */ from: string; text: string; state: 'asking' | 'queued' | 'uncertain'; /** What holds it up besides the turn it waits for. */ problem?: string; created: number };
 /** A Project Chat an Assistant started for a Thread. Whether it's at work shows on the Chat itself. */
 export type Linked = {
 	id: string;
@@ -48,6 +54,11 @@ export type Linked = {
 	state: 'queued' | 'starting' | 'started' | 'failed' | 'cancelled' | 'withdrawn';
 	/** Why it never started, or what keeps it queued besides the limit. */
 	problem?: string;
+	/** Who may send its next instruction. */
+	direction: 'assistant' | 'user';
+	directions?: Directed[];
+	/** Why its work was incomplete when its Chat last closed. */
+	unfinished?: string;
 	/** The Chat that last held it, which its Sessions find again once that closed or moved. */
 	chatId?: string;
 	/** Oldest first. */
@@ -153,12 +164,12 @@ export function linkedById(id: string): { assistant: Assistant; thread: Thread; 
 	return linkedWhere((linked) => linked.id === id);
 }
 
-/** The Thread a Linked Chat was started from. */
-export function originOf(chat: Chat): Thread | undefined {
-	return linkedWhere((linked) => holds(linked, chat))?.thread;
+/** The Linked Chat a Chat holds, and the Thread it was started from. */
+export function originOf(chat: Chat): ReturnType<typeof linkedWhere> {
+	return linkedWhere((linked) => holds(linked, chat));
 }
 
-function linkedWhere(is: (linked: Linked) => boolean) {
+function linkedWhere(is: (linked: Linked) => boolean): { assistant: Assistant; thread: Thread; linked: Linked } | undefined {
 	for (const assistant of listed) {
 		for (const thread of assistant.threads) {
 			const linked = thread.linked?.find(is);
@@ -170,15 +181,17 @@ function linkedWhere(is: (linked: Linked) => boolean) {
 export type LinkedStatus = { label: string; tone: 'working' | 'waiting' | 'done' | 'failed' | 'idle' };
 
 /** What a Linked Chat is doing, given its open Chat. */
-export function linkedStatus({ state, problem }: Linked, chat?: Chat): LinkedStatus {
+export function linkedStatus({ state, problem, directions }: Linked, chat?: Chat): LinkedStatus {
 	if (state === 'queued') return problem ? { label: 'On hold', tone: 'waiting' } : { label: 'Queued', tone: 'idle' };
 	if (state === 'starting') return { label: 'Starting', tone: 'working' };
 	if (state === 'failed') return { label: 'Didn’t start', tone: 'failed' };
 	if (state === 'cancelled') return { label: 'Cancelled', tone: 'idle' };
 	if (state === 'withdrawn') return { label: 'Withdrawn', tone: 'idle' };
+	if (directions?.some((direction) => direction.state === 'asking')) return { label: 'Waiting for you', tone: 'waiting' };
 	if (!chat) return { label: 'Closed', tone: 'idle' };
 	if (chat.status === 'waiting') return { label: 'Waiting for you', tone: 'waiting' };
 	if (chat.status === 'working' || chat.background) return { label: 'Working', tone: 'working' };
+	if (directions?.some(({ state, problem }) => state === 'queued' && problem)) return { label: 'On hold', tone: 'waiting' };
 	return { label: 'Turn ended', tone: 'done' };
 }
 
@@ -244,9 +257,24 @@ export async function linkedOpening(id: string): Promise<string> {
 	return (await json<{ text: string }>(await fetch(`/api/home/linked/${id}`))).text;
 }
 
+async function actOnLinked(id: string, action: object): Promise<void> {
+	const response = await fetch(`/api/home/linked/${id}`, send('POST', action));
+	if (!response.ok) throw new Error(await response.text());
+}
+
 /** Takes a Linked Chat out of the queue. */
-export async function cancelLinked(id: string): Promise<void> {
-	const response = await fetch(`/api/home/linked/${id}`, send('POST', { action: 'cancel' }));
+export const cancelLinked = (id: string) => actOnLinked(id, { action: 'cancel' });
+
+/** Takes over a Linked Chat, or hands it back to its Assistant. */
+export const directLinked = (id: string, to: Linked['direction']) => actOnLinked(id, { action: 'direct', to });
+
+/** Reopens a Linked Chat for one message its Assistant asked to send. */
+export const allowDirected = (id: string, direction: string) => actOnLinked(id, { action: 'allow', direction });
+
+export const discardDirected = (id: string, direction: string) => actOnLinked(id, { action: 'discard', direction });
+
+export async function cancelSummary(id: string): Promise<void> {
+	const response = await fetch(`/api/home/summaries/${id}`, { method: 'DELETE' });
 	if (!response.ok) throw new Error(await response.text());
 }
 

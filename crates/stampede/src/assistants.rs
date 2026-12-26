@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs, io, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs, io, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{SystemTime, UNIX_EPOCH}};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -10,6 +10,7 @@ use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessi
 pub mod briefing;
 pub mod calls;
 pub mod credentials;
+pub mod directions;
 pub mod drafts;
 pub mod home;
 pub mod host_programs;
@@ -23,9 +24,12 @@ mod recall;
 pub mod runtimes;
 pub mod scope;
 pub mod servers;
+pub mod summaries;
 pub mod target;
 
+use directions::Rule;
 use linked::Linked;
+use summaries::Summary;
 use scope::{Copied, Excluded};
 use target::Target;
 
@@ -97,6 +101,9 @@ pub struct Thread {
     /// The Project Chats it started or queued, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<Linked>,
+    /// The summaries it owes the user once some of those settle.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub summaries: Vec<Summary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -136,6 +143,10 @@ pub struct Assistants {
     opening: tokio::sync::Mutex<()>,
     /// Lets one caller at a time decide which queued Linked Chats start.
     admitting: tokio::sync::Mutex<()>,
+    /// Orders what the user and an Assistant send Linked Chats, so neither slips past a change of who directs one.
+    directing: tokio::sync::Mutex<()>,
+    /// Whether an Automation still stands as it was approved.
+    rules: OnceLock<Box<dyn Fn(&Rule) -> bool + Send + Sync>>,
     config: watch::Receiver<Arc<Config>>,
     chats: Arc<Chats>,
     sessions: Arc<Sessions>,
@@ -150,7 +161,7 @@ impl Assistants {
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
         let listed = read(&db, sessions.host()).map_err(io::Error::other)?;
-        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), admitting: Default::default(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
+        let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), admitting: Default::default(), directing: Default::default(), rules: OnceLock::new(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
@@ -162,6 +173,13 @@ impl Assistants {
         let sweeper = Arc::clone(&assistants);
         tokio::spawn(async move { sweeper.sweep().await });
         Ok(assistants)
+    }
+
+    /// Lets Automations send Linked Chats messages, each only while `stands` says its rule does.
+    pub fn follow_rules(self: &Arc<Self>, stands: impl Fn(&Rule) -> bool + Send + Sync + 'static) {
+        let _ = self.rules.set(Box::new(stands));
+        let assistants = Arc::clone(self);
+        tokio::spawn(async move { assistants.admit_or_log().await });
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Arc<Vec<Assistant>>> {
@@ -562,6 +580,13 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 12)?;
         transaction.commit()?;
     }
+    if version < 13 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(directions::TABLES)?;
+        transaction.execute_batch(summaries::TABLES)?;
+        transaction.pragma_update(None, "user_version", 13)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -587,7 +612,7 @@ fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
         let excluded = scope::excluded(db, &assistant.id)?;
         let threads = threads.query_map([&assistant.id], |row| {
             let id: String = row.get(0)?;
-            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
+            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, summaries: summaries::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
         })?.collect::<rusqlite::Result<_>>()?;
         Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, ..assistant })
     }).collect()

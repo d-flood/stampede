@@ -60,6 +60,36 @@ pub fn continued(path: &Path, typed: &str) -> String {
     }
 }
 
+const DIRECTED: &str = include_str!("templates/directed.md").trim_ascii_end();
+
+/// An Assistant's message for a Linked Chat, which names who sent it.
+pub fn directed(from: &str, text: &str) -> String {
+    format!("{}\n\n{text}", DIRECTED.replace("{from}", from))
+}
+
+const SUMMARY: &str = include_str!("templates/summary.md").trim_ascii_end();
+
+/// Asks a Thread's Agent for the summary the user requested, now that `settled` lists how each Linked Chat came to rest.
+pub fn summary(request: &str, settled: &str) -> String {
+    format!("{SUMMARY}\n\n{settled}\n\n{request}")
+}
+
+/// Who sent a Linked Chat's message, and what it says.
+fn direction(text: &str) -> Option<(&str, &str)> {
+    let (before, after) = DIRECTED.split_once("{from}")?;
+    let (head, typed) = text.split_once("\n\n")?;
+    Some((head.strip_prefix(before)?.strip_suffix(after)?, typed))
+}
+
+fn concluded(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix(SUMMARY)?.strip_prefix("\n\n")?.split_once("\n\n")
+}
+
+/// What an Assistant or the user asked for in a message Stampede sent for them.
+pub fn sent(text: &str) -> Option<&str> {
+    direction(text).or_else(|| concluded(text)).map(|(_, asked)| asked)
+}
+
 const RENDER_ERRORS: &str = include_str!("templates/render-errors.md").trim_ascii_end();
 
 pub fn render_errors(text: &str, reports: &[(&String, &String)]) -> String {
@@ -200,6 +230,8 @@ pub fn recognize(text: &str, data_dir: &Path) -> Option<(&'static str, String)> 
         let typed = typed.map(|typed| recognize(typed, data_dir).map_or_else(|| typed.to_owned(), |(_, typed)| typed));
         return Some(("continued", typed.map_or_else(|| "/continued".to_owned(), |typed| format!("/continued {typed}"))));
     }
+    if let Some((from, typed)) = direction(text) { return Some(("directed", format!("/directed {from}\n{typed}"))); }
+    if let Some((settled, request)) = concluded(text) { return Some(("summary", format!("/summary {}\n{request}", settled.lines().count()))); }
     TEMPLATES.iter().chain([&TICKETS, &TICKET, &RESOLVER, &REVIEWER, &REMEDIATOR, &HANDOFF]).find_map(|template| {
         let opening = template.opening(data_dir);
         let typed = text.strip_prefix(&opening);
@@ -221,6 +253,7 @@ pub fn typed<'a>(text: &'a str, template: Option<&str>) -> &'a str {
     let text = match template {
         Some("render-errors") => text.strip_prefix("/render-errors ").unwrap_or(text),
         Some("continued") => text,
+        Some("directed" | "summary") => return text.split_once('\n').map_or("", |(_, typed)| typed),
         _ => return text,
     };
     if text == "/continued" { "" } else { text.strip_prefix("/continued ").unwrap_or(text) }

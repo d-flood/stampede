@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { cancelLinked, linkedById, linkedChat, linkedOpening, linkedStatus, nameOf } from '#lib/assistants.svelte.ts';
+	import { allowDirected, cancelLinked, discardDirected, linkedById, linkedChat, linkedOpening, linkedStatus, nameOf } from '#lib/assistants.svelte.ts';
 	import type { Chat } from '#lib/device.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename } from '#lib/paths.ts';
+	import Directing from '#lib/chat/Directing.svelte';
 	import { activityLabel } from '#lib/chat/stampede-tools.ts';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -23,7 +24,7 @@
 
 	let opening = $state<string>();
 	let shown = $state(false);
-	let cancelling = $state(false);
+	let acting = $state(false);
 	let error = $state<string>();
 
 	async function toggle() {
@@ -38,15 +39,15 @@
 		}
 	}
 
-	async function cancel() {
-		cancelling = true;
+	async function act(action: Promise<void>) {
+		acting = true;
 		error = undefined;
 		try {
-			await cancelLinked(linkedId);
+			await action;
 		} catch (caught) {
 			error = (caught as Error).message;
 		} finally {
-			cancelling = false;
+			acting = false;
 		}
 	}
 </script>
@@ -71,6 +72,19 @@
 			{:else if active && status?.tone === 'working' && chat?.activity}
 				<p class="activity">{activityLabel(chat.activity)}</p>
 			{/if}
+			{#if !chat && linked.unfinished}<InlineWarning>{linked.unfinished}</InlineWarning>{/if}
+			{#each linked.directions ?? [] as { id, from, text, state, problem } (id)}
+				<div class="direction" role="group" aria-label={state === 'asking' ? 'Message to reopen it with' : 'Waiting message'}>
+					<p>{state === 'asking' ? `${from} wants to reopen it and send:` : state === 'uncertain' ? `May have arrived from ${from}:` : `Queued from ${from}:`}</p>
+					<div class="opening">{text}</div>
+					{#if problem}<InlineWarning>{problem}</InlineWarning>{/if}
+					<div class="actions">
+						{#if state === 'asking'}<Button variant="primary" disabled={acting} onclick={() => act(allowDirected(linkedId, id))}>Reopen and send</Button>{/if}
+						<Button variant={state === 'asking' ? 'ghost' : 'default'} disabled={acting} onclick={() => act(discardDirected(linkedId, id))}>{state === 'uncertain' ? 'Dismiss' : 'Discard'}</Button>
+					</div>
+				</div>
+			{/each}
+			{#if linked.state === 'started'}<Directing assistant={found!.assistant} {linked} {chat} />{/if}
 			{#if shown && opening !== undefined}<div class="opening" role="group" aria-label="Opening message">{opening}</div>{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			<div class="actions">
@@ -79,7 +93,7 @@
 				{:else if linked.state === 'started' && linked.source && onsource}
 					<Button onclick={() => onsource(linked.source!)}>Reopen Chat</Button>
 				{:else if linked.state === 'queued'}
-					<Button tone="danger" variant="ghost" busy={cancelling} disabled={cancelling} onclick={cancel}>Cancel</Button>
+					<Button tone="danger" variant="ghost" busy={acting} disabled={acting} onclick={() => act(cancelLinked(linkedId))}>Cancel</Button>
 				{/if}
 				<Button variant="ghost" aria-expanded={shown} onclick={toggle}>{shown ? 'Hide opening message' : 'Opening message'}</Button>
 			</div>
@@ -159,6 +173,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.direction {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
 	}
 
 	.opening {

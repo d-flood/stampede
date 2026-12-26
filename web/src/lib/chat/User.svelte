@@ -4,6 +4,7 @@
 	import ArrowCounterClockwise from '~icons/ph/arrow-counter-clockwise';
 	import ArrowsSplit from '~icons/ph/arrows-split';
 	import ClockCounterClockwise from '~icons/ph/clock-counter-clockwise';
+	import LinkSimple from '~icons/ph/link-simple';
 	import DotsThree from '~icons/ph/dots-three-bold';
 	import Caret from '#lib/ui/Caret.svelte';
 	import ImageBroken from '~icons/ph/image-broken';
@@ -42,6 +43,13 @@
 				<div class="user continued">
 					<p class="origin"><ClockCounterClockwise aria-hidden="true" /><span>Continued from <span class="source">{continued || 'an earlier Session'}</span></span></p>
 					{#if typed}<Text item={markdown(typed)} />{/if}
+				</div>
+			{:else if item.template === 'directed' || item.template === 'summary'}
+				{@const [head, ...typed] = lines}
+				{@const detail = head.slice(item.template.length + 2)}
+				<div class="user continued">
+					<p class="origin"><LinkSimple aria-hidden="true" />{#if item.template === 'directed'}<span>From <span class="source">{detail}</span></span>{:else}<span>Asked once {detail === '1' ? 'its Linked Chat' : `all ${detail} Linked Chats`} settled</span>{/if}</p>
+					<Text item={markdown(typed.join('\n'))} />
 				</div>
 			{:else if lines.length > 12}
 				<details class="user">

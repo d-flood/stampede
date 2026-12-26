@@ -100,6 +100,16 @@ pub struct Session {
     ended: Option<String>,
 }
 
+impl Session {
+    pub fn has_ended(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project.as_ref().map(|project| project.id.as_str())
+    }
+}
+
 #[derive(Serialize)]
 pub struct Found {
     #[serde(flatten)]
@@ -180,7 +190,7 @@ pub struct Sessions {
     // Exclude fork creation and removal from concurrent native catalogue reads.
     side_forks: tokio::sync::Mutex<()>,
     side_runs: Arc<Mutex<HashSet<SessionKey>>>,
-    projects: Arc<Projects>,
+    pub(crate) projects: Arc<Projects>,
     epics: Arc<Epics>,
     config: watch::Receiver<Arc<Config>>,
 }
