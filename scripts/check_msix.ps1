@@ -52,6 +52,36 @@ function Test-StampedeLaunch($installed, [switch]$Login) {
     throw 'Failed to launch the packaged Host and tray.'
 }
 
+function Test-Antigravity($port) {
+    $url = "http://127.0.0.1:$port/api/toolkit"
+    $agents = Invoke-RestMethod -Uri $url -TimeoutSec 30
+    if ($agents | Where-Object { $_.agent -eq 'antigravity' -and $_.installed }) { throw 'Antigravity is already installed.' }
+    $bin = "$env:LOCALAPPDATA\agy\bin"
+    New-Item -ItemType Directory -Path $bin | Out-Null
+    try {
+        Add-Type -OutputAssembly "$env:RUNNER_TEMP\agy.exe" -OutputType ConsoleApplication -TypeDefinition @'
+public class Antigravity {
+    public static int Main(string[] args) {
+        switch (string.Join(" ", args)) {
+            case "--version": System.Console.WriteLine("99.0.0"); return 0;
+            case "login --status": return 0;
+            default: return 1;
+        }
+    }
+}
+'@
+        Copy-Item "$env:RUNNER_TEMP\agy.exe" "$bin\agy.exe"
+        $agents = Invoke-RestMethod -Uri $url -TimeoutSec 30
+        $google = $agents | Where-Object { $_.agent -eq 'antigravity' }
+        if (!$google.installed -or !$google.signedIn -or !$google.work.configured -or $google.work.required -or $google.work.version -ne '99.0.0') {
+            throw "Expected Antigravity to be ready outside PATH. Got $($google | ConvertTo-Json)"
+        }
+    } finally {
+        Remove-Item "$bin\agy.exe" -ErrorAction SilentlyContinue
+        Remove-Item $bin
+    }
+}
+
 try {
     if (!(Get-AppxPackage -Name Microsoft.VCLibs.140.00.UWPDesktop | Where-Object { $_.Architecture -eq 'X64' -and $_.Version -ge [version]'14.0.30704.0' })) {
         $libraries = "$env:RUNNER_TEMP\vclibs.appx"
@@ -60,6 +90,7 @@ try {
     }
     $installed = Install-StampedePackage
     $port = Test-StampedeLaunch $installed
+    Test-Antigravity $port
     $program = "$($installed.InstallLocation)\stampede.exe"
     foreach ($action in 'stop', 'start') {
         Invoke-CommandInDesktopPackage -PackageFamilyName $installed.PackageFamilyName -AppId App -Command $program -Args $action

@@ -82,7 +82,7 @@ pub(crate) fn package_dir() -> Option<&'static PathBuf> {
 }
 
 #[cfg(windows)]
-fn local_app_data() -> PathBuf {
+pub(crate) fn local_app_data() -> PathBuf {
     env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Local"))
 }
 

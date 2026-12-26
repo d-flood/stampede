@@ -155,7 +155,8 @@ fn marker(data: &Path, agent: Agent) -> PathBuf {
 async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry], force: bool) -> Entry {
     let env = config.rig_for(agent).env;
     let work = config.edition == Edition::Work;
-    let mut details = previous.iter().find(|entry| entry.agent == agent).and_then(|entry| entry.work.clone()).unwrap_or_default();
+    let prior = previous.iter().find(|entry| entry.agent == agent);
+    let mut details = prior.and_then(|entry| entry.work.clone()).unwrap_or_default();
     details.configured = config.rigs.iter().any(|rig| rig.agent == agent);
     let installed = super::installed(agent, &env);
     let mut signed = None;
@@ -171,6 +172,9 @@ async fn inspect(agent: Agent, config: &Config, data: &Path, previous: &[Entry],
             async { if check && current.is_some() { latest(agent, &env).await } else { None } }
         );
         signed = status;
+        if prior.is_some_and(|entry| !entry.installed || signed == Some(true) && entry.signed_in != signed) {
+            details.error = None;
+        }
         if check {
             details.checked = Some(Instant::now());
             details.unchecked = newest.is_none();
@@ -325,8 +329,13 @@ async fn prepare(state: &AppState, agent: Agent, connect: bool) -> Result<(), &'
     if !installed {
         if !connect { return Err("This Agent is no longer installed."); }
         progress("installing");
-        if !install(agent, &env).await || !super::installed(agent, &env) {
-            return Err("Installation failed. Check your internet connection and try again.");
+        let finished = install(agent, &env).await;
+        if !super::installed(agent, &env) {
+            return Err(if finished {
+                "The installer finished, but Stampede couldn’t find the Agent. Check where it was installed and try again."
+            } else {
+                "Installation didn’t finish. Try again or install the Agent directly."
+            });
         }
     } else if let Some(target) = target {
         progress("updating");

@@ -86,7 +86,7 @@ case "$*" in
     --version) if test -f "$HOME/updated"; then echo 1.5.30; else echo 1.5.27; fi ;;
     update) echo update >> "$HOME/steps"; if test -f "$HOME/retry"; then : > "$HOME/updated"; fi ;;
     "login --status") test -f "$HOME/signed-in" ;;
-    login) test -f "$HOME/updated" || exit 1; echo login >> "$HOME/steps"; : > "$HOME/signed-in" ;;
+    login) test -f "$HOME/updated" && test ! -f "$HOME/cancel" || exit 1; echo login >> "$HOME/steps"; : > "$HOME/signed-in" ;;
     *) exit 1 ;;
 esac
 "#).unwrap();
@@ -117,6 +117,19 @@ esac
     assert_eq!(fs::read_to_string(server.root.path().join("home/steps")).unwrap(), "update\nupdate\nlogin\n");
 
     let home = server.root.path().join("home");
+    fs::remove_file(home.join("signed-in")).unwrap();
+    fs::write(home.join("cancel"), "").unwrap();
+    request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["signedIn"], false);
+    assert!(google["work"]["error"].is_string());
+    fs::write(home.join("signed-in"), "").unwrap();
+    let entries = toolkit(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["signedIn"], true);
+    assert!(google["work"]["error"].is_null());
+
     fake(&home, "claude", 0);
     std::os::unix::fs::symlink("/bin/bash", bin.path().join("bash")).unwrap();
     let curl = bin.path().join("curl");
