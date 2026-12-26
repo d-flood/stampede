@@ -54,7 +54,7 @@ test('An Artifact serves its own files on its own origin, kept from the Host API
 		expect(await reach(outsideUrl)).toBe('failed');
 		await tab.getByRole('switch', { name: 'Allow internet', exact: true }).click();
 		await expect(tab.getByRole('switch', { name: 'Allow internet', exact: true })).toHaveAttribute('aria-checked', 'true');
-		await expect.poll(() => reach(outsideUrl)).toBe('outside');
+		await expect.poll(() => reach(outsideUrl).catch(() => 'reloading')).toBe('outside');
 		expect(await reach(`${baseURL}/api/version`)).toBe('failed');
 
 		await expect(frame.locator('output')).toHaveText('New');
