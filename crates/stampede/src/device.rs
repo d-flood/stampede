@@ -569,7 +569,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
             },
             Ok(()) = assistant_changes.changed() => {
                 let assistants = assistant_changes.borrow_and_update().clone();
-                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants }));
+                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants, "disabled": device.app.assistants.disabled() }));
             }
             Ok(()) = meaning_changes.changed() => device.meaning_changed(),
             Ok(()) = automation_changes.changed() => {
@@ -663,6 +663,7 @@ impl Device {
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "assistants": *self.app.assistants.list(),
+                    "disabledAssistants": self.app.assistants.disabled(),
                     "automations": *self.app.automations.list(),
                     "cloudRecovery": &*self.recovery.borrow(),
                     "terminalNotice": *self.terminal_notice.borrow(),

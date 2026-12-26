@@ -93,6 +93,8 @@ export type Assistant = {
 	/** How many changes to its memories wait for the user's decision. */
 	suggestions?: number;
 };
+/** An Assistant the user turned off, which keeps everything and does nothing. */
+export type Disabled = { id: string; project?: string };
 /** A Project Home may read, unless it or the Project `within` which it lies is excluded. */
 export type Readable = { id: string; path: string; open: boolean; excluded: boolean; within?: string };
 export type ChatDraft = {
@@ -107,10 +109,12 @@ export type ChatDraft = {
 };
 
 let listed = $state.raw<Assistant[]>([]);
+let disabled = $state.raw<Disabled[]>([]);
 let chosen = $state.raw<Record<string, string>>({});
 
-export function updateAssistants(next: Assistant[]) {
+export function updateAssistants(next: Assistant[], off: Disabled[] = []) {
 	listed = next;
+	disabled = off;
 	for (const { id, threads } of next) {
 		if (chosen[id]) continue;
 		const last = sessionStorage.getItem(key(id)) ?? localStorage.getItem(key(id));
@@ -129,9 +133,13 @@ export function assistants(): Assistant[] {
 	return listed;
 }
 
+export function turnedOff(): Disabled[] {
+	return disabled;
+}
+
 /** What an Assistant goes by: Home, or its Project's name. */
 export function nameOf(id?: string): string {
-	const project = listed.find((assistant) => assistant.id === id)?.project;
+	const project = [...listed, ...disabled].find((assistant) => assistant.id === id)?.project;
 	return project ? basename(project, hostInfo()) : 'Home';
 }
 
@@ -140,7 +148,7 @@ export function drawerPlace(key: string): string | undefined {
 	if (key === DRAWER) return 'Drawer';
 	const id = assistantOf(key);
 	if (id === undefined) return;
-	return listed.some((assistant) => assistant.id === id && assistant.project) ? `${nameOf(id)} assistant` : 'Home';
+	return [...listed, ...disabled].some((assistant) => assistant.id === id && assistant.project) ? `${nameOf(id)} assistant` : 'Home';
 }
 
 /** Changes whenever one of these revisions does, in any Assistant. */
@@ -222,7 +230,7 @@ export function chooseThread(assistantId: string, threadId: string) {
 	localStorage.setItem(key(assistantId), threadId);
 }
 
-const send = (method: 'PUT' | 'POST', body: object): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+export const send = (method: 'PUT' | 'POST', body: object): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 /** Finds the assistant of an open Project. */
 export async function assistantFor(projectId: string): Promise<Located> {

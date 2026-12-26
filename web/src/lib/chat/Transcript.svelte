@@ -5,6 +5,7 @@
 	import Calls from '#lib/chat/Calls.svelte';
 	import Canvas from '#lib/chat/Canvas.svelte';
 	import ChatDraft from '#lib/chat/ChatDraft.svelte';
+	import KeepTask from '#lib/chat/KeepTask.svelte';
 	import LinkedChat from '#lib/chat/LinkedChat.svelte';
 	import IntegrationItem from '#lib/integrations/IntegrationItem.svelte';
 	import IdentityItem from '#lib/memory/IdentityItem.svelte';
@@ -32,7 +33,7 @@
 	setCopyDelegate();
 
 	type Entry = Item | { kind: 'questions'; record: AnsweredQuestions } | { kind: 'setting'; record: SettingChange } | { kind: 'report'; record: Delivered & { after: number } };
-	let { onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], reports = [], choices, activity, path = [], agent, resets, outlined, restorable, made, chats, onchat, onsource, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; reports?: (Delivered & { after: number })[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; chats?: Chat[]; onchat?(chat: Chat): void; onsource?(id: string): void; onartifact?(path: string): void; onhandoff?(): void; onopen?(path: string[]): void; onattend?(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { thread, onrendererror, items, continued, main, active = true, hidden = false, answered = [], changes = [], reports = [], choices, activity, path = [], agent, resets, outlined, restorable, made, chats, onchat, onsource, onartifact, onopen, onattend, ondiff, onkeep, onexpand, onrewind, onrestore, onfork, onhandoff }: { /** The Thread it belongs to. */ thread?: string; onrendererror?: (index: number, message: string) => void; items: Item[]; /** The title of the Session this Chat continues. */ continued?: string; main?: Item[]; active?: boolean; hidden?: boolean; answered?: AnsweredQuestions[]; changes?: SettingChange[]; reports?: (Delivered & { after: number })[]; choices?: Record<Setting, Choice[]>; activity?: string | null; path?: string[]; agent?: Agent; resets?: ResetCredits | null; /** The item whose block wears an outline. */ outlined?: number; /** The user messages whose turn files can be restored to before. */ restorable?: ReadonlyMap<number, number>; /** The artifacts each turn made, by the index of its user message. */ made?: ReadonlyMap<number, Artifact[]>; chats?: Chat[]; onchat?(chat: Chat): void; onsource?(id: string): void; onartifact?(path: string): void; onhandoff?(): void; onopen?(path: string[]): void; onattend?(subagent: string): void; ondiff?(path: string): void; onkeep?(canvas: string): void; onexpand?(index: number): void; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const annotations = $derived.by(() => {
 		const byIndex = new Map<number, Entry[]>();
@@ -58,7 +59,7 @@
 	}
 
 	function interim(item: Entry) {
-		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'draft', 'linked', 'integration', 'memory', 'identity', 'notice', 'questions', 'setting', 'report'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
+		return !['user', 'shell', 'text', 'html', 'media', 'automation', 'draft', 'linked', 'copy', 'integration', 'memory', 'identity', 'notice', 'questions', 'setting', 'report'].includes(item.kind) && !(item.kind === 'canvas' && item.write);
 	}
 
 	type Block = { kind: 'spawn' | 'rail' | 'plain'; indices: number[]; entries: Entry[] };
@@ -406,6 +407,8 @@
 		<ChatDraft draftId={item.id} title={item.title} {active} {chats} {onchat} />
 	{:else if item.kind === 'linked'}
 		<LinkedChat linkedId={item.id} title={item.title} {active} {chats} {onchat} {onsource} />
+	{:else if item.kind === 'copy'}
+		<KeepTask copyId={item.id} task={item.task} {thread} {active} {chats} {onchat} {onsource} />
 	{:else if item.kind === 'integration'}
 		<IntegrationItem integrationId={item.id} name={item.name} {active} />
 	{:else if item.kind === 'memory'}

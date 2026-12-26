@@ -60,6 +60,21 @@ impl Trigger {
         }
     }
 
+    /// The same schedule, if it is one that could be asked for now.
+    pub fn checked(self, now: i64) -> Result<Self, Error> {
+        let checked = match self {
+            Self::Once { at, zone: name } => Self::Once { at, zone: zone(Some(&name))?.1 },
+            Self::Interval { from, every: every @ MIN_EVERY..=MAX_MINUTES, zone: name } if from >= 0 => Self::Interval { from, every, zone: zone(Some(&name))?.1 },
+            Self::Weekly { time, days, zone } => match Self::draft(None, None, Some(Repeat { every_minutes: None, time: Some(time), days: Some(days) }), Some(&zone), now)? {
+                Some(trigger) => trigger,
+                None => return refuse(PASSED),
+            },
+            _ => return refuse("That schedule can’t be kept."),
+        };
+        checked.due(now)?;
+        Ok(checked)
+    }
+
     pub fn once(&self) -> bool {
         matches!(self, Self::Once { .. })
     }

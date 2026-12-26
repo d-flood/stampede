@@ -191,7 +191,7 @@ _Avoid_: ultra effort
 ### Assistants
 
 **Assistant**:
-A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes.
+A persistent identity with its own instructions, memories, skills and tools, shared across its conversations even when its Rig changes. Turned off, it keeps all of these and does nothing until the user turns it on; what paused stays paused.
 _Avoid_: Agent, bot, Rig
 
 **Home**:
@@ -235,11 +235,11 @@ A value an MCP server can't work without, such as an API key, which the user ent
 _Avoid_: credential in a Chat, setting
 
 **Thread**:
-One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project.
+One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project. The user can remove any but an Assistant's first, which leaves its Linked Chats, memories and History in place.
 _Avoid_: Session, Subagent
 
 **Temporary Thread**:
-A Thread that keeps the Assistant's personality and operating instructions but gets none of the user's preferences or memories and adds none. It is excluded from Assistant searches, not from History or the Agent's native history.
+A Thread that keeps the Assistant's personality and operating instructions but gets none of the user's preferences or memories and adds none. It is excluded from Assistant searches, not from History or the Agent's native history. A reminder or Linked Chat it suggests outlasts it only if the user reviews and keeps that exact text, with nothing that leads back to it.
 _Avoid_: private Chat, incognito Session
 
 **Linked Chat**:

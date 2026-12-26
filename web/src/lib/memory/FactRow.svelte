@@ -56,7 +56,7 @@
 		{/if}
 	</div>
 	<small>
-		{categories[fact.category]}{fact.project ? ` about ${basename(fact.project.path, hostInfo())}` : ''} · {fact.origin === 'inferred' ? 'Guessed' : fact.earlier.length ? 'Corrected' : fact.origin === 'stated' ? 'Learned' : 'Saved'} {ago(fact.updatedAt)}{#each fact.sources as source, index (index)}{index ? ', ' : ' · From '}<Button variant="link" title="Show where you said this" onclick={() => onsource(source.id)}>{source.label}</Button>{/each}
+		{categories[fact.category]}{fact.project ? ` about ${basename(fact.project.path, hostInfo())}` : ''} · {fact.origin === 'inferred' ? 'Guessed' : fact.earlier.length ? 'Corrected' : fact.origin === 'stated' ? 'Learned' : 'Saved'} {ago(fact.updatedAt)}{#each fact.sources as source, index (index)}{index ? ', ' : ' · From '}{#if source.gone}{source.label} (removed){:else}<Button variant="link" title="Show where you said this" onclick={() => onsource(source.id)}>{source.label}</Button>{/if}{/each}
 	</small>
 	{#each fact.earlier as { content, until } (until + content)}<small>Until {ago(until)}: “{content}”</small>{/each}
 	{#if fact.project?.excluded}<small>{who} doesn’t get this while you exclude that Project.</small>

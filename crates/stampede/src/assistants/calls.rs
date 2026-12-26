@@ -108,6 +108,11 @@ impl Call {
         }
     }
 
+    /// The Thread whose target it is held to, if any.
+    pub fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
     /// The same call, to be bound to what would answer it now.
     pub fn wanted(&self) -> Wanted {
         Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().filter(|_| self.thread.is_none()).map(|project| project.id.clone()), thread: self.thread.clone() }
@@ -216,7 +221,8 @@ impl Assistants {
     pub async fn concern<'v>(&self, project: Option<String>, thread: Option<&str>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
         let explicit = project.map(|id| known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")).transpose()?;
         let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known)).collect();
-        if let Some((_, thread)) = thread.and_then(|id| self.thread(id)) {
+        if let Some(id) = thread {
+            let (_, thread) = self.thread(id).ok_or_else(|| self.missing(id))?;
             self.steady(&thread)?;
             let held = thread.target.ok_or("This Thread has no target.")?;
             let within = |project: &&Known| Path::new(&project.path).starts_with(&held.path) || Path::new(&held.path).starts_with(&project.path);

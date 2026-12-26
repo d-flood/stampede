@@ -1,6 +1,7 @@
-import type { Assistant } from '#lib/assistants.svelte.ts';
+import type { Assistant, Disabled } from '#lib/assistants.svelte.ts';
 import type { Attention } from '#lib/attention.ts';
 import type { Listed } from '#lib/automations.svelte.ts';
+import type { CopyTask } from '#lib/chat/copies.ts';
 import type { Owner } from '#lib/owner.ts';
 import { rememberHost } from '#lib/host-info.svelte.ts';
 import type { HostInfo } from '#lib/paths.ts';
@@ -73,6 +74,7 @@ export type Item =
 	| { kind: 'draft'; id: string; title: string }
 	| { kind: 'linked'; id: string; title: string }
 	| { kind: 'integration'; id: string; name: string }
+	| { kind: 'copy'; id: string; task: CopyTask }
 	/** `revision` is of the save it offers to undo. */
 	| { kind: 'memory'; id: string; revision?: number }
 	| { kind: 'identity'; id: string }
@@ -288,7 +290,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; disabledAssistants?: Disabled[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -307,7 +309,7 @@ export type ServerMessage =
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; assistantId?: string; drawer?: true; chats: Chat[] }
-	| { type: 'assistants.changed'; assistants: Assistant[] }
+	| { type: 'assistants.changed'; assistants: Assistant[]; disabled?: Disabled[] }
 	| { type: 'automations.changed'; listed: Listed }
 	| { type: 'assistant.error'; assistantId?: string | null; error: string }
 	| { type: 'thread.created'; assistantId: string; threadId: string }

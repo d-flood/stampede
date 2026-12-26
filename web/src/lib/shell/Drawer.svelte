@@ -2,7 +2,8 @@
 	import type { Marks } from '#lib/attention.ts';
 	import { hostName, rigs, type Agent, type Rig } from '#lib/config.svelte.ts';
 	import type { Chat, Device, Project, ServerMessage, Terminal } from '#lib/device.svelte.ts';
-	import { assistantFor, assistantOfThread, assistants, chooseThread, currentThread, home, nameOf, threadOf, type Located, type Thread } from '#lib/assistants.svelte.ts';
+	import { assistantFor, assistantOfThread, assistants, chooseThread, currentThread, home, nameOf, threadOf, turnedOff, type Assistant, type Located, type Thread } from '#lib/assistants.svelte.ts';
+	import { turnOn, type Retiring } from '#lib/automations/retire.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import { openMemory } from '#lib/memory.svelte.ts';
 	import { assistantKey, DRAWER } from '#lib/owner.ts';
@@ -14,7 +15,7 @@
 	import { terminalPromoted } from '#lib/terminal-launcher.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import LaunchpadCards from '#lib/shell/LaunchpadCards.svelte';
-	import { loadChatView, loadCloseTerminal, loadEarlierSessions, loadHomeProjects, loadNewSession, loadTerminalView } from '#lib/shell/lazy.ts';
+	import { loadChatView, loadCloseTerminal, loadEarlierSessions, loadHomeProjects, loadNewSession, loadRetire, loadTerminalView } from '#lib/shell/lazy.ts';
 	import { drawerItems, drawerMenu, rigItems } from '#lib/shell/new-tab.ts';
 	import type TerminalView from '#lib/shell/TerminalView.svelte';
 	import { loadToolkit, ready, toolkit, type SetupStep } from '#lib/toolkit.svelte.ts';
@@ -39,6 +40,7 @@
 	import GitBranch from '~icons/ph/git-branch';
 	import NotePencil from '~icons/ph/note-pencil';
 	import Plus from '~icons/ph/plus';
+	import Power from '~icons/ph/power';
 	import Brain from '~icons/ph/brain';
 	import PuzzlePiece from '~icons/ph/puzzle-piece';
 	import X from '~icons/ph/x';
@@ -83,6 +85,8 @@
 	let temporary = $state(false);
 	let renewing = $state(false);
 	let choosing = $state(false);
+	let retiring = $state<Retiring & { name: string }>();
+	let turning = $state(false);
 	const formId = $props.id();
 	let closing = $state<Terminal>();
 	const views = $state<Record<string, TerminalView>>({});
@@ -124,8 +128,10 @@
 	const places = $derived<{ value: Place; label: string }[]>([{ value: 'tabs', label: 'Drawer' }, { value: 'home', label: 'Home' }, ...(project || asked ? [{ value: 'project' as const, label: 'Project' }] : [])]);
 	const own = $derived(located?.project === project?.id ? located : undefined);
 	const assistant = $derived(at === 'project' ? assistants().find(({ id }) => id === (asked ?? own?.assistant)) : home());
-	const unset = $derived(!assistant && (at === 'home' || (at === 'project' && !!own && !own.assistant)));
-	const who = $derived(assistant ? nameOf(assistant.id) : at === 'project' && own ? basename(own.path, hostInfo()) : 'Home');
+	const disabled = $derived(at === 'tabs' || assistant ? undefined : turnedOff().find(({ id, project }) => (at === 'home' ? !project : id === (asked ?? own?.assistant))));
+	const unset = $derived(!assistant && !disabled && (at === 'home' || (at === 'project' && !!own && !own.assistant)));
+	const who = $derived(assistant || disabled ? nameOf((assistant ?? disabled)!.id) : at === 'project' && own ? basename(own.path, hostInfo()) : 'Home');
+	const called = $derived((assistant ?? disabled)?.project ? `the ${who} assistant` : who);
 	const startable = $derived(!!assistant && (at === 'home' || own?.assistant === assistant.id));
 	const here = $derived(project && (labels.get(project.id) ?? basename(project.path, hostInfo())));
 	const thread = $derived(assistant && currentThread(assistant));
@@ -198,6 +204,21 @@
 			off();
 		};
 	}
+
+	async function enable(id: string) {
+		turning = true;
+		threadError = '';
+		try {
+			await turnOn(id);
+		} catch (caught) {
+			threadError = (caught as Error).message;
+		} finally {
+			turning = false;
+		}
+	}
+
+	const turnOff = ({ id }: Assistant) => (retiring = { kind: 'assistant', id, name: called });
+	const remove = ({ id, title }: Thread) => (retiring = { kind: 'thread', id, name: title });
 
 	/** Asks what the current Thread's next Session starts with. */
 	export function newSession() {
@@ -373,11 +394,13 @@
 			{#if assistant}
 				<div class="threads">
 					<div role="tablist" aria-label="Threads">
-						{#each assistant.threads as { id, title, chatId, sessions, temporary } (id)}
+						{#each assistant.threads as held (held.id)}
+							{@const { id, title, chatId, sessions, temporary } = held}
 							{@const chat = threadChats.find((chat) => chat.id === chatId)}
 							<Menu context items={[
 								{ label: 'New Session…', onselect: () => { chooseThread(assistant.id, id); newSession(); } },
-								...(closable(chat) ? [{ label: 'Close Chat', onselect: () => onclosechat(chat) }] : [])
+								...(closable(chat) ? [{ label: 'Close Chat', onselect: () => onclosechat(chat) }] : []),
+								...(held.default ? [] : [{ label: 'Remove Thread…', onselect: () => remove(held) }])
 							]}>
 								{#snippet trigger(props)}
 									<Tab
@@ -461,7 +484,7 @@
 			{#if form() === 'phone'}
 				{@const waiting = integrations + knowledge}
 				<Counted count={waiting} title="{waiting} to review">
-					<Menu items={[{ label: `What ${who} knows`, hint: knowledge ? `${knowledge} to review` : undefined, onselect: () => openMemory(assistant.id) }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations(assistant.id) }, ...(assistant.project ? [] : [{ label: 'What Home can read', onselect: () => (choosing = true) }])]}>
+					<Menu items={[{ label: `What ${who} knows`, hint: knowledge ? `${knowledge} to review` : undefined, onselect: () => openMemory(assistant.id) }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations(assistant.id) }, ...(assistant.project ? [] : [{ label: 'What Home can read', onselect: () => (choosing = true) }]), ...(thread && !thread.default ? [{ label: 'Remove Thread…', onselect: () => remove(thread) }] : []), { label: `Turn ${called} off…`, onselect: () => turnOff(assistant) }]}>
 						{#snippet trigger(props)}
 							<IconButton {...props} label={waiting ? `More for ${who}, ${waiting} to review` : `More for ${who}`}><DotsThree /></IconButton>
 						{/snippet}
@@ -475,6 +498,7 @@
 					<IconButton label={integrations ? `Integrations, ${integrations} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations(assistant.id)}><PuzzlePiece /></IconButton>
 				</Counted>
 				{#if !assistant.project}<IconButton label="What Home can read" title="What Home can read" onclick={() => (choosing = true)}><Eye /></IconButton>{/if}
+				<IconButton label="Turn {called} off…" title="Turn {called} off…" aria-haspopup="dialog" onclick={() => turnOff(assistant)}><Power /></IconButton>
 			{/if}
 		{/if}
 		{#if form() === 'desktop' && at === 'tabs' && active && 'terminal' in active && views[active.id]}
@@ -508,6 +532,15 @@
 	<div class="tabs">
 		{#if onscreen && at === 'project' && !asked && locateError}
 			<div class="start"><div class="pad"><InlineWarning role="alert">{locateError}</InlineWarning></div></div>
+		{:else if onscreen && disabled}
+			<div class="start" {@attach enter}>
+				<div class="pad">
+					<h2>{disabled.project ? `${who} assistant` : who} is turned off</h2>
+					<p>It keeps its Threads, memories and integrations, but does nothing. Once you turn it on, paused Automations stay paused until you resume them, and you keep directing its Linked Chats.</p>
+					<div class="turn"><Button variant="primary" disabled={turning} busy={turning} onclick={() => enable(disabled.id)}>Turn on</Button></div>
+					{#if threadError}<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>{/if}
+				</div>
+			</div>
 		{:else if onscreen && (unset || missingRig)}
 			<div class="start" {@attach enter}>
 				<div class="pad">
@@ -627,6 +660,12 @@
 {#if renewing && assistant && thread}
 	{#await loadNewSession() then { default: NewSession }}
 		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={assistant.defaultRig} />
+	{/await}
+{/if}
+
+{#if retiring}
+	{#await loadRetire() then { default: Retire }}
+		<Retire bind:open={() => !!retiring, (open) => { if (!open) retiring = undefined; }} {retiring} name={retiring.name} />
 	{/await}
 {/if}
 
@@ -888,11 +927,15 @@
 		font-weight: 600;
 	}
 
+	.turn {
+		margin-bottom: var(--space-4);
+	}
+
 	.trust {
 		margin: 0 0 var(--space-4);
 	}
 
-	section:not(.phone) .pad > :is(h2, p) {
+	section:not(.phone) .pad > :is(h2, p, .turn) {
 		text-align: center;
 	}
 

@@ -226,7 +226,7 @@ impl Assistants {
         tokio::spawn(async move {
             let noted = assistants.write(move |db| {
                 let noted = db.execute("INSERT OR IGNORE INTO noted(thread, epoch, message, assistant, at, due) SELECT t.id, t.epoch, ?, t.assistant, ?, ? FROM threads t JOIN consolidations c ON c.assistant = t.assistant
-                    WHERE t.chat = ? AND t.temporary = 0 AND c.status != 'off'", params![message, at, at + GATHERING, chat])?;
+                    WHERE t.chat = ? AND t.temporary = 0 AND t.removed IS NULL AND c.status != 'off'", params![message, at, at + GATHERING, chat])?;
                 if noted > 0 { touch(db, &assistant.id)?; }
                 Ok(())
             }).await;

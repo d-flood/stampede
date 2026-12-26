@@ -5,6 +5,7 @@ pub mod delivery;
 mod events;
 mod evidence;
 pub mod logic;
+pub mod retire;
 pub mod schedule;
 
 use std::{collections::BTreeSet, io, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
@@ -18,7 +19,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{
     AppState,
-    assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, directions::Rule, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
+    assistants::{Assistant, Assistants, TEMPORARY, copies, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, directions::Rule, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
     attention::{Attention, Feed, Source, Tab, Why},
     chats::{self, Chat, Item, errand::{Closing, Ended, Errand}, sessions::Known, tool_reply},
     epics::Epics,
@@ -479,13 +480,13 @@ impl Automations {
         });
     }
 
-    /// Holds what an integration or exclusion the user changed no longer allows, as soon as they change it.
+    /// Holds what an integration, an exclusion, a Thread or an Assistant the user changed no longer allows, as soon as they change it.
     fn watch(self: &Arc<Self>) {
         let (automations, mut changed, mut projects) = (Arc::clone(self), self.conversations.assistants.subscribe(), self.conversations.sessions.opened());
         tokio::spawn(async move {
             let mut seen = None;
             loop {
-                let now = changed.borrow_and_update().iter().map(|assistant| (assistant.integrated, assistant.scope_revision)).collect::<Vec<_>>();
+                let now = changed.borrow_and_update().iter().map(|assistant| (assistant.id.clone(), assistant.integrated, assistant.scope_revision, assistant.threads.iter().map(|thread| thread.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
                 if seen.as_ref() != Some(&now) {
                     match automations.audit().await {
                         Ok(()) => seen = Some(now),
@@ -505,20 +506,11 @@ impl Automations {
     }
 
     async fn audit(&self) -> Result<(), Failure> {
-        if !self.list().automations.iter().any(|automation| (automation.works() || matches!(automation.trigger, Trigger::Event(_))) && !automation.settled()) { return Ok(()); }
+        let depends = |automation: &Automation| automation.works() || matches!(automation.trigger, Trigger::Event(_)) || matches!(automation.belongs, Belongs::Assistant(_)) || matches!(automation.delivery, Delivery::Report { .. });
+        if !self.list().automations.iter().any(|automation| depends(automation) && !automation.settled()) { return Ok(()); }
         let (known, assistants) = (self.conversations.known().await.map_err(broken)?, Arc::clone(&self.conversations.assistants));
-        self.write(move |db| {
-            for automation in select(db, "a.status IN ('scheduled', 'paused') ORDER BY a.created", [])? {
-                // One under way is checked again just before its call.
-                if automation.running() { continue; }
-                match automation.standing(&assistants, &known) {
-                    Err(barred) if barred.stale || automation.status == Status::Scheduled || automation.held.is_some() => hold(db, &automation, &barred)?,
-                    Ok(()) if automation.held.as_ref().is_some_and(|held| held != LOOPING && *held != automation.trigger.lost()) => { db.execute("UPDATE automations SET held = NULL, held_unseen = 0 WHERE id = ?", [&automation.id])?; }
-                    _ => {}
-                }
-            }
-            Ok(())
-        }).await
+        let now = self.clock.now();
+        self.write(move |db| Ok(sweep(db, &assistants, &known, now)?)).await
     }
 
     /// The unfinished Automations that would call an integration.
@@ -548,6 +540,10 @@ impl Automations {
                 // Recording the end of the occurrence in flight wakes this again.
                 if automation.running() { continue; }
                 let Some(first) = automation.next_due else { continue };
+                if let Some(barred) = automation.parted(&assistants) {
+                    hold(db, &automation, &barred)?;
+                    continue;
+                }
                 // However many times passed, only the latest can still start.
                 let (at, skipped) = automation.trigger.latest(first, now);
                 let outcome = if now > at + automation.grace { Outcome::Missed } else { Outcome::Running };
@@ -814,7 +810,7 @@ impl Automations {
         let (mut listed, mut assistants) = (self.subscribe(), self.conversations.assistants.subscribe());
         loop {
             listed.mark_unchanged();
-            if !assistants.borrow_and_update().iter().any(|other| other.id == assistant && other.scope_revision == revision) { return NARROWED.to_owned(); }
+            if !assistants.borrow_and_update().iter().any(|other| other.id == assistant && other.scope_revision == revision) { return self.conversations.assistants.off(assistant).unwrap_or_else(|| NARROWED.to_owned()); }
             let ended = self.read(move |db| db.query_row("SELECT a.status = 'cancelled' OR a.approved_revision IS NOT o.revision FROM occurrences o JOIN automations a ON a.id = o.automation WHERE o.id = ?", [occurrence], |row| row.get(0))).await;
             if ended.unwrap_or(true) { return "You changed or cancelled this while it was being written, so Stampede stopped it.".to_owned(); }
             tokio::select! {
@@ -964,20 +960,9 @@ impl Automations {
                 (None, None, Some(automation)) => automation.steps.clone(),
                 (None, None, None) => return refuse("Provide the reminder's `message`."),
             };
-            let trigger = match (watch, request.in_minutes) {
-                (Some(watch), _) => Trigger::Event(watch),
-                (None, Some(minutes @ 1..=MAX_MINUTES)) if request.at.is_none() && request.repeat.is_none() => {
-                    let (_, zone) = zone(request.time_zone.as_deref())?;
-                    Trigger::Once { at: (now / 1000 + minutes * 60) * 1000, zone }
-                }
-                (None, Some(_)) => return refuse("Provide `in_minutes` from 1 to five years, without another time."),
-                (None, None) => {
-                    let kept = current.as_ref().map(|automation| &automation.trigger);
-                    match Trigger::draft(kept, request.at.as_deref(), request.repeat, request.time_zone.as_deref(), now)?.or_else(|| kept.cloned()) {
-                        Some(trigger) => trigger,
-                        None => return refuse("Provide when to act: `at`, `in_minutes`, `repeat` or `when`."),
-                    }
-                }
+            let trigger = match watch {
+                Some(watch) => Trigger::Event(watch),
+                None => timed(current.as_ref().map(|automation| &automation.trigger), request.at, request.in_minutes, request.repeat, request.time_zone, now)?,
             };
             if matches!(steps[0], Step::Prompt(_)) && matches!(&trigger, Trigger::Event(watch) if watch.chats()) {
                 return refuse("A Chat's events can't send a message to a Chat, as that could set itself off. Use a time, or leave a report instead.");
@@ -994,15 +979,30 @@ impl Automations {
                 (Some(DeliverTo::Devices), _) | (None, _) => Delivery::Devices,
             };
             let id = current.as_ref().map_or_else(new_id, |automation| automation.id.clone());
-            if current.is_none() {
-                let (project, path, assistant) = belongs.columns();
-                db.execute("INSERT INTO automations(id, revision, status, project, project_path, assistant, chat, chat_title, created, updated) VALUES (?, 0, 'proposed', ?, ?, ?, ?, ?, ?, ?)",
-                    params![id, project, path, assistant, origin.chat_id, origin.title, now, now])?;
-            }
+            if current.is_none() { create(db, &id, &belongs, &origin, now)?; }
             revise(db, &id, &trigger, &steps, &delivery, grace, now)?;
             db.execute("UPDATE automations SET status = 'proposed', next_due = NULL WHERE id = ?", [&id])?;
             find(db, &id)?.ok_or(Error::Broken(rusqlite::Error::QueryReturnedNoRows))
         }).await
+    }
+
+    /// Proposes a reminder the user accepted from a Temporary Thread, which it doesn't name.
+    pub async fn keep(&self, id: String, assistant: &Assistant, message: String, trigger: Trigger, to: Option<Place>) -> Result<(), Failure> {
+        let belongs = Belongs::Assistant(assistant.id.clone());
+        let delivery = delivery::verified(self.conversations.verify(&belongs, Wanted::at(to, false)).await)?;
+        let origin = Origin { chat_id: String::new(), title: assistant.called() };
+        let now = self.clock.now();
+        self.write(move |db| {
+            if find(db, &id)?.is_some() { return refuse(copies::KEPT); }
+            let (trigger, steps) = (trigger.checked(now)?, [Step::Notify { message: valid(&message)? }]);
+            create(db, &id, &belongs, &origin, now)?;
+            revise(db, &id, &trigger, &steps, &delivery, grace(&trigger, &steps, None, None)?, now)?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn keeps(&self, id: String) -> Result<bool, Failure> {
+        self.read(move |db| Ok(find(db, &id)?.is_some())).await
     }
 
     /// The work a proposal asks for, bound to what would do it, or nothing if it asks for a reminder. What it leaves out of a change
@@ -1179,7 +1179,7 @@ impl Automations {
                         (_, None) => automation.steps.clone(),
                     };
                     if steps[0].tells() && delivery == Delivery::Quiet { return refuse("A reminder or a report has to go somewhere."); }
-                    standing(&automation)?;
+                    standing(&Automation { delivery: delivery.clone(), ..automation.clone() })?;
                     let grace = grace(&trigger, &steps, late_minutes, Some(&automation))?;
                     let revision = revise(db, &id, &trigger, &steps, &delivery, grace, now)?;
                     approve(db, &id, revision, now)?;
@@ -1381,6 +1381,7 @@ impl Automation {
 
     /// Whether everything its approval names is still as the user approved it.
     fn standing(&self, assistants: &Assistants, known: &[Known]) -> Result<(), Barred> {
+        if let Some(barred) = self.parted(assistants) { return Err(barred); }
         if let Trigger::Event(watch) = &self.trigger { watch.standing(&self.belongs, assistants, known)?; }
         if !self.works() { return Ok(()); }
         if let Step::Prompt(_) = self.steps[0] { return Ok(()); }
@@ -1429,6 +1430,24 @@ fn valid(message: &str) -> Result<String, Error> {
     let message = message.trim();
     if message.is_empty() || message.chars().count() > MESSAGE_CHARS { return refuse(format!("Provide a message of 1–{MESSAGE_CHARS} characters.")); }
     Ok(message.to_owned())
+}
+
+/// When a proposal has a rule act, or `current` if it doesn't say.
+fn timed(current: Option<&Trigger>, at: Option<String>, minutes: Option<i64>, repeat: Option<Repeat>, name: Option<String>, now: i64) -> Result<Trigger, Error> {
+    match minutes {
+        Some(minutes @ 1..=MAX_MINUTES) if at.is_none() && repeat.is_none() => Ok(Trigger::Once { at: (now / 1000 + minutes * 60) * 1000, zone: zone(name.as_deref())?.1 }),
+        Some(_) => refuse("Provide `in_minutes` from 1 to five years, without another time."),
+        None => match Trigger::draft(current, at.as_deref(), repeat, name.as_deref(), now)?.or_else(|| current.cloned()) {
+            Some(trigger) => Ok(trigger),
+            None => refuse("Provide when to act: `at`, `in_minutes`, `repeat` or `when`."),
+        },
+    }
+}
+
+fn create(db: &Transaction, id: &str, belongs: &Belongs, origin: &Origin, now: i64) -> rusqlite::Result<()> {
+    let (project, path, assistant) = belongs.columns();
+    db.execute("INSERT INTO automations(id, revision, status, project, project_path, assistant, chat, chat_title, created, updated) VALUES (?, 0, 'proposed', ?, ?, ?, ?, ?, ?, ?)",
+        params![id, project, path, assistant, origin.chat_id, origin.title, now, now]).map(|_| ())
 }
 
 /// How long past its time a rule may start: as asked, as before, or as usual, but never so late that its next time comes first or a call surprises anyone.
@@ -1496,6 +1515,23 @@ fn hold(db: &Transaction, automation: &Automation, barred: &Barred) -> rusqlite:
     } else {
         db.execute("UPDATE automations SET status = 'paused', held = ?, held_unseen = 1 WHERE id = ?", params![barred.reason, automation.id])
     }.map(|_| ())
+}
+
+/// Holds every rule that may not go on as things stand, and forgets why one was held once it may.
+fn sweep(db: &Transaction, assistants: &Assistants, known: &[Known], now: i64) -> rusqlite::Result<()> {
+    for automation in select(db, "a.status IN ('scheduled', 'paused') ORDER BY a.created", [])? {
+        // One under way is checked again just before its call.
+        if automation.running() {
+            if automation.parted(assistants).is_some() { release(db, &automation.id, now)?; }
+            continue;
+        }
+        match automation.standing(assistants, known) {
+            Err(barred) if barred.stale || automation.status == Status::Scheduled || automation.held.is_some() => hold(db, &automation, &barred)?,
+            Ok(()) if automation.held.as_ref().is_some_and(|held| held != LOOPING && *held != automation.trigger.lost()) => { db.execute("UPDATE automations SET held = NULL, held_unseen = 0 WHERE id = ?", [&automation.id])?; }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The step an occurrence is at.
@@ -1639,6 +1675,7 @@ fn refusal(db: &Transaction, occurrence: i64, assistants: &Assistants, known: &[
     if automation.status == Status::Paused && cause != Cause::Manual { return blocked("You paused this before it was sent."); }
     // What stops one of many leaves the rest approved.
     let only = cause == Cause::Scheduled && automation.trigger.once();
+    if let Some(Barred { reason, .. }) = automation.parted(assistants) { return Ok(Some(Settled::Blocked { reason, ended: only })); }
     let steps: Vec<Step> = db.query_row("SELECT steps FROM revisions WHERE automation = ? AND revision = ?", params![id, revision], |row| stored(row, "steps"))?;
     let deadline = due.map_or(started + CALL_LATE, |due| due + automation.grace) + if signs_out(&steps) { WARNING } else { 0 };
     let shown: Option<i64> = db.query_row("SELECT MAX(confirmed) FROM attempts WHERE occurrence = ?", [occurrence], |row| row.get(0))?;
@@ -2227,33 +2264,43 @@ fn scope(state: &AppState, chat: &Chat) -> Result<(Belongs, Target), &'static st
     Ok((Belongs::Project(project.ok_or("This Chat's Project is not open.")?), Target::chat(chat)))
 }
 
+/// Offers the reminder a Temporary Thread proposes for the user to review. Anything else it asks for would need what that Thread doesn't get.
+fn offered(proposal: Proposal, now: i64) -> Result<Value, Error> {
+    let Proposal { message: Some(message), at, in_minutes, repeat, time_zone, deliver_to: None | Some(DeliverTo::Devices), when: None, late_minutes: None, automation: None, integration: None, tool: None,
+        arguments: None, target: None, project: None, warning: None, logic: None, program: None, analysis: None, send: None } = proposal else { return refuse(TEMPORARY) };
+    let trigger = timed(None, at, in_minutes, repeat, time_zone, now)?.checked(now)?;
+    Ok(copies::offer(&copies::Task::Reminder { message: valid(&message)?, trigger }))
+}
+
 /// Answers a Chat's call for its own Project, or for Home.
-pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
+pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
+    match answer(state, chat, arguments).await {
+        Ok(value) => json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }),
+        Err((_, reason)) => tool_reply(reason, true),
+    }
+}
+
+async fn answer(state: &AppState, chat: Chat, mut arguments: Value) -> Result<Value, Failure> {
     let action = arguments.as_object_mut().and_then(|arguments| arguments.remove("action"));
-    let (belongs, here) = match scope(state, &chat) {
-        Ok(found) => found,
-        Err(reason) => return tool_reply(reason, true),
-    };
+    let action = action.as_ref().and_then(Value::as_str);
+    let proposal = || serde_json::from_value::<Proposal>(arguments).map_err(|error| (StatusCode::BAD_REQUEST, format!("Invalid proposal: {error}")));
     let now = state.automations.now();
-    let answered = match action.as_ref().and_then(Value::as_str) {
+    let (belongs, here) = match scope(state, &chat) {
+        Err(TEMPORARY) if action == Some("propose") => return Ok(offered(proposal()?, now)?),
+        found => found.map_err(|reason| (StatusCode::CONFLICT, reason.to_owned()))?,
+    };
+    match action {
         Some("list") => state.automations.read(move |db| {
             let (project, _, assistant) = belongs.columns();
             Ok(json!({ "automations": select(db, "a.project = ? AND a.assistant IS ? ORDER BY a.updated DESC LIMIT ?", params![project, assistant, PAGE])?.iter().map(|automation| described(automation, now)).collect::<Vec<_>>() }))
         }).await,
-        Some("propose") => match serde_json::from_value::<Proposal>(arguments) {
-            Ok(proposal) => {
-                let origin = Origin { chat_id: chat.id, title: chat.title.unwrap_or(chat.rig) };
-                let proposed = state.automations.propose(belongs, origin, here, proposal).await;
-                state.assistants.admit_or_log().await;
-                proposed.map(|automation| described(&automation, now))
-            }
-            Err(error) => Err((StatusCode::BAD_REQUEST, format!("Invalid proposal: {error}"))),
-        },
+        Some("propose") => {
+            let origin = Origin { chat_id: chat.id, title: chat.title.unwrap_or(chat.rig) };
+            let proposed = state.automations.propose(belongs, origin, here, proposal()?).await;
+            state.assistants.admit_or_log().await;
+            proposed.map(|automation| described(&automation, now))
+        }
         _ => Err((StatusCode::BAD_REQUEST, "Provide an `action`: propose or list.".to_owned())),
-    };
-    match answered {
-        Ok(value) => json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }),
-        Err((_, reason)) => tool_reply(reason, true),
     }
 }
 
@@ -2261,7 +2308,7 @@ pub async fn call(state: &AppState, chat: Chat, mut arguments: Value) -> Value {
 pub fn item(result: &Value) -> Option<Item> {
     #[derive(Deserialize)]
     struct Proposed { automation: String, message: String }
-    let Proposed { automation: id, message } = chats::structured(result)?;
+    let Some(Proposed { automation: id, message }) = chats::structured(result) else { return copies::item(result) };
     (id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(Item::Automation { id, message })
 }
 

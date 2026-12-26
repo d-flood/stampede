@@ -15,6 +15,7 @@ export const loadMoveToProject = cached(() => import('#lib/chat/MoveToProject.sv
 export const loadHtml = cached(() => import('#lib/chat/Html.svelte'));
 export const loadEarlierSessions = cached(() => import('#lib/chat/EarlierSessions.svelte'));
 export const loadNewSession = cached(() => import('#lib/chat/NewSession.svelte'));
+export const loadRetire = cached(() => import('#lib/shell/Retire.svelte'));
 export const loadHomeProjects = cached(() => import('#lib/shell/HomeProjects.svelte'));
 export const loadCloseTerminal = cached(() => import('#lib/shell/CloseTerminal.svelte'));
 export const loadStopping = cached(() => import('#lib/shell/Stopping.svelte'));

@@ -268,7 +268,9 @@ impl Assistants {
             let mut followed = None;
             loop {
                 let present = assistants.home().map(|home| (home.meaning, home.taught, home.scope_revision));
-                if followed.as_ref() != Some(&present) {
+                // Home still has its model while it is turned off.
+                let away = present.is_none() && assistants.disabled().iter().any(|assistant| assistant.project.is_none());
+                if !away && followed.as_ref() != Some(&present) {
                     followed = Some(present);
                     assistants.tend_meaning().await;
                 }

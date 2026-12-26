@@ -113,7 +113,9 @@ impl Assistants {
             return Ok(());
         }
         if !self.chats.takes_turn(&chat.id) || self.steady(thread).is_err() { return Ok(()); }
-        let lines: Vec<_> = settled.iter().map(|(linked, settled)| format!("- {} · linked {} · {}", linked.title, linked.id, settled.how)).collect();
+        let mut lines: Vec<_> = settled.iter().map(|(linked, settled)| format!("- {} · linked {} · {}", linked.title, linked.id, settled.how)).collect();
+        let left = summary.linked.len() - settled.len();
+        if left > 0 { lines.push(format!("- {left} more, whose Thread the user removed, so you can't look at them")); }
         let text = templates::summary(&summary.request, &lines.join("\n"));
         let completions: Vec<_> = settled.iter().map(|(linked, settled)| (linked.id.clone(), settled.completion.clone())).collect();
         let id = summary.id.clone();

@@ -8,7 +8,7 @@ import Drawer from '#lib/shell/Drawer.svelte';
 import { createRawSnippet } from 'svelte';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 
 test('an empty Drawer offers its Rigs, and a Terminal beside them or under Advanced', async () => {
 	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }, { name: 'Codex', agent: 'codex' }]));
@@ -156,4 +156,47 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await expect.element(naming.getByText('The Agent still keeps its own record of the conversation, and so does your History.')).toBeVisible();
 	await naming.getByRole('button', { name: 'Create' }).click();
 	expect(send).toHaveBeenLastCalledWith({ type: 'thread.create', assistantId: 'home', title: 'Surprise', temporary: true });
+});
+
+test('removing a Thread carries out only the preview the user last saw', async () => {
+	const rule = { id: 'brief', label: 'Stand-up', trigger: { kind: 'weekly', time: '09:00', days: ['mon'], zone: 'UTC' }, revision: 1, status: 'scheduled', effect: 'pauses', redirectable: true };
+	const seen = { name: 'Trip', chats: [{ title: 'Trip', working: true, queued: 0 }], linked: [{ id: 'fix', title: 'Fix the bug', path: '/beta', cancelled: false, open: true }], directions: [], summaries: 0, facts: 1, consolidates: false, automations: [rule], token: 'old' };
+	const added = { ...rule, id: 'late', label: 'Water the plants' };
+	const decisions: unknown[] = [];
+	const host = vi.spyOn(globalThis, 'fetch');
+	onTestFinished(() => host.mockRestore());
+	host.mockImplementation(async (url, init) => {
+		if (String(url).endsWith('/destinations')) return Response.json([{ kind: 'thread', id: 'general', title: 'General' }, { kind: 'thread', id: 'trip', title: 'Trip' }]);
+		if (init?.method !== 'POST') return Response.json(decisions.length ? { ...seen, automations: [rule, added], token: 'new' } : seen);
+		decisions.push(JSON.parse(String(init.body)));
+		return decisions.length === 1 ? new Response('Something here changed since you last saw it.', { status: 409 }) : new Response(null, { status: 204 });
+	});
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }, { id: 'trip', title: 'Trip', default: false, sessions: [] }] }]);
+	onTestFinished(() => updateAssistants([]));
+	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
+	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
+	await view.component.toggle('home');
+	const remove = async (thread: string) => {
+		await view.getByRole('tab', { name: thread }).click({ button: 'right' });
+		await expect.element(page.getByRole('menuitem', { name: 'New Session…' })).toBeVisible();
+		return page.getByRole('menuitem', { name: 'Remove Thread…' });
+	};
+	await expect.element(await remove('General')).not.toBeInTheDocument();
+	await userEvent.keyboard('{Escape}');
+	await (await remove('Trip')).click();
+	const dialog = page.getByRole('dialog', { name: 'Remove “Trip”?' });
+	await expect.element(dialog.getByText('“Fix the bug” carries on in beta, and only you direct it.')).toBeVisible();
+	const brief = dialog.getByRole('listitem', { name: 'Stand-up' }).getByRole('combobox');
+	await expect.element(brief).toHaveValue('quiet');
+	await expect.element(brief.getByRole('option', { name: 'General' })).toBeInTheDocument();
+	expect(brief.getByRole('option', { name: 'Trip' }).query()).toBeNull();
+	await brief.selectOptions('General');
+	const confirm = dialog.getByRole('button', { name: 'Remove Thread' });
+	await confirm.click();
+	await expect.element(dialog.getByRole('alert')).toMatchTextContent('changed since you last saw it');
+	await expect.element(dialog.getByRole('listitem', { name: 'Water the plants' })).toBeVisible();
+	await confirm.click();
+	await expect.element(dialog).not.toBeInTheDocument();
+	const redirects = { brief: { kind: 'thread', id: 'general' } };
+	expect(decisions).toEqual([{ token: 'old', redirects }, { token: 'new', redirects }]);
 });

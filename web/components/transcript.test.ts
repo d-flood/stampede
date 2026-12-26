@@ -440,6 +440,34 @@ test('a Chat draft keeps the user’s edit through changes elsewhere, and leads 
 	await expect.poll(() => onchat.mock.calls).toEqual([[chat]]);
 });
 
+test('a Temporary Thread’s task is kept only once accepted, as the user last worded it', async () => {
+	const host = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }]));
+	onTestFinished(() => host.mockRestore());
+	await saveRig({ name: 'Claude', agent: 'claude-code', mode: 'default', disabled_tools: [] });
+	const kept: unknown[] = [];
+	host.mockImplementation(async (url, init) => {
+		if (init?.method !== 'POST') return Response.json(null);
+		kept.push([url, JSON.parse(String(init.body))]);
+		return Response.json({ linked: 'fix' });
+	});
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }, { id: 'secret', title: 'Secret', default: false, temporary: true, sessions: [] }] }]);
+	onTestFinished(() => updateAssistants([]));
+	const task = { project: 'beta', title: 'Fix the bug', text: 'Fix it.', rig: 'Claude', effort: 'high' };
+	const items: Item[] = [{ kind: 'copy', id: 'offer', task: { kind: 'linked', path: '/beta', task } }];
+	const view = await render(Transcript, { thread: 'secret', items, chats: [], onopen: vi.fn(), onattend: vi.fn(), ondiff: vi.fn() });
+	const card = view.getByRole('group', { name: 'Start a Linked Chat in beta?' });
+	await expect.element(card.getByRole('combobox', { name: 'Keep it with' })).toHaveValue('general');
+	expect(card.getByRole('option', { name: 'Secret' }).query()).toBeNull();
+	await card.getByRole('textbox', { name: 'Opening message' }).fill('Fix it, please.');
+	await card.getByRole('button', { name: 'Don’t keep' }).click();
+	await expect.element(card.getByText('Nothing was kept or started.')).toBeVisible();
+	expect(kept).toEqual([]);
+	await card.getByRole('button', { name: 'Review again' }).click();
+	await card.getByRole('button', { name: 'Start in beta' }).click();
+	await expect.element(view.getByRole('group', { name: 'Fix the bug' })).toBeVisible();
+	expect(kept).toEqual([['/api/copies/offer', { assistant: 'home', thread: 'general', task: { kind: 'linked', path: '/beta', task: { ...task, text: 'Fix it, please.' } } }]]);
+});
+
 test('a Linked Chat shows whose message it got and asks before reopening for another', async () => {
 	const host = vi.spyOn(globalThis, 'fetch');
 	onTestFinished(() => host.mockRestore());

@@ -3,8 +3,8 @@
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
 	import Select from '#lib/ui/Select.svelte';
 
-	/** Chooses among the conversations the Host says an Automation can reach, with `devices` a plain notification, and with `quiet` nowhere at all. */
-	let { label, automation, current, devices = false, to = $bindable(), quiet = $bindable() }: { label: string; automation: string; current?: Target; devices?: boolean; to?: Place; quiet?: boolean } = $props();
+	/** Chooses among the conversations the Host says an Automation can reach, except the Thread `without`, with `devices` a plain notification, and with `quiet` nowhere at all, which `quietly` puts into words. */
+	let { label, automation, current, devices = false, to = $bindable(), quiet = $bindable(), quietly = 'Only its history here', without }: { label: string; automation: string; current?: Target; devices?: boolean; to?: Place; quiet?: boolean; quietly?: string; without?: string } = $props();
 
 	const id = $props.id();
 	const key = ({ kind, id }: Place) => `${kind}:${id}`;
@@ -13,7 +13,7 @@
 
 	$effect(() => {
 		let stale = false;
-		destinations(automation).then((found) => !stale && (options = found), (caught: Error) => !stale && (error = caught.message));
+		destinations(automation).then((found) => !stale && (options = found.filter(({ id }) => id !== without)), (caught: Error) => !stale && (error = caught.message));
 		return () => (stale = true);
 	});
 
@@ -37,7 +37,7 @@
 <div class="field">
 	<label for={id}>{label}</label>
 	<Select {id} bind:value={() => value, choose}>
-		{#if quiet !== undefined}<option value="quiet">Only its history here</option>{/if}
+		{#if quiet !== undefined}<option value="quiet">{quietly}</option>{/if}
 		{#if devices}<option value="">My Devices</option>
 		{:else}<option value="" disabled>{options && !groups.length ? 'No open Chat or Thread' : 'Choose a Chat or Thread'}</option>{/if}
 		{#if missing}<option value={key(missing)}>{missing.title}{options ? ' (unavailable)' : ''}</option>{/if}

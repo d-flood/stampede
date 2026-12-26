@@ -135,6 +135,10 @@ impl Watch {
         self.on.chats()
     }
 
+    pub fn chat(&self) -> Option<&Target> {
+        self.chat.as_ref()
+    }
+
     fn covers(&self, event: &Happened, known: &[Known]) -> bool {
         self.on == event.on
             && self.project.as_ref().is_none_or(|project| matches!(&event.owner, Owner::Project(id) if family(known, project, id)))
@@ -308,6 +312,10 @@ pub fn start(db: &Transaction, assistants: &Assistants, known: &[Known], push: &
     let mut claimed = Vec::new();
     for rule in select(db, "a.status = 'scheduled' AND a.revision = a.approved_revision AND a.id IN (SELECT automation FROM events WHERE event IS NOT NULL)", [])? {
         if rule.running() { continue; }
+        if let Some(barred) = rule.parted(assistants) {
+            hold(db, &rule, &barred)?;
+            continue;
+        }
         let mut waiting = db.prepare("SELECT event FROM events WHERE automation = ? AND event IS NOT NULL ORDER BY rowid")?
             .query_map([&rule.id], |row| stored::<Happened>(row, "event"))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // The keys stay, so that hearing of one again starts nothing.

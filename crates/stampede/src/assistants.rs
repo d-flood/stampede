@@ -10,6 +10,7 @@ use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessi
 pub mod briefing;
 pub mod calls;
 pub mod consolidation;
+pub mod copies;
 pub mod credentials;
 pub mod directions;
 pub mod drafts;
@@ -22,6 +23,7 @@ mod learning;
 pub mod meaning;
 pub mod memory;
 mod recall;
+pub mod retire;
 pub mod runtimes;
 pub mod scope;
 pub mod servers;
@@ -41,7 +43,7 @@ const TEMPORARIES: &str = "temporary";
 const DEFAULT_THREAD: &str = "General";
 const TITLE_CHARS: usize = 80;
 /// Why a Temporary Thread may not reach what lasts beyond it.
-pub(crate) const TEMPORARY: &str = "This is a Temporary Thread, so nothing from it is kept and it can't look back at earlier work or memories. The user can ask in an ordinary Thread instead.";
+pub(crate) const TEMPORARY: &str = "This is a Temporary Thread, so it can't look back at earlier work or memories, and all it can offer to keep is a reminder of the user's or a new Linked Chat. The user can ask in an ordinary Thread instead.";
 const BUSY: &str = "This Thread is still working or has queued messages. Wait for it to finish, or stop it first.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -229,7 +231,7 @@ impl Assistants {
 
     /// The Thread that holds a Session, if any.
     pub fn thread_of(&self, key: &SessionKey) -> Option<String> {
-        self.db.lock().unwrap().query_row("SELECT thread FROM sessions WHERE agent = ? AND store = ? AND session_id = ?",
+        self.db.lock().unwrap().query_row("SELECT s.thread FROM sessions s JOIN threads t ON t.id = s.thread WHERE s.agent = ? AND s.store = ? AND s.session_id = ? AND t.removed IS NULL",
             params![key.agent.name(), key.store, key.session_id], |row| row.get(0)).optional().unwrap_or_else(|error| { eprintln!("cannot read Threads: {error}"); None })
     }
 
@@ -299,7 +301,7 @@ impl Assistants {
     /// Gives a Thread's Chat, reopening its latest Session or starting afresh, either way without starting its Agent.
     pub async fn open(&self, thread_id: &str) -> io::Result<Chat> {
         let _opening = self.opening.lock().await;
-        let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other(self.missing(thread_id)))?;
         if let Some(id) = &thread.chat_id {
             if let Some(chat) = self.chats.session_chat(id) { return Ok(chat); }
             self.chats.end(id);
@@ -320,7 +322,7 @@ impl Assistants {
     /// The Thread keeps the Chat it has, named by `from`, unless the new one starts.
     pub async fn renew(&self, thread_id: &str, from: Option<&str>, rig: &str, handoff: Option<&str>) -> io::Result<()> {
         let _opening = self.opening.lock().await;
-        let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other(self.missing(thread_id)))?;
         if thread.chat_id.as_deref() != from { return Err(io::Error::other("This Thread changed on another Device. Review it, then try again.")); }
         if handoff.is_some_and(|text| text.trim().is_empty()) { return Err(io::Error::other("Write the Handoff first.")); }
         let rig = self.rig(rig)?;
@@ -352,7 +354,7 @@ impl Assistants {
 
     /// The page of an earlier Session of a Thread that ends at `before`, or its latest, and where that page starts.
     pub async fn earlier(&self, thread_id: &str, key: &SessionKey, before: Option<usize>) -> io::Result<(usize, Vec<Item>, Vec<AnsweredQuestions>)> {
-        let (_, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other("That Thread no longer exists."))?;
+        let (_, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other(self.missing(thread_id)))?;
         if !thread.sessions.iter().any(|link| link.key == *key) { return Err(io::Error::other("That Session isn't one of this Thread's.")); }
         let (items, answered) = self.sessions.history(key).await?;
         let (start, items) = tokio::task::spawn_blocking(move || chats::session_page(items, before)).await.map_err(io::Error::other)?;
@@ -457,20 +459,22 @@ impl Assistants {
     /// Commits `change`, then tells every Device.
     async fn write<T: Send + 'static>(&self, change: impl FnOnce(&Transaction) -> rusqlite::Result<T> + Send + 'static) -> io::Result<T> {
         let (db, changed, sessions) = (Arc::clone(&self.db), self.changed.clone(), Arc::clone(&self.sessions));
-        tokio::task::spawn_blocking(move || {
-            let mut db = db.lock().unwrap();
-            let transaction = db.transaction()?;
-            let result = change(&transaction)?;
-            transaction.commit()?;
-            let listed = read(&db, sessions.host())?;
-            changed.send_if_modified(|current| {
-                let differs = **current != listed;
-                if differs { *current = Arc::new(listed); }
-                differs
-            });
-            Ok(result)
-        }).await.map_err(io::Error::other)?.map_err(|error: rusqlite::Error| io::Error::other(error))
+        tokio::task::spawn_blocking(move || commit(&db, &changed, sessions.host(), change)).await.map_err(io::Error::other)?.map_err(|error: rusqlite::Error| io::Error::other(error))
     }
+}
+
+fn commit<T, E: From<rusqlite::Error>>(db: &Mutex<Connection>, changed: &watch::Sender<Arc<Vec<Assistant>>>, host: &str, change: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
+    let mut db = db.lock().unwrap();
+    let transaction = db.transaction()?;
+    let result = change(&transaction)?;
+    transaction.commit()?;
+    let listed = read(&db, host)?;
+    changed.send_if_modified(|current| {
+        let differs = **current != listed;
+        if differs { *current = Arc::new(listed); }
+        differs
+    });
+    Ok(result)
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -602,6 +606,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 14)?;
         transaction.commit()?;
     }
+    if version < 15 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(retire::TABLES)?;
+        transaction.pragma_update(None, "user_version", 15)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -620,7 +630,7 @@ fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
 
 fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
     let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, project, consolidated FROM assistants WHERE enabled = 1 ORDER BY created")?;
-    let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, target_project FROM threads WHERE assistant = ? ORDER BY is_default DESC, created, rowid")?;
+    let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, target_project FROM threads WHERE assistant = ? AND removed IS NULL ORDER BY is_default DESC, created, rowid")?;
     let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, consolidated: row.get(10)?, proposals: 0, identity_proposals: 0, suggestions: 0, consent: None, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {

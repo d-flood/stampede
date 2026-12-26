@@ -48,7 +48,7 @@ export type Fact = {
 	createdAt: number;
 	updatedAt: number;
 	/** Where the user said it, newest first. */
-	sources: { id: string; label: string; at: number }[];
+	sources: { id: string; label: string; at: number; /** Whether its Thread was removed, so nothing opens there. */ gone?: true }[];
 	/** What it said before each correction, newest first. */
 	earlier: { content: string; until: number }[];
 };
