@@ -668,12 +668,17 @@ effort = "high"
         while get(server.port, "/api/commit-rig").await != "OpenCode" { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
     }).await.unwrap();
     let (code, body) = post(server.port, &draft, json!(null)).await;
-    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (200, json!("Drafted by OpenCode")));
-    let opencode: Vec<Value> = fs::read_to_string(server.root.path().join("opencode/received.jsonl")).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (200, json!("Welcome—**glad** you’re here.")));
+    let opencode = crate::chat_opencode::received(&server);
     let changes: Vec<&Value> = opencode.iter().filter(|call| call["method"] != "GET").collect();
-    assert_eq!(changes.iter().map(|call| &call["path"]).collect::<Vec<_>>(), ["/api/experimental/generate/text"], "OpenCode opened a Session or took tools: {changes:?}");
-    assert_eq!(changes[0]["body"]["model"], json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" }));
-    assert!(changes[0]["body"]["prompt"].as_str().unwrap().contains("a distinctive line"));
+    let [create, prompt, delete] = changes.as_slice() else { panic!("Unexpected OpenCode calls: {changes:?}") };
+    assert_eq!(create["path"], "/api/session");
+    assert_ne!(create["body"]["location"]["directory"], json!(repo));
+    assert_eq!(create["body"]["permissions"], json!([{ "action": "*", "resource": "*", "effect": "deny" }]));
+    assert_eq!(create["body"]["model"], json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" }));
+    assert_eq!(prompt["path"], format!("{}/prompt", delete["path"].as_str().unwrap()));
+    assert!(prompt["body"]["text"].as_str().unwrap().contains("a distinctive line"));
+    assert_eq!(delete["method"], "DELETE");
 
     assert_eq!(choose("Nobody").await.0, 400);
     assert_eq!(choose("Writer").await.0, 200);

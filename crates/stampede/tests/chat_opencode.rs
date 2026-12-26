@@ -68,7 +68,7 @@ fn lines(path: &Path) -> Vec<Value> {
         .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{}: {error}: {line:?}", path.display()))).collect()
 }
 
-fn received(server: &Server) -> Vec<Value> {
+pub(super) fn received(server: &Server) -> Vec<Value> {
     lines(&server.root.path().join("opencode/received.jsonl"))
 }
 

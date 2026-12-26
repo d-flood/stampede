@@ -556,8 +556,6 @@ class Handler(BaseHTTPRequestHandler):
             page = listed[filters['offset']:filters['offset'] + size]
             following = base64.b64encode(json.dumps({**filters, 'offset': filters['offset'] + len(page)}).encode()).decode()
             return self.reply(200, {'data': page, 'cursor': {'previous': None, 'next': following}})
-        if url.path == '/api/experimental/generate/text' and method == 'POST':
-            return self.reply(200, {'data': {'text': '\nDrafted by OpenCode\n'}})
         if url.path == '/api/experimental/usage/limits':
             limits = state / 'limits.json'
             return self.reply(200, {'location': location, 'data': json.loads(limits.read_text()) if limits.exists() else None})

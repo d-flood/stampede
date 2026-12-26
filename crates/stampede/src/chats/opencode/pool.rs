@@ -379,10 +379,10 @@ impl Daemon {
 
     /// Routes the Session's events, and its Subagent Sessions', to the returned Subscription, and their Stampede tool
     /// calls to `chat`.
-    pub(super) fn subscribe(self: &Arc<Self>, session: &str, chat: &str) -> Subscription {
+    pub(super) fn subscribe(self: &Arc<Self>, session: &str, chat: Option<&str>) -> Subscription {
         let (sender, events) = mpsc::unbounded_channel();
         self.sessions.lock().unwrap().insert(session.to_owned(), (sender, session.to_owned()));
-        self.owners.lock().unwrap().insert(session.to_owned(), chat.to_owned());
+        if let Some(chat) = chat { self.owners.lock().unwrap().insert(session.to_owned(), chat.to_owned()); }
         Subscription { daemon: Arc::downgrade(self), session: session.to_owned(), events }
     }
 

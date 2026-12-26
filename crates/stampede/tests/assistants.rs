@@ -130,6 +130,28 @@ async fn two_devices_share_one_home_whose_threads_keep_their_own_chats() {
 }
 
 #[tokio::test]
+async fn general_summarizes_on_the_outgoing_opencode_rig_outside_its_live_session() {
+    let config = format!("{CLAUDE}\n[[rig]]\nname = 'first'\nagent = 'opencode'\nmodel = 'anthropic/claude-sonnet'\n");
+    let server = Server::with_config("general-opencode", &config).await;
+    let (mut socket, _) = connect(server.port, "laptop").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "first" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let chat = held(&mut socket, &home["threads"][0]["id"]).await;
+    turn(&mut socket, &chat, &"Plant apple trees on the west slope. ".repeat(140)).await;
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "claude", "revision": home["revision"] })).await;
+    timeout(Duration::from_secs(20), async {
+        while next_control(&mut socket, "chats.changed").await["chats"][0]["rig"] != "claude" {}
+    }).await.expect("General never made the switch");
+    let calls = crate::chat_opencode::received(&server);
+    let prompts: Vec<_> = calls.iter().filter(|call| call["path"].as_str().unwrap().ends_with("/prompt")).collect();
+    let [live, summary] = prompts.as_slice() else { panic!("Expected a turn and a summary") };
+    assert_ne!(live["path"], summary["path"]);
+    assert!(summary["body"]["text"].as_str().unwrap().contains("Plant apple trees"));
+    let session = summary["path"].as_str().unwrap().strip_suffix("/prompt").unwrap();
+    assert!(calls.iter().any(|call| call["method"] == "DELETE" && call["path"] == session));
+}
+
+#[tokio::test]
 async fn general_rolls_only_while_idle_and_carries_a_bounded_summary_across_rigs() {
     const START: &str = "What is the plan for the orchards?";
     const SUMMARY: &str = "We chose the west slope for the orchard. Next decide on irrigation.";

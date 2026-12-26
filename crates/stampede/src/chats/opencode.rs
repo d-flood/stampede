@@ -278,11 +278,15 @@ impl Tools {
     }
 }
 
+fn no_tools() -> Value {
+    json!([{ "action": "*", "resource": "*", "effect": "deny" }])
+}
+
 /// The Session's own permission rules for a mode, which OpenCode applies after its agent's, the last match winning. A
 /// denied tool is one OpenCode hides from the model.
 fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tools: &Tools) -> Value {
     if let Some(errand) = &tools.errand {
-        if errand.alone { return json!([{ "action": "*", "resource": "*", "effect": "deny" }]); }
+        if errand.alone { return no_tools(); }
         return json!([
             { "action": "*", "resource": "*", "effect": "deny" },
             { "action": format!("{}_{}", html::SERVER, super::errand::TOOL), "resource": "*", "effect": "allow" },
@@ -383,6 +387,12 @@ struct Established {
     default: Option<(String, Option<String>, Option<String>)>,
 }
 
+async fn create_session(daemon: &pool::Daemon, cwd: &Path, agent: &str, model: Option<&Value>, permissions: &Value) -> io::Result<Value> {
+    let mut body = json!({ "location": { "directory": cwd }, "agent": agent, "permissions": permissions });
+    if let Some(model) = model { body["model"] = model.clone(); }
+    Ok(daemon.call(Method::POST, "/api/session", &[], Some(body)).await?["data"].take())
+}
+
 /// Opens the Chat's Session on its pool's daemon, creating it if `session` is none, with the Chat's model, mode, tools and storage.
 async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String>, chosen: AgentSettings, session: Option<String>, tools: Tools) -> io::Result<Established> {
     let lease = pool::acquire(&data_dir, &env).await?;
@@ -397,14 +407,10 @@ async fn establish(data_dir: PathBuf, cwd: PathBuf, env: BTreeMap<String, String
             io::ErrorKind::NotFound => io::Error::other(super::Unresumable::Missing),
             _ => error,
         })?["data"].take(),
-        None => {
-            let mut body = json!({ "location": { "directory": cwd }, "agent": primary(mode), "permissions": permissions });
-            if let Some(model) = &model { body["model"] = model.clone(); }
-            daemon.call(Method::POST, "/api/session", &[], Some(body)).await?["data"].take()
-        }
+        None => create_session(&daemon, &cwd, primary(mode), model.as_ref(), &permissions).await?,
     };
     let id = info["id"].as_str().ok_or_else(|| io::Error::other("OpenCode opened no Session"))?.to_owned();
-    let subscription = daemon.subscribe(&id, &tools.chat);
+    let subscription = daemon.subscribe(&id, Some(&tools.chat));
     let path = |rest: &str| format!("/api/session/{id}{rest}");
     daemon.call(Method::PUT, &path("/environment"), &[], Some(json!({ "variables": pool::per_session(&env) }))).await?;
     let instructions = format!("/api/experimental/session/{id}/instructions/entries/stampede");
@@ -428,7 +434,11 @@ pub async fn fork(data_dir: &Path, env: &BTreeMap<String, String>, session: &str
 
 pub(super) async fn delete(data_dir: &Path, env: &BTreeMap<String, String>, id: &str) -> io::Result<()> {
     let lease = pool::acquire(data_dir, env).await?;
-    match lease.daemon.call(Method::DELETE, &format!("/api/session/{id}"), &[], None).await {
+    delete_session(&lease.daemon, id).await
+}
+
+async fn delete_session(daemon: &pool::Daemon, id: &str) -> io::Result<()> {
+    match daemon.call(Method::DELETE, &format!("/api/session/{id}"), &[], None).await {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -442,12 +452,22 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
     let mut opened = establish(data_dir.to_owned(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone(), Some(id.to_owned()), tools).await?;
     let daemon = &opened.connection.lease.daemon;
     mcp::register(daemon, &chat.cwd, chat.errand.as_ref()).await?;
+    answer(daemon, id, &mut opened.connection.subscription, prompt, cancel, Duration::from_millis(super::HOUR)).await
+}
+
+fn prompt_body(id: &str, text: &str, images: &[Image]) -> Value {
+    let files: Vec<Value> = images.iter().map(|image| json!({ "uri": format!("data:{};base64,{}", image.media_type, image.data) })).collect();
+    json!({ "id": id, "text": text, "files": files, "delivery": "steer" })
+}
+
+async fn answer(daemon: &pool::Daemon, id: &str, subscription: &mut pool::Subscription, prompt: &str, cancel: &mut oneshot::Receiver<()>, wait: Duration) -> io::Result<SideOutcome> {
+    if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) { return Ok(SideOutcome::Cancelled); }
     let path = |rest: &str| format!("/api/session/{id}{rest}");
-    daemon.call(Method::POST, &path("/prompt"), &[], Some(json!({ "id": message_id(), "text": prompt, "files": [], "delivery": "steer" }))).await?;
+    daemon.call(Method::POST, &path("/prompt"), &[], Some(prompt_body(&message_id(), prompt, &[]))).await?;
     let mut text = String::new();
     let mut text_start = 0;
     let mut stopped = None;
-    let deadline = tokio::time::sleep(Duration::from_millis(super::HOUR));
+    let deadline = sleep(wait);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
@@ -460,7 +480,7 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
                 let _ = daemon.call(Method::POST, &path("/interrupt"), &[], None).await;
                 return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed("OpenCode took too long to answer.".to_owned())));
             },
-            event = opened.connection.subscription.events.recv() => {
+            event = subscription.events.recv() => {
                 let event = event.ok_or_else(|| io::Error::other("OpenCode stopped before answering"))?;
                 let data = &event["data"];
                 let kind = event["type"].as_str().unwrap_or_default();
@@ -474,7 +494,8 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
                         let reply = daemon.call(Method::DELETE, &format!("/api/session/{session}/form/{form}"), &[], None).await;
                         if let Err(error) = reply && error.kind() != io::ErrorKind::NotFound { return Err(error); }
                     },
-                    "session.execution.succeeded" | "session.idle" | "session.execution.interrupted" if session == id => return Ok(stopped.unwrap_or_else(|| side_run::answered(text))),
+                    "session.execution.succeeded" | "session.idle" if session == id => return Ok(stopped.unwrap_or_else(|| side_run::answered(text))),
+                    "session.execution.interrupted" if session == id => return Ok(stopped.unwrap_or(SideOutcome::Cancelled)),
                     "session.execution.failed" if session == id => return Ok(stopped.unwrap_or_else(|| SideOutcome::Failed(data["error"]["message"].as_str().unwrap_or("OpenCode did not finish answering.").to_owned()))),
                     "session.text.started" if session == id && stopped.is_none() => {
                         if !text.is_empty() { text.push_str("\n\n"); }
@@ -641,13 +662,30 @@ const GENERATING: Duration = Duration::from_secs(300);
 /// How long a `!` command may run.
 const SHELL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Answers `prompt` alone: OpenCode's text generation opens no Session and gives the model no tools or instructions.
 pub async fn ask(data_dir: &Path, cwd: &Path, env: &BTreeMap<String, String>, chosen: &AgentSettings, prompt: &str) -> io::Result<String> {
     let lease = pool::acquire(data_dir, env).await?;
     let catalog = Catalog::load(&lease.daemon, cwd, CATALOG).await?;
-    let body = json!({ "prompt": prompt, "model": catalog.reference(chosen) });
-    let answer = lease.daemon.call_within(GENERATING, Method::POST, "/api/experimental/generate/text", &[], Some(body)).await?;
-    Ok(answer["data"]["text"].as_str().unwrap_or_default().trim().to_owned())
+    let model = catalog.reference(chosen);
+    let agent = primary(chosen.mode.as_deref().unwrap_or("default"));
+    // Keep cleanup alive when the caller drops the request during a turn.
+    let (_cancel, cancelled) = oneshot::channel();
+    tokio::spawn(ask_once(lease, agent, model, prompt.to_owned(), cancelled)).await.map_err(io::Error::other)?
+}
+
+async fn ask_once(lease: pool::Lease, agent: &str, model: Option<Value>, prompt: String, mut cancelled: oneshot::Receiver<()>) -> io::Result<String> {
+    let daemon = &lease.daemon;
+    let scratch = tempfile::tempdir()?;
+    let info = create_session(daemon, scratch.path(), agent, model.as_ref(), &no_tools()).await?;
+    let id = info["id"].as_str().ok_or_else(|| io::Error::other("OpenCode opened no Session"))?;
+    let mut subscription = daemon.subscribe(id, None);
+    let result = answer(daemon, id, &mut subscription, &prompt, &mut cancelled, GENERATING).await;
+    delete_session(daemon, id).await?;
+    match result? {
+        SideOutcome::Answered { text, .. } => Ok(text.trim().to_owned()),
+        SideOutcome::Failed(error) => Err(io::Error::other(error)),
+        SideOutcome::ToolStopped(_) => Err(io::Error::other("OpenCode tried to use a tool.")),
+        _ => Err(io::Error::other("OpenCode didn’t finish answering.")),
+    }
 }
 
 /// The OpenCode Go allowance and Console budgets of the workspace a Rig is signed in to, read from its pool's daemon only
@@ -1248,8 +1286,7 @@ impl Live {
             eprintln!("cannot give OpenCode Stampede's tools: {error}");
         }
         let id = message_id();
-        let files: Vec<Value> = images.iter().map(|image| json!({ "uri": format!("data:{};base64,{}", image.media_type, image.data) })).collect();
-        let body = json!({ "id": id, "text": text, "files": files, "delivery": "steer" });
+        let body = prompt_body(&id, &text, &images);
         self.inbox.insert(id.clone());
         let mut sent = self.call(Method::POST, "/prompt", Some(body.clone())).await;
         if sent.is_err() {
