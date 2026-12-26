@@ -115,10 +115,17 @@ async fn two_devices_share_one_home_whose_threads_keep_their_own_chats() {
     next_control(&mut laptop, "config.changed").await;
     control(&mut laptop, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "codex", "revision": hello["assistants"][0]["revision"] })).await;
     changed(&mut laptop, |home| home["defaultRig"] == "codex").await;
+    let (mut tablet, hello) = connect(server.port, "tablet").await;
     let fresh = held(&mut laptop, &general).await;
-    let (_, hello) = connect(server.port, "tablet").await;
-    let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == fresh).unwrap();
-    assert_eq!((&chat["rig"], &chat["dormant"], &chat["agentSession"]), (&json!("codex"), &json!(true), &Value::Null));
+    let chat = timeout(Duration::from_secs(10), async {
+        loop {
+            let changed = next_control(&mut tablet, "chats.changed").await;
+            if let Some(chat) = changed["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == fresh && chat["rig"] == "codex") {
+                break chat.clone();
+            }
+        }
+    }).await.expect("General did not take the new Rig");
+    assert_eq!((&chat["dormant"], &chat["agentSession"]), (&json!(true), &Value::Null));
     assert_eq!(earlier(&mut laptop, &general, &hello["assistants"][0]["threads"][0]["sessions"][0]["key"]).await[0], PLAN);
 }
 

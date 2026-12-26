@@ -370,7 +370,8 @@ async fn nothing_but_what_the_user_approved_is_ever_called() {
     let (project, _) = open_chat(&mut socket).await;
     let revoked = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
     let broadened = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
-    let excluded = arrange(&server, &home, glow(&lamp, "09:00", json!(root.join("home/notes.md")))).await;
+    let notes = root.join("data/../home/notes.md");
+    let excluded = arrange(&server, &home, glow(&lamp, "09:00", json!(notes))).await;
     let disabled = arrange(&server, &home, glow(&lamp, "09:30", json!("porch"))).await;
     let raced = arrange(&server, &home, glow(&lamp, "10:00", json!("porch"))).await;
 
@@ -1302,6 +1303,9 @@ async fn an_analysis_gets_nothing_beyond_its_approval_and_a_message_reaches_only
     act(&server, &message, json!({ "action": "run", "revision": 1 })).await.unwrap();
     let sent = fired(&server, &message, "succeeded").await;
     assert_eq!((&sent["steps"][0]["step"]["kind"], &sent["steps"][0]["step"]["text"], &sent["deliveries"]), (&json!("prompt"), &json!("Water the ferns."), &json!([])));
+    timeout(Duration::from_secs(20), async {
+        while { let message = next(&mut socket).await; message["type"] != "chat.status" || message["chatId"] != chat || message["status"] != "done" } {}
+    }).await.expect("the scheduled turn never ended");
     let received = fs::read_to_string(root.join("home/.claude/fake-received.jsonl")).unwrap();
     assert_eq!(received.matches("Water the ferns.").count(), 1);
     close_chat(&mut socket, &root, &chat).await;

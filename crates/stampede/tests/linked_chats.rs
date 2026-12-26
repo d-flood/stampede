@@ -506,8 +506,7 @@ async fn follow_ups_keep_to_the_verified_chat_and_reopen_it_only_with_a_grant() 
     assert!(host.received("moves")[1].ends_with("Go on."));
     host.answered(&general, follow_up(&moves, "Not there.")).await;
     host.release("moves-2");
-    let held = host.linked(&moves, |linked| linked["directions"][0]["problem"].is_string()).await;
-    assert!(held["directions"][0]["problem"].as_str().unwrap().contains(stranger.to_str().unwrap()), "{held}");
+    let held = host.linked(&moves, |linked| linked["directions"][0]["problem"].as_str().is_some_and(|problem| problem.contains(stranger.to_str().unwrap()))).await;
     assert_eq!((&held["directions"][0]["state"], host.received("moves").len()), (&json!("queued"), 2));
 
     let (one, _) = host.start(&general, &projects[0], "one").await;

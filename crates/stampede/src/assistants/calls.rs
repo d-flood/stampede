@@ -170,7 +170,10 @@ fn texts(value: &Value, found: &mut Vec<String>) {
                 None => PathBuf::from(text),
             };
             if path.is_absolute() {
-                if let Ok(real) = paths::canonicalize(&path) { found.push(real.to_string_lossy().into_owned()); }
+                // A new file can belong to an excluded Project through a directory alias.
+                if let Some(real) = path.ancestors().find_map(|part| paths::canonicalize(part).ok()) {
+                    found.push(real.to_string_lossy().into_owned());
+                }
                 found.push(path.to_string_lossy().into_owned());
             }
             found.push(text.clone());
